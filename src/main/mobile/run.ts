@@ -20,7 +20,7 @@ import { oneDiscoveryPerAction } from '../skills/discover'
 import { runActivity } from '../outside/file'
 import { waitAtMost } from '../timeout'
 import { stmt, transaction } from '../store/db'
-import { appendEvent, getRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
+import { appendEvent, getRun, hasOpenPendingForRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
 import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileToolProgress, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
@@ -28,10 +28,17 @@ import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryRe
 import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
 
+export interface CompletedThread {
+  session: string
+  doneRevision: number
+  revision?: number
+}
+
 export interface Target {
   id: string
   nativeRef: string
   folder: string
+  doneOffer?: CompletedThread
 }
 
 interface MobileRequestSource {
@@ -83,7 +90,12 @@ export function selected(deps: MobileDeps, target: Target, run = getRun(deps.db,
       heldElsewhere(deps, run) || deps.providerShown?.(run.provider) === false) return
   if (!allowDone) {
     const mark = runDoneMark(db, run)
-    if (!mark || (home ? markHolds(mark.doneAt, runActivity(run)) : mark.doneAt !== null)) return
+    if (!mark) return
+    if (home ? markHolds(mark.doneAt, runActivity(run)) : mark.doneAt !== null) {
+      const offer = target.doneOffer
+      if (!home || !offer || !deps.interactive?.() || !deps.saveSessionDone ||
+          offer.revision !== deps.controlRevision?.() || offer.doneRevision !== mark.doneRevision) return
+    }
   }
   return run
 }
@@ -148,8 +160,7 @@ function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string,
     ...(receiptID ? { receiptID, receiptStatus: operationStatus(db, run.id, session + ':' + receiptID) } : {}),
     ...(completion ? { completion } : {}),
     ...(prompt ? { prompt } : {}),
-    ...(completion?.done ? { blocked: 'Reopen this session to send a message.' }
-      : proposal ? { reviewOnMac: true, blocked: 'Review this proposal on your Mac.' }
+    ...(proposal ? { reviewOnMac: true, blocked: 'Review this proposal on your Mac.' }
       : ask ? { command: ask.command, generation: ask.generation }
       : ask === undefined ? { reviewOnMac: true, blocked: 'Review this request on your Mac.' }
       : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
@@ -228,12 +239,18 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const session = card ?? run.id
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
     if (action === 'read') {
-      const proposal = !completedRead && hasManagedReview(db, run.id)
-      const ask = completedRead || proposal ? null : approval(deps, run)
-      const controls = interactive() && !completedRead
-      return snapshot(read, raw, deps, run, session, ask, busy(), controls ? mobileTurn(deps, run) : undefined,
+      const proposal = hasManagedReview(db, run.id)
+      const enabled = interactive()
+      const controls = enabled && !completion?.done
+      // Completed conversations can take messages. Keep other actions on the Mac.
+      const ask = proposal ? null : completion?.done
+        ? (hasOpenPendingForRun(db, run.id) ? undefined : null)
+        : approval(deps, run)
+      const turn = enabled ? mobileTurn(deps, run, undefined, proposal || ask !== null) : undefined
+      if (turn && completion?.done) turn.wire.stop = false
+      return snapshot(read, raw, deps, run, session, ask, busy(), turn,
         controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
-        completion, controls ? sessionSettings(deps, run) : undefined, interactive() && !!supervisor.heldFor, proposal)
+        completion, controls ? sessionSettings(deps, run) : undefined, enabled && !!supervisor.heldFor, proposal)
     }
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation

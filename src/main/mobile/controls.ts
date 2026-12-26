@@ -71,11 +71,12 @@ function turnEvents(db: DatabaseSync, id: string) {
     : { start: 0, end: 0, failed: false, sent: false, turnId: undefined }
 }
 
-export function mobileTurn(deps: MobileDeps, run: Run, action?: 'queue' | 'steer' | 'stop') {
+export function mobileTurn(deps: MobileDeps, run: Run, action?: 'queue' | 'steer' | 'stop', waitingOnRead?: boolean) {
   if (run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(deps.db, run.id)) return
   const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
   if (start <= end || failed || sent) return
-  const waits = action !== 'stop' && (hasManagedReview(deps.db, run.id) || !!listOpenPendingForRun(deps.db, run.id).length)
+  const waits = waitingOnRead ?? (action !== 'stop' &&
+    (hasManagedReview(deps.db, run.id) || !!listOpenPendingForRun(deps.db, run.id).length))
   const queued = !!queuedFor(deps.db, run.id)
   const codexTurn = run.provider === 'codex' && typeof turnId === 'string' && turnId ? turnId : undefined
   // The Codex adapter can verify the named turn at the native write. Desktop send can fall back to a new turn.

@@ -240,9 +240,9 @@ it('opens and runs an automatically completed managed session through its existi
     attempts: [{ state: 'completed', session: expect.any(String) }] })
   expect(row!.attempts[0]!.session).toBe(row!.session)
   expect(await h.send({ action: 'read', session: row!.session })).toEqual({ status: 'unavailable' })
-  expect(await h.send({ action: 'read', session: row!.session, includeDone: true })).toMatchObject({
-    status: 'ok', completion: { done: true }, blocked: 'Reopen this session to send a message.',
-  })
+  const completed = await h.send({ action: 'read', session: row!.session, includeDone: true })
+  expect(completed).toMatchObject({ status: 'ok', completion: { done: true } })
+  expect(completed).not.toHaveProperty('blocked')
   const request = { action: 'workAgentRun', id: randomUUID(), workTarget: draft.id, generation: row!.generation, confirmed: true }
   h.hidden.add('claude')
   expect((await h.read<AgentPage>('agents')).agents[0]).toMatchObject({

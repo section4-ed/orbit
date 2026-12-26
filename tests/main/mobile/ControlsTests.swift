@@ -133,7 +133,13 @@ import Foundation
         page.controls = nil
         page.prompt = nil
         page.completion = complete
-        page.blocked = "Reopen this session to send a message."
+        page.blocked = nil
+        let reply = PendingWrite(request: Request(action: "reply", id: "follow-up", session: page.session,
+                                                  text: session.draft), target: WriteTarget(page))
+        precondition(reply.matches(page, mode: .home))
+        page.blocked = "Review this request on your Mac."
+        precondition(!reply.matches(page, mode: .home))
+        page.blocked = nil
         try session.apply(page, mode: .home, requestedSession: "opaque-card")
         precondition(session.draft == "Follow up" && session.page?.completion?.done == true)
 

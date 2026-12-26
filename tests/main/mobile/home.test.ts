@@ -1228,16 +1228,71 @@ it('keeps a done pinned session and its transcript reachable, then reopens its l
   const search = await h.send({ action: 'search', includeDone: true, text: 'Check the checkout totals' }) as { status: string; explore: string }
   expect(JSON.parse(search.explore).items).toContainEqual(expect.objectContaining({ kind: 'session', session: card.session }))
   expect(await h.send({ action: 'explore', includeDone: true, session: card.session, text: 'history' })).toMatchObject({ status: 'ok' })
-  expect(await h.send(read)).toMatchObject({ status: 'ok', completion: done.completion, blocked: expect.stringContaining('Reopen') })
-  expect((await h.send(read))).not.toHaveProperty('controls')
-  expect((await h.send(read))).not.toHaveProperty('command')
-  expect(await h.send({ action: 'reply', session: card.session, id: 'message', text: 'Review again' })).toEqual({ status: 'unavailable' })
+  const completed = await h.send(read)
+  expect(completed).toMatchObject({ status: 'ok', completion: done.completion })
+  expect(completed).not.toHaveProperty('blocked')
+  expect(completed).not.toHaveProperty('controls')
+  expect(completed).not.toHaveProperty('command')
   expect(await h.send(completionRequest(done, 'reopen'))).toEqual({ status: 'ok' })
   expect(checkState()).toBe('open')
   expect(h.state(run.id)).toEqual({ doneAt: null, doneRevision: before + 2 })
   expect(await h.send(mark)).toEqual({ status: 'stale' })
   expect(h.save).toHaveBeenCalledTimes(2)
   expect(boardLayout(h.db).pinned).toEqual([key])
+})
+
+it('sends once from a completed thread without reopening its linked checks', async () => {
+  const h = await completionSetup()
+  h.controls(true)
+  const run = getRun(h.db, h.runId)!
+  const check = createTodo(h.db, { text: 'Review totals', by: 'for_you', origin: 'session', kind: 'check',
+    source: { provider: run.provider, nativeRef: run.nativeRef! } })
+  const card = await h.card(run.id)
+  const read = { action: 'read', includeDone: true, session: card.session }
+  const reply = { action: 'reply', session: card.session, id: 'follow-up', text: 'Review again', pendingReceipt: true }
+  expect(await h.send(completionRequest(card, 'mark'))).toEqual({ status: 'ok' })
+  expect(await h.send(reply)).toEqual({ status: 'unavailable' })
+  const page = await h.send(read)
+  expect(page).toMatchObject({ status: 'ok', completion: { done: true } })
+  expect(page).not.toHaveProperty('blocked')
+  expect(await h.connect()('phone', reply)).toEqual({ status: 'unavailable' })
+  expect(await h.handle('other', reply)).toEqual({ status: 'denied' })
+  expect(await h.send({ ...reply, text: '' })).toEqual({ status: 'invalid' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  // Activity must be newer than the mark, even on a fast test machine.
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(h.state(run.id)!.doneAt!) + 1)
+  onTestFinished(() => { now.mockRestore() })
+  expect(await h.send(reply)).toEqual({ status: 'accepted' })
+  expect(await h.send(reply)).toEqual({ status: 'accepted' })
+  expect(h.agent.callsOf('send')).toEqual([expect.objectContaining({ runId: run.id, text: reply.text })])
+  expect(await h.send(read)).toMatchObject({ status: 'ok', completion: { done: false } })
+  expect(h.db.prepare('SELECT state FROM todos WHERE id = ?').get(check.id)?.state).toBe('done')
+  expect(h.save).toHaveBeenCalledTimes(1)
+})
+
+it('checks the current completion and controls grant before sending to a done thread', async () => {
+  const h = await completionSetup()
+  h.controls(true)
+  const { session } = await h.card(h.runId)
+  const read = { action: 'read', includeDone: true, session }
+  const reply = { action: 'reply', session, id: 'follow-up', text: 'Review again' }
+  setRunDone(h.db, h.runId, true)
+  await h.send(read)
+  setRunDone(h.db, h.runId, false)
+  setRunDone(h.db, h.runId, true)
+  expect(await h.send(reply)).toEqual({ status: 'stale' })
+  await h.send(read)
+  h.controls(false)
+  expect(await h.send(reply)).toEqual({ status: 'stale' })
+  h.controls(true)
+  expect(await h.send(reply)).toEqual({ status: 'stale' })
+  await h.send(read)
+  h.hidden.add('claude')
+  expect(await h.send(reply)).toEqual({ status: 'stale' })
+  h.hidden.clear()
+  h.db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
+  expect(await h.send(reply)).toEqual({ status: 'stale' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
 })
 
 it('rejects an old phone confirmation after a new turn returns to idle', async () => {

@@ -457,6 +457,48 @@ it.each(['turn replacement', 'Mac opt-out', 'pairing revocation'] as const)('ref
   expect(getRun(h.deps.db, h.run.id)?.stopping).toBeUndefined()
 })
 
+it.each(['finish', 'remark'])('keeps a completed thread queue bound to its mark through %s', async change => {
+  const h = await setup()
+  h.deps.saveSessionDone = vi.fn()
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now)
+  onTestFinished(() => { clock.mockRestore() })
+  const board = await h.home('phone', { action: 'read' })
+  if (!('cards' in board) || !Array.isArray(board.cards)) throw new Error('Missing Home cards')
+  const session = board.cards[0]!.session
+  setRunDone(h.deps.db, h.run.id, true)
+  const send = (raw: object) => h.home('phone', { session, ...raw })
+  const read = { action: 'read', includeDone: true }
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  onTestFinished(() => { get.mockRestore(); all.mockRestore() })
+  const page = await send(read) as { status: string; controls: { generation: string } }
+  const pendingReads = (statement: unknown) => (statement as StatementSync).sourceSQL.includes('FROM pending_requests WHERE run_id')
+  expect(get.mock.contexts.filter(pendingReads)).toHaveLength(1)
+  expect(all.mock.contexts.filter(pendingReads)).toHaveLength(0)
+  expect(page).toMatchObject({ completion: { done: true }, controls: { queue: true, stop: false, generation: expect.any(String) } })
+  const generation = page.controls.generation
+  expect(await send({ action: 'stop', generation, id: 'stop', confirmed: true })).toEqual({ status: 'unavailable' })
+  const queue = { action: 'queue', id: 'queue', generation, text: 'Check another total' }
+  const pending = managedRequests(h.deps.db)
+  pending.set(h.run.id, { expiresAt: Date.now() + 60_000 } as Pending)
+  expect(await send(read)).toMatchObject({ blocked: 'Review this proposal on your Mac.', controls: { queue: false } })
+  expect(await send(queue)).toEqual({ status: 'busy' })
+  pending.delete(h.run.id)
+  expect(await send(queue)).toEqual({ status: 'queued' })
+  if (change === 'remark') {
+    setRunDone(h.deps.db, h.run.id, false)
+    setRunDone(h.deps.db, h.run.id, true)
+    wakeFollowUps(h.deps.db, [h.run.id])
+    await vi.waitFor(async () => expect(await send({ action: 'receipt', id: 'queue' })).toEqual({ status: 'dropped' }))
+    expect(h.agent.callsOf('send')).toHaveLength(0)
+    return
+  }
+  h.emit({ type: 'turn.completed' })
+  await vi.waitFor(async () => expect(await send({ action: 'receipt', id: 'queue' })).toEqual({ status: 'accepted' }))
+  expect(h.agent.callsOf('send')).toEqual([{ method: 'send', runId: h.run.id, text: queue.text }])
+})
+
 it('keeps a dropped follow-up receipt accessible after archiving its card', async () => {
   const h = await setup()
   const board = await h.home('phone', { action: 'read' })

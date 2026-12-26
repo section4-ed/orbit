@@ -836,6 +836,10 @@ export function closePendingByProviderId(db: DatabaseSync, runId: string, provid
   ).run(Date.now(), runId, providerRequestId)
 }
 
+export function hasOpenPendingForRun(db: DatabaseSync, runId: string): boolean {
+  return !!stmt(db, "SELECT 1 FROM pending_requests WHERE run_id = ? AND state = 'open' LIMIT 1").get(runId)
+}
+
 /** A run's open approvals and questions, oldest first. */
 export function listOpenPendingForRun(db: DatabaseSync, runId: string): PendingRequest[] {
   const rows = stmt(db, "SELECT * FROM pending_requests WHERE run_id = ? AND state = 'open' ORDER BY created_at, rowid").all(runId) as unknown as PendingRow[]

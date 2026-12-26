@@ -25,7 +25,7 @@ import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './m
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { mobileTheme } from './theme'
 import { transcriptWindow } from './transcript'
-import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
+import { type CompletedThread, type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
 import { mobileTickets } from './tickets'
 import { mobileDay } from './day'
 import { mobileWork } from './work'
@@ -826,6 +826,9 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
   // The grant's revision changes on consent changes. The connection nonce also fences a previous host or pairing.
   const connection = randomUUID()
   const transcriptRead = transcriptWindow()
+  // The phone sends includeDone on reads only. Bind message access to the completed
+  // thread it actually viewed on this connection, including the mark and grant revision.
+  let completedThread: CompletedThread | undefined
   let seenOffer: { session: string; token: string } | undefined
   const seenProof = (run: Run, stamp: NonNullable<ReturnType<typeof resultStamp>>) =>
     digest([connection, deps.controlRevision?.(), cardId(run), stamp.seq, stamp.lifecycle, stamp.tail])
@@ -970,15 +973,23 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       deps.mobileOutputSeen?.(session.split(':')[0]!)
       return { status: 'ok' }
     }
-    if (action === 'read') seenOffer = undefined
+    if (action === 'read') {
+      seenOffer = undefined
+      completedThread = undefined
+    }
     const run = getRun(deps.db, session.split(':')[0]!)
     const includeCopilot = action === 'read' ? requestsCopilot : copilotHome()
     const threadDeps = action === 'read' && includeCopilot ? { ...scoped, copilotHome: copilotAvailable } : scoped
     const target = run && targetOf(run, true, includeCopilot)
+    const message = action === 'reply' || action === 'queue' || action === 'steer'
+    const doneOffer = message && completedThread?.session === session ? completedThread : undefined
+    if (target && doneOffer) target.doneOffer = doneOffer
     const wantsCompletion = action === 'read' || action === 'sessionDoneOptions'
     const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run) : undefined
     const threadCompletion = completion && completionMark && run ? completion(run, completionMark) : undefined
-    if (!target || !run || cardId(run) !== session || !selected(threadDeps, target, run, true, threadCompletion?.done)) return unavailable
+    if (!target || !run || cardId(run) !== session || !selected(threadDeps, target, run, true, threadCompletion?.done)) {
+      return doneOffer ? { status: 'stale' } : unavailable
+    }
     if (action === 'sessionDoneOptions' && completion && threadCompletion) {
       const card = homeCards(deps, display(true, includeCopilot), completion).find(card => card.wire.session === session)
       const offered = card?.wire.completion
@@ -986,6 +997,9 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     }
     const revision = deps.controlRevision?.()
     const result = await mobileRun(threadDeps, target, peer, active, session, threadCompletion, transcript)(sender, raw)
+    if (action === 'read' && completionMark && threadCompletion?.done && result.status === 'ok') {
+      completedThread = { session, doneRevision: completionMark.doneRevision, revision }
+    }
     if (action === 'read' && includeCopilot && result.status === 'ok' &&
         copilotAvailable() && revision === deps.controlRevision?.()) copilotOffer = { revision }
     return result

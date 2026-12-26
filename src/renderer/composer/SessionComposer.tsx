@@ -41,6 +41,8 @@ export type ComposerMode =
       onStart(input: NewSession, voice?: VoiceStart): Promise<unknown>
       /** A local draft interview starts in Scratch and keeps folder choices separate from Home. */
       interview?: boolean
+      /** Keep a local investigation separate from Home’s working folder. */
+      investigation?: boolean
       /** Recent working folders, newest first. */
       folders(): Promise<string[]>
       /** The native folder dialog; null when cancelled. */

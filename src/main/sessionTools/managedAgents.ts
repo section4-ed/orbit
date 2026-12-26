@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
+import { asStructured, planContent, planSummary } from '../../shared/agentPlan'
 import { isRecord, isUuid } from '../../shared/guards'
 import {
   hasManagedSchedule, managedEffort, managedModelError, managedSchedule, MANAGED_ACTIONS, type ManagedConfig, type ManagedConversation,
@@ -17,7 +19,7 @@ import { projectFolder, type ManagedRuns } from '../managedRuns'
 import { isInside, orbitHome, realOrSelf } from '../paths'
 import type { PortableAgents } from '../portableAgents'
 import { belowWorktree, isProtectedFolder } from '../protectedPaths'
-import { isAgentInterview } from '../sessions'
+import { requiresAgentReview } from '../sessions'
 import { stmt, transaction } from '../store/db'
 import { getRun } from '../store/runs'
 import { resolveChildProject, userWords } from './directedChild'
@@ -31,7 +33,7 @@ type Proposal = Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt'>
 const REF = ['id', 'revision', 'bindingVersion']
 const REQUEST_LIFETIME_MS = 30 * 60_000
 const asManaged = (draft: AgentDraft): ManagedDraft | null =>
-  draft.definition.schemaVersion === 2 && !draft.imported
+  draft.definition.schemaVersion !== 1 && !draft.imported
     ? { id: draft.id, revision: draft.revision, definition: draft.definition } : null
 
 const accepted = (view: ManagedRequest) =>
@@ -39,6 +41,17 @@ const accepted = (view: ManagedRequest) =>
 
 function only(args: Record<string, unknown>, keys: readonly string[]) {
   if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error('Unexpected managed agent argument.')
+}
+
+function revisePlan(definition: ManagedDraft['definition'], args: Record<string, unknown>) {
+  const { instructions = definition.instructions, plan } = args
+  if (plan === undefined) {
+    if (args.instructions === undefined) throw new Error('Supply instructions or plan sections to revise.')
+    return { ...definition, instructions }
+  }
+  if (!isRecord(plan) || !Object.keys(plan).length) throw new Error('Supply at least one plan section to revise.')
+  const structured = asStructured(definition)
+  return { ...structured, instructions, plan: { ...structured.plan, ...plan } }
 }
 
 /** The session tool can only stage a proposal. Only the native composer has access to answer(). */
@@ -119,7 +132,7 @@ export class ManagedAgentConversation {
     })
     return entries.map(({ draft: { id, revision, definition }, key, updatedAt, schedule }) => ({
       id, revision, name: definition.name,
-      ...(names.get(key)! > 1 && { updatedAt, preview: definition.instructions.slice(0, 160), schedule }),
+      ...(names.get(key)! > 1 && { updatedAt, preview: planSummary(definition).slice(0, 160), schedule }),
     }))
   }
 
@@ -233,10 +246,11 @@ export class ManagedAgentConversation {
     const bindingVersion = binding?.token ?? null
     if (tool !== 'request') {
       const { token: _token, ...settings } = binding ?? {}
+      const { name, ...definition } = draft.definition
       return JSON.stringify({
-        id: draft.id, revision: draft.revision, name: draft.definition.name, bindingVersion,
+        id: draft.id, revision: draft.revision, name, bindingVersion,
         binding: binding ? settings : null, ...state,
-        ...(tool === 'read' && { instructions: draft.definition.instructions, models }),
+        ...(tool === 'read' && { ...definition, models }),
       })
     }
 
@@ -250,10 +264,11 @@ export class ManagedAgentConversation {
     const view: ManagedRequest = { id: randomUUID(), action, draft, config: binding, timeZone: state.timeZone }
     let finishedAttempt: string | undefined
     if (action === 'revise' || action === 'rename') {
-      const key = action === 'revise' ? 'instructions' : 'name'
-      only(args, [...fields, key])
-      const definition = parsePortableDefinition({ ...draft.definition, [key]: args[key] })
-      if (definition.schemaVersion !== 2 || definition[key] === draft.definition[key]) throw new Error('Propose a change.')
+      only(args, action === 'revise' ? [...fields, 'instructions', 'plan'] : [...fields, 'name'])
+      const definition = parsePortableDefinition(action === 'revise'
+        ? revisePlan(draft.definition, args)
+        : { ...draft.definition, name: args.name })
+      if (definition.schemaVersion === 1 || isDeepStrictEqual(definition, draft.definition)) throw new Error('Propose a change.')
       view.proposed = { id: draft.id, revision: draft.revision + 1, definition }
       view.enable = binding?.enabled
     } else if (action === 'configure') {
@@ -306,7 +321,8 @@ export class ManagedAgentConversation {
 
     // Scheduling alone does not grant a new Slack source or remove an existing filter.
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
-    return this.review(runId, run.provider, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt }, !investigation && !checkChanged, signal)
+    const planEdit = action === 'revise'
+    return this.review(runId, run.provider, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt }, !investigation && !checkChanged && !planEdit, signal)
   }
 
   private review(runId: string, provider: CliProvider, proposal: Proposal, allowIntent: boolean, signal?: AbortSignal) {
@@ -316,7 +332,7 @@ export class ManagedAgentConversation {
     // The user's own words in this turn asked for it: they are the approval, so it applies as a click would.
     const words = allowIntent && userWords(this.db, getRun(this.db, runId)!)
     // Interviews and investigations ask for recommendations. Always show their proposals first.
-    if (words && userAskedFor(words.texts, view) && !isAgentInterview(this.db, runId)) {
+    if (words && userAskedFor(words.texts, view) && !requiresAgentReview(this.db, runId)) {
       return this.apply(runId, proposal)
         .then(() => accepted(view) + ' The user asked for it in their message, so it applied without a separate review.')
     }
@@ -397,7 +413,9 @@ export class ManagedAgentConversation {
     if (destination !== project) recheck(destination, this.project(destination.folder))
     const check = (expected: ManagedDraft, token: string | null, scope: Project) => {
       const record = this.agents.current(expected)
-      if (!this.scoped(record, runId, scope) || JSON.stringify(record.definition) !== JSON.stringify(expected.definition)) throw new Error('The project or agent changed. Request the action again.')
+      const current = this.scoped(record, runId, scope)?.draft
+      if (!current || !isDeepStrictEqual(planContent(current.definition), planContent(expected.definition)))
+        throw new Error('The project or agent changed. Request the action again.')
       const state = this.managed.state(expected)
       if (state.timeZone !== timeZone || (state.binding?.token ?? null) !== token)
         throw new Error('The timezone or run settings changed. Request the action again.')

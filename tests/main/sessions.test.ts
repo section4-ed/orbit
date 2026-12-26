@@ -55,6 +55,7 @@ import {
   recordPathOf,
   HeldReplies,
   replyToSession,
+  requiresAgentReview,
   resolveCommandTarget,
   resolveSession,
   FOLDER_CHECK_WAIT_MS,
@@ -73,7 +74,9 @@ import {
 } from '../../src/main/sessions'
 import { FOLDERS_NOT_LOCAL } from '../../src/shared/extraFolders'
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
-import { openDb } from '../../src/main/store/db'
+import { upgradeManagedPlans } from '../../src/main/agents/planUpgrade'
+import { PortableAgents } from '../../src/main/portableAgents'
+import { openDb, stmt } from '../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
 import { answerPending, appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunExtraFolders, setRunStatus, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
@@ -284,6 +287,23 @@ describe('startSession', () => {
   })
 })
 
+it('starts an investigation only from the local upgrade report and keeps the report out of the title', async () => {
+  const agents = new PortableAgents(() => root)
+  agents.save({ schemaVersion: 2, name: 'Synthetic', instructions: 'Keep this within the draft.' })
+  await upgradeManagedPlans({ db, agents, stopped: () => false, changed: vi.fn() })
+  const planUpgradeId = stmt(db, 'SELECT run_id FROM managed_plan_upgrade').get()!.run_id
+  expect(claude.callsOf('start')).toHaveLength(0)
+  const text = 'What can I check?'
+  const run = await startSession(deps, { ...valid(), text, planUpgradeId })
+  expect(runInstruction(db, run.id)).toBe(text)
+  const first = claude.callsOf('start')[0]!.firstMessage
+  expect(first).toContain('Upgraded one local managed agent')
+  expect(first).not.toContain('Keep this within the draft.')
+  expect(requiresAgentReview(db, run.id)).toBe(true)
+  await expect(startSession(deps, { ...valid(), planUpgradeId: run.id })).rejects.toThrow(/upgrade report/)
+  expect(claude.callsOf('start')).toHaveLength(1)
+})
+
 it('frames the first answer as an interview and keeps the session title free of the template', async () => {
   const text = 'Help triage escalations from the support channel'
   const run = await startSession(deps, { ...valid(), text, agentInterview: true })
@@ -291,6 +311,10 @@ it('frames the first answer as an interview and keeps the session title free of 
   const first = claude.callsOf('start')[0]!.firstMessage
   expect(first).toContain(text)
   expect(first).toContain('one question at a time')
+  expect(first).toContain('Show the evolving plan as decisions are made.')
+  expect(first).toContain('synthetic examples with expected results')
+  expect(first).toContain('Before asking me to review, show a concise preview of the plan')
+  expect(first).toContain('the revise action with only the changed plan sections')
   expect(first).toContain('ask before saving')
   expect(first).toContain('save once with draft_agent without asking again')
   expect(first).toContain('projectFolder for the intended project')

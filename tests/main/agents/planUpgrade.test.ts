@@ -1,0 +1,284 @@
+// @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { isPlanUpgradeRun, planUpgradeReport, upgradeManagedPlans } from '../../../src/main/agents/planUpgrade'
+import { createManagedRuntime } from '../../../src/main/agents/runtime'
+import { macOSBlocks } from '../../../src/main/folderGrant'
+import { ManagedRuns } from '../../../src/main/managedRuns'
+import { boardRows } from '../../../src/main/outside/file'
+import { PortableAgents } from '../../../src/main/portableAgents'
+import { sessionThread, type SessionsDeps } from '../../../src/main/sessions'
+import { openDb, stmt } from '../../../src/main/store/db'
+import { getRun, runNotices } from '../../../src/main/store/runs'
+import { asStructured } from '../../../src/shared/agentPlan'
+import { DEFAULT_MODEL } from '../../../src/shared/models'
+import { REVIEWER, type AgentPlan } from '../../../src/shared/portableAgents'
+import { sessionPlacement } from '../../../src/shared/outside'
+
+const plan = {
+  schemaVersion: 2, name: 'Synthetic release check', instructions: '  Keep this indentation.\r\n\n\tAnd this line.  \n',
+} as const satisfies AgentPlan
+let home: string
+let db: ReturnType<typeof openDb>
+let agents: PortableAgents
+const changed = vi.fn()
+const startRun = vi.fn()
+const continueRun = vi.fn()
+const readHistory = vi.fn()
+const sessions = (providerShown = () => false): SessionsDeps => ({
+  db, supervisor: { startRun, continueRun, readHistory }, sources: [], home, folderChecks: macOSBlocks(), providerShown,
+})
+const upgrade = () => upgradeManagedPlans({ db, agents, stopped: () => false, providerShown: () => false, changed })
+const draftPath = (id: string, file = 'definition.json') => join(home, 'agents', id, file)
+const reopen = () => {
+  db.close()
+  db = openDb(join(home, 'orbit.db'))
+  agents = new PortableAgents(() => home)
+}
+const investigation = () => {
+  const rows = stmt(db, 'SELECT id FROM runs WHERE title = ?').all('Orbit Managed plan upgrade') as { id: string }[]
+  expect(rows).toHaveLength(1)
+  const run = getRun(db, rows[0].id)!
+  expect(isPlanUpgradeRun(db, run)).toBe(true)
+  return run
+}
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'orbit-plan-upgrade-'))
+  db = openDb(join(home, 'orbit.db'))
+  agents = new PortableAgents(() => home)
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  db.close()
+  rmSync(home, { recursive: true, force: true })
+})
+
+it('keeps exact instructions, revisions, approved scheduling and history while recording one visible local session', async () => {
+  const first = agents.save({ ...plan, instructions: 'An earlier revision.' }, undefined, false, randomUUID())
+  const current = agents.save(plan, first)
+  const unconfigured = agents.save(plan)
+  const previousBytes = readFileSync(draftPath(current.id, '1.json'))
+  const standalone = agents.save(REVIEWER)
+  const imported = agents.save(plan, undefined, true)
+  const archived = agents.save(plan)
+  agents.archive(archived)
+  const archivedPath = draftPath('archived-' + archived.id)
+  const archivedBytes = readFileSync(archivedPath)
+
+  const managed = new ManagedRuns(agents, sessions(() => true), vi.fn(), () => false)
+  managed.configure(current, null, { provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15' }, undefined, true)
+  const binding = () => stmt(db, 'SELECT * FROM managed_runs WHERE agent_id = ?').get(current.id)
+  const attempts = () => stmt(db, 'SELECT * FROM managed_attempts WHERE agent_id = ?').all(current.id)
+  stmt(db, `INSERT INTO managed_attempts(id, agent_id, folder, at, trigger, outcome)
+    VALUES (?, ?, ?, ?, 'scheduled', 'completed')`).run(randomUUID(), current.id, home, 1)
+  const previousBinding = binding()
+  const previousAttempts = attempts()
+  const originalState = managed.state(current)
+
+  await upgrade()
+
+  expect(agents.get(current.id)).toEqual({ ...current, definition: asStructured(plan) })
+  expect(agents.get(unconfigured.id)).toEqual({ ...unconfigured, definition: asStructured(plan) })
+  expect(readFileSync(draftPath(current.id, '1.json'))).toEqual(previousBytes)
+  expect(agents.history(current.id)).toEqual([agents.get(current.id), first])
+  expect(agents.get(standalone.id)).toEqual(standalone)
+  expect(agents.get(imported.id)).toEqual(imported)
+  expect(readFileSync(archivedPath)).toEqual(archivedBytes)
+  expect(binding()).toEqual(previousBinding)
+  expect(attempts()).toEqual(previousAttempts)
+  expect(managed.state(current)).toEqual(originalState)
+
+  const run = investigation()
+  expect(run).toMatchObject({ status: 'completed', nativeRef: null, hasOutput: true })
+  const view = await sessionThread(sessions(), { type: 'run', id: run.id }, { probe: false })
+  expect(view).toMatchObject({ planUpgrade: true, shell: false, folder: null })
+  expect(view.thread?.items).toEqual(runNotices(db, run.id))
+  expect(runNotices(db, run.id)).toEqual([expect.objectContaining({ text: expect.stringContaining('Upgraded 2 local managed agents') })])
+  const [card] = boardRows(db, [], { only: 'runs', runIds: [run.id] })
+  expect(sessionPlacement(card, Date.now())).toMatchObject({ column: 'recent', unseen: true })
+  expect(changed.mock.calls.filter(([event]) => event.kind === 'sessions')).toEqual([[{ kind: 'sessions', runIds: [run.id] }]])
+  expect(changed.mock.calls.filter(([event]) => event.kind === 'portable')).toHaveLength(0)
+  expect(startRun).not.toHaveBeenCalled()
+  expect(continueRun).not.toHaveBeenCalled()
+  expect(readHistory).not.toHaveBeenCalled()
+
+  reopen()
+  const scan = vi.spyOn(agents, 'planUpgradeCandidates')
+  const convert = vi.spyOn(agents, 'upgradePlan')
+  changed.mockClear()
+  await upgrade()
+  expect(investigation().id).toBe(run.id)
+  expect(runNotices(db, run.id)).toHaveLength(1)
+  expect(scan).not.toHaveBeenCalled()
+  expect(convert).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+it('recovers a committed file after the checkpoint fails, without counting an existing structured draft', async () => {
+  const pending = agents.save(plan)
+  agents.save(asStructured(plan))
+  let checks = 0
+  await upgradeManagedPlans({ db, agents, stopped: () => ++checks > 1, changed })
+  db.exec(`CREATE TRIGGER interrupt_upgrade BEFORE UPDATE OF state ON managed_plan_upgrade_drafts
+    WHEN OLD.revision IS NOT NULL BEGIN SELECT RAISE(ABORT, 'synthetic interruption'); END;`)
+  await expect(upgrade()).rejects.toThrow('synthetic interruption')
+  expect(agents.get(pending.id).definition).toEqual(asStructured(plan))
+  expect(stmt(db, 'SELECT id FROM runs').all()).toEqual([])
+
+  db.exec('DROP TRIGGER interrupt_upgrade')
+  reopen()
+  await upgrade()
+  expect(runNotices(db, investigation().id)).toEqual([
+    expect.objectContaining({ text: expect.stringContaining('Upgraded one local managed agent') }),
+  ])
+})
+
+it('publishes the notice and investigation atomically and skips profiles with nothing to migrate', async () => {
+  agents.save(REVIEWER)
+  agents.save(asStructured(plan))
+  await upgrade()
+  expect(stmt(db, 'SELECT id FROM runs').all()).toEqual([])
+  expect(stmt(db, 'SELECT id FROM session_notices').all()).toEqual([])
+
+  db.close()
+  db = openDb(join(home, 'retry.db'))
+  const draft = agents.save(plan)
+  db.exec(`CREATE TRIGGER interrupt_report BEFORE INSERT ON session_notices
+    BEGIN SELECT RAISE(ABORT, 'synthetic notice failure'); END;`)
+  await expect(upgrade()).rejects.toThrow('synthetic notice failure')
+  expect(agents.get(draft.id).definition).toEqual(asStructured(plan))
+  expect(stmt(db, 'SELECT id FROM runs').all()).toEqual([])
+
+  db.exec('DROP TRIGGER interrupt_report')
+  await upgrade()
+  const run = investigation()
+  expect(runNotices(db, run.id)).toHaveLength(1)
+  expect(stmt(db, 'SELECT link FROM session_notices').all()).toEqual([{ link: 'run:' + run.id }])
+})
+
+it('surfaces redacted failures and retries only failed records on the next launch', async () => {
+  const corrupt = agents.save(plan)
+  const healthy = agents.save(plan)
+  const original = readFileSync(draftPath(corrupt.id))
+  writeFileSync(draftPath(corrupt.id), 'Synthetic private value in invalid JSON')
+  await upgrade()
+
+  const run = investigation()
+  expect(run.status).toBe('failed')
+  const session = await sessionThread(sessions(), { type: 'run', id: run.id }, { probe: false })
+  expect(session.thread?.items).toEqual([
+    expect.objectContaining({ kind: 'notice', text: expect.stringContaining('One local agent definition could not be read or upgraded.') }),
+  ])
+  expect(session.planUpgradeIssues).toEqual([expect.stringContaining(corrupt.id.slice(0, 8))])
+  expect(runNotices(db, run.id)[0].text).not.toContain(corrupt.id.slice(0, 8))
+  expect(planUpgradeReport(db, run.id)).toContain('Invalid JSON')
+  expect(planUpgradeReport(db, run.id)).not.toContain(corrupt.id.slice(0, 8))
+  const body = String(stmt(db, 'SELECT body FROM session_notices').get()?.body)
+  expect(body).toContain('One local agent definition could not be read or upgraded.')
+  for (const privateValue of [corrupt.id, healthy.id, home, plan.name, plan.instructions, 'Synthetic private value']) {
+    expect(body).not.toContain(privateValue)
+  }
+  expect(agents.get(healthy.id).definition).toEqual(asStructured(plan))
+
+  writeFileSync(draftPath(corrupt.id), original)
+  reopen()
+  const scan = vi.spyOn(agents, 'planUpgradeCandidates')
+  const convert = vi.spyOn(agents, 'upgradePlan')
+  await upgrade()
+  expect(scan).not.toHaveBeenCalled()
+  expect(convert).toHaveBeenCalledExactlyOnceWith(corrupt.id, null, expect.any(Function))
+  expect(investigation()).toMatchObject({ id: run.id, status: 'completed', error: null })
+  expect(runNotices(db, run.id)).toHaveLength(2)
+  expect(agents.get(corrupt.id).definition).toEqual(asStructured(plan))
+})
+
+it('waits for the initial library and refreshes local diagnostics even when the failure counts stay the same', async () => {
+  const [a, b, c] = [agents.save(plan), agents.save(plan), agents.save(plan)]
+  renameSync(join(home, 'agents'), join(home, 'away'))
+  await upgrade()
+  expect(stmt(db, 'SELECT id FROM runs').all()).toEqual([])
+  renameSync(join(home, 'away'), join(home, 'agents'))
+  writeFileSync(draftPath(a.id), '{')
+  writeFileSync(draftPath(b.id), '{}')
+  writeFileSync(draftPath(c.id), '{')
+  await upgrade()
+  const run = investigation()
+  const read = async () => (await sessionThread(sessions(), { type: 'run', id: run.id }, { probe: false }))
+    .planUpgradeIssues?.find(issue => issue.startsWith(c.id.slice(0, 8)))
+  expect(await read()).toContain('Invalid JSON')
+  writeFileSync(draftPath(c.id), '{}')
+  reopen()
+  changed.mockClear()
+  await upgrade()
+  expect(changed).toHaveBeenCalledExactlyOnceWith({ kind: 'thread', key: 'run:' + run.id })
+  expect(await read()).toContain('validate the draft')
+  changed.mockClear()
+  await upgrade()
+  expect(changed).not.toHaveBeenCalled()
+  expect(runNotices(db, run.id)).toHaveLength(1)
+})
+
+it('distinguishes a missing library after inventory from an archived candidate', async () => {
+  const draft = agents.save(plan)
+  const archived = agents.save(plan)
+  let checks = 0
+  await upgradeManagedPlans({ db, agents, stopped: () => ++checks > 1, changed })
+  agents.archive(archived)
+  renameSync(join(home, 'agents'), join(home, 'away'))
+  reopen()
+  await upgrade()
+  const run = investigation()
+  expect(run.status).toBe('failed')
+  renameSync(join(home, 'away'), join(home, 'agents'))
+  reopen()
+  await upgrade()
+  expect(investigation()).toMatchObject({ id: run.id, status: 'completed' })
+  expect(agents.get(draft.id).definition).toEqual(asStructured(plan))
+  expect(agents.archivedIds().has(archived.id)).toBe(true)
+})
+
+it('reports an unavailable agent folder, then updates the same session when it is accessible', async () => {
+  const draft = agents.save(plan)
+  chmodSync(join(home, 'agents'), 0o755)
+  await upgrade()
+  const run = investigation()
+  expect(run.status).toBe('failed')
+  expect(runNotices(db, run.id).at(-1)).toMatchObject({ text: expect.stringContaining('could not read its local agent folder') })
+
+  chmodSync(join(home, 'agents'), 0o700)
+  reopen()
+  await upgrade()
+  expect(investigation()).toMatchObject({ id: run.id, status: 'completed' })
+  expect(agents.get(draft.id).definition).toEqual(asStructured(plan))
+})
+
+it('starts the migration through the runtime even with every provider unavailable', async () => {
+  const draft = agents.save(plan)
+  const runtime = createManagedRuntime(sessions(), {
+    orbitHome: () => home, jobs: { housekeeper: () => null, limited: work => work() },
+    providersDetected: () => true, quitting: () => false, broadcast: changed, requestsChanged: vi.fn(), onResume: () => vi.fn(),
+  })
+  try {
+    runtime.start()
+    runtime.start()
+    await upgrade()
+    expect(agents.get(draft.id).definition).toEqual(asStructured(plan))
+    expect(investigation()).toMatchObject({ provider: 'codex', nativeRef: null, status: 'completed' })
+    expect(startRun).not.toHaveBeenCalled()
+    expect(readHistory).not.toHaveBeenCalled()
+  } finally {
+    runtime.dispose()
+  }
+})
+
+it('keeps an edit from a pre-upgrade window in the new format', async () => {
+  const original = agents.save(plan)
+  await upgrade()
+  const edit = { ...plan, instructions: 'My edits.' }
+  expect(agents.save(edit, original).definition).toEqual(asStructured(edit))
+})

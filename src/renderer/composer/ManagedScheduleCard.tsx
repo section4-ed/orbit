@@ -45,7 +45,10 @@ function reviewCopy(request: ManagedRequest) {
   }
   if (request.action === 'configure' && request.enable)
     return { action: 'Approve and enable', effect: 'Approve these instructions and settings and enable scheduled runs.' }
-  const copy = REQUESTS[request.action]
+  const structured = (request.proposed ?? request.draft).definition.schemaVersion === 3
+  const copy = structured && request.action === 'revise'
+    ? { action: 'Revise plan', effect: 'Save the changed plan as the next revision.' }
+    : REQUESTS[request.action]
   if (!request.proposed) return copy
   return { ...copy, effect: copy.effect + (request.enable ? ' The schedule will stay active.' : ' Scheduled runs will stay off.') }
 }
@@ -53,16 +56,17 @@ function reviewCopy(request: ManagedRequest) {
 function RequestReview({ request }: { request: ManagedRequest }) {
   const { draft, proposed, config, timeZone, replace } = request
   const next = proposed ?? draft
+  const previous = proposed ? draft : undefined
   return (
     <>
       {request.moveFrom && (
         <Text className={styles.identity} variant="body-sm">Moving from <strong>{request.moveFrom}</strong>. The next run starts a new session.</Text>
       )}
       {proposed && <Text className={styles.identity} variant="body-sm">Editing {draft.definition.name} · Revision {draft.revision}</Text>}
-      {config ? <ManagedScheduleReview draft={next} config={config} timeZone={timeZone} /> : (
+      {config ? <ManagedScheduleReview draft={next} previous={previous} config={config} timeZone={timeZone} /> : (
         <>
           <Text className={styles.identity} variant="body-emphasis-sm">{next.definition.name}</Text>
-          <ManagedInstructions draft={next} />
+          <ManagedInstructions draft={next} previous={previous} />
         </>
       )}
       {replace && <>

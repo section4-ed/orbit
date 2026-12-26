@@ -1,3 +1,4 @@
+import { hasSections } from '../../shared/agentPlan'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -22,7 +23,7 @@ const previousCalendarInstructions = calendarPlan.instructions.replace(
 )
 
 export function isCalendarPlan(definition: PortableDefinition) {
-  return definition.schemaVersion === 2 && definition.name === calendarPlan.name &&
+  return definition.schemaVersion !== 1 && !hasSections(definition) && definition.name === calendarPlan.name &&
     (definition.instructions === calendarPlan.instructions || definition.instructions === previousCalendarInstructions)
 }
 

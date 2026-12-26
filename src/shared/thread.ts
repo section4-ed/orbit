@@ -299,6 +299,9 @@ export interface UndeliveredMessage {
 
 /** What the thread view shows for one board session. */
 export interface SessionThread {
+  /** A local upgrade report has no provider thread. The composer can start an investigation in Scratch. */
+  planUpgrade?: boolean
+  planUpgradeIssues?: string[]
   /** Exact unread outside activity shown in this snapshot. Only a visible thread acknowledges it. */
   unseenOutside?: { at: number; turnId?: string }
   /** When an outside session may become replyable without a record write. */
@@ -419,6 +422,7 @@ export interface NewSession extends AgentChoice {
   pluginDraftId?: string
   /** Open a conversation to design a local agent, without performing the described work. */
   agentInterview?: true
+  planUpgradeId?: string
   /** Absent follows the configured strategy. */
   delegation?: import('./delegation').DelegationStrategy
   /** An absolute folder that exists, or SCRATCH. */

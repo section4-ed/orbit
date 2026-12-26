@@ -2,7 +2,10 @@ import { createRef } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
+import libraryEntries from '../../src/renderer/agents/templates.json'
+import { templatePlan } from '../../src/renderer/agents/templatePlan'
 import { Agents } from '../../src/renderer/agents/Agents'
+import { asStructured, compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
 import type { CalendarBridge } from '../../src/shared/calendarAgent'
@@ -34,6 +37,7 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calenda
       { actual: 'flag', reason: 'Regression' },
       { actual: 'flag', reason: 'Unexpected' },
     ]),
+    testPlan: vi.fn(async () => ['Flag the delayed release.']),
   }
   const openRun = vi.fn()
   const onChange = (cb: (event: ChangeEvent) => void) => {
@@ -53,8 +57,8 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calenda
       localSchedules.a = time === null ? null : { time, cadence: 'daily' }
       await act(async () => change({ kind: 'portable' }))
     },
-    async chatDraft(definition: AgentDraft['definition'] = REVIEWER, imported?: true) {
-      drafts.push({ id: drafts.length ? String(drafts.length + 1) : 'a', revision: 1, definition, imported, updatedAt: '2026-12-17T00:00:00Z' })
+    async chatDraft(definition: AgentDraft['definition'] = REVIEWER, imported?: true, revision = 1) {
+      drafts.push({ id: drafts.length ? String(drafts.length + 1) : 'a', revision, definition, imported, updatedAt: '2026-12-17T00:00:00Z' })
       await act(async () => change({ kind: 'portable' }))
     },
   }
@@ -154,6 +158,102 @@ it('preserves unsupported imports for inspection without preview or setup and as
 })
 
 const PLAN = { schemaVersion: 2 as const, name: 'Release watcher', instructions: 'Check upstream releases against the current integration.' }
+
+it('converts a v2 draft explicitly and edits, previews and saves structured sections', async () => {
+  const { api, chatDraft } = localExecution()
+  const legacy = { ...PLAN, instructions: '  Keep the original\n\nformat.  ' }
+  await chatDraft(legacy)
+  await click(legacy.name)
+  expect(screen.getByLabelText('Instructions')).toHaveValue(legacy.instructions)
+  await click('Structure plan')
+  expect(screen.getByLabelText('Additional instructions')).toHaveValue(legacy.instructions)
+  expect(screen.getByLabelText('Objective')).toHaveFocus()
+  fireEvent.change(screen.getByLabelText('Objective'), { target: { value: 'Identify release delays.' } })
+  await click('Steps')
+  await click('Add step')
+  const step = screen.getByLabelText('Step 1')
+  expect(step).toHaveFocus()
+  expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled()
+  fireEvent.change(step, { target: { value: 'Compare the dates.' } })
+  await click('Rules')
+  await click('Add rule')
+  fireEvent.change(screen.getByLabelText('Rule 1 when'), { target: { value: 'A date moved later' } })
+  fireEvent.change(screen.getByLabelText('Rule 1 then'), { target: { value: 'Flag the delay' } })
+  await click('Add rule')
+  fireEvent.click(screen.getByRole('button', { name: 'Remove rule 2' }))
+  expect(screen.getByLabelText('Rule 1 when')).toHaveFocus()
+  const definition = asStructured(legacy)
+  definition.plan = { ...definition.plan, objective: 'Identify release delays.', steps: ['Compare the dates.'],
+    rules: [{ when: 'A date moved later', then: 'Flag the delay' }] }
+  await click('Compiled prompt')
+  expect(screen.getByLabelText('Compiled prompt text').textContent).toBe(compilePlan(definition))
+  vi.mocked(api.save).mockResolvedValueOnce({ id: 'a', revision: 2, definition, updatedAt: '' })
+  await click('Save draft')
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(definition, { id: 'a', revision: 1 }, undefined)
+})
+
+it('discloses example testing, compares paired results, and clears replies for edited plans', async () => {
+  const { api, review } = mount()
+  const plan: StructuredPlan = { schemaVersion: 3, name: 'Release delays', instructions: '', plan: {
+    ...emptySections(), objective: 'Find delayed releases.',
+    examples: [{ input: 'Moved from Monday to Tuesday.', expected: 'Report a one-day delay.' }],
+  } }
+  review(plan)
+  await click('Examples')
+  const button = screen.getByRole('button', { name: 'Test examples' })
+  expect(button).toHaveAccessibleDescription(/sends the plan’s task instructions and example inputs to your configured housekeeping model/i)
+  expect(api.testPlan).not.toHaveBeenCalled()
+  fireEvent.click(button)
+  const result = within(await screen.findByRole('region', { name: 'Example 1 result' }))
+  expect(result.getByText('Report a one-day delay.')).toBeVisible()
+  expect(result.getByText('Flag the delayed release.')).toBeVisible()
+  expect(api.testPlan).toHaveBeenCalledExactlyOnceWith(plan, 'test-model')
+  const reply = deferred<string[]>()
+  vi.mocked(api.testPlan).mockReturnValueOnce(reply.promise)
+  fireEvent.click(button)
+  expect(screen.queryByRole('region', { name: 'Example 1 result' })).toBeNull()
+  fireEvent.change(screen.getByLabelText('Example 1 expected'), { target: { value: 'State the new date.' } })
+  await act(async () => reply.resolve(['Old reply']))
+  expect(screen.queryByText('Old reply')).toBeNull()
+  expect(button).toBeEnabled()
+  await click('Add example')
+  const input = screen.getByLabelText('Example 2 input')
+  expect(input).toHaveFocus()
+  fireEvent.change(input, { target: { value: 'The date stays the same.' } })
+  expect(button).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Example 2 expected'), { target: { value: 'Report no change.' } })
+  expect(button).toBeEnabled()
+  expect(api.save).not.toHaveBeenCalled()
+})
+
+it('compares saved sections in revision history and keeps pending plan and schedule edits', async () => {
+  const { api, managed, state, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, token: 'active', revision: 2, approved: true, enabled: true }
+  const definition: StructuredPlan = { ...asStructured(PLAN), plan: { ...emptySections(), objective: 'Review release dates.', steps: ['Check tags.'] } }
+  const old = { ...definition, plan: { ...definition.plan, objective: 'Track releases.', boundaries: ['Read only.'] } }
+  vi.mocked(api.history).mockResolvedValue([
+    { id: 'a', revision: 2, definition, updatedAt: '2026-12-02T00:00:00Z' },
+    { id: 'a', revision: 1, definition: old, updatedAt: '2026-12-01T00:00:00Z' },
+  ])
+  await chatDraft(definition, undefined, 2)
+  await click(definition.name)
+  await editSchedule()
+  fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '10:15' } })
+  fireEvent.change(screen.getByLabelText('Objective'), { target: { value: 'Pending objective.' } })
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
+  await click('History')
+  fireEvent.click(await screen.findByText(/^Revision 2 ·/))
+  const objective = within(await screen.findByRole('region', { name: 'Objective' }))
+  expect(objective.getByText('Track releases.')).toBeVisible()
+  expect(objective.getByText('Review release dates.')).toBeVisible()
+  expect(within(screen.getByRole('region', { name: 'Boundaries' })).getByText('Removed')).toBeVisible()
+  const reads = vi.mocked(managed.state).mock.calls.length
+  await click('Back to draft')
+  expect(screen.getByLabelText('Objective')).toHaveValue('Pending objective.')
+  expect(screen.getByLabelText('Schedule time')).toHaveValue('10:15')
+  expect(managed.state).toHaveBeenCalledTimes(reads + 1)
+  expect(api.save).not.toHaveBeenCalled()
+})
 
 it('confirms the saved agent in place, preserves edits on cancel and returns to the list after archive', async () => {
   const { api, chatDraft, scheduleRow } = mount()
@@ -606,14 +706,14 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   }
   for (const name of ["What's different today?", 'Decisions waiting on me', "Things I've delegated"]) {
     await click(name)
-    expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Return a private report here.')
+    expect(screen.getByLabelText('Compiled prompt text').textContent).toContain('Return a private report here.')
     expect(screen.getByLabelText('Sources and scope')).toHaveValue('')
     expect(screen.getByText('Install as draft').closest('button')).toBeDisabled()
     await click('Back to templates')
   }
   await click('Project change briefing')
-  expect(screen.getByText(/A proposed delay/)).toBeVisible()
-  expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Compare the latest project state')
+  expect(screen.getByText(/A proposed delay/, { selector: 'span' })).toBeVisible()
+  expect(screen.getByLabelText('Compiled prompt text').textContent).toContain('Compare the latest project state')
   expect(screen.queryByText('Local execution')).toBeNull()
   expect(screen.getByText('Install as draft').closest('button')).toBeDisabled()
   await click('Back to templates')
@@ -623,18 +723,22 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   expect(screen.getByText('Install as draft').closest('button')).toBeDisabled()
   fireEvent.change(scope, { target: { value: ' Pipeline notes ' } })
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My deals' } })
-  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Check the last 21 days.' } })
+  fireEvent.change(screen.getByLabelText('Additional instructions'), { target: { value: 'Check the last 21 days.' } })
   expect(api.save).not.toHaveBeenCalled()
   expect(api.list).toHaveBeenCalledTimes(1)
   expect(api.generate).not.toHaveBeenCalled()
   expect(api.preview).not.toHaveBeenCalled()
   expect(managed.state).not.toHaveBeenCalled()
-  const definition = { schemaVersion: 2 as const, name: 'My deals', instructions: 'Sources and scope: Pipeline notes\n\nCheck the last 21 days.' }
+  const entry = libraryEntries.find(entry => entry.name === 'Quiet deals')!
+  const definition = templatePlan(entry, 'Pipeline notes', entry.instructions, 'My deals')
+  definition.instructions = 'Check the last 21 days.'
+  expect(definition.plan.examples).toHaveLength(1)
+  expect(definition.plan.successCriteria).toEqual([entry.review])
   vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 1, definition, updatedAt: '' })
   await click('Install as draft')
   await screen.findByText(/Awaiting approval/)
   expect(vi.mocked(api.save).mock.calls).toEqual([[definition]])
-  expect(screen.getByLabelText('Instructions')).toHaveValue(definition.instructions)
+  expect(screen.getByLabelText('Additional instructions')).toHaveValue(definition.instructions)
   expect(screen.queryByLabelText('Sources and scope')).toBeNull()
   expect(screen.getByText('Continue').closest('button')).toBeDisabled()
   expect(screen.queryByText('Approve revision 1')).toBeNull()
@@ -652,18 +756,18 @@ it('keeps a failed install editable and discards changes without mutating the te
   const { api } = mount()
   await click('Templates')
   await click('Promise tracker')
-  const initial = (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value
+  const initial = (screen.getByLabelText('Additional instructions') as HTMLTextAreaElement).value
   fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: 'Meeting notes' } })
-  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'My edit' } })
+  fireEvent.change(screen.getByLabelText('Additional instructions'), { target: { value: 'My edit' } })
   vi.mocked(api.save).mockRejectedValueOnce(new Error('Remove credentials from the definition.'))
   await click('Install as draft')
   const setup = screen.getByRole('complementary', { name: 'Template setup' })
   expect(await within(setup).findByRole('alert')).toHaveTextContent('Remove credentials')
-  expect(screen.getByLabelText('Instructions')).toHaveValue('My edit')
+  expect(screen.getByLabelText('Additional instructions')).toHaveValue('My edit')
   await click('Cancel')
   await click('Discard changes')
   await click('Promise tracker')
-  expect(screen.getByLabelText('Instructions')).toHaveValue(initial)
+  expect(screen.getByLabelText('Additional instructions')).toHaveValue(initial)
   expect(screen.getByLabelText('Sources and scope')).toHaveValue('')
   await click('Back to templates')
   await click('Overview')
@@ -687,12 +791,12 @@ it.each([
   vi.mocked(api.save).mockImplementation(async definition => ({ id: 'workflow', revision: 1, definition, updatedAt: '' }))
   await click('Install as draft')
   await screen.findByRole('button', { name: 'Close' })
-  const saved = screen.getByLabelText<HTMLTextAreaElement>('Instructions').value
+  const saved = screen.getByLabelText<HTMLTextAreaElement>('Additional instructions').value
   expect(saved).toContain('Prepare a private review or draft here.')
   expect(saved).toContain('Do not send, change records or files, schedule actions or request additional access.')
   expect(saved).toContain('Today’s fixture session notes')
   expect(saved).toContain(task)
-  expect(api.save).toHaveBeenCalledExactlyOnceWith({ schemaVersion: 2, name, instructions: saved })
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ schemaVersion: 3, name, instructions: saved }))
 })
 
 const savedTemplatesKey = 'orbit.plan.workflows.v1.templates'
@@ -726,10 +830,10 @@ it('preserves saved Plan profile content and scope without enabling calendar syn
   vi.mocked(api.save).mockImplementation(async definition => ({ id: 'saved-copy', revision: 1, definition, updatedAt: '' }))
   await click('Install as draft')
   await screen.findByRole('button', { name: 'Close' })
-  expect(api.save).toHaveBeenCalledExactlyOnceWith({
-    schemaVersion: 2, name: savedWorkflow.name, instructions: expect.stringContaining('Partner calendar only'),
-  })
-  const installed = screen.getByLabelText<HTMLTextAreaElement>('Instructions').value
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    schemaVersion: 3, name: savedWorkflow.name, instructions: expect.stringContaining('Partner calendar only'),
+  }))
+  const installed = screen.getByLabelText<HTMLTextAreaElement>('Additional instructions').value
   expect(installed).toContain('When to use — Friday at 09:00')
   expect(installed).not.toContain(savedWorkflow.sources)
   expect(enable).not.toHaveBeenCalled()
@@ -759,12 +863,14 @@ it.each(['preset', 'saved profile'])('installs the inbox %s with an in-session b
   }
   expect(api.save).not.toHaveBeenCalled()
   const prompt = buildInboxPrompt(`Approved sources and scope — ${scope}\n\n${instructions.value}`)
-  const definition = { schemaVersion: 2 as const, name, instructions: prompt }
+  const definition: StructuredPlan = { schemaVersion: 3, name, instructions: prompt, plan: {
+    ...emptySections(), successCriteria: saved ? ['Review the account, coverage, source links and suggested replies in the session.'] : [],
+  } }
   vi.mocked(api.save).mockResolvedValueOnce({ id: 'inbox-copy', revision: 1, definition, updatedAt: '' })
   await click('Install as draft')
   await screen.findByText(/Awaiting approval/)
   expect(api.save).toHaveBeenCalledExactlyOnceWith(definition)
-  expect(screen.getByLabelText('Instructions')).toHaveValue(prompt)
+  expect(screen.getByLabelText('Additional instructions')).toHaveValue(prompt)
   expect(prompt).toContain('Write a readable briefing in this session.')
   expect(prompt).toContain('private suggested reply')
   expect(prompt).not.toContain('orbit-plan/v1')

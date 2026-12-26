@@ -11,6 +11,7 @@ import { claimManagedAttempt } from '../../../src/main/store/managedAttempts'
 import { getRun, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { addItem, createRun, finishSettledRuns, recordCheck, recordOutcome, setPhase, setSession } from '../../../src/main/store/shifts'
 import { createTodo, listTodos, updateTodo } from '../../../src/main/store/todos'
+import { compilePlan, emptySections } from '../../../src/shared/agentPlan'
 import { DEFAULT_MODEL } from '../../../src/shared/models'
 import { NIGHT_GROUP_ID } from '../../../src/shared/shifts'
 import { deferred } from '../../deferred'
@@ -208,6 +209,19 @@ it('requires a confirmed current agent, records one desktop run, and exposes its
   expect(ran).toMatchObject({ state: 'busy', session: expect.any(String), attempts: [{ state: 'handed_off', session: expect.any(String) }] })
   expect(await h.send({ action: 'read', session: ran!.session })).toMatchObject({ status: 'ok' })
   expect(JSON.stringify(ran)).not.toContain(plan.instructions)
+})
+
+it('runs a structured plan from the phone without exposing its instructions on the card', async () => {
+  const h = await setup()
+  const definition = { ...plan, schemaVersion: 3 as const, plan: { ...emptySections(), steps: ['Compare yesterday’s notes.'] } }
+  const draft = h.portable.save(definition)
+  h.managed.configure(draft, null, { folder: h.deps.home, provider: 'claude', model, time: null })
+  const { agents: [row] } = await h.read<AgentPage>('agents')
+  expect(row).toMatchObject({ id: draft.id, state: 'ready' })
+  expect(JSON.stringify(row)).not.toContain(definition.plan.steps[0])
+  expect(await h.send({ action: 'workAgentRun', id: randomUUID(), workTarget: draft.id, generation: row!.generation, confirmed: true }))
+    .toEqual({ status: 'accepted' })
+  expect(h.agent.callsOf('start').at(-1)?.firstMessage).toContain(compilePlan(definition))
 })
 
 it('distinguishes a finished answer from an open question even when their thread headers match', async () => {

@@ -1,4 +1,5 @@
 import type { CalendarBridge } from './calendarAgent'
+import type { StructuredPlan } from './agentPlan'
 import type { AgentChoice } from './types'
 import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
 import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, Revision, TestResult } from './portableAgents'
@@ -27,6 +28,7 @@ export interface PortableBridge {
   archive(previous: Revision): Promise<void>
   generate(request: string, model: string): Promise<AgentDefinition>
   preview(definition: AgentDefinition, model: string): Promise<TestResult[]>
+  testPlan(plan: StructuredPlan, model: string): Promise<string[]>
   exportFile(definition: PortableDefinition): Promise<boolean>
   importFile(): Promise<PortableDefinition | null>
   openHost(host: Host): Promise<void>

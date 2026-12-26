@@ -1,3 +1,4 @@
+import { emptySections } from '../../shared/agentPlan'
 import { MANAGED_AGENTS_LABEL } from '../../shared/portableAgents'
 import type { ManagedRuntime } from '../agents/runtime'
 import type { ShowNotice } from '../notices'
@@ -31,6 +32,13 @@ export interface SessionToolOptions extends DiscoverySources {
   confirmProjectApproval(detail: string, signal?: AbortSignal): Promise<boolean>
 }
 
+function managedDraftInput(args: Record<string, unknown>) {
+  if (Object.keys(args).some(key => !['name', 'instructions', 'plan'].includes(key)))
+    throw new Error('Unexpected agent draft argument.')
+  const { name, instructions = '', plan = emptySections() } = args
+  return { schemaVersion: 3, name, instructions, plan }
+}
+
 /** Bind the socket once. A reattached session can call before launch has reconciled its run. */
 export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOptions): void {
   const { db } = sessions
@@ -56,13 +64,13 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     draft: (runId, args, kind) => ready.then(() => {
       if (!getRun(db, runId)) throw new Error('Unknown session.')
       const draft = kind === 'plan'
-        ? saveAgent({ ...args, schemaVersion: 2 }, undefined, false, runId)
+        ? saveAgent(managedDraftInput(args), undefined, false, runId)
         : saveAgent(reviewer(args))
       const saved = 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL +
         '. No deployment or subscription was created.'
       return kind === 'plan'
         ? saved + ' Draft ID ' + draft.id + ', revision ' + draft.revision +
-          '. Open Orbit Managed beside the composer to review its instructions and set up a run or schedule.'
+          '. Open Orbit Managed beside the composer to review its plan and set up a run or schedule.'
         : saved
     }),
     managed: (runId, tool, args, signal) => ready.then(() => conversation.call(runId, tool, args, signal)),

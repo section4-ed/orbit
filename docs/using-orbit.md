@@ -146,7 +146,13 @@ From a started Mac session with managed-agent tools, ask to create, update or mo
 
 ## Edit a managed agent
 
-In **Agents**, choose **Manage agent** on an agent card. The instructions fill the available height. Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
+In **Agents**, choose **Manage agent** on an agent card. Start with the objective. Expand the sections for sources, ordered steps, when/then rules, examples, boundaries and success criteria. Describe the output you want. **Compiled prompt** shows the reusable instructions sent to the provider. Orbit adds current run context separately. Entering a source grants no access.
+
+Under **Examples**, add an input and expected result. **Test examples** sends the task instructions and inputs to the housekeeping model shown, omitting the example section and its expected answers. Compare the results side by side. This checks sample responses without starting the agent or checking its live connections.
+
+Orbit upgrades existing local plans once in the background. It keeps the original text in **Additional instructions** and leaves new sections empty so the prompt, approval and schedule stay the same. The **Orbit Managed plan upgrade** session records the outcome. If a draft fails, Orbit retries it on the next launch. Send a question from the report to open an investigation with a provider. The upgrade itself runs locally.
+
+Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 
 For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approving a new revision or changing the timing turns the schedule on by default. Clear **Enable schedule on approval** to leave it paused. Choose **Run now** for a single run.
 

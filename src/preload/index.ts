@@ -253,6 +253,7 @@ const orbit: OrbitBridge = {
     archive: (previous) => ipcRenderer.invoke('orbit:portable:archive', previous),
     generate: (request, model) => ipcRenderer.invoke('orbit:portable:generate', request, model),
     preview: (d, model) => ipcRenderer.invoke('orbit:portable:preview', d, model),
+    testPlan: (plan, model) => ipcRenderer.invoke('orbit:portable:testPlan', plan, model),
     exportFile: (d) => ipcRenderer.invoke('orbit:portable:export', d),
     importFile: () => ipcRenderer.invoke('orbit:portable:import'),
     openHost: (host) => ipcRenderer.invoke('orbit:portable:open', host),

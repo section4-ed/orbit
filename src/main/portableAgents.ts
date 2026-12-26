@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import { asStructured } from '../shared/agentPlan'
 import { isRecord, isUuid } from '../shared/guards'
 import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
-import { privateDirRefusal, writePrivateJson } from './fsAtomic'
+import { privateDirRefusal, writeFileAtomicSync, writePrivateJson } from './fsAtomic'
 import { isMissing } from './fsErrors'
 
 interface DisplayEntry {
@@ -40,8 +41,8 @@ export class PortableAgents {
     return directory(join(directory(this.root, create), id), create)
   }
 
-  private read(id: string, archive?: number): AgentDraft {
-    const raw = readAgentJson(join(this.folder(id), archive ? archive + '.json' : 'definition.json'))
+  private record(id: string, path: string, archive?: number) {
+    const raw = readAgentJson(path)
     if (
       !isRecord(raw) ||
       raw.id !== id ||
@@ -53,11 +54,48 @@ export class PortableAgents {
       typeof raw.updatedAt !== 'string'
     )
       throw new Error('Invalid local revision.')
-    return {
+    const draft: AgentDraft = {
       id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parsePortableDefinition(raw.definition),
       ...(raw.imported === true && { imported: true }),
       ...(isUuid(raw.sourceRunId) && { sourceRunId: raw.sourceRunId }),
     }
+    return { raw, draft }
+  }
+
+  private read(id: string, archive?: number): AgentDraft {
+    return this.record(id, join(this.folder(id), archive ? archive + '.json' : 'definition.json'), archive).draft
+  }
+
+  planUpgradeCandidates(): string[] | undefined {
+    try {
+      return readdirSync(directory(this.root)).filter(isUuid)
+    } catch (error) {
+      if (isMissing(error)) return
+      throw error
+    }
+  }
+
+  /** Upgrade the current managed definition without creating a revision or touching its archived versions. */
+  upgradePlan(id: string, pendingRevision: number | null, beforeWrite: (revision: number) => void) {
+    let folder: string
+    try {
+      folder = this.folder(id)
+    } catch (error) {
+      // A user can archive a candidate between passes. Its history stays in Archived.
+      if (isMissing(error)) {
+        directory(join(directory(this.root), ARCHIVED + id))
+        return 'skipped'
+      }
+      throw error
+    }
+    const path = join(folder, 'definition.json')
+    const { raw, draft } = this.record(id, path)
+    if (draft.imported || draft.definition.schemaVersion === 1) return 'skipped'
+    if (draft.definition.schemaVersion === 3) return draft.revision === pendingRevision ? 'recovered' : 'skipped'
+    const definition = parsePortableDefinition(asStructured(draft.definition))
+    beforeWrite(draft.revision)
+    writeFileAtomicSync(path, JSON.stringify({ ...raw, definition }) + '\n', 0o600)
+    return 'upgraded'
   }
 
   private display?: { root: string; entries: Map<string, DisplayEntry>; order: DisplayEntry[] }
@@ -143,8 +181,11 @@ export class PortableAgents {
   }
 
   save(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string): AgentDraft {
-    const definition = parsePortableDefinition(raw)
+    const parsed = parsePortableDefinition(raw)
     const prior = previous === undefined ? null : this.current(previous)
+    // An editor opened before the one-time upgrade can still submit a v2 revision.
+    const definition = parsed.schemaVersion === 2 && prior?.definition.schemaVersion === 3 && !prior.imported
+      ? asStructured(parsed) : parsed
     const id = prior?.id ?? randomUUID()
     const dir = this.folder(id, !prior)
     if (prior) writePrivateJson(join(dir, prior.revision + '.json'), prior)

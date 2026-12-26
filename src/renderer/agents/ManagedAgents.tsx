@@ -3,10 +3,11 @@ import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage
 import { objectSpans } from '../../shared/objectSpans'
 import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, HStack, Input, Text, Textarea, useDropdown, VStack } from '@orbit/design-system'
 import { FileText, ArrowUpRight } from 'lucide-react'
+import { asStructured, compilePlan, taskInstructions } from '../../shared/agentPlan'
 import {
   HOSTS,
   ARCHIVE_AGENT_EFFECT,
@@ -36,6 +37,9 @@ import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
 import type { AgentTemplate } from './AgentTemplates'
 import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
+import { PlanEditor } from './PlanEditor'
+import { CompiledPrompt, PlanPresentation } from './PlanPresentation'
+import { isLibraryTemplate, templatePlan } from './templatePlan'
 
 /** A standalone exported definition goes to local review. Prose around an example is an interview. */
 export function submittedDefinition(message: string) {
@@ -239,7 +243,8 @@ export function useManagedAgents(
     },
     chooseTemplate: (template: AgentTemplate) => setEditing({
       template,
-      definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
+      definition: isLibraryTemplate(template) ? templatePlan(template, '', template.instructions, template.name)
+        : { schemaVersion: 2, name: template.name, instructions: template.instructions },
     }),
     editor: editing && api && onChange && (
       <section aria-label="Edit agent" className={styles.frame} key={current?.id}>
@@ -288,6 +293,7 @@ function DraftEditor({
   const { template } = editing
   const initialScope = template?.initialScope ?? ''
   const [scope, setScope] = useState(initialScope)
+  const validationId = useId()
   const [panel, show] = useState<Panel>('edit')
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
   const results = preview?.model === model ? preview.results : []
@@ -298,7 +304,7 @@ function DraftEditor({
   const { busy, error, run } = useAction()
   const current = editing.current
   const imported = editing.imported || current?.imported
-  const managed = current?.definition.schemaVersion === 2 && !imported ? api.managed : undefined
+  const managed = current && current.definition.schemaVersion !== 1 && !imported ? api.managed : undefined
   const previous = current && { id: current.id, revision: current.revision }
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
@@ -321,7 +327,28 @@ function DraftEditor({
   const updateExample = (i: number, input: string) =>
     d.schemaVersion === 1 && update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
   const enableCalendar = calendar && template === calendarTemplate && !unsaved
-  const ready = (!template || scope.trim()) && d.name.trim() && d.instructions.trim() && (d.schemaVersion === 2 || d.examples.every((e) => e.input.trim()))
+  const structured = useMemo(() => {
+    if (d.schemaVersion === 3) {
+      if (!template) return d
+      return { ...d, plan: { ...d.plan, sources: scope.trim() ? [scope.trim()] : [] } }
+    }
+    return template && scope.trim() ? templatePlan(template, scope.trim(), d.instructions, d.name) : null
+  }, [d, scope, template])
+  const compiled = useMemo(() => structured ? compilePlan(structured) : d.instructions, [d.instructions, structured])
+  const operational = useMemo(() => structured?.plan.examples.length ? taskInstructions(structured) : compiled, [structured, compiled])
+  const validation = useMemo(() => {
+    if (!structured) return null
+    if (!structured.name.trim()) return 'Enter an agent name.'
+    try {
+      parsePortableDefinition(structured)
+      return null
+    } catch (err) {
+      return errorMessage(err)
+    }
+  }, [structured])
+  const ready = template ? !!scope.trim() && !!structured && (d.schemaVersion === 3 || !!d.instructions.trim()) && !validation
+    : d.schemaVersion === 3 ? !validation
+    : !!d.name.trim() && !!d.instructions.trim() && (d.schemaVersion !== 1 || d.examples.every(e => e.input.trim()))
   const save = async () => {
     if (enableCalendar) {
       const data = readDayLocal<DayStorage | null>(dayStorageKey, null)
@@ -330,11 +357,8 @@ function DraftEditor({
       if (active?.offline) throw new Error('Allow calendar imports in Plan before enabling sync.')
       await calendar.enable(active?.key)
       close()
-    } else if (template) {
-      const instructions = template.formatInstructions?.(scope.trim(), d.instructions) ??
-        ('Sources and scope: ' + scope.trim() + '\n\n' + d.instructions)
-      if (instructions.length > 12000) throw new Error('Shorten the instructions or scope to fit the draft.')
-      installed(await api.save(parsePortableDefinition({ schemaVersion: 2, name: d.name, instructions })))
+    } else if (template && structured) {
+      installed(await api.save(parsePortableDefinition(structured)))
     } else {
       const saved = await api.save(d, previous, imported)
       if (managed) {
@@ -355,7 +379,8 @@ function DraftEditor({
   )
   const saveActions = (
     <>
-      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!enableCalendar && !ready} onClick={() => void run(save)}>
+      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!enableCalendar && !ready}
+        aria-describedby={validation ? validationId : undefined} onClick={() => void run(save)}>
         {enableCalendar ? 'Enable Calendar Agent' : template ? 'Install as draft' : 'Save draft'}
       </Button>}
       <Button hierarchy="ghost" onClick={() => (unsaved && discard !== 'close' ? setDiscard('close') : close())}>
@@ -399,7 +424,8 @@ function DraftEditor({
     </div>
   )
   return (
-    <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion === 2 || undefined}>
+    <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion !== 1 || undefined}
+      data-structured={panel === 'edit' && d.schemaVersion === 3 || undefined}>
       {discard && discard !== 'close' && <DiscardConfirm keep={() => setDiscard(false)} discard={() => leave(discard.after)} />}
       {panel === 'edit' ? (
         <>
@@ -433,16 +459,28 @@ function DraftEditor({
                   onChange={e => { setScope(e.target.value); setDiscard(false) }} />
               </label>
             )}
-            <label className={styles.prompt}>
-              {managed ? <strong className={styles.heading}><FileText size={16} aria-hidden />Instructions</strong> : 'Instructions'}
-              <Textarea
-                className={styles.instructions}
-                rows={4}
-                value={d.instructions}
-                maxLength={template ? 10900 : 12000}
-                onChange={(e) => update({ ...d, instructions: e.target.value })}
-              />
-            </label>
+            {d.schemaVersion === 3 && structured ? (
+              <PlanEditor definition={structured} template={!!template} prompt={compiled} validation={validation} validationId={validationId} update={update} testPlan={api.testPlan} model={model}
+                autoFocus={editing.definition.schemaVersion === 2} />
+            ) : (
+              <label className={styles.prompt}>
+                {managed ? <strong className={styles.heading}><FileText size={16} aria-hidden />Instructions</strong> : 'Instructions'}
+                <Textarea
+                  className={styles.instructions}
+                  rows={4}
+                  value={d.instructions}
+                  maxLength={template ? 10900 : 12000}
+                  onChange={(e) => update({ ...d, instructions: e.target.value })}
+                />
+              </label>
+            )}
+            {template && d.schemaVersion !== 3 && structured && <>
+              {validation && <Text variant="body-sm" tone="system-destructive" id={validationId}>{validation}</Text>}
+              <CompiledPrompt prompt={compiled} />
+            </>}
+            {!template && d.schemaVersion === 2 && <div className={styles.actions}>
+              <Button hierarchy="secondary" size="sm" onClick={() => update(asStructured(d))}>Structure plan</Button>
+            </div>}
             {d.schemaVersion === 1 && (
               <>
                 <div className={styles.actions}>
@@ -513,9 +551,7 @@ function DraftEditor({
                 <span>Start now and every hour using existing read access. Plan reuses its Calendar Agent. Editing this template creates a separate draft.</span>
               </> : <>
                 <strong>Required sources and scope</strong>
-                <span>{template.scope} {template.formatInstructions
-                  ? 'Orbit includes your scope and read-only instructions in the draft.'
-                  : 'Your scope becomes the first line of the draft.'} Leave out credentials.</span>
+                <span>{template.scope} Leave out credentials.</span>
                 <strong>After installation</strong>
                 <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
               </>}
@@ -553,33 +589,37 @@ function DraftEditor({
               </Button>
             </>
           )}
-          {typeof panel === 'object' &&
-            panel.history.map((h) => (
-              <details key={h.revision}>
-                <summary>
-                  Revision {h.revision} · {new Date(h.updatedAt).toLocaleString()}
-                </summary>
-                <pre>{JSON.stringify(h.definition, null, 2)}</pre>
-                <Button
-                  hierarchy="secondary"
-                  onClick={() => {
-                    update(h.definition)
-                    show('edit')
-                  }}
-                >
-                  Use in editor
-                </Button>
-              </details>
-            ))}
+          {typeof panel === 'object' && panel.history.map((entry, index) => (
+            <RevisionEntry key={entry.revision} entry={entry} previous={panel.history[index + 1]}
+              restore={() => { update(managed && entry.definition.schemaVersion === 2 ? asStructured(entry.definition) : entry.definition); show('edit') }} />
+          ))}
         </div>
       )}
       {current && managed && (
-        <ManagedRunControls api={managed} id={current.id} revision={current.revision} instructions={d.instructions}
+        <ManagedRunControls api={managed} id={current.id} revision={current.revision} instructions={operational}
           hidden={panel !== 'edit'} snapshot={snapshot} investigation={investigation}
           changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
       )}
       {!template && feedback}
     </fieldset>
+  )
+}
+
+function RevisionEntry({ entry, previous, restore }: { entry: AgentDraft; previous?: AgentDraft; restore(): void }) {
+  const [open, setOpen] = useState(false)
+  const prior = previous?.definition.schemaVersion === 1 ? undefined : previous?.definition
+  return (
+    <details className={styles.revision} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Revision {entry.revision} · {new Date(entry.updatedAt).toLocaleString()}</summary>
+      {open && <div className={styles.revisionBody}>
+        {entry.definition.schemaVersion === 1 ? <pre>{JSON.stringify(entry.definition, null, 2)}</pre> : <>
+          <Text variant="body-emphasis-md" as="h3">{entry.definition.name}</Text>
+          {prior && <Text variant="body-sm" tone="secondary">Compared with revision {previous?.revision}</Text>}
+          <PlanPresentation plan={entry.definition} previous={prior} />
+        </>}
+        <Button hierarchy="secondary" onClick={restore}>Use in editor</Button>
+      </div>}
+    </details>
   )
 }
 

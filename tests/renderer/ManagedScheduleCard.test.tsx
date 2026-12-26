@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import type { ManagedBridge, ManagedConfig, ManagedConversation, ManagedDraft, ManagedState } from '../../src/shared/managedRuns'
+import { asStructured, compilePlan, type StructuredPlan } from '../../src/shared/agentPlan'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { ManagedScheduleCard } from '../../src/renderer/composer/ManagedScheduleCard'
@@ -389,6 +390,39 @@ it('shows proposed instructions and continued scheduling before accepting a revi
   expect(dialog.getByText('Compare release dates.')).toBeVisible()
   expect(dialog.getByText(/schedule will stay active/)).toBeVisible()
   expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('reviews structured section changes and the compiled prompt before approving', async () => {
+  const plan = asStructured({ schemaVersion: 2, name: 'Release check', instructions: '' })
+  plan.plan = { ...plan.plan, objective: 'Summarize releases.', sources: ['Release notes'],
+    examples: [{ input: 'The tag is missing.', expected: 'Flag the missing tag.' }] }
+  const next: StructuredPlan = { ...plan, plan: { ...plan.plan, objective: 'Report delayed releases.', sources: [], output: 'A short report.' } }
+  const saved = { ...draft, definition: plan }
+  const { api, conversation, update } = mount([saved])
+  conversation.request = { id: 'structured', action: 'revise', draft: saved, config: null, timeZone: 'UTC',
+    proposed: { ...saved, revision: 4, definition: next } }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const review = within(screen.getByRole('dialog', { name: 'Revise plan' }))
+  expect(review.getByRole('heading', { name: 'Plan · Revision 4' })).toBeVisible()
+  const objective = within(review.getByRole('region', { name: 'Objective' }))
+  expect(objective.getByText('Before')).toBeVisible()
+  expect(objective.getByText('Summarize releases.')).toBeVisible()
+  expect(objective.getByText('After')).toBeVisible()
+  expect(objective.getByText('Report delayed releases.')).toBeVisible()
+  const sources = within(review.getByRole('region', { name: 'Sources' }))
+  expect(sources.getByText('Removed')).toBeVisible()
+  expect(sources.getByText('Release notes')).toBeVisible()
+  expect(within(review.getByRole('region', { name: 'Output' })).getByText('Added')).toBeVisible()
+  const examples = within(review.getByRole('region', { name: 'Examples' }))
+  expect(examples.getByText('The tag is missing.')).toBeVisible()
+  expect(examples.getByText('Flag the missing tag.')).toBeVisible()
+  expect(review.queryByRole('textbox')).toBeNull()
+  fireEvent.click(review.getByText('Compiled prompt'))
+  expect(review.getByLabelText('Compiled prompt text').textContent).toBe(compilePlan(next))
+  expect(api.answer).not.toHaveBeenCalled()
+  fireEvent.click(review.getByRole('button', { name: 'Revise plan' }))
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'structured', true)
 })
 
 it('identifies both projects and the session change before approving a move from a different project', async () => {

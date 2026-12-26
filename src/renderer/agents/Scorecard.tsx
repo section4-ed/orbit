@@ -1,3 +1,4 @@
+import { compilePlan } from '../../shared/agentPlan'
 import { Button, Input, Table, Text } from '@orbit/design-system'
 import { ArrowDown, ArrowUp, ArrowUpDown, Clock3, Folder, SlidersHorizontal, Check, Circle } from 'lucide-react'
 import { useState } from 'react'
@@ -110,7 +111,7 @@ export function AgentSummary({ row, controls, timeZone, schedule, openRun, assum
   if (!draft) return null
   const selected = failureId ? snapshot?.history.find(a => a.id === failureId) : snapshot?.history[0]
   const failure = selected?.outcome === 'failed' ? selected : undefined
-  const instructions = draft.definition.instructions
+  const instructions = draft.definition.schemaVersion === 1 ? draft.definition.instructions : compilePlan(draft.definition)
   const long = instructions.length > 155 || instructions.split('\n').length > 3
   return <>
     {snapshot && failure && <FailureDetails draft={draft} snapshot={snapshot} attempt={failure}

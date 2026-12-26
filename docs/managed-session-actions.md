@@ -7,10 +7,15 @@ composer review, a typed yes, or the user's own request applies it. Recheck scop
 settings version and timezone when it applies. Return the outcome to the waiting
 tool. Cancellation or expiry withdraws a pending proposal.
 
+- **Plan revisions.** Read the saved definition before revising it. Supply only changed fields in
+  `plan`. Each supplied list replaces that whole list. Omitted fields survive, including
+  `instructions`, which holds the additional freeform text. Orbit shows all instruction revisions
+  in the composer for review, even for a direct request. Interviews and investigations
+  also require review. Saving a new draft does not authorize runs.
 - **The user's words are the approval.** When the user's own composer
   message in this turn asks for the action ("pause the old check", "turn it
-  on", "archive it", "set it up for weekdays at 6:30", "change its
-  instructions to ..."), the request applies at once, with the same
+  on", "archive it", "set it up for weekdays at 6:30", "move this
+  agent to my other project"), the request applies at once, with the same
   rechecks, and the tool returns the outcome. The message that began the
   turn counts, and a short reaffirmation ("yes, do it") carries the one
   before it, as in docs/cross-provider-handoffs.md. A configure that enables

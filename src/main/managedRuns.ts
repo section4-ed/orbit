@@ -14,6 +14,7 @@ import { sessionCardKey } from '../shared/board'
 import { pinnedOnBoard } from './store/board'
 import { hasManagedReview } from './managedRequests'
 import { isObserved } from '../shared/outside'
+import { compilePlan, hasSections, planContent } from '../shared/agentPlan'
 import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/portableAgents'
 import { MANAGED_TOOLS } from '../shared/sessionToolNames'
 import { runHeader } from '../shared/runs'
@@ -71,7 +72,7 @@ interface LocalRun extends ManagedConfig {
 
 const SUCCESS_LINE = 'Run complete.'
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
-const digest = (plan: AgentPlan) => createHash('sha256').update(JSON.stringify(plan)).digest('hex')
+const digest = (plan: AgentPlan) => createHash('sha256').update(JSON.stringify(planContent(plan))).digest('hex')
 const scheduleFor = (time: string, binding: LocalRun, zone: string) => ({
   start: time, end: time, days: managedDays(binding), timeZone: zone,
 })
@@ -245,7 +246,7 @@ export class ManagedRuns {
     const status = { id, enabledAt: binding.enabledAt ?? undefined, enabled: binding.enabledAt !== null, hourly: binding.cron === HOURLY }
     try {
       const draft = this.agents.get(id)
-      if (draft.imported || draft.definition.schemaVersion !== 2 || !approved(binding, draft, draft.definition) ||
+      if (draft.imported || draft.definition.schemaVersion === 1 || !approved(binding, draft, draft.definition) ||
           !isCalendarFolder(binding.folder) || binding.slackCheck) throw new Error()
       checkProjectFolder(binding)
     } catch {
@@ -355,7 +356,7 @@ export class ManagedRuns {
     let duplicateIds: string[] = []
     for (const draft of drafts) {
       const raw = byId.get(draft.id)
-      if (!raw || draft.definition.schemaVersion !== 2 || draft.imported) continue
+      if (!raw || draft.definition.schemaVersion === 1 || draft.imported) continue
       localSchedules[draft.id] = null
       let b: LocalRun
       try {
@@ -493,7 +494,7 @@ export class ManagedRuns {
 
   private draft(ref: Revision) {
     const draft = this.agents.current(ref)
-    if (draft.definition.schemaVersion !== 2 || draft.imported) throw new Error('This draft is for reference only.')
+    if (draft.definition.schemaVersion === 1 || draft.imported) throw new Error('This draft is for reference only.')
     return draft.definition
   }
 
@@ -649,8 +650,8 @@ export class ManagedRuns {
     const prior = this.draft(ref)
     const binding = this.read(ref.id)
     const saved = this.agents.save(plan, ref)
-    if (binding && approved(binding, ref, prior)) {
-      this.write(ref.id, { ...binding, revision: saved.revision, digest: digest(plan), token: randomUUID() })
+    if (binding && saved.definition.schemaVersion !== 1 && approved(binding, ref, prior)) {
+      this.write(ref.id, { ...binding, revision: saved.revision, digest: digest(saved.definition), token: randomUUID() })
     } else {
       this.draftSaved(ref.id)
     }
@@ -826,7 +827,7 @@ export class ManagedRuns {
     const zone = timeZone()
     const states = new Map<string, ManagedState>()
     for (const draft of page.drafts) {
-      if (!draft.imported && draft.definition.schemaVersion === 2) {
+      if (!draft.imported && draft.definition.schemaVersion !== 1) {
         states.set(draft.id, this.readState(draft, undefined, models, zone, draft.definition))
       }
     }
@@ -944,7 +945,7 @@ export class ManagedRuns {
         ...(!calendar && binding.autoDone ? [
           `Only when the whole check succeeds and nothing needs attention, end your reply with “${SUCCESS_LINE}” on its own line so Orbit can mark it done. Omit that line on errors, partial results, questions, or if the saved output format prevents it.`,
         ] : []),
-        plan.instructions + source + (calendar ? calendarContext(this.sessions.db, at) : ''),
+        compilePlan(plan) + (source && hasSections(plan) ? '\n\n## Run context' : '') + source + (calendar ? calendarContext(this.sessions.db, at) : ''),
       ].join('\n\n')
       if (run) {
         const guard: DeliveryGuard = (dispatch) => {
@@ -994,7 +995,7 @@ export class ManagedRuns {
     } finally {
       this.preparing.delete(ref.id)
       this.changed(paused ? { kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }
-        : { kind: 'managed', agentId: ref.id, ...(handedOff && plan.instructions === calendarPlan.instructions && { handedOff: true }) })
+        : { kind: 'managed', agentId: ref.id, ...(handedOff && calendar && { handedOff: true }) })
     }
   }
 }

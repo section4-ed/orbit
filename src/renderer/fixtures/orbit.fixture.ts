@@ -2541,7 +2541,7 @@ function readonlyAgents(data: DraftList): PortableBridge {
       portfolio: Object.fromEntries(Object.entries(data.portfolio ?? {}).filter(([id]) => ids.includes(id))),
     } : data),
     history: async id => clone(data.drafts.filter(draft => draft.id === id)),
-    save: unavailable, archive: unavailable, generate: unavailable, preview: unavailable,
+    save: unavailable, archive: unavailable, generate: unavailable, preview: unavailable, testPlan: unavailable,
     exportFile: unavailable, importFile: unavailable, openHost: unavailable,
   }
 }

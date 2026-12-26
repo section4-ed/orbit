@@ -151,11 +151,6 @@
   padding-top: var(--padding-md);
 }
 
-.instructionText {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .facts {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

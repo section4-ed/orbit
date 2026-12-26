@@ -3565,6 +3565,25 @@ describe('ThreadView: a new session in this card', () => {
     return { ...f, extra, onShow }
   }
 
+  it('opens a local upgrade report without a provider and starts a fresh investigation only on Send', async () => {
+    const { extra, onShow, fake } = showWithParent(TOP, {
+      planUpgrade: true, planUpgradeIssues: ['12345678… Invalid JSON.'],
+      thread: { items: [{ id: 'notice', kind: 'notice', at: '2026-05-01', text: 'One record needs review.' }] },
+    })
+    const box = await screen.findByPlaceholderText('Investigate the plan upgrade')
+    fireEvent.click(screen.getByText('Affected drafts on this Mac (1)'))
+    expect(screen.getByText('12345678… Invalid JSON.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
+    expect(extra.start).not.toHaveBeenCalled()
+    fireEvent.change(box, { target: { value: 'What can I check?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(extra.start).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'What can I check?', planUpgradeId: RUN_REF.id,
+    })))
+    expect(fake.sessions.reply).not.toHaveBeenCalled()
+    await waitFor(() => expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'child-1' }))
+  })
+
   it("the reply box's unsent text stays out of the New Child Session box and is back on Cancel", async () => {
     const drafts: Drafts = new Map()
     showWithParent(TOP, {}, drafts)

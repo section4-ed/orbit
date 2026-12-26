@@ -92,7 +92,7 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
   function agentRow(draft: AgentDraft, managed: NonNullable<MobileDeps['work']>['managed'], scope: StartScope, displayed?: ManagedState) {
     const ref = { id: draft.id, revision: draft.revision }
     const base = { id: ref.id, title: safeText(draft.definition.name, 120) }
-    if (draft.imported || draft.definition.schemaVersion !== 2) return { wire: { ...base, state: 'reference' } }
+    if (draft.imported || draft.definition.schemaVersion === 1) return { wire: { ...base, state: 'reference' } }
     const state = displayed ?? managed.state(ref)
     const binding = state.binding
     const current = eligibleRun(state.runId)

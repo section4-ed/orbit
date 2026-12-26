@@ -213,6 +213,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
   The portfolio defers changes while hidden, skips unchanged jobs and refreshes only the repaired agent (`tests/renderer/Agents.test.tsx`).
   Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
+  The one-time managed plan upgrade skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).

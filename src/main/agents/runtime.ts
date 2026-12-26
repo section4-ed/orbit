@@ -7,6 +7,7 @@ import { slackScreen } from '../managedSlack'
 import { PortableAgents } from '../portableAgents'
 import { ManagedAgentConversation } from '../sessionTools/managedAgents'
 import type { SessionsDeps } from '../sessions'
+import { upgradeManagedPlans } from './planUpgrade'
 
 interface ManagedOptions {
   orbitHome(): string
@@ -57,6 +58,9 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
       runs.start()
       removeWake = options.onResume(() => void runs.tick())
       broadcast({ kind: 'managed' })
+      void upgradeManagedPlans({ db: sessions.db, agents: portable, stopped: () => disposed || quitting(),
+        providerShown: sessions.providerShown, changed: broadcast,
+      }).catch(() => (sessions.log ?? console.warn)('[orbit] could not finish the local managed plan upgrade'))
     },
     dispose() {
       if (disposed) return

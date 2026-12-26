@@ -15,6 +15,8 @@ import { projectFolder } from './managedRuns'
 import { answerStartProposal, startProposals } from './managedRequests'
 import { readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, testReviewer } from './reviewer'
+import { testPlan } from './planExamples'
+import { asStructured } from '../shared/agentPlan'
 import { parsePortableDefinition, type Revision } from '../shared/portableAgents'
 import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
@@ -1085,7 +1087,7 @@ export function registerIpc(
   handle('orbit:managed:run', (_e, ref: Revision, token: unknown) => managed.runNow(ref, token))
   handle('orbit:managed:reset', (_e, ref: Revision, token: unknown) => managed.resetSession(ref, token))
   const withModel = <T>(
-    task: 'draft_reviewer' | 'test_reviewer',
+    task: 'draft_reviewer' | 'test_reviewer' | 'test_plan',
     model: unknown,
     fn: (hk: import('./housekeeping').Housekeeper) => Promise<T>,
   ) =>
@@ -1097,6 +1099,10 @@ export function registerIpc(
   handle('orbit:portable:list', (_e, ids?: string[], mode?: 'status') => {
     if (ids !== undefined && !isStrings(ids)) throw new Error('Invalid agent IDs.')
     const list = ids ? { drafts: [...new Set(ids)].map(id => portable.get(id)), problems: [] } : portable.list()
+    // Project the same editable shape before and after migration. No library refresh is needed on a format-only write.
+    for (const draft of list.drafts) {
+      if (!draft.imported && draft.definition.schemaVersion === 2) draft.definition = asStructured(draft.definition)
+    }
     return { ...list, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
   })
   handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
@@ -1107,6 +1113,9 @@ export function registerIpc(
   )
   handle('orbit:portable:preview', (_e, raw: unknown, model: unknown) =>
     withModel('test_reviewer', model, (hk) => testReviewer(hk, raw)),
+  )
+  handle('orbit:portable:testPlan', (_e, raw: unknown, model: unknown) =>
+    withModel('test_plan', model, (hk) => testPlan(hk, raw)),
   )
   handle('orbit:portable:open', (_e, host: unknown) => {
     if (host !== 'chatgpt' && host !== 'claude') throw new Error('Unknown host.')
@@ -1129,7 +1138,7 @@ export function registerIpc(
   }), outsideChanged)
   handle('orbit:sessions:start', (event, input: unknown) => oneDiscoveryPerAction(async () => {
     if (!isRecord(input) || !Object.hasOwn(input, 'pluginDraftId')) return startSession(sessions, input, typed)
-    if (input.parent || input.agentInterview || input.command || input.provider === 'dot' ||
+    if (input.parent || input.agentInterview || input.planUpgradeId || input.command || input.provider === 'dot' ||
         typeof input.text !== 'string' || !input.text.trim()) throw new Error('Enter instructions for a new local session.')
     const draft = await redeemDraft(event.sender, input.pluginDraftId)
     const guard = Object.assign(draft.check, { requiresFreshInputs: true })

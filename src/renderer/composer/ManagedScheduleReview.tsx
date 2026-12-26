@@ -3,6 +3,7 @@ import { effortLabel, modelLabel } from '../../shared/models'
 import { hasManagedSchedule, type ManagedConfig, type ManagedDraft, type ManagedTiming } from '../../shared/managedRuns'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { MANAGED_DEFAULT_EFFORT, scheduleLabel } from '../agents/ManagedScheduleFields'
+import { PlanPresentation } from '../agents/PlanPresentation'
 import { folderName } from '../board/folders'
 import styles from './ManagedScheduleCard.module.css'
 
@@ -12,17 +13,18 @@ export function scheduleZone(config: ManagedTiming, timeZone: string) {
     .formatToParts().find(({ type }) => type === 'timeZoneName')?.value ?? timeZone
 }
 
-export function ManagedInstructions({ draft }: { draft: ManagedDraft }) {
+export function ManagedInstructions({ draft, previous }: { draft: ManagedDraft; previous?: ManagedDraft }) {
   return (
     <section className={styles.instructions}>
-      <Text variant="body-emphasis-sm" as="h3">Instructions · Revision {draft.revision}</Text>
-      <Text variant="body-md" className={styles.instructionText}>{draft.definition.instructions}</Text>
+      <Text variant="body-emphasis-sm" as="h3">{draft.definition.schemaVersion === 3 ? 'Plan' : 'Instructions'} · Revision {draft.revision}</Text>
+      <PlanPresentation plan={draft.definition} previous={previous?.definition} />
     </section>
   )
 }
 
-export function ManagedScheduleReview({ draft, config, timeZone, showAgent = true }: {
+export function ManagedScheduleReview({ draft, previous, config, timeZone, showAgent = true }: {
   draft: ManagedDraft
+  previous?: ManagedDraft
   config: ManagedConfig
   timeZone: string
   showAgent?: boolean
@@ -49,7 +51,7 @@ export function ManagedScheduleReview({ draft, config, timeZone, showAgent = tru
         <dt>Project folder</dt><dd>{folderName(config.folder)}<span className={styles.exact}>{config.folder}</span></dd>
         <dt>Permissions</dt><dd>Auto</dd>
       </dl>
-      <ManagedInstructions draft={draft} />
+      <ManagedInstructions draft={draft} previous={previous} />
     </div>
   )
 }

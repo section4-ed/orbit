@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { emptySections } from '../../src/shared/agentPlan'
 import { randomUUID } from 'node:crypto'
 import { draftBuilder } from '../../src/main/plugins/drafts'
 import * as pluginTrust from '../../src/main/plugins/repositoryTrust'
@@ -781,13 +782,51 @@ describe('registerIpc before the launch check finishes', () => {
     const plan = { name: 'Escalations', instructions: 'When support tags an escalation, draft a private summary.' }
     await expect(bound.draft!(session.id, plan, 'plan')).resolves.toContain('No deployment')
     await expect(call('orbit:portable:list')).resolves.toMatchObject({
-      drafts: expect.arrayContaining([expect.objectContaining({ definition: { schemaVersion: 2, ...plan } })]),
+      drafts: expect.arrayContaining([expect.objectContaining({ definition: { schemaVersion: 3, ...plan, plan: emptySections() } })]),
     })
     await expect(call('orbit:managed:conversation', session.id)).resolves.toMatchObject({
-      drafts: [{ revision: 1, definition: { schemaVersion: 2, ...plan } }], request: null,
+      drafts: [{ revision: 1, definition: { schemaVersion: 3, ...plan, plan: emptySections() } }], request: null,
     })
     await expect(bound.draft!(session.id, { ...plan, token: 'private' }, 'plan')).rejects.toThrow()
     await expect(bound.draft!(session.id, { ...plan, instructions: 'Bearer ' + 'x'.repeat(20) }, 'plan')).rejects.toThrow()
+  })
+
+  it('tests unsaved plan examples through a housekeeping slot without creating a draft or session', async () => {
+    const run = vi.fn(async () => ({
+      value: { results: [{ id: 0, actual: 'Overdue' }] } as never, model: 'fixture', backend: 'claude' as const, ms: 1,
+    }))
+    let model = 'fixture'
+    let wait: Promise<void> | undefined
+    const slots = vi.fn()
+    const adapter = new FakeAdapter('claude')
+    registerIpc(db, supervisor(adapter), {
+      housekeeper: () => ({ modelFor: () => model, run }),
+      limited: async fn => {
+        slots()
+        await wait
+        return fn()
+      },
+    }, { agents: AGENTS })
+    const plan = { schemaVersion: 3, name: 'Returns', instructions: 'Classify each return.', plan: {
+      ...emptySections(), examples: [{ input: 'Library book was returned two days late.', expected: 'Synthetic example key' }],
+    } }
+    const sent = vi.fn()
+    recordChange = sent
+    await expect(call('orbit:portable:testPlan', plan, model)).resolves.toEqual(['Overdue'])
+    expect(slots).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledExactlyOnceWith('test_plan', expect.not.stringContaining('Synthetic example key'))
+    expect(adapter.calls).toEqual([])
+    expect(sent).not.toHaveBeenCalled()
+    await expect(call('orbit:portable:list')).resolves.toMatchObject({ drafts: [] })
+
+    const gate = deferred<void>()
+    wait = gate.promise
+    const queued = call('orbit:portable:testPlan', plan, model)
+    await vi.waitFor(() => expect(slots).toHaveBeenCalledTimes(2))
+    model = 'other-fixture'
+    gate.resolve()
+    await expect(queued).rejects.toThrow(/model changed or unavailable/)
+    expect(run).toHaveBeenCalledTimes(1)
   })
 
   it('does not start Calendar Agent on a fallback when the stored Copilot preference is unavailable', async () => {
@@ -870,9 +909,10 @@ describe('registerIpc before the launch check finishes', () => {
       portfolio: { [draft.id]: { folder, provider: 'claude', history: [] } },
     })
     const list = await call('orbit:portable:list') as import('../../src/shared/portableAgents').DraftList
+    expect(list.drafts.find(d => d.imported)?.definition.schemaVersion).toBe(2)
     expect(Object.keys(list.portfolio!)).toEqual([draft.id])
     await expect(call('orbit:portable:list', [draft.id])).resolves.toMatchObject({
-      drafts: [draft], portfolio: list.portfolio,
+      drafts: [{ ...draft, definition: { ...plan, schemaVersion: 3, plan: emptySections() } }], portfolio: list.portfolio,
     })
     expect(claude.calls).toEqual([])
   })

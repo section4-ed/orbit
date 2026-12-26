@@ -1,3 +1,4 @@
+import { emptySections } from './agentPlan'
 import { draftDaySnapshot, type DaySnapshot } from './planDay'
 import type { AgentPlan } from './portableAgents'
 
@@ -15,7 +16,7 @@ export const calendarTemplate = {
 }
 
 export const calendarPlan: AgentPlan = {
-  schemaVersion: 2, name: calendarTemplate.name, instructions: calendarTemplate.instructions,
+  schemaVersion: 3, plan: emptySections(), name: calendarTemplate.name, instructions: calendarTemplate.instructions,
 }
 
 export interface CalendarStatus {

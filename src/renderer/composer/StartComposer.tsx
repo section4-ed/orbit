@@ -141,7 +141,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       confirmSend={mode.pluginDraft ? 'Send with context' : undefined}
       draft={kept}
       action={action}
-      blocked={blocked ?? (mode.pluginDraft && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? (localReview ? null : dotReason) ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? ((mode.pluginDraft || mode.investigation) && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? (localReview ? null : dotReason) ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
@@ -177,7 +177,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       )}
       commands={{
         // A fork across providers starts with the parent's context around Chad's words, so it takes no slash command.
-        target: traits.local && picks.folder && !forkAcross && !mode.interview && !mode.pluginDraft ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: traits.local && picks.folder && !forkAcross && !mode.interview && !mode.investigation && !mode.pluginDraft ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         fileExtras: supportsExtraFolders ? extras : NO_FOLDERS,
@@ -190,7 +190,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       pickers={
         <>
           {/* A child session never runs on a provider that keeps one conversation of its own (the dot). */}
-          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} offerCopilot={!mode.interview} />
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child && !mode.investigation} offerCopilot={!mode.interview} />
           <EffortPicker
             compact
             model={picks.choice.model}
@@ -343,8 +343,8 @@ function useStartPicks(mode: StartComposerMode) {
     child !== null,
   )
   // Children begin in the parent's folder and interviews in Scratch. Neither changes Home's folder.
-  const [localFolder, setLocalFolder] = useState(child?.folder ?? (mode.interview ? SCRATCH : null))
-  const localPick = child !== null || mode.interview
+  const [localFolder, setLocalFolder] = useState(child?.folder ?? (mode.interview || mode.investigation ? SCRATCH : null))
+  const localPick = child !== null || mode.interview || mode.investigation
   // Read once on mount: the caller may pass a fresh mode object, and fresh functions, each render.
   const { list: read, set: setRead } = useRecentFolders(mode.folders)
   const recentLoaded = read !== null

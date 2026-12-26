@@ -98,6 +98,17 @@ describe('the orbit MCP server', () => {
       destinationFolder: { type: 'string' }, effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
       action: { enum: expect.arrayContaining(['revise', 'rename', 'archive', 'detach']) },
       name: { type: 'string' }, instructions: { type: 'string' },
+      plan: { minProperties: 1, additionalProperties: false },
+    })
+    const draftAgent = res.result.tools.find(t => t.name === PLAN_TOOL)
+    expect(draftAgent?.inputSchema).toMatchObject({
+      required: ['name'],
+      properties: {
+        plan: {
+          required: ['objective', 'sources', 'steps', 'rules', 'examples', 'output', 'boundaries', 'successCriteria'], additionalProperties: false,
+          properties: { rules: { items: { required: ['when', 'then'] } }, examples: { items: { required: ['input', 'expected'] } } },
+        },
+      },
     })
     expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
     expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'inputs', 'wait'])

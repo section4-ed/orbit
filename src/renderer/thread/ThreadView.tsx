@@ -371,6 +371,23 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     : null
   const composerProps: SessionComposerProps | null = !data
     ? null
+    : data.planUpgrade
+    ? {
+        mode: {
+          kind: 'start', investigation: true,
+          folders: bridge.sessions.folders, chooseFolder: bridge.sessions.chooseFolder, settings: bridge.settings,
+          onStart: async (input, voice) => {
+            const open = await opensStarted(voice)
+            const started = await bridge.sessions.start({ ...input, planUpgradeId: data.ref.id })
+            if (!open) return
+            return new StartedNavigation(Promise.resolve().then(() => onShow({ type: 'run', id: started.id }))
+              .catch((err: unknown) => setRunError(errorMessage(err))))
+          },
+        },
+        note: 'Send starts a new investigation with the latest upgrade report.',
+        placeholder: 'Investigate the plan upgrade',
+        draft,
+      }
     : child
       ? {
           mode: {
@@ -494,7 +511,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
           <div className={styles.topRow}>
             <div ref={setReviewSlot} className={styles.reviewSlot} />
             {data && <SessionCopyActions key={key} data={data} />}
-            {parent && (
+            {parent && !data?.planUpgrade && (
               <HoverTooltip content="New child session" focusable={false}>
                 <Button
                   hierarchy="ghost"
@@ -780,6 +797,12 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
                 <Text variant="body-sm" tone="tertiary">Both windows share one prompt. Finish typing in one before switching.</Text>
               </HStack>
             )}
+            {!!data?.planUpgradeIssues?.length && (
+              <details>
+                <summary>Affected drafts on this Mac ({data.planUpgradeIssues.length})</summary>
+                <ul>{data.planUpgradeIssues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
+              </details>
+            )}
             {!child && sideReviews.length > 0 && (
               <section aria-label="Side session requests" className={styles.sideReviews}>
                 {sideReviews.map(({ id, title }) => (
@@ -794,11 +817,11 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
                 ))}
               </section>
             )}
-            {!child && !copilot && data?.run?.origin === 'orbit' && managed && (
+            {!child && !copilot && !data?.planUpgrade && data?.run?.origin === 'orbit' && managed && (
               <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot}
                 onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
-            {!child && data?.run && isOrbitDriven(data.run) && (
+            {!child && !data?.planUpgrade && data?.run && isOrbitDriven(data.run) && (
               <StartProposalCards key={`${data.run.id}:starts`} runId={data.run.id} runs={bridge.runs} onChange={bridge.onChange} />
             )}
             {showPrompt && (

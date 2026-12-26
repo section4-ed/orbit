@@ -1,3 +1,4 @@
+import { compilePlan, emptySections, MAX_PLAN_EXAMPLES, MAX_PLAN_INPUT, PLAN_TEST_ACTUAL_MAX, planContent, type PlanSections, type StructuredPlan } from './agentPlan'
 import type { ManagedAttempt, ManagedTiming } from './managedRuns'
 import { isRecord, isStrings } from './guards'
 import type { Provider } from './types'
@@ -19,7 +20,7 @@ export interface AgentDefinition {
 }
 
 // An interview can describe any responsibility without implying a verified event, access or deployment.
-export type AgentPlan = { schemaVersion: 2; name: string; instructions: string }
+export type AgentPlan = { schemaVersion: 2; name: string; instructions: string } | StructuredPlan
 export type PortableDefinition = AgentDefinition | AgentPlan
 
 export type Revision = { id: string; revision: number }
@@ -95,7 +96,43 @@ const exact = (obj: unknown, fields: string[]): obj is Record<string, unknown> =
   isRecord(obj) && Object.keys(obj).length === fields.length && fields.every((k) => Object.hasOwn(obj, k))
 const valid = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max && !s.includes('\0')
 
+function parseStructuredPlan(raw: Record<string, unknown>): StructuredPlan {
+  const p = raw.plan
+  const item = (value: unknown): value is string => valid(value, 12000)
+  const text = (value: unknown): value is string => value === '' || item(value)
+  const list = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 100 && Array.from(value).every(item)
+  const rule = (value: unknown): value is PlanSections['rules'][number] =>
+    exact(value, ['when', 'then']) && item(value.when) && item(value.then)
+  const example = (value: unknown): value is PlanSections['examples'][number] =>
+    exact(value, ['input', 'expected']) && valid(value.input, MAX_PLAN_INPUT) && valid(value.expected, PLAN_TEST_ACTUAL_MAX)
+  if (!exact(raw, ['schemaVersion', 'name', 'instructions', 'plan']) || !valid(raw.name, 100) ||
+      !text(raw.instructions) || !exact(p, Object.keys(emptySections())) ||
+      !text(p.objective) || !text(p.output) || !list(p.sources) || !list(p.steps) ||
+      !list(p.boundaries) || !list(p.successCriteria) ||
+      !Array.isArray(p.rules) || p.rules.length > 100 || !Array.from(p.rules).every(rule) ||
+      !Array.isArray(p.examples) || p.examples.length > MAX_PLAN_EXAMPLES || !Array.from(p.examples).every(example))
+    throw new Error('Check the plan fields. Complete each entry or remove it. Include at most eight examples with inputs up to 3,000 characters and expected results up to 4,000.')
+  if (!p.objective && !raw.instructions) throw new Error('Enter an objective or instructions.')
+  const definition: StructuredPlan = {
+    schemaVersion: 3, name: raw.name, instructions: raw.instructions,
+    plan: {
+      objective: p.objective, sources: p.sources, steps: p.steps,
+      rules: p.rules.map(({ when, then }) => ({ when, then })),
+      examples: p.examples.map(({ input, expected }) => ({ input, expected })),
+      output: p.output, boundaries: p.boundaries, successCriteria: p.successCriteria,
+    },
+  }
+  const prompt = compilePlan(definition)
+  if (prompt.length > 12000) throw new Error('Shorten the plan to 12,000 generated characters or fewer.')
+  rejectCredentials(definition.name)
+  rejectCredentials(prompt)
+  if (new TextEncoder().encode(JSON.stringify(planContent(definition), null, 2)).length > MAX_DEFINITION_BYTES)
+    throw new Error('Definition exceeds 64 KB.')
+  return definition
+}
+
 export function parsePortableDefinition(raw: unknown): PortableDefinition {
+  if (isRecord(raw) && raw.schemaVersion === 3) return parseStructuredPlan(raw)
   if (!isRecord(raw) || raw.schemaVersion !== 2) return parseAgentDefinition(raw)
   if (!exact(raw, ['schemaVersion', 'name', 'instructions']) || !valid(raw.name, 100) || !valid(raw.instructions, 12000))
     throw new Error('Expected an agent name and instructions only.')

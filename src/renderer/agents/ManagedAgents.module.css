@@ -178,6 +178,23 @@
   .editor[data-plan] > .execution { position: relative; box-sizing: border-box; overflow-y: auto; align-self: start; max-height: 100%; }
 }
 
+.editor[data-structured] {
+  grid-template-rows: auto;
+  min-height: 0;
+  align-items: start;
+}
+
+.revision {
+  border: 1px solid var(--border-divider);
+  border-radius: var(--border-radius-sm);
+  padding: var(--padding-md);
+}
+
+.revision summary { font-weight: 550; color: var(--fg-primary); }
+.revision summary:focus-visible { outline: 2px solid var(--fg-accent-blue); outline-offset: 3px; }
+.revisionBody { display: grid; gap: var(--padding-md); padding-top: var(--padding-md); min-width: 0; }
+.revisionBody > button { justify-self: start; }
+
 .line, .line strong, .heading {
   display: flex;
   align-items: center;

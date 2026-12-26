@@ -1,3 +1,4 @@
+import { planSummary } from '../../shared/agentPlan'
 import { memo } from 'react'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowRight, Clock3, Folder, Settings2 } from 'lucide-react'
@@ -40,7 +41,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   if (!snapshot) return <AgentItem row={row} itemRef={ref} bandActions={linkActions}>
     <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state={group} onClick={() => edit(draft)}>
       <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
-      <span className={styles.goal}>{draft.definition.instructions}</span>
+      <span className={styles.goal}>{planSummary(draft.definition)}</span>
       <span className={styles.summary}>{schedule} · r{draft.revision}</span>
       <span className={styles.sessionBar}>{group === 'idle' ? 'Already set up in Plan' : 'Needs you'}
         <strong>{group === 'idle' ? 'View draft' : 'Review draft'} <ArrowRight size={14} /></strong></span>
@@ -72,7 +73,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         {linkActions}
         <ManageButton label={`Manage ${row.name}`} onClick={() => edit(draft)} />
       </div>
-      <span className={styles.goal}>{draft.definition.instructions}</span>
+      <span className={styles.goal}>{planSummary(draft.definition)}</span>
       <div className={styles.summary}>
         {result === 'Failed' && latest ? <button className={`${styles.signal} ${styles.failed}`}
           title={'Show failure · ' + managedDate(latest.at, timeZone)} onClick={() => open(row)}>

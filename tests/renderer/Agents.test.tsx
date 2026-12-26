@@ -988,7 +988,7 @@ describe('the Agents tab in the app', () => {
     const bridge = createFixtureBridge(sampleSeed())
     bridge.portable = {
       list: async () => ({ drafts: [], problems: [], model: null }),
-      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
+      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), testPlan: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
       importFile: vi.fn(), exportFile: vi.fn(), history: vi.fn(),
     }
     const start = vi.spyOn(bridge.sessions, 'start')
@@ -1028,7 +1028,7 @@ describe('the Agents tab in the app', () => {
     const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'composer.openStarted': 'stay' } })
     bridge.portable = {
       list: async () => ({ drafts: [], problems: [], model: null }),
-      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
+      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), testPlan: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
       importFile: vi.fn(), exportFile: vi.fn(), history: vi.fn(),
     }
     const start = vi.spyOn(bridge.sessions, 'start')

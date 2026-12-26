@@ -1,3 +1,4 @@
+import { compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -25,6 +26,7 @@ import { replyToSession, startSession } from '../../src/main/sessions'
 import { createRun, getRun, listEventsForRun, openDeliveryMessage, setNativeRef, setRunEffort, setRunExtraFolders, setRunStopping } from '../../src/main/store/runs'
 import { macOSBlocks } from '../../src/main/folderGrant'
 import { sessionCapabilities } from '../../src/main/sessionTools/capabilities'
+import { currentComposerRequest } from '../../src/main/sessionTools/directedChild'
 import { ManagedAgentConversation } from '../../src/main/sessionTools/managedAgents'
 import { openDb, transaction } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
@@ -105,7 +107,7 @@ afterEach(() => {
   setDiscovered({})
 })
 
-function approve(enabled = false, plan = PLAN) {
+function approve(enabled = false, plan: AgentPlan = PLAN) {
   const draft = agents.save(plan)
   managed.configure(draft, null, config)
   if (enabled) managed.schedule(draft, managed.state(draft).binding!.token, true)
@@ -236,6 +238,24 @@ it('keeps an outstanding check through a model edit but starts a changed schedul
   expect(managed.state(draft).nextAt).toBe(local(18, 9, 15))
   managed.configure(draft, token(draft), { ...updated, time: '09:30' }, projectFolder(config.folder), true)
   expect(managed.state(draft).nextAt).toBe(local(19, 9, 30))
+})
+
+it('delivers the same compiled agent instructions on start and continuation and checks every approved field', async () => {
+  const definition: StructuredPlan = {
+    schemaVersion: 3, name: 'Check', instructions: '',
+    plan: { ...emptySections(), objective: 'Find changes', rules: [{ when: 'unchanged', then: 'stay quiet' }] },
+  }
+  const draft = approve(true, definition)
+  const prompt = compilePlan(definition)
+  await managed.runNow(draft, token(draft))
+  expect(provider.callsOf('start')[0].firstMessage).toContain(prompt)
+  provider.emit(managed.state(draft).runId!, { type: 'turn.completed' })
+  await managed.runNow(draft, token(draft))
+  expect(provider.callsOf('send')[0].text).toContain(prompt)
+  const altered = { ...definition, plan: { ...definition.plan, output: 'Post the result' } }
+  const read = vi.spyOn(agents, 'current').mockReturnValue({ ...draft, definition: altered })
+  expect(managed.state(draft).binding?.approved).toBe(false)
+  read.mockRestore()
 })
 
 it('claims today once across concurrent ticks and restart, then continues in the same parent at the next local slot', async () => {
@@ -1703,6 +1723,38 @@ function proposals() {
   return { caller, chat, ref, propose, view, answer }
 }
 
+it('reviews an instructions-only change to a scheduled structured agent even on a direct request', async () => {
+  const draft = approve(true, { schemaVersion: 3, name: PLAN.name, instructions: '', plan: { ...emptySections(), objective: 'Read releases.' } })
+  const { id } = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: 'Discuss the release watcher.',
+  })
+  provider.emit(id, { type: 'turn.completed' })
+  const text = 'Change its instructions to summarize only failing builds.'
+  await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+  provider.emit(id, { type: 'turn.started' })
+  expect(currentComposerRequest(db, getRun(db, id)!)).toMatchObject({ text })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const pending = chat.call(id, 'request', {
+    id: draft.id, revision: 1, bindingVersion: token(draft), action: 'revise', instructions: 'Summarize only failing builds.',
+  })
+  expect(agents.get(draft.id)).toEqual(draft)
+  await chat.answer(id, chat.conversation(id).request!.id, false)
+  await expect(pending).resolves.toContain('dismissed')
+})
+
+it('keeps an open approval valid across an equivalent storage upgrade', async () => {
+  const { propose, answer } = proposals()
+  const draft = approve(true)
+  const pending = propose(draft, 'revise', { instructions: 'Check the weekly notes.' })
+  expect(agents.upgradePlan(draft.id, null, vi.fn())).toBe('upgraded')
+  await answer()
+  await expect(pending).resolves.toContain('Saved revision 2')
+  const saved = agents.get(draft.id)
+  expect(saved.definition).toMatchObject({ schemaVersion: 3, instructions: 'Check the weekly notes.' })
+  expect(managed.state(saved).binding).toMatchObject({ enabled: true, approved: true })
+})
+
 it('reviews full revisions, reports decisions and runs only the accepted version on the same active schedule', async () => {
   const { propose, view, answer } = proposals()
   const draft = approve(true)
@@ -2348,6 +2400,19 @@ it('recognizes the previous calendar template without accepting edited instructi
   expect(oldInstructions).not.toBe(calendarPlan.instructions)
   expect(isCalendarPlan({ ...calendarPlan, instructions: oldInstructions })).toBe(true)
   expect(isCalendarPlan({ ...calendarPlan, instructions: oldInstructions + ' Custom.' })).toBe(false)
+})
+
+it('identifies a linked Calendar handoff by ID even after a structured revision', async () => {
+  const draft = agents.save(calendarPlan)
+  managed.configure(draft, null, { ...config, folder: calendarFolder(true), time: null, cadence: 'cron', cron: HOURLY }, undefined, true)
+  expect(getSetting(db, CALENDAR_KEY)).toBe(draft.id)
+  managed.revise(draft, { ...calendarPlan, schemaVersion: 3, plan: { ...emptySections(), objective: 'Check availability.' } })
+  const updated = agents.get(draft.id)
+  onChange.mockClear()
+  await managed.runNow(updated, token(updated))
+  expect(onChange.mock.calls.filter(([event]) => event.kind === 'managed' && event.handedOff)).toEqual([
+    [{ kind: 'managed', agentId: draft.id, handedOff: true }],
+  ])
 })
 
 it('enables one Calendar Agent, reads only its completed turn and reuses its hourly schedule', async () => {

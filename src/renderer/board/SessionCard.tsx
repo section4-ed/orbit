@@ -1,7 +1,7 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { Button, DropdownMenu, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers } from 'lucide-react'
-import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref, RefObject } from 'react'
 import { rowUrl } from '../../shared/board'
 import { costLines } from '../../shared/cost'
@@ -61,13 +61,19 @@ export function unreadFill(ageMs: number) {
   return `${4 + Math.round(20 * 2 ** (-minutes / 15))}%`
 }
 
-/** A single session's freshness, unread shading and age only change at elapsed minute
+/** A card's freshness, unread shading and age only change at elapsed minute
  * boundaries or local midnight. A running timer has its own subscription. */
-export function sameSingleCardTime(row: OutsideRow, before: number, after: number) {
+export function sameCardTime({ row, activeAt, now: before, column, unseen, live }: SessionCardProps, after: number) {
   if (before === after) return true
-  const iso = activityAt(row)
+  const iso = activeAt ?? activityAt(row)
+  if (live) {
+    const boundary = Date.parse(iso) + FRESH_MS
+    return (before < boundary) === (after < boundary)
+  }
+  if (!sameAge(iso, before, after)) return false
+  if (column !== 'recent' || !unseen || PROVIDER_TRAITS[row.provider].oneConversation) return true
   const at = Date.parse(iso)
-  return Math.floor((before - at) / 60_000) === Math.floor((after - at) / 60_000) && sameAge(iso, before, after)
+  return unreadFill(before - at) === unreadFill(after - at)
 }
 
 /** A live turn on a card: whose it is (for its step's words) and its step, with when the turn began when known. */
@@ -122,6 +128,8 @@ export interface SessionCardProps {
   row: OutsideRow
   /** Its side sessions on the board (sessions it started), newest first; they have no cards of their own. */
   sideSessions?: SessionFamily['children']
+  /** Plan resolves this once per changed working family so its minute tick can skip live timers. */
+  live?: LiveTurn | null
   sideVisits?: SideVisits
   /** The side session that put this card in Needs you, named under the title, and the one its body opens; null when none did. */
   waitingOn?: OutsideRow | null
@@ -179,7 +187,7 @@ export interface SessionCardProps {
  * as do Open in app and Rename in its menu. The host before the folder gives the family's cost on hover.
  * The counts at the right unfold all side sessions, just those working, or those with new results.
  */
-export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSessions, ...props }: SessionCardProps) {
+export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSessions, live: resolved, ...props }: SessionCardProps) {
   // A drag can start or end on another card. Forward events to the latest committed
   // drop handlers without redrawing this card whenever the board refreshes.
   const latest = useRef(props.dragProps)
@@ -200,7 +208,7 @@ export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSession
   const fresh = props.column !== 'recent' && props.column !== 'previous' && !(cardDone ?? props.done) && elapsed < FRESH_MS
   const fill = props.column === 'recent' && props.unseen && !PROVIDER_TRAITS[props.row.provider].oneConversation
     ? unreadFill(elapsed) : undefined
-  const live = liveTurn(props, [{ row: props.row, placement: ownPlacement ?? props }, ...(sideSessions ?? [])])
+  const live = resolved !== undefined ? resolved : liveTurn(props, [{ row: props.row, placement: ownPlacement ?? props }, ...(sideSessions ?? [])])
   // The clock advances on every board update. Only a family needs the raw time for its side rows.
   return (
     <CardView
@@ -218,7 +226,7 @@ export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSession
   )
 }
 
-type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'ownPlacement' | 'sideSessions'> & {
+type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'ownPlacement' | 'sideSessions' | 'live'> & {
   expandPin?: (value: boolean) => void
   collapsed: boolean
   fresh: boolean
@@ -252,6 +260,7 @@ function sameCard(a: CardViewProps, b: CardViewProps): boolean {
   if (!sameData(a.jobs, b.jobs)) return false
   const before = a.family, after = b.family
   if (!before || !after) return before === after
+  if (before.rows === after.rows && (b.collapsed || before.now === after.now)) return true
   return before.rows.length === after.rows.length &&
     before.rows.every((side, i) => sameSide(side, after.rows[i]!, before.now, b.collapsed ? before.now : after.now))
 }
@@ -564,11 +573,15 @@ interface SideDisplay {
   sessionExtensions?: SessionExtensions
 }
 
+/** Plan memoizes the parent by its own age. Only open lists need the latest board clock. */
+export const SideListTime = createContext<number | null>(null)
+
 /** A live sibling can move ahead of the visited row. Keep unchanged rows and their actions intact. */
 export function SideRows({ rows, lastId, now, busy, sessionExtensions, ...actions }: SideActions & SideDisplay & {
   rows: SessionFamily['children']
   lastId?: string
 }) {
+  const listTime = useContext(SideListTime) ?? now
   const latest = useRef(actions)
   useLayoutEffect(() => { latest.current = actions })
   const handlers = useMemo<SideActions>(() => ({
@@ -581,7 +594,7 @@ export function SideRows({ rows, lastId, now, busy, sessionExtensions, ...action
       key={side.row.id}
       side={side}
       lastVisited={side.row.id === lastId}
-      now={now}
+      now={listTime}
       busy={busy}
       sessionExtensions={sessionExtensions}
       actions={handlers}

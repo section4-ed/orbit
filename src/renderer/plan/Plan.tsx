@@ -53,6 +53,6 @@ export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, on
     </label>}
     {followUp === null && <p className={styles.notice} role="status">The follow-up meeting is unavailable.</p>}
     <Workflows links={bridge.links} sessions={directory.orbit.projection} meetings={directory.meetings} meeting={meeting} onDraft={onDraft} />
-    <Attention {...attention} now={now} />
+    <Attention {...attention} now={directory.orbit.projection.clockAt} />
   </DayWorkspace>
 }

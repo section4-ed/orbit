@@ -35,6 +35,8 @@ export function createBoardProjection(now: number, visible: boolean) {
   let pinKeys = pinnedCards(layout)
   let deadlines: Deadline[] = []
   const deadlineOf = new Map<string, Deadline>()
+  // Named updates advance placement time without ticking the age labels in every open side list.
+  let clockAt = now
   let revision = 0
   let nameRevision = 0
   let retainedCache: { id: string; pins: string[]; examined: Set<string>; family: SessionFamily | null } | undefined
@@ -88,6 +90,7 @@ export function createBoardProjection(now: number, visible: boolean) {
     },
     revision: () => revision,
     get now() { return now },
+    get clockAt() { return clockAt },
     get visible() { return visible },
     get nameRevision() { return nameRevision },
     get layout() { return layout },
@@ -184,9 +187,10 @@ export function createBoardProjection(now: number, visible: boolean) {
       publish()
     },
     clock(at: number, shown: boolean) {
-      if (visible === shown && (!shown || now === at)) return
+      if (visible === shown && (!shown || (now === at && clockAt === at))) return
       visible = shown
       if (!shown) return
+      clockAt = at
       refresh(at, new Set())
       publish()
     },

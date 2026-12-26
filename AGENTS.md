@@ -146,8 +146,9 @@ serve it. Reuse those pieces. Extend a shared component with a small optional pr
 difference. If the existing behavior cannot be shared, explain the constraint and cover the difference in tests.
 
 Home and Plan render session cards with `src/renderer/board/SessionCard.tsx`. Use `useOrderedCards` with the
-shell's `BoardOrder` and `useCardActions` from `src/renderer/board/useSessionCards.ts`. Filter the ordered cards
-for the view. Sorting again by activity makes live cards jump. Exercise the same updates across views, including
+shell's `BoardOrder` and `useCardActions` from `src/renderer/board/useSessionCards.ts`. Use `familyCardProps`
+for a parent and its side sessions. Filter the ordered cards for the view, keeping each family together except
+for explicit pin shortcuts. Sorting again by activity makes live cards jump. Exercise the same updates across views, including
 navigation, new arrivals, pins and side sessions, in `tests/renderer/Attention.test.tsx` and `Board.test.tsx`.
 
 ## Performance rules
@@ -180,7 +181,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/useOrbit.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/store/taskCleanup.test.ts` and `tests/main/reminders.test.ts`.
   Dot briefings read choices on open and only selected threads at preview and send. Count those reads in
   `tests/main/dot/briefing.test.ts` and `tests/renderer/DotBriefing.test.tsx`.
-  Plan reuses the board projection. Count changed child renders, visible schedule reads, selected meeting
+  Plan reuses the board projection. Count changed child renders, side list age checks, visible schedule reads, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
   and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
   Count indexed relationship lookups, session ID replacements and on-demand reads in

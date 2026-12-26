@@ -16,7 +16,7 @@ import styles from './Board.module.css'
 import type { SideVisits } from './sideVisits'
 import { GroupCard } from './GroupCard'
 import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { useCardActions, useOrderedCards, type BoardOrder } from './useSessionCards'
+import { familyCardProps, useCardActions, useOrderedCards, type BoardOrder } from './useSessionCards'
 import { FoldToggle, SessionCard } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { PreviousWork, PreviousPosition } from './PreviousWork'
@@ -295,26 +295,15 @@ export function Board({
         />
       )
     }
-    const { row, children, waitingOn, ownPlacement } = c.family
+    const { row } = c.family
     // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
     // groups onto it.
     const target = c.lead ? null : drag.item(row)
     return (
       <SessionCard
         key={c.key}
-        row={row}
-        sideSessions={children}
+        {...familyCardProps(c.family, c)}
         sideVisits={sideVisits}
-        waitingOn={waitingOn}
-        column={c.column}
-        reason={c.reason}
-        unseen={c.unseen}
-        done={ownPlacement.done}
-        cardDone={c.done}
-        activeAt={new Date(c.at).toISOString()}
-        ownPlacement={ownPlacement}
-        background={c.background}
-        jobs={c.jobs}
         now={now}
         {...handlers}
         sessionExtensions={sessionExtensions}

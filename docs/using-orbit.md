@@ -187,6 +187,8 @@ To hand off work from a side session, even a delegated worker, send a new messag
 
 For a standalone site, document or analysis, the agent can start a **Scratch** side session on any provider. Orbit copies selected files from the starting folder into a fresh workspace and returns a copy of the files in `output/` when the agent collects the reply. Revisions can use the same workspace. Earlier copies stay available. Once a collected session has been marked done and inactive for 90 days, Orbit can remove its working folder. Project work still defaults to the starting folder.
 
+Home and Plan show one card for a parent and its side sessions. If any of them needs a reply, the card moves to **Needs You**. Otherwise, it stays in **Working** while any of them is running. In Plan, **Pinned** also lets you open a side session you pinned directly.
+
 On the parent card, click the stack count to see all side sessions. Click the spinning count to see working sessions or the green dot count to see recent sessions with new output. **Review** opens the side session that needs you. When several side sessions need you, the warning count opens their list.
 
 Side sessions stay under their parent card and have their own done checks. Use the parent's check and choose **Mark all done** to finish the parent and its side sessions together. If the parent is already done, click its check again to finish any remaining side sessions. Marking a session done leaves a running turn working.

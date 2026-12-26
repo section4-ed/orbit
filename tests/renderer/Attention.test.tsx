@@ -2,6 +2,10 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { Board, type BoardOrder } from '../../src/renderer/board/Board'
 import * as cards from '../../src/renderer/board/SessionCard'
+import * as sessionCards from '../../src/renderer/board/useSessionCards'
+import * as chips from '../../src/renderer/board/TicketChip'
+import { createBoardProjection } from '../../src/renderer/board/boardProjection'
+import { SideVisits } from '../../src/renderer/board/sideVisits'
 import * as brands from '../../src/renderer/board/brands'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { SHOW_LINKS, type LinkRequest } from '../../src/renderer/links/LinkActions'
@@ -43,29 +47,38 @@ it('keeps every tab usable at zero with keyboard navigation and one panel', () =
   expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
 })
 
-it('shows each waiting child and ongoing independent work, opening the exact rows', () => {
+it('routes the family to Needs You, opens each request and returns it to Working when clear', () => {
   const parent = session('parent', 'Parent analysis', { lastTurn: 'in_progress', processRunning: true })
   const question = session('question', 'Decision on options', { parentId: parent.id, needsYou: true, waitingReason: 'question' })
   const approval = session('approval', 'Approve source read', { parentId: parent.id, needsYou: true, waitingReason: 'approval' })
   const other = session('other', 'Independent work', { lastTurn: 'in_progress', processRunning: true })
   const props = actions()
   const { rerender } = render(view([parent, question, approval, other], props))
-  expect(screen.getAllByRole('listitem').map(item => item.getAttribute('aria-label'))).toEqual(['Approve source read', 'Decision on options'])
-  expect(row('Decision on options').getByText('Parent analysis')).toBeInTheDocument()
-  fireEvent.click(row('Decision on options').getByRole('button', { name: 'Open Decision on options' }))
-  expect(props.onViewSession).toHaveBeenCalledExactlyOnceWith(question)
+  expect(tab('Needs You')).toHaveAccessibleDescription('1')
+  expect(tab('Working')).toHaveAccessibleDescription('1')
+  const card = row('Parent analysis')
+  fireEvent.click(card.getByRole('button', { name: 'Review Approve source read' }))
+  expect(props.onViewSession).toHaveBeenCalledExactlyOnceWith(approval)
+  fireEvent.click(card.getByRole('button', { name: '2 side sessions awaiting you' }))
+  fireEvent.click(card.getByRole('button', { name: 'Open Decision on options' }))
+  expect(props.onViewSession).toHaveBeenLastCalledWith(question)
 
   select('Working')
-  expect(row('Parent analysis').getByRole('button', { name: 'Open Parent analysis' })).toBeVisible()
+  expect(screen.queryByRole('listitem', { name: 'Parent analysis' })).toBeNull()
   fireEvent.click(row('Independent work').getByRole('button', { name: 'Open Independent work' }))
   expect(props.onViewSession).toHaveBeenLastCalledWith(other)
 
   const resumed = { ...question, needsYou: false, lastTurn: 'in_progress', processRunning: true } satisfies OutsideRow
   rerender(view([parent, resumed, approval, other], props))
-  expect(row('Decision on options').getByRole('button', { name: 'Open Decision on options' })).toBeVisible()
   select('Needs You')
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
-  expect(row('Approve source read').getByText('Approval')).toBeInTheDocument()
+  expect(row('Parent analysis').getByRole('button', { name: 'Review Approve source read' })).toHaveAccessibleDescription('Approval')
+  rerender(view([parent, resumed, other], props))
+  expect(tab('Needs You')).toHaveAccessibleDescription('0')
+  select('Working')
+  expect(tab('Working')).toHaveAccessibleDescription('2')
+  fireEvent.click(row('Parent analysis').getByRole('button', { name: '1 side session working' }))
+  expect(row('Parent analysis').getByRole('button', { name: 'Open Decision on options' })).toBeVisible()
 })
 
 it('distinguishes idle, final reply and marked done and includes direct child and group-member pins', async () => {
@@ -84,7 +97,9 @@ it('distinguishes idle, final reply and marked done and includes direct child an
   render(view([idle, final, done, child, archived], props, layout))
 
   select('Recent')
-  expect(row('Idle work').queryByText('New output')).toBeNull()
+  expect(tab('Recent')).toHaveAccessibleDescription('4')
+  expect(row('Idle work').getByText('New output')).toBeVisible()
+  expect(screen.queryByRole('listitem', { name: 'Pinned side session' })).toBeNull()
   expect(row('Finished reply').getByText('New output')).toBeInTheDocument()
   expect(row('Reviewed work').getByRole('button', { name: 'Unpin Research', pressed: true })).toBeVisible()
   expect(row('Unpinned done work').getByRole('button', { name: 'Mark Unpinned done work done', pressed: true })).toBeVisible()
@@ -95,6 +110,8 @@ it('distinguishes idle, final reply and marked done and includes direct child an
 
   select('Pinned')
   expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  fireEvent.click(row('Pinned side session').getByRole('button', { name: 'Open Pinned side session' }))
+  expect(props.onViewSession).toHaveBeenCalledExactlyOnceWith(child)
   await act(async () => fireEvent.click(row('Pinned side session').getByRole('button', { name: 'Unpin Pinned side session' })))
   await act(async () => fireEvent.click(row('Reviewed work').getByRole('button', { name: 'Unpin Research' })))
   expect(props.board.pin.mock.calls).toEqual([[childPinKey(child.cardKey), false], [groupCardKey(groupId), false]])
@@ -152,32 +169,210 @@ it('keeps Home and Plan in the same working order through tool calls, navigation
   expect(titles()).toEqual(['Delta', ...initial])
 })
 
-it('holds individual working children in place when another child becomes newest', () => {
+it('shows seven working sessions as two cards and keeps their order as children become active', () => {
   const props = actions()
-  const parent = session('parent', 'Parent')
-  const child = (id: string, seconds: number) => {
+  const working = (id: string, seconds: number, parentId?: string) => {
     const at = new Date(props.now - seconds * 1000).toISOString()
-    return session(id, id, { parentId: parent.id, lastTurn: 'in_progress', processRunning: true, lastActivityAt: at, recordActivityAt: at })
+    return session(id, id, { parentId, lastTurn: 'in_progress', processRunning: true, lastActivityAt: at })
   }
-  const show = (age: number) => view([parent, child('First', 1), child('Second', age)], props)
+  const show = (age: number) => view([
+    working('Alpha', 3), working('Beta', 4), working('One', 1, 'Alpha'), working('Two', 5, 'Alpha'),
+    working('Three', 6, 'Alpha'), working('Four', 7, 'Alpha'), working('Five', age, 'Beta'),
+  ], props)
   const { rerender } = render(show(2))
   select('Working')
   const titles = () => screen.getAllByRole('listitem').map(li => li.getAttribute('aria-label'))
-  expect(titles()).toEqual(['First', 'Second'])
+  expect(tab('Working')).toHaveAccessibleDescription('2')
+  expect(titles()).toEqual(['Alpha', 'Beta'])
   rerender(show(0))
-  expect(titles()).toEqual(['First', 'Second'])
+  expect(titles()).toEqual(['Alpha', 'Beta'])
+  fireEvent.click(row('Alpha').getByRole('button', { name: '4 side sessions working' }))
+  expect(row('Alpha').getAllByRole('listitem')).toHaveLength(4)
+  fireEvent.click(row('Alpha').getByRole('button', { name: 'Open Two' }))
+  expect(props.onViewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'Two' }))
 })
 
-it('unpins the actual group when the parent of a grouped child is absent', async () => {
+it('lifts an idle parent into Working and keeps completed children and the last visit under it in Recent', () => {
   const props = actions()
-  const child = session('child', 'Independent child', { parentId: 'missing-parent' })
-  const other = session('other', 'Other')
-  const group = groupCardKey('research')
-  render(view([child, other], props, {
-    groups: [{ id: 'research', label: 'Research' }],
-    groupOf: { [child.cardKey]: 'research', [other.cardKey]: 'research' }, pinned: [group],
-  }))
+  const parent = session('parent', 'Parent')
+  const child = session('child', 'Child', { parentId: parent.id, lastTurn: 'in_progress', processRunning: true })
+  const visits = new SideVisits()
+  const show = (side: OutsideRow) => <Attention {...props} layout={EMPTY_LAYOUT} sideVisits={visits}
+    families={outside.sessionFamilies([parent, side], props.now)} />
+  const { rerender } = render(show(child))
+  select('Working')
+  expect(tab('Recent')).toHaveAccessibleDescription('0')
+  expect(row('Parent').getByRole('button', { name: '1 side session working' })).toBeVisible()
+  visits.record(child.id, child.cardKey, parent.cardKey)
+  rerender(show({ ...child, processRunning: false, lastTurn: 'completed', markedDoneAt: new Date(props.now + 1000).toISOString() }))
+  expect(tab('Working')).toHaveAccessibleDescription('0')
+  select('Recent')
+  expect(tab('Recent')).toHaveAccessibleDescription('1')
+  expect(row('Parent').getByText(/Last visited side session/)).toBeVisible()
+  expect(row('Parent').getByRole('button', { name: 'Mark Child done', pressed: true })).toBeVisible()
+})
+
+it('keeps a completed child reachable under its older parent in Recent', () => {
+  const props = actions()
+  const parent = session('older', 'Older', { lastActivityAt: new Date(props.now - 2 * outside.RECENT_MS).toISOString() })
+  const child = session('done', 'Done', { parentId: parent.id, markedDoneAt: new Date(props.now + 1000).toISOString() })
+  render(view([parent, child], props))
+  select('Recent')
+  expect(tab('Recent')).toHaveAccessibleDescription('1')
+  fireEvent.click(row('Older').getByRole('button', { name: '1 side session' }))
+  expect(row('Older').getByRole('button', { name: 'Open Done' })).toBeVisible()
+})
+
+it.each([true, false])('keeps pins in order and opens the exact child when its parent leaves (direct pin %s)', direct => {
+  const props = actions()
+  const parent = session('parent', 'Parent')
+  const first = session('first', 'First', { parentId: parent.id })
+  const second = session('second', 'Second', { parentId: parent.id })
+  const request = session('request', 'Request', { parentId: first.id, needsYou: true })
+  const layout = { ...EMPTY_LAYOUT, pinned: [second.cardKey, direct ? childPinKey(first.cardKey) : first.cardKey] }
+  const { rerender } = render(view([parent, first, second, request], props, layout))
   select('Pinned')
+  const titles = () => screen.getAllByRole('listitem').map(li => li.getAttribute('aria-label'))
+  expect(titles()).toEqual(['Second', 'First'])
+  rerender(view([parent, first, { ...second, recordActivityAt: new Date(props.now + 1000).toISOString() }, request], props, layout))
+  expect(titles()).toEqual(['Second', 'First'])
+  rerender(view([first, second, request], props, layout))
+  expect(titles()).toEqual(['Second', 'First'])
+  fireEvent.click(row('First').getByRole('button', { name: 'Open First' }))
+  expect(props.onViewSession).toHaveBeenCalledExactlyOnceWith(first)
+  select('Needs You')
+  fireEvent.click(row('First').getByRole('button', { name: 'Review Request' }))
+  expect(props.onViewSession).toHaveBeenLastCalledWith(request)
+})
+
+it('advances unchanged cards across a minute boundary only on the board tick', () => {
+  const props = actions()
+  const projection = createBoardProjection(props.now, true)
+  const at = new Date(props.now - 59_000).toISOString()
+  const parent = session('parent', 'Parent', { lastActivityAt: at })
+  const child = session('child', 'Child', { parentId: parent.id, lastActivityAt: at })
+  const other = session('other', 'Other')
+  const show = () => <Attention {...props} families={projection.families} layout={projection.layout} now={projection.clockAt} />
+  projection.updateRows('outside', [parent, child, other], undefined, props.now)
+  const { rerender } = render(show())
+  select('Recent')
+  const card = vi.spyOn(cards, 'SessionCard')
+  onTestFinished(() => { card.mockRestore() })
+  projection.updateRows('outside', [{ ...other, title: 'Renamed' }], new Set([other.id]), props.now + 2000)
+  rerender(show())
+  expect(card.mock.calls.map(([props]) => props.row.id)).toEqual(['other'])
+  expect(row('Parent').getByText(/Just now/)).toBeVisible()
+  projection.clock(props.now + 2000, true)
+  rerender(show())
+  expect(row('Parent').getByText(/1m ago/)).toBeVisible()
+})
+
+it('skips child comparisons when a compact pin crosses a minute boundary', () => {
+  const props = actions()
+  const at = new Date(props.now - 59_000).toISOString()
+  const seenAt = new Date(props.now).toISOString()
+  const parent = session('parent', 'Parent', { lastActivityAt: at, seenAt })
+  const child = session('child', 'Child', { lastActivityAt: at, seenAt, parentId: parent.id })
+  const layout = { ...EMPTY_LAYOUT, pinned: [parent.cardKey] }
+  const families = outside.sessionFamilies([parent, child], props.now, pinnedOnBoard(layout))
+  const show = (offset: number) => <Attention {...props} now={props.now + offset} families={families} layout={layout} />
+  const { rerender } = render(show(0))
+  select('Pinned')
+  const side = families[0]!.children[0]!
+  const read = vi.fn(() => child)
+  Object.defineProperty(side, 'row', { get: read })
+  rerender(show(5000))
+  expect(read).not.toHaveBeenCalled()
+  fireEvent.click(row('Parent').getByRole('button', { name: 'Details for Parent' }))
+  fireEvent.click(row('Parent').getByRole('button', { name: '1 side session' }))
+  expect(read).toHaveBeenCalled()
+  expect(screen.getByRole('list', { name: 'Side sessions' })).toHaveTextContent('1m ago')
+})
+
+it('keeps a live timer and its closed side list untouched across a minute tick', () => {
+  const props = actions()
+  const at = new Date(props.now - 59_000).toISOString()
+  const parent = session('parent', 'Parent', { lastActivityAt: at, lastTurn: 'in_progress', processRunning: true,
+    step: { tool: null, text: 'Running', startedAt: at } })
+  const child = session('child', 'Child', { parentId: parent.id, lastActivityAt: at })
+  const families = outside.sessionFamilies([parent, child], props.now)
+  const show = (offset: number) => <Attention {...props} now={props.now + offset} families={families} layout={EMPTY_LAYOUT} />
+  const { rerender } = render(show(0))
+  select('Working')
+  const card = vi.spyOn(cards, 'SessionCard')
+  const activity = vi.spyOn(outside, 'activityAt')
+  onTestFinished(() => { vi.restoreAllMocks() })
+  rerender(show(5000))
+  expect(card).not.toHaveBeenCalled()
+  expect(activity).not.toHaveBeenCalledWith(child)
+  fireEvent.click(row('Parent').getByRole('button', { name: '1 side session' }))
+  expect(screen.getByRole('list', { name: 'Side sessions' })).toHaveTextContent('1m ago')
+})
+
+it('shows new child output on a read parent in a pinned group', () => {
+  const parent = session('parent', 'Parent', { seenAt: new Date(Date.now() + 60_000).toISOString() })
+  const child = session('child', 'Child', { parentId: parent.id })
+  const other = session('other', 'Other')
+  render(view([parent, child, other], actions(), {
+    groups: [{ id: 'research', label: 'Research' }],
+    groupOf: { [parent.cardKey]: 'research', [other.cardKey]: 'research' }, pinned: [groupCardKey('research')],
+  }))
+  select('Recent')
+  expect(row('Parent').getByText('New output')).toBeVisible()
+  expect(row('Parent').getByRole('button', { name: '1 side session with new output' })).toBeVisible()
+})
+
+it('checks child ages only for open lists when the parent age stays the same', () => {
+  const props = actions()
+  const parent = session('parent', 'Parent', { lastActivityAt: new Date(props.now - 5000).toISOString() })
+  const child = session('child', 'Child', { parentId: parent.id, lastActivityAt: new Date(props.now - 58000).toISOString() })
+  const families = outside.sessionFamilies([parent, child], props.now)
+  const show = (offset: number) => <Attention {...props} now={props.now + offset} families={families} layout={EMPTY_LAYOUT} />
+  const { rerender } = render(show(0))
+  select('Recent')
+  const activity = vi.spyOn(outside, 'activityAt')
+  onTestFinished(() => { activity.mockRestore() })
+  rerender(show(1000))
+  expect(activity).not.toHaveBeenCalledWith(child)
+  fireEvent.click(row('Parent').getByRole('button', { name: '1 side session' }))
+  const sides = within(screen.getByRole('list', { name: 'Side sessions' }))
+  expect(sides.getByText('Just now')).toBeVisible()
+  rerender(show(3000))
+  expect(sides.getByText('1m ago')).toBeVisible()
+})
+
+it('keeps pinned group order across parent changes and navigation and unpins the actual group', async () => {
+  const props = { ...actions(), pinOrder: { current: new Map() } }
+  const child = session('child', 'Independent child', { parentId: 'missing-parent', lastActivityAt: new Date(props.now + 100).toISOString() })
+  const other = session('other', 'Other', { parentId: 'missing-parent' })
+  const group = groupCardKey('research')
+  const layout = {
+    groups: [{ id: 'research', label: 'Research' }],
+    groupOf: { [other.cardKey]: 'research', [child.cardKey]: 'research' }, pinned: [group],
+  }
+  const { rerender } = render(view([child, other], props, layout))
+  select('Pinned')
+  expect(row('Independent child').getByRole('button', { name: 'Unpin Research' })).toBeVisible()
+  const parent = session('missing-parent', 'Returned')
+  const titles = () => screen.getAllByRole('listitem').map(li => li.getAttribute('aria-label'))
+  rerender(view([child, other, parent], props, layout))
+  expect(titles()).toEqual(['Independent child', 'Other'])
+  const newer = { ...other, recordActivityAt: new Date(props.now + 1000).toISOString() }
+  const folded = outside.sessionFamilies([child, newer, parent], props.now, pinnedOnBoard(layout))
+  const show = (name: string) => <Attention {...props} layout={layout}
+    families={[...folded, ...outside.sessionFamilies([session('unrelated', name)], props.now)]} />
+  rerender(show('Before'))
+  expect(titles()).toEqual(['Independent child', 'Other'])
+  const keep = vi.spyOn(board, 'keepPlaces')
+  onTestFinished(() => { keep.mockRestore() })
+  rerender(show('After'))
+  expect(keep).not.toHaveBeenCalled()
+  rerender(<div />)
+  rerender(show('After'))
+  select('Pinned')
+  expect(titles()).toEqual(['Independent child', 'Other'])
+  rerender(view([child, newer], props, layout))
+  expect(titles()).toEqual(['Independent child', 'Other'])
   await act(async () => fireEvent.click(row('Independent child').getByRole('button', { name: 'Unpin Research' })))
   expect(props.board.pin).toHaveBeenCalledExactlyOnceWith(group, false)
 })
@@ -195,34 +390,42 @@ it('classifies one affected family and renders one changed child at scale, inclu
   const bridge = createFixtureBridge()
   const fire = broadcasts(bridge)
   const list = vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? ids.flatMap(id => rows.get(id) ?? []) : [...rows.values()])
-  const familyReads = vi.spyOn(outside, 'familyMembers')
+  const familyReads = vi.spyOn(sessionCards, 'familyCardProps')
   const arrange = vi.spyOn(board, 'arrangeBoard')
+  const activity = vi.spyOn(outside, 'activityAt')
   const cardRenders = vi.spyOn(cards, 'SessionCard')
+  const chipRenders = vi.spyOn(chips, 'TicketChip')
   const rowRenders = vi.spyOn(brands, 'HostBadge')
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   onTestFinished(() => { vi.restoreAllMocks() })
   const props = actions()
   function ProjectedAttention() {
     const { projection } = useOrbit(bridge)
-    return <Attention families={projection.families} layout={projection.layout} {...props} now={projection.now} />
+    return <Attention families={projection.families} layout={projection.layout} {...props} now={projection.clockAt} />
   }
   await act(async () => { render(<ProjectedAttention />) })
   expect(rows.size).toBe(170)
-  expect(screen.getAllByRole('listitem')).toHaveLength(170)
+  expect(screen.getAllByRole('listitem')).toHaveLength(20)
   expect(familyReads).toHaveBeenCalledTimes(20)
-  expect(cardRenders).toHaveBeenCalledTimes(170)
-  expect(rowRenders).toHaveBeenCalledTimes(170)
+  expect(cardRenders).toHaveBeenCalledTimes(20)
+  expect(rowRenders).toHaveBeenCalledTimes(20)
 
+  for (const button of screen.getAllByRole('button', { name: /^\d+ side sessions$/ })) fireEvent.click(button)
+  expect(screen.getAllByRole('listitem')).toHaveLength(170)
   const rename = (id: string, title: string) => rows.set(id, { ...rows.get(id)!, title })
-  const clear = () => { arrange.mockClear(); list.mockClear(); familyReads.mockClear(); cardRenders.mockClear(); rowRenders.mockClear() }
+  const clear = () => {
+    for (const spy of [activity, chipRenders, arrange, list, familyReads, cardRenders, rowRenders]) spy.mockClear()
+  }
   clear()
   rename('child-3-5', 'Visible update')
   await fire({ kind: 'outside', outsideIds: ['child-3-5'] })
   expect(list.mock.calls).toEqual([[['child-3-5']]])
+  expect(activity.mock.calls.filter(([row]) => 'parentId' in row && row.parentId && row.parentId !== 'parent-3')).toHaveLength(0)
   expect(familyReads.mock.calls.map(([family]) => family.row.id)).toEqual(['parent-3'])
   expect(cardRenders).toHaveBeenCalledTimes(1)
   expect(rowRenders).toHaveBeenCalledTimes(1)
-  expect(row('Visible update').getByRole('button', { name: 'Open Visible update' })).toBeInTheDocument()
+  expect(chipRenders).toHaveBeenCalledTimes(2) // the parent and the one changed child
+  expect(screen.getByRole('button', { name: 'Open Visible update' })).toBeInTheDocument()
 
   clear()
   hidden.mockReturnValue(true)
@@ -234,13 +437,15 @@ it('classifies one affected family and renders one changed child at scale, inclu
   expect(familyReads).not.toHaveBeenCalled()
   expect(cardRenders).not.toHaveBeenCalled()
   expect(rowRenders).not.toHaveBeenCalled()
+  expect(chipRenders).not.toHaveBeenCalled()
   hidden.mockReturnValue(false)
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(list).toHaveBeenCalledTimes(1)
   expect(familyReads.mock.calls.map(([family]) => family.row.id)).toEqual(['parent-12'])
   expect(cardRenders).toHaveBeenCalledTimes(1)
   expect(rowRenders).toHaveBeenCalledTimes(1)
-  expect(row('Caught up').getByRole('button', { name: 'Open Caught up' })).toBeInTheDocument()
+  expect(chipRenders).toHaveBeenCalledTimes(2) // the parent and the one changed child
+  expect(screen.getByRole('button', { name: 'Open Caught up' })).toBeInTheDocument()
 
   select('Working')
   clear()
@@ -250,6 +455,7 @@ it('classifies one affected family and renders one changed child at scale, inclu
   expect(arrange).not.toHaveBeenCalled()
   expect(cardRenders).not.toHaveBeenCalled()
   expect(rowRenders).not.toHaveBeenCalled()
+  expect(chipRenders).not.toHaveBeenCalled()
 })
 
 it('mounts only the requested pages of Recent and keeps the full count', () => {

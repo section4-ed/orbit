@@ -1,8 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { arrangeBoard, patchSteadyCards, steadyOrder, type BoardCard } from '../../shared/board'
+import { arrangeBoard, patchSteadyCards, steadyOrder, unreadAt, type BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
 import type { BoardLayout } from '../../shared/types'
 import type { SessionCardProps } from './SessionCard'
+
+/** A family has one placement, but Done acts on the parent. Ordered cards can highlight an unread child. */
+export function familyCardProps(family: SessionFamily, ordered?: BoardCard) {
+  const { row, children, waitingOn, ownPlacement } = family
+  const { column, reason, unseen, done, background, jobs } = ordered ?? family.placement
+  const unread = !ordered && column === 'recent' ? unreadAt(family) : 0
+  return {
+    row, sideSessions: children, waitingOn, ownPlacement, column, reason, unseen: unseen || !!unread, background, jobs,
+    done: ownPlacement.done, cardDone: done, activeAt: new Date(unread || (ordered?.at ?? family.at)).toISOString(),
+  }
+}
 
 /** The order a board last showed its cards in, per ownership and host combination, for steadyOrder. */
 export type BoardOrder = Map<string, BoardCard[]>

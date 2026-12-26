@@ -93,7 +93,7 @@ import { LinkHost } from './links/LinkedWork'
 import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
 import type { Choice, Meeting } from './links/directory'
 import { Plan } from './plan/Plan'
-import type { SideCardOrder } from './plan/AttentionRows'
+import type { PinOrder } from './plan/AttentionRows'
 import { PlanMeetingContextToggle } from './plan/PlanMeetingContext'
 import type { ReplyTarget, PlanDraftHandler } from './plan/WorkflowState'
 import { usePlanLinks } from './plan/usePlanLinks'
@@ -285,7 +285,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const homeSky = useHomeSky(solarSystemBackground.ready && solarSystemBackground.enabled)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
-  const sideCardOrder = useRef<SideCardOrder>(new Map())
+  const planPinOrder = useRef<PinOrder>(new Map())
   const [previousPosition] = useState(() => new PreviousPosition())
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
@@ -1097,7 +1097,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}
                       composerContext={<PlanMeetingContextToggle draft={planDraft} context={plan.meetingContext} />}
                       blocked={plan.meeting === undefined ? 'Loading your day…' : undefined}>
-                      <Plan directory={linkDirectory} bridge={bridge} {...sessionCards} sideOrder={sideCardOrder}
+                      <Plan directory={linkDirectory} bridge={bridge} {...sessionCards} sideVisits={sideVisits} pinOrder={planPinOrder}
                         onComposerMeeting={plan.onComposerMeeting} meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting ?? null}
                         onMeeting={item => { if (item !== undefined) setLinkedMeeting(undefined); plan.onMeeting(item) }}
                         attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} onTaskError={setPlanError} />

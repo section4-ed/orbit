@@ -240,7 +240,7 @@ export function keepPlaces<T>(shown: T[], items: T[], spot: (item: T) => string)
 // A read parent can have unread children. Children are newest first and the projection
 // keeps unchanged families by identity, so only a changed family needs a new lookup.
 const unreadTimes = new WeakMap<SessionFamily, number>()
-function unreadAt(family: SessionFamily) {
+export function unreadAt(family: SessionFamily) {
   if (!family.children.length) return family.placement.column === 'recent' && family.placement.unseen ? family.at : 0
   const cached = unreadTimes.get(family)
   if (cached !== undefined) return cached

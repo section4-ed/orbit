@@ -1,3 +1,5 @@
+import { ToolCallLineReader } from '../../tickets/parse'
+import type { TicketFinds } from '../../../shared/tickets'
 import { McpProgress } from '../mcpProgress'
 import { DEFAULT_TRACKER_GUIDANCE, QUEUED_TRACKER_GUIDANCE, REFUSAL } from '../../tickets/policy'
 import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
@@ -127,6 +129,7 @@ import type { ThreadGoalSetResponse } from './protocol/v2/ThreadGoalSetResponse'
 
 export interface CodexAdapterOptions {
   mcpProgress?: McpProgress
+  onLinearTickets?(threadId: string, finds: TicketFinds, at: number): void
   trackerGuidance?(threadId: string, runId?: string): string
   trackerRefused?(threadId: string, operation: TrackerWrite): void
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
@@ -3052,6 +3055,24 @@ export class CodexAdapter implements ProviderAdapter {
     return session
   }
 
+  // The app-server reports completions before the next rollout scan. Feed only the active
+  // thread's result through the same checks. The saved rollout remains the recovery path.
+  private linearCompletion(threadId: string, item: Extract<ThreadItem, { type: 'mcpToolCall' }>, at: number) {
+    if (!this.opts.onLinearTickets || item.server !== 'codex_apps' || typeof item.tool !== 'string' || !item.tool.startsWith('linear.') ||
+        item.status !== 'completed' || item.error || !item.result || !Number.isFinite(at)) return
+    try {
+      // The wire puts app identity in appContext and signals failure via status/error.
+      // Preserve any explicit error flag supplied alongside those fields.
+      const finds = ToolCallLineReader.codexCompletion(threadId, {
+        ...item, type: 'McpToolCall', appName: item.appContext?.appName, actionName: item.appContext?.actionName,
+        result: { isError: false, ...item.result },
+      }, at)
+      if (finds.created.length || finds.seen.length) this.opts.onLinearTickets(threadId, finds, at)
+    } catch {
+      console.warn('[orbit] Could not apply a live Linear result. The record scan will check it again.')
+    }
+  }
+
   private mcpForTurn(s: Session, turnId: string) {
     return s.activeTurnId === turnId ? this.opts.mcpProgress : s.resumingMcp
   }
@@ -3172,7 +3193,10 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
         const item = n.params.item
-        if (item.type === 'mcpToolCall') this.mcpForTurn(s, n.params.turnId)?.finish(s.runId, item.id, n.params.turnId)
+        if (item.type === 'mcpToolCall') {
+          this.mcpForTurn(s, n.params.turnId)?.finish(s.runId, item.id, n.params.turnId)
+          if (s.activeTurnId === n.params.turnId) this.linearCompletion(n.params.threadId, item, n.params.completedAtMs)
+        }
         if (item.type === 'fileChange') this.fileChanges.delete(`${n.params.threadId}:${item.id}`)
         if (item.type === 'agentMessage') {
           this.flushHeldAnswer(s, item.id)

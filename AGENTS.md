@@ -256,6 +256,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/providers/rollout.test.ts` and `tests/main/providers/history.test.ts`.
   A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
   `tests/main/sessionTools/handoffs.test.ts`.
+  Live Codex Linear results update only the affected ticket owners. Count notifications and provider calls
+  in `tests/main/providers/codex.test.ts`.
   A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
   only the affected cards (`tests/renderer/Agents.test.tsx`).

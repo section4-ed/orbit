@@ -193,6 +193,21 @@ describe('ticket store', () => {
     expect(ticketsForSession(db, 'codex', PARENT)).toEqual([page])
   })
 
+  it('applies a page listed before creation only to the matching UUID, without importing list text', () => {
+    const uuid = crypto.randomUUID()
+    const page = ticket({ title: 'Unrelated list title', status: 'Done', statusType: 'completed' })
+    const read = { ticket: page, uuid, at: 200, createdAt: null, onlyIfKnown: true as const }
+    expect(storeTickets(db, 'codex', FORK, { created: [], seen: [read] }, 200)).toBe(false)
+    expect(stored(page.id)).toBeUndefined()
+    const bare = ticket({ url: null, description: null, updatedAt: null, status: null, statusType: null })
+    const create = { ticket: bare, uuid, at: 100, createdAt: 100 }
+    const owners: { provider: Provider; nativeRef: string }[] = []
+    storeTickets(db, 'codex', PARENT, { created: [create], seen: [] }, 300, owners)
+    expect(owners).toEqual([{ provider: 'codex', nativeRef: PARENT }])
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...page, title: bare.title, description: null }])
+    expect(ticketsForSession(db, 'codex', FORK)).toEqual([])
+  })
+
   it('uses an unscoped lookup only for a known issue with the same UUID and key', () => {
     const uuid = crypto.randomUUID()
     const done = ticket({ url: null, status: 'Done', statusType: 'completed', updatedAt: '2026-11-15T10:00:00.000Z' })

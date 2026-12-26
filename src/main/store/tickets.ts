@@ -141,6 +141,25 @@ function conflicts(stored: TicketRecord | null, uuid: string | null | undefined,
   return httpUrl(stored.url)?.pathname.split('/')[1] !== httpUrl(url)?.pathname.split('/')[1]
 }
 
+// Newer sessions scan first. Keep a bounded set of verified list pages until we encounter
+// their creations, without importing unrelated issues or their text into the database.
+const recentPages = new WeakMap<DatabaseSync, Map<string, Found>>()
+const MAX_RECENT_PAGES = 1000
+
+function rememberPage(db: DatabaseSync, read: Found, uuid: string) {
+  const { id } = read.ticket
+  const page = { ...read, fallbackTitle: true as const, ticket: { ...read.ticket, title: id, description: null } }
+  afterCommit(db, () => {
+    let pages = recentPages.get(db)
+    if (!pages) recentPages.set(db, pages = new Map())
+    const previous = pages.get(uuid)
+    if (previous && (previous.at ?? 0) > (page.at ?? 0)) return
+    pages.delete(uuid)
+    pages.set(uuid, page)
+    if (pages.size > MAX_RECENT_PAGES) pages.delete(pages.keys().next().value!)
+  })
+}
+
 /**
  * Stores what a result said about a ticket (merge), its state as of Linear's updatedAt, else as of the result line's
  * time, else of unknown time. Returns the stored key and whether a displayed field changed.
@@ -151,7 +170,10 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown, fallback
   const keyObservedAt = at ?? observedAt
   const alias = aliasFor(db, ticket.id)
   let stored = storedTicket(db, alias ?? ticket.id)
-  if (onlyIfKnown && (!uuid || stored?.uuid !== uuid || alias)) return null
+  if (onlyIfKnown && (!uuid || stored?.uuid !== uuid || alias)) {
+    if (!stored && uuid && ticket.url) rememberPage(db, { ticket, uuid, at, onlyIfKnown, createdAt: null }, uuid)
+    return null
+  }
   // A URL-less legacy observation may come from any workspace. Keep it separate
   // from a verified UUID in either scan order, even when its timestamp is newer.
   if (stored && !stored.uuid && !stored.url && uuid) stored = null
@@ -206,6 +228,12 @@ export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: s
       const written = writeTicket(db, found, updated)
       if (!written) continue
       if (written.changed) changed = true
+      const uuid = found.uuid
+      const page = uuid && recentPages.get(db)?.get(uuid)
+      if (uuid && page && page.ticket.id === written.id) {
+        if (writeTicket(db, page, updated)?.changed) changed = true
+        afterCommit(db, () => recentPages.get(db)?.delete(uuid))
+      }
       const linked = stmt(db, 'INSERT OR IGNORE INTO session_tickets (ticket_id, provider, native_ref, created_at) VALUES (?, ?, ?, ?)').run(
         written.id,
         provider,

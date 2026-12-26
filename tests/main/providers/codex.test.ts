@@ -8,6 +8,8 @@ import type { RelayAnswer, RelayGate } from '../../../src/main/providers/codex/t
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory } from './fakeAppServer'
 import { msg } from '../helpers'
+import { recordTickets, ticketsForSession } from '../../../src/main/store/tickets'
+import type { SessionRef } from '../../../src/main/store/scans'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, finalAnswerSince } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
@@ -121,6 +123,63 @@ describe('CodexAdapter', () => {
     await adapter.stop('run-1')
     expect(mcpProgress.current('run-1')).toBeNull()
     expect(changed).toHaveBeenCalledTimes(5)
+  })
+
+  it('links a live Linear write, then updates its owner without a provider read or a rollout scan', async () => {
+    const db = openDb(':memory:')
+    const changes: SessionRef[] = []
+    const { adapter, server, types, waitFor } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' }, undefined, {
+      onLinearTickets: (ref, finds, at) => recordTickets(db, 'codex', ref, finds, at, changes),
+    })
+    try {
+      await adapter.start(cfg(), msg('Create an issue'))
+      await waitFor(() => types().includes('turn.started'))
+      const threadId = fixtureThreadId('simple')
+      const turnId = fixtureTurnId('simple')
+      const before = server().received.length
+      const issue = { id: crypto.randomUUID(), identifier: 'SAMPLE-18', title: 'Sort samples' }
+      const result = (structuredContent: Json) => ({
+        structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }], _meta: null,
+      })
+      const create = {
+        type: 'mcpToolCall', id: 'create', server: 'codex_apps', tool: 'linear.CreateIssue', status: 'completed',
+        appContext: { appName: 'Linear', actionName: 'CreateIssue' }, readOnlyHint: false, arguments: { title: issue.title },
+        error: null, result: result({ issue }),
+      }
+      const send = (item: Json, fields: Json = {}) => server().emitLine({
+        method: 'item/completed', params: { threadId, turnId, completedAtMs: 1000, item, ...fields },
+      })
+      send(create, { threadId: 'unknown' })
+      send(create, { turnId: 'stale' })
+      send({ ...create, status: 'failed' })
+      send({ ...create, error: { message: 'failed' } })
+      send({ ...create, result: { ...create.result, isError: true } })
+      send({ ...create, server: 'other' })
+      send({ ...create, appContext: { appName: 'Other', actionName: 'CreateIssue' } })
+      const owner = { provider: 'codex', nativeRef: threadId }
+      const tickets = () => ticketsForSession(db, 'codex', threadId)
+      expect(tickets()).toEqual([])
+      send(create)
+      await waitFor(() => changes.length === 1)
+      expect(changes.splice(0)).toEqual([owner])
+      expect(tickets()).toMatchObject([{ id: issue.identifier, title: issue.title, url: null }])
+
+      const link = { ...issue, status: 'Done', url: 'https://linear.app/demo/issue/SAMPLE-18' }
+      const list = {
+        ...create, id: 'read', tool: 'linear.ListIssues', appContext: { appName: 'Linear', actionName: 'ListIssues' },
+        readOnlyHint: true, arguments: {}, result: result({ page: { offset: 0, count: 1, hasMore: false }, issues: [link] }),
+      }
+      send(list, { completedAtMs: 2000 })
+      send(list, { completedAtMs: 2000 })
+      send(create)
+      await waitFor(() => tickets()[0]?.status === 'Done')
+      expect(changes).toEqual([owner])
+      expect(tickets()).toMatchObject([{ id: issue.identifier, title: issue.title, url: link.url }])
+      expect(server().received).toHaveLength(before)
+    } finally {
+      await adapter.dispose()
+      db.close()
+    }
   })
 
   it('maps agentMessage and turn/completed', async () => {

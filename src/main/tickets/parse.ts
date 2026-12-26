@@ -56,9 +56,10 @@ const LINEAR_TOOLS = ['save_issue', 'create_issue', 'update_issue', 'get_issue',
 const LINEAR_TOOL_MARK = '_issue'
 const CODEX_LINEAR_TOOL_MARK = /linear_(?:createissue|retrieveentities)|CreateIssue|RetrieveEntities/
 
-type CodexLinearTool = 'create' | 'retrieve'
+type CodexLinearTool = 'create' | 'retrieve' | 'list'
 const CREATE_ISSUE = 'linear.CreateIssue'
 const RETRIEVE_ENTITIES = 'linear.RetrieveEntities'
+const LIST_ISSUES = 'linear.ListIssues'
 const FETCH_ISSUE = 'linear.fetch'
 
 const codexLinearNamespace = (namespace: unknown): boolean =>
@@ -142,6 +143,7 @@ function issueEvidence(v: Record<string, unknown>, tool?: CodexLinearTool) {
   const url = str(v.url)
   if (!id || (url !== null && !isIssueUrl(url, id))) return null
   if (tool) {
+    if (tool === 'list' && (!isTicketId(v.identifier) || !isUuid(v.id))) return null
     if (v.trashed === true) return null
     if (v.url != null && (url === null || !/^https:\/\/linear\.app\//i.test(url) || /[\\\s]/.test(url))) return null
     if ((tool === 'retrieve' || v.entityName !== undefined) && v.entityName !== 'Issue') return null
@@ -191,7 +193,8 @@ function failedIssueResult(value: unknown, tool?: CodexLinearTool): boolean {
   return isToolResultError(value) || (tool !== undefined && isRecord(value) && (
     (value.isError != null && value.isError !== false) || (value.is_error != null && value.is_error !== false) ||
     value.success === false ||
-    (!isTicketStateType(value.statusType) && !(value.entityName === 'Issue' && isTicketId(value.identifier)) &&
+    (!isTicketStateType(value.statusType) &&
+      !(isTicketId(value.identifier) && (value.entityName === 'Issue' || (tool === 'list' && isUuid(value.id)))) &&
       (value.status === 'failed' || value.status === 'rejected' || value.status === 'cancelled')) ||
     !!value.error || (value.errors != null && (!Array.isArray(value.errors) || value.errors.length > 0))
   ))
@@ -233,6 +236,7 @@ const wrapsResult = (value: Record<string, unknown>): boolean =>
   value.content != null || value.text != null || value.output != null || value.structuredContent != null
 
 function codexIssuePayload(value: unknown, tool: CodexLinearTool): Record<string, unknown>[] | null {
+  if (tool === 'list' && (!isRecord(value) || !Array.isArray(value.issues))) return null
   let items = Array.isArray(value) ? value : [value]
   if (isRecord(value)) {
     if (failedIssueResult(value, tool) || wrapsResult(value)) return null
@@ -252,12 +256,12 @@ function codexIssuePayload(value: unknown, tool: CodexLinearTool): Record<string
 }
 
 /** Compare only identity and links. The structured representation owns the ticket's other fields. */
-function agreesWithText(structured: Record<string, unknown>[], text: Record<string, unknown>[]): boolean {
+function agreesWithText(structured: Record<string, unknown>[], text: Record<string, unknown>[], tool: 'create' | 'list' = 'create'): boolean {
   if (structured.length !== text.length) return false
   const key = (item: Record<string, unknown>): string | null => {
     const kind = item.entityName ?? item.type ?? 'Issue'
     if (kind !== 'Issue') return JSON.stringify([kind, item.id, item.identifier])
-    const evidence = issueEvidence(item, 'create')
+    const evidence = issueEvidence(item, tool)
     return evidence && JSON.stringify([kind, evidence.id, evidence.uuid])
   }
   const byKey = new Map(structured.map((item) => [key(item), item]))
@@ -275,7 +279,7 @@ function agreesWithText(structured: Record<string, unknown>[], text: Record<stri
 function codexIssueRecords(value: unknown, tool: CodexLinearTool, depth: number): Record<string, unknown>[] | null | undefined {
   if (depth < 0) return null
   if (typeof value === 'string') {
-    const parsed = parseJsonObject<unknown>(value) ?? linearResultText(value)
+    const parsed = parseJsonObject<unknown>(value) ?? linearResultText(value, tool === 'list')
     if (parsed === null) return null
     if (!parsed) {
       const failed = /^\s*(?:error\b|failed\b|failure\b|write refused\b|access denied\b|permission denied\b|could not\b)/i.test(value) ||
@@ -292,6 +296,7 @@ function codexIssueRecords(value: unknown, tool: CodexLinearTool, depth: number)
   const { text, content, output, structuredContent } = value
   if (wrapsResult(value)) {
     if (value.id != null || value.identifier != null || value.uuid != null || value.issue != null || value.entities != null) return null
+    if (tool === 'list' && value.issues != null) return null
     if (text != null) {
       if (content != null || output != null || structuredContent != null || typeof text !== 'string' ||
           (value.type != null && value.type !== 'text' && value.type !== 'input_text')) return null
@@ -303,7 +308,8 @@ function codexIssueRecords(value: unknown, tool: CodexLinearTool, depth: number)
     const structured = codexIssuePayload(structuredContent, tool)
     if (!structured || display == null || (Array.isArray(display) && display.length === 0)) return structured
     const companion = codexIssueRecords(display, tool, depth - 1)
-    return companion === undefined || (companion && agreesWithText(structured, companion)) ? structured : null
+    return companion === undefined || (companion && agreesWithText(structured, companion, tool === 'list' ? 'list' : 'create'))
+      ? structured : null
   }
   return codexIssuePayload(value, tool)
 }
@@ -508,6 +514,13 @@ function callCreated({ creates, script }: PendingCall, found: FoundIssue, at: nu
 }
 
 export class ToolCallLineReader {
+  /** A routed live completion stands alone. Only the rollout can pair calls across events. */
+  static codexCompletion(nativeRef: string, item: unknown, at: number): TicketFinds {
+    const reader = new ToolCallLineReader('codex', Date.now, nativeRef)
+    reader.completedLinearCall(item, 0, at)
+    return reader.finds()
+  }
+
   private readonly pending = new Map<string, PendingCall>()
   private readonly compact = new Map<string, CompactCreation>()
   // A lookup in this read may omit the title. Never persist it with the pending identity.
@@ -609,7 +622,8 @@ export class ToolCallLineReader {
     if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK) || namesArtifactTool(line)) return true
     if (this.provider === 'codex') {
       if (line.includes('"session_meta"') || (this.inherited && line.includes('"thread_id"'))) return true
-      if (line.includes('"McpToolCall"') && (line.includes(CREATE_ISSUE) || line.includes(RETRIEVE_ENTITIES) || line.includes(FETCH_ISSUE))) return true
+      if (line.includes('"McpToolCall"') &&
+          (line.includes(CREATE_ISSUE) || line.includes(RETRIEVE_ENTITIES) || line.includes(LIST_ISSUES) || line.includes(FETCH_ISSUE))) return true
       if ((line.includes('"function_call"') || line.includes('"custom_tool_call"')) && CODEX_LINEAR_TOOL_MARK.test(line)) return true
     }
     for (const id of this.pending.keys()) if (line.includes(id)) return true
@@ -669,8 +683,8 @@ export class ToolCallLineReader {
     if (!isRecord(item) || item.type !== 'McpToolCall' || item.server !== 'codex_apps' ||
         (item.appName != null && item.appName !== 'Linear') || item.status !== 'completed' ||
         !str(item.id) || !Number.isFinite(at) || !isRecord(item.arguments)) return
-    if (item.tool !== CREATE_ISSUE && item.tool !== RETRIEVE_ENTITIES && item.tool !== FETCH_ISSUE) return
-    const tool = item.tool === FETCH_ISSUE ? 'retrieve' : codexLinearTool(item.tool)
+    if (item.tool !== CREATE_ISSUE && item.tool !== RETRIEVE_ENTITIES && item.tool !== LIST_ISSUES && item.tool !== FETCH_ISSUE) return
+    const tool = item.tool === LIST_ISSUES ? 'list' : item.tool === FETCH_ISSUE ? 'retrieve' : codexLinearTool(item.tool)
     if (!tool || failedIssueResult(item, tool) || !isRecord(item.result) || item.result.isError !== false ||
         !isRecord(item.result.structuredContent)) return
     if (item.tool === FETCH_ISSUE) {
@@ -678,10 +692,12 @@ export class ToolCallLineReader {
       if (issue) this.codexLinearResult({ start, native: true }, 'retrieve', issue, at)
       return
     }
+    if (tool === 'create' && (item.readOnlyHint === true ||
+        (item.actionName != null && item.actionName !== 'CreateIssue'))) return
     const input = tool === 'create' ? JSON.stringify(item.arguments) : undefined
     // Without a page, require an explicit write with a single structured issue and the requested title.
     const issue = item.result.structuredContent.issue
-    const writeTitle = item.actionName === 'CreateIssue' && item.readOnlyHint === false &&
+    const writeTitle = tool === 'create' && item.actionName === 'CreateIssue' && item.readOnlyHint === false &&
       isRecord(issue) && isUuid(issue.id) && isTicketId(issue.identifier) ? str(item.arguments.title) : null
     this.codexLinearResult({ start, input, native: true, writeTitle }, tool, item.result, at)
   }
@@ -758,7 +774,7 @@ export class ToolCallLineReader {
     }
     const records = codexIssueRecords(content, tool, UNWRAP_DEPTH + 1)
     if (!records) return
-    if (call.native && this.pending.size) {
+    if (tool !== 'list' && call.native && this.pending.size) {
       // Match both the operation and returned identities. A separate direct call still counts.
       const candidate = { records, used: false }
       for (const pending of this.pending.values()) {
@@ -805,7 +821,7 @@ export class ToolCallLineReader {
 
     const counts = new Map<string, number>()
     for (const record of records) {
-      if (record.entityName !== 'Issue' && record.type !== 'Issue') continue
+      if (tool !== 'list' && record.entityName !== 'Issue' && record.type !== 'Issue') continue
       const id = isTicketId(record.identifier) ? record.identifier : isTicketId(record.id) ? record.id : null
       const uuid = issueUuid(record)
       if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
@@ -829,21 +845,23 @@ export class ToolCallLineReader {
         (Number.isNaN(createdAt) || createdNear(createdAt, receipt.at)) ? receipt : undefined
       // A page with a UUID may be read before its creator or after the receipt expires.
       // Retain it as a read without letting the placeholder replace a real title.
-      const sparse = call.native && uuid && url && !('title' in record)
-      const title = sparse && (matched || !receipt || at > receipt.at + PENDING_HOLD_MS)
+      const statusOnly = tool === 'list' && !url && !!str(record.status)
+      const sparse = call.native && uuid && (url || statusOnly) && !('title' in record)
+      const title = sparse && (statusOnly || matched || !receipt || at > receipt.at + PENDING_HOLD_MS)
         ? (matched && this.nativeReceipts?.get(matched)?.title) ?? id : undefined
       const found = toFound(title ? { ...record, title } : record, evidence, tool)
       if (!found) continue
-      if (!url) {
-        if (uuid) this.seen.push({ ...asFound(found, at), onlyIfKnown: true })
-        continue
-      }
+      if (!url && !uuid) continue
       const entry = matched ? asFound({ ...found, createdAt }, at, matched.at) : asFound(found, at)
       if (title) entry.fallbackTitle = true
       if (matched) {
         this.compact.delete(matched.id)
         this.created.push(entry)
-      } else this.seen.push(entry)
+      } else {
+        // A broad list can refresh issues we already know without importing unrelated rows.
+        if (!url || tool === 'list') entry.onlyIfKnown = true
+        this.seen.push(entry)
+      }
     }
   }
 }

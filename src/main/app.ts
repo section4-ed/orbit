@@ -55,7 +55,7 @@ import { applyApprovalHook, setApprovalHook, approvalHookPaths, everyHooksFile, 
 import { claudeSettingsPath } from './hooks/claudeSettings'
 import { userProcesses } from './detached'
 import { removeLeftoverScripts } from './hooks/leftoverScripts'
-import { applyTicketStates, openTickets } from './store/tickets'
+import { applyTicketStates, openTickets, recordTickets } from './store/tickets'
 import { TicketRefresher } from './tickets/refresh'
 import { GitProgressPoller } from './git/progress'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from './folderGrant'
@@ -697,6 +697,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     }),
     new CodexAdapter({
       mcpProgress,
+      onLinearTickets: (threadId, finds, at) => {
+        const owners: SessionRef[] = []
+        recordTickets(db, 'codex', threadId, finds, at, owners)
+        if (owners.length) rowData.send(owners)
+      },
       trackerRefused: (id, operation) => recordTrackerRefusal(db, 'codex', id, operation),
       trackerGuidance: (threadId, runId) => codexTrackerGuidance(db, threadId, runId),
       launchPending: (runId, caller) => supervisor.codexLaunchPending(runId, caller),

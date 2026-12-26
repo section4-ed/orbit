@@ -372,6 +372,92 @@ describe('ToolCallLineReader: current Codex Linear connector', () => {
       expect(read(fetch())).toMatchObject({ created: [], seen: [found] })
     })
 
+    describe('ListIssues', () => {
+      type ListedIssue = { id: string; identifier: string; title: string; url?: string | null; status?: string }
+      const listed = { ...receipt, url: URL, status: 'In Progress' }
+      const listPage = (issues: ListedIssue[]) => ({ page: { offset: 0, count: issues.length, hasMore: false }, issues })
+      const listText = (issues: ListedIssue[]) => [
+        'page:', ' offset: 0', ' count: ' + issues.length, ' hasMore: false', 'issues:',
+        ...issues.flatMap(issue => [' -', ...Object.entries(issue).map(([key, value]) => '  ' + key + ': ' + value)]),
+      ].join('\n')
+      const list = (result = envelope(listText([listed]), listPage([listed])), item = {}, payload = {}) =>
+        event('linear.ListIssues', result, { arguments: {}, ...item }, payload)
+      const found = { uuid: UUID, ticket: { id: ID, title: TITLE, url: URL, status: 'In Progress' } }
+
+      it('refreshes a known issue and pairs the page with a separate matching creation receipt', () => {
+        expect(read(list())).toMatchObject({ created: [], seen: [{ ...found, onlyIfKnown: true }] })
+        expect(read(created, list())).toMatchObject({ created: [found], seen: [] })
+      })
+
+      it('never promotes a read-only creation, including when the page arrives separately', () => {
+        const readOnly = { ...write, readOnlyHint: true }
+        expect(read(event('linear.CreateIssue', create, readOnly), list()).created).toEqual([])
+        const result = envelope(issueText + '\n url: ' + URL, { issue: { ...receipt, url: URL } })
+        expect(read(event('linear.CreateIssue', result, readOnly)).created).toEqual([])
+      })
+
+      it('preserves the stored title for a status-only row', () => {
+        const row = { id: UUID, identifier: ID, status: 'Done' }
+        const payload = { page: { offset: 0, count: 1, hasMore: false }, issues: [row] }
+        expect(read(list(envelope(JSON.stringify(payload), payload)))).toMatchObject({
+          created: [], seen: [{ uuid: UUID, onlyIfKnown: true, fallbackTitle: true, ticket: { id: ID, status: 'Done', url: null } }],
+        })
+      })
+
+      it('reads multiple issues with optional filter, URL and status fields', () => {
+        const second = { id: OTHER_UUID, identifier: 'SAMPLE-7427', title: 'Import another category' }
+        const issues = [listed, second]
+        const display = 'generatedFilter:\n title:\n  contains: category\n' + listText(issues)
+        expect(read(list(envelope(display, { generatedFilter: { title: { contains: 'category' } }, ...listPage(issues) }))))
+          .toMatchObject({
+            created: [],
+            seen: [
+              { ...found, onlyIfKnown: true },
+              { uuid: OTHER_UUID, onlyIfKnown: true, ticket: { id: second.identifier, url: null, status: null } },
+            ],
+          })
+        expect(read(created, list(envelope(listText([{ ...listed, url: null }]), listPage([{ ...listed, url: null }])))))
+          .toMatchObject({ created: [], seen: [{ uuid: UUID, onlyIfKnown: true, ticket: { id: ID, url: null } }] })
+      })
+
+      it('pairs the matching row on a broad page and limits other rows to known tickets', () => {
+        const others = Array.from({ length: 100 }, (_, index) => {
+          const identifier = 'SAMPLE-' + (8_000 + index)
+          return { id: crypto.randomUUID(), identifier, title: 'A separate synthetic issue', url: URL.replace(ID, identifier) }
+        })
+        const issues = [...others, listed]
+        const result = read(created, list(envelope(listText(issues), listPage(issues))))
+        expect(result.created).toMatchObject([found])
+        expect(result.seen.map(row => [row.ticket.id, row.onlyIfKnown])).toEqual(others.map(issue => [issue.identifier, true]))
+      })
+
+      it('rejects contradictory displays, invalid identities and failed results', () => {
+        const invalid = { ...listed, id: ID }
+        const otherWorkspace = { ...listed, url: URL.replace('example-workspace', 'other-workspace') }
+        for (const result of [
+          envelope(listText([{ ...listed, id: OTHER_UUID }]), listPage([listed])),
+          envelope(listText([otherWorkspace]), listPage([listed])),
+          envelope(listText([]), listPage([listed])),
+          envelope(listText([listed]).replace('  identifier:', ' identifier:'), listPage([listed])),
+          envelope(listText([invalid]), listPage([invalid])),
+          envelope(listText([listed]), listPage([listed, { ...listed, id: OTHER_UUID }])),
+          envelope(listText([listed])),
+          envelope('Error: access denied', listPage([listed])),
+          { ...envelope(listText([listed]), listPage([listed])), isError: true },
+        ]) expect(read(created, list(result))).toEqual({ created: [], seen: [] })
+      })
+
+      it('ignores a list completed outside the session or reported by a different tool', () => {
+        const result = envelope(listText([listed]), listPage([listed]))
+        for (const call of [
+          list(result, {}, { thread_id: OTHER_UUID }),
+          list(result, { server: 'other' }),
+          list(result, { tool: 'linear.RetrieveEntities' }),
+          list(result, { status: 'failed' }),
+        ]) expect(read(created, call)).toEqual({ created: [], seen: [] })
+      })
+    })
+
     it('rejects inconsistent or non-issue fetch documents and never reads identity from the body', () => {
       for (const bad of [
         fetch(doc, doc, 'issue:SAMPLE-321'), fetch({ ...doc, id: 'issue:SAMPLE-321' }),

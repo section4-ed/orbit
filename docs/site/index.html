@@ -6,7 +6,9 @@
 <title>Orbit | Manage a team of AI agents on your Mac</title>
 <meta name="description" content="Run Claude Code, Codex, Gemini and Copilot sessions side by side on your Mac. Manage recurring work, see what needs you and wake up to a Night shift briefing.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="media/icon.png">
+<link rel="icon" type="image/png" sizes="180x180" href="media/icon.png?v=vortex">
+<link rel="icon" type="image/svg+xml" sizes="any" href="media/Vortex.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="media/icon.png?v=vortex">
 <script>
   // Before first paint: the visitor's pick, else their system's, so the page never flashes the other theme. The hero
   // video's poster for that theme is fetched now, not when the deferred theme.js names it.
@@ -42,7 +44,13 @@
 
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="./"><img src="media/icon.png" alt="">Orbit</a>
+    <a class="brand" href="./">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/icon-dark.png">
+        <img src="media/icon.png?v=vortex" data-light="media/icon.png?v=vortex" data-dark="media/icon-dark.png" width="28" height="28" alt="">
+      </picture>
+      Orbit
+    </a>
     <nav class="nav" aria-label="Site">
       <a href="./" aria-current="page">Home</a>
       <a href="features.html">Features</a>

@@ -133,9 +133,9 @@ pre {
   text-decoration: none;
 }
 .brand img {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  display: block;
+  border-radius: 25%;
+  box-shadow: 0 0 0 1px var(--line);
 }
 .nav {
   display: flex;

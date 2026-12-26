@@ -235,27 +235,29 @@ pre {
 
 .hero {
   position: relative;
-  padding: 96px 0 0;
+  padding: clamp(32px, 4vw, 64px) 0 0;
   text-align: center;
   overflow: hidden;
 }
 .hero h1 {
   margin: 0;
-  font-size: clamp(44px, 7.2vw, 84px);
-  line-height: 1.02;
+  font-size: clamp(min(9.5vw, 36px), 6vw, 72px);
+  line-height: 1.06;
   letter-spacing: -0.045em;
   font-weight: 760;
 }
-/* Two lines, one phrase each; a phrase too wide for a phone wraps within itself. */
 .hero h1 span {
-  display: inline-block;
+  display: block;
+  text-wrap: balance;
+  color: var(--accent);
 }
 .hero .lede {
-  margin: 22px auto 0;
-  max-width: 40rem;
-  font-size: clamp(18px, 2.1vw, 21px);
+  margin: 20px auto 0;
+  max-width: 44rem;
+  font-size: clamp(17px, 1.7vw, 20px);
   color: var(--fg-2);
   line-height: 1.5;
+  text-wrap: balance;
 }
 .cta {
   margin-top: 34px;
@@ -264,24 +266,58 @@ pre {
   gap: 12px;
   flex-wrap: wrap;
 }
+.hero .cta {
+  margin-top: 24px;
+}
+.hero .fine {
+  margin: 10px 0 0;
+  color: var(--fg-2);
+}
 .fine {
   margin-top: 16px;
   font-size: 14px;
   color: var(--fg-3);
 }
 
-/* The stage: the hero shot with its orbit, a faint ring centred on the window and wider than it, so the three agents'
-   dots circle the app, passing behind it and showing only at its sides. */
+/* Keep both workflows in view, with the two windows aligned below their captions. */
 .stage {
   position: relative;
-  margin-top: 64px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 3%;
+  margin-top: 32px;
+  padding-bottom: 40px;
+}
+.preview-picker {
+  display: none;
+}
+.stage figure {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 2;
+  margin: 0;
+}
+.stage h2 {
+  font-size: 26px;
+}
+.stage p {
+  margin: 8px auto 0;
+  max-width: 27rem;
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: balance;
+}
+.shifts-intro,
+.shifts-intro .feature {
+  padding-top: 24px;
 }
 .orbit {
   position: absolute;
   left: 50%;
-  top: 50%;
+  top: 60%;
   width: 150%;
-  aspect-ratio: 2.6;
+  aspect-ratio: 5;
   transform: translate(-50%, -50%);
   border: 1px solid var(--ring);
   border-radius: 50%;
@@ -954,11 +990,9 @@ td {
   .rise:nth-child(3) {
     animation-delay: 0.12s;
   }
-  .rise:nth-child(4) {
-    animation-delay: 0.18s;
-  }
+  .rise:nth-child(4),
   .stage.rise {
-    animation-delay: 0.26s;
+    animation-delay: 0.18s;
   }
 }
 @keyframes rise {
@@ -1027,11 +1061,60 @@ td {
   section {
     padding-top: 80px;
   }
-  .hero {
-    padding-top: 64px;
-  }
 }
 @media (max-width: 640px) {
+  .hero .button {
+    padding-inline: clamp(4px, 5vw - 12px, 10px);
+    font-size: 14px;
+    gap: 5px;
+  }
+  .hero .cta {
+    gap: 8px;
+  }
+  .stage {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 18px;
+    row-gap: 14px;
+  }
+  .orbit {
+    display: none;
+  }
+  .stage:has(input:checked) .preview-picker {
+    display: flex;
+    justify-content: center;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .preview-picker label {
+    flex: 1;
+    padding: 8px 0 11px;
+    color: var(--fg-2);
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .preview-picker span {
+    display: block;
+    font-size: 14px;
+    font-weight: 400;
+  }
+  .preview-picker label:has(:checked) {
+    padding-bottom: 8px;
+    border-bottom: 3px solid var(--accent);
+    color: var(--fg);
+  }
+  .preview-picker label:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+  }
+  .stage:has([value="sessions"]:checked) .agents,
+  .stage:has([value="agents"]:checked) .sessions,
+  .stage:has(input:checked) h2 {
+    display: none;
+  }
+  .stage:has(input:checked) p {
+    margin-top: 0;
+  }
   .points {
     grid-template-columns: minmax(0, 1fr);
   }

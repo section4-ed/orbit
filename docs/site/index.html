@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orbit: one Mac app for Claude Code, Codex, Gemini and Copilot</title>
-<meta name="description" content="Run Claude Code, Codex, Gemini and Copilot sessions in one Mac window and follow eligible sessions on your iPhone. Orbit for Mac is open source, signed and notarized.">
+<title>Orbit | Manage a team of AI agents on your Mac</title>
+<meta name="description" content="Run Claude Code, Codex, Gemini and Copilot sessions side by side on your Mac. Manage recurring work, see what needs you and wake up to a Night shift briefing.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="media/icon.png">
 <script>
@@ -73,19 +73,35 @@
 <main>
   <div class="hero">
     <div class="wrap">
-      <h1 class="rise"><span>Every agent session,</span> <span>one window.</span></h1>
-      <p class="lede rise">Orbit runs your Claude Code, Codex, Gemini and Copilot sessions side by side, on the tools and plans you already have, and shows you what needs you now and what's next.</p>
+      <h1 class="rise">Manage AI agents <span>the way you’d manage a team.</span></h1>
+      <p class="lede rise">Give Claude, Codex and Gemini different tasks in Orbit for Mac. Let them work in parallel or ask one to review another’s work.</p>
       <div class="cta rise">
         <a class="button primary" href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#m-apple"/></svg>Download for Mac</a>
-        <a class="button secondary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180"><svg aria-hidden="true"><use href="#i-phone"/></svg>Get Orbit for iPhone</a>
+        <a class="button secondary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180"><svg aria-hidden="true"><use href="#i-phone"/></svg>iPhone app</a>
       </div>
-      <p class="fine rise">The iPhone companion connects to Orbit on your Mac. <a href="#iphone">See how it works</a>.</p>
+      <p class="fine rise">The <a href="#iphone">iPhone companion</a> requires Orbit for Mac.</p>
     </div>
     <div class="stage wrap rise">
       <div class="orbit" aria-hidden="true"><i></i><i></i><i></i></div>
-      <div class="shot">
-        <video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/hero-dark.mp4" data-light="media/hero-light.mp4" data-dark-poster="media/hero-dark-poster.avif" data-light-poster="media/hero-light-poster.avif" aria-label="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/hero-light-poster.avif"><img src="media/hero-dark-poster.avif" width="1440" height="900" alt="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></picture></noscript>
-      </div>
+      <fieldset class="preview-picker">
+        <legend class="vh">Preview Orbit</legend>
+        <label><input class="vh" type="radio" name="preview" value="sessions" checked>Sessions<span>Follow live tasks</span></label>
+        <label><input class="vh" type="radio" name="preview" value="agents">Managed agents<span>Schedule work</span></label>
+      </fieldset>
+      <figure class="sessions">
+        <figcaption>
+          <h2>Sessions</h2>
+          <p>Start a conversation for each task. See what’s done and where you need to step in.</p>
+        </figcaption>
+        <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/hero-dark.mp4" data-light="media/hero-light.mp4" data-dark-poster="media/hero-dark-poster.avif" data-light-poster="media/hero-light-poster.avif" aria-label="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/hero-light-poster.avif"><img src="media/hero-dark-poster.avif" width="1440" height="900" alt="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></picture></noscript></div>
+      </figure>
+      <figure class="agents">
+        <figcaption>
+          <h2>Managed agents</h2>
+          <p>Put an agent in charge of your Friday report. Set its schedule and review each run.</p>
+        </figcaption>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="Agents Overview with scheduled reports that need attention and running jobs"></picture></div>
+      </figure>
     </div>
   </div>
 
@@ -95,11 +111,11 @@
         <div class="feature-text">
           <div class="feature-head">
             <p class="eyebrow">Shifts</p>
-            <h3>Queue work for after hours</h3>
+            <h3>Assign work tonight. Wake up to a morning brief.</h3>
           </div>
           <div class="feature-body">
-            <p>Start a group by hand or turn on scheduled Night shift starts in Settings › Shifts &amp; schedule. Keep your Mac awake and Orbit running.</p>
-            <p>With a Git commit, each task gets a separate worktree. Otherwise it edits the selected folder directly. Check the morning brief for results and questions.</p>
+            <p>Queue tasks for Night shift before bed. In the morning, see what finished, which checks failed and what needs your decision.</p>
+            <p>Start the shift yourself or schedule it in Settings › Shifts &amp; schedule. Keep your Mac awake and Orbit running. With a Git commit, each task gets a separate worktree. Otherwise it edits the selected folder directly.</p>
           </div>
         </div>
         <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/shifts-dark.mp4" data-light="media/shifts-light.mp4" data-dark-poster="media/shifts-dark-poster.avif" data-light-poster="media/shifts-light-poster.avif" aria-label="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/shifts-light-poster.avif"><img src="media/shifts-dark-poster.avif" width="1440" height="900" alt="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></picture></noscript></div>
@@ -128,8 +144,8 @@
       <div class="why-top">
         <div class="section-head">
           <p class="eyebrow">Why Orbit</p>
-          <h2>Stop keeping track in your head.</h2>
-          <p>When work spans agents and projects, three questions come up.</p>
+          <h2>From chatting with AI to managing a team.</h2>
+          <p>Claude drafts a proposal, Codex builds a demo and Gemini reviews the copy. With three conversations going, it’s easy to lose track.</p>
           <ul class="worries">
             <li>Where did that run?</li>
             <li>Where did I leave off?</li>
@@ -137,7 +153,7 @@
           </ul>
         </div>
         <div class="answers">
-          <p class="lead">Orbit answers all three on one board, so you only think about two things:</p>
+          <p class="lead">Orbit brings those conversations together on one board. You decide where to step in.</p>
           <div>
             <h3 class="punchline">Needs you now</h3>
             <p class="lead">See what's waiting in one column, approve pending requests from the board, or jump straight to a session from the menu bar.</p>
@@ -521,7 +537,7 @@ origin=Developer ID Application: …</span></pre>
   </section>
 
   <div class="closing narrow">
-    <h2>Bring your sessions into orbit.</h2>
+    <h2>Give your team its first assignment.</h2>
     <p>macOS 26 or later on Apple silicon. Install Claude Code, Codex, Gemini or GitHub Copilot CLI from Orbit. Sign in with the provider. Copilot installation requires Homebrew.</p>
     <div class="cta"><a class="button primary" href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg">Download for Mac</a><a class="button secondary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180">Get Orbit for iPhone</a></div>
   </div>

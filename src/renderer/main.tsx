@@ -49,6 +49,9 @@ async function boot() {
   registerLevels()
   trackPointerFocus()
   showScrollbarsWhileScrolling()
+  window.orbit?.mobile?.onLinksChanged?.(detail => {
+    window.dispatchEvent(new CustomEvent('orbit-linked-work-changed', { detail }))
+  })
   if (window.orbit) await loadThemes(window.orbit)
   createRoot(document.getElementById('root') as HTMLElement).render(
     <StrictMode>

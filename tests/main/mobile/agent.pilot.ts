@@ -83,7 +83,7 @@ it('continues a real disposable Claude thread through the native client', async 
   expect((await send(reply)).status).toBe('accepted')
   await waitUntil(() => expect(h.snapshot().command).toBe(marker), failure)
   const approval = await send({ action: 'read' })
-  expect(approval.command).toBe(marker)
+  expect(JSON.parse(approval.command).input.command).toBe(marker)
   const path = join(h.root, 'orbit-mobile.txt')
   expect(existsSync(path)).toBe(false)
   const allow = { action: 'allow', generation: approval.generation, id: 'two', session }

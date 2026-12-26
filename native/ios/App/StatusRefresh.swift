@@ -132,12 +132,16 @@ import UIKit
               OrbitAlerts.shared.wantsUpdates, let access = load(), let address = access.address else { return false }
         do {
             let phone = try Phone(address: address, identity: access.identity)
+            let publicKey = access.publicKey
+            let permitted: @MainActor @Sendable () -> Bool = {
+                !Task.isCancelled && UIApplication.shared.applicationState == .background &&
+                    OrbitAlerts.shared.wantsUpdates && UserDefaults.standard.string(forKey: enabledKey) == publicKey
+            }
             let requestedAt = Date()
-            let response = try? await phone.send(Request(action: "summary"))
-            await phone.client.close()
-            guard let response, !Task.isCancelled, UIApplication.shared.applicationState == .background,
-                  OrbitAlerts.shared.wantsUpdates, load()?.publicKey == access.publicKey,
-                  response.status == "ok", let json = response.explore else { return false }
+            let response = try? await phone.send(Request(action: "summary"), permitted: permitted)
+            await phone.close()
+            guard let response, permitted(), response.status == "ok", response.session == nil, response.address == nil,
+                  let json = response.explore else { return false }
             try await OrbitAlerts.shared.backgroundUpdate(json, requestedAt: requestedAt)
             return !Task.isCancelled
         } catch {

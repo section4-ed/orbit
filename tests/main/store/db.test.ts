@@ -13,6 +13,7 @@ import { getExternalSession, setAppStates, upsertExternalSession } from '../../.
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
 import { createRun, getRun } from '../../../src/main/store/runs'
 import { ensureSessionIndex } from '../../../src/main/store/sessionIndex'
+import { keepNotice } from '../../../src/main/store/sessionNotices'
 
 let root: string
 beforeEach(() => {
@@ -799,6 +800,30 @@ describe('store', () => {
     const db = openDb(dbPath())
     expect(db.prepare('SELECT title, needs_you FROM session_notices').all()).toEqual([{ title: 'Needs you', needs_you: 0 }])
     db.close()
+  })
+
+  it('adds reminder provenance to an existing Bell without tagging earlier notices by title', () => {
+    const old = openDb(dbPath())
+    old.exec(`ALTER TABLE session_notices DROP COLUMN reminder_id;
+      INSERT INTO session_notices (title, body, session, link, created_at)
+      VALUES ('Reminder', 'Existing Bell entry', 'Example', 'orbit://session/codex/fixture', 1)`)
+    old.close()
+
+    const db = openDb(dbPath())
+    const notice = { title: 'Reminder', body: 'New delivery', session: 'Example', link: 'orbit://session/codex/fixture', at: 2 }
+    transaction(db, () => {
+      keepNotice(db, notice)
+      keepNotice(db, { ...notice, reminderId: 'fixture-due-reminder' })
+    })
+    db.close()
+
+    const reopened = openDb(dbPath())
+    expect(reopened.prepare('SELECT id, title, reminder_id FROM session_notices ORDER BY id').all()).toEqual([
+      { id: 1, title: 'Reminder', reminder_id: null },
+      { id: 2, title: 'Reminder', reminder_id: null },
+      { id: 3, title: 'Reminder', reminder_id: 'fixture-due-reminder' },
+    ])
+    reopened.close()
   })
 
   it('a database from while Orbit listed Claude Cowork loses its Cowork sessions, their board places and continued_run_id, once', () => {

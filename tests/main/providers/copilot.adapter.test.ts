@@ -502,6 +502,26 @@ describe('Copilot ACP adapter', () => {
     expect(agent.calls('session/prompt')).toHaveLength(2)
   })
 
+  it('matches the mobile stop offer to the recorded interaction and rejects the old local ID', async () => {
+    makeAdapter()
+    await adapter.start(cfg, message('First'))
+    const agent = agents[0]!
+    const local = adapter.currentStopTurn(cfg.runId, ID)!
+    expect(local).toBeTruthy()
+    agent.event('assistant.turn_start', { interactionId: 'native-interaction' })
+    expect(events).toContainEqual({ type: 'turn.started', turnId: 'native-interaction' })
+    expect(adapter.currentStopTurn(cfg.runId, ID)).toBe('native-interaction')
+    const write = vi.fn()
+    expect(await adapter.interruptCurrentTurn(cfg.runId, ID, local, write)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    expect(await adapter.interruptCurrentTurn(cfg.runId, ID, 'native-interaction', write)).toBe(true)
+    expect(write).toHaveBeenCalledOnce()
+    expect(agent.calls('session/cancel')).toHaveLength(1)
+    expect(adapter.currentStopTurn(cfg.runId, ID)).toBeUndefined()
+    agent.reply(agent.last('session/prompt'), { stopReason: 'cancelled' })
+    await tick()
+  })
+
   it('queues without steering, expires approvals on Stop, and refuses a queued message from the interrupted turn', async () => {
     useAgent(agent => { agent.steering = false })
     makeAdapter()

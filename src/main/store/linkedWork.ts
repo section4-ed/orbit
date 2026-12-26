@@ -71,14 +71,15 @@ const READ_LINKS = `
   SELECT first_url AS url, source FROM linked_work WHERE second_url = ? AND dismissed = 0
   ORDER BY url`
 
-function linksAt(db: DatabaseSync, address: string): LinkedWork[] {
+function linksAt(db: DatabaseSync, address: string, limit?: number): LinkedWork[] {
+  if (limit !== undefined) return stmt(db, READ_LINKS + ' LIMIT ?').all(address, address, limit) as unknown as LinkedWork[]
   return stmt(db, READ_LINKS).all(address, address) as unknown as LinkedWork[]
 }
 
 /** A trusted local lookup. Other consumers must scope both the requested address and the returned neighbors. */
-export function linkedWork(db: DatabaseSync, url: string): LinkedWork[] {
+export function linkedWork(db: DatabaseSync, url: string, limit?: number): LinkedWork[] {
   const address = canonicalUrl(url)
-  return address ? linksAt(db, address) : []
+  return address ? linksAt(db, address, limit) : []
 }
 
 function saveLink(db: DatabaseSync, from: string, to: string, source: LinkedWorkSource): boolean {

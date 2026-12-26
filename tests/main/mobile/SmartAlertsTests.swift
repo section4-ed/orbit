@@ -8,7 +8,8 @@ import Foundation
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private static func summary(_ items: [SmartAlertSummary.Item]?, viewing: String? = nil) -> SmartAlertSummary {
-        SmartAlertSummary(working: 1, needsYou: 1, completed: 1, failed: 1, viewing: viewing, items: items)
+        SmartAlertSummary(working: 1, needsYou: 1, completed: 1, failed: 1, viewing: viewing, items: items,
+                          agentAttention: nil, reminders: nil)
     }
 
     private static func item(_ key: String, _ state: SmartAlertSummary.State, _ event: String,
@@ -31,6 +32,7 @@ import Foundation
         try await batchPersistence()
         try await cancelDuringEnqueue()
         try wireCompatibility()
+        try reminderAndAgentTransitions()
         print("Smart Alerts checks passed")
     }
 
@@ -287,6 +289,7 @@ import Foundation
         let legacy = try SmartAlertSummary.decode(#"{"working":1,"needsYou":2,"completed":3,"failed":4,"available":true}"#)
         precondition(legacy.items == nil && legacy.viewing == nil)
         precondition(legacy.working == 1 && legacy.needsYou == 2 && legacy.completed == 3 && legacy.failed == 4)
+        precondition(legacy.reminders == nil && legacy.agentAttention == nil)
         let modern = try SmartAlertSummary.decode("""
         {"working":0,"needsYou":1,"completed":0,"failed":0,
          "viewing":"\(first)","items":[{"key":"\(first)","state":"needsYou","event":"opaque-digest","at":1800000000000}]}
@@ -309,6 +312,61 @@ import Foundation
             """
         ] {
             precondition((try? SmartAlertSummary.decode(bad)) == nil)
+        }
+    }
+
+    private static func reminderAndAgentTransitions() throws {
+        func sample(reminderAt: Date, viewing: String? = nil, agent: Bool = true) throws -> SmartAlertSummary {
+            let at = Int64(reminderAt.timeIntervalSince1970 * 1000)
+            let viewingField = viewing.map { ",\"viewing\":\"\($0)\"" } ?? ""
+            return try SmartAlertSummary.decode("""
+            {"working":0,"needsYou":1,"completed":0,"failed":0,"agentAttention":\(agent ? 1 : 0),
+             "items":[{"key":"\(first)","state":"needsYou","event":"opaque-review","agent":\(agent)}],
+             "reminders":[{"key":"\(second)","session":"\(third)","at":\(at)}]\(viewingField)}
+            """)
+        }
+        let baseline = summary([])
+        let due = try sample(reminderAt: now + 1)
+        precondition(due.agentAttention == 1 && due.reminders?.count == 1)
+        let expected = [SmartAlert(kind: .agentAttention, link: first), SmartAlert(kind: .reminder, link: third)]
+        var history = SmartAlertHistory()
+        precondition(history.observe(baseline, at: now).isEmpty)
+        let pending = history.observe(due, at: now + 2)
+        precondition(pending.map(\.alert) == expected)
+        precondition(pending[0].requestKey.hasPrefix(SmartAlertDelivery.needsYouPrefix))
+        precondition(pending[1].requestKey != pending[0].requestKey)
+        precondition(pending.map(\.alert.body).allSatisfy { !$0.contains("opaque-review") && !$0.contains(third) })
+
+        history.acknowledge(pending[0].receipts)
+        let persisted = try JSONEncoder().encode(history)
+        precondition([first, second, third].allSatisfy { !String(decoding: persisted, as: UTF8.self).contains($0) })
+        history = try JSONDecoder().decode(SmartAlertHistory.self, from: persisted)
+        let retry = history.observe(due, at: now + 3)
+        precondition(retry.map(\.alert) == [expected[1]] && retry.first?.requestKey == pending[1].requestKey)
+        history.acknowledge(retry[0].receipts)
+        precondition(history.observe(due, at: now + 4).isEmpty)
+
+        history = SmartAlertHistory()
+        precondition(deliver(&history, due, at: now + 2).isEmpty)
+        precondition(deliver(&history, due, at: now + 3).isEmpty)
+
+        history = SmartAlertHistory()
+        _ = deliver(&history, baseline, at: now)
+        let viewing = try sample(reminderAt: now + 1, viewing: third)
+        precondition(deliver(&history, viewing, at: now + 2, opening: first).isEmpty)
+        precondition(deliver(&history, due, at: now + 3).isEmpty)
+
+        history = SmartAlertHistory()
+        _ = deliver(&history, baseline, at: now)
+        let stale = try sample(reminderAt: now + 1, agent: false)
+        precondition(deliver(&history, stale, at: now + 3602) == [SmartAlert(kind: .needsYou, link: first)])
+
+        for invalid in ["raw-id", second] {
+            let json = """
+            {"working":0,"needsYou":0,"completed":0,"failed":0,"items":[],
+             "reminders":[{"key":"\(second)","session":"\(invalid)","at":1800000000000}]}
+            """
+            precondition((try? SmartAlertSummary.decode(json)) == nil)
         }
     }
 }

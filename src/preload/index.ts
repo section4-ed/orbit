@@ -88,6 +88,8 @@ const orbit: OrbitBridge = {
     setGround: (ground) => ipcRenderer.invoke('orbit:themes:setGround', ground),
   },
   mobile: {
+    onLinksChanged(handler) { ipcRenderer.on('orbit:mobile:links', (_event, urls) => handler(urls)) },
+    updateWork: (kind, json) => ipcRenderer.invoke('orbit:mobile:work', kind, json),
     status: () => ipcRenderer.invoke('orbit:mobile:status'),
     act: (action, revision) => ipcRenderer.invoke('orbit:mobile:act', action, revision),
   },

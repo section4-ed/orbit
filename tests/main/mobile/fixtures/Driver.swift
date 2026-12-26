@@ -25,7 +25,8 @@ import Foundation
             }
             let request = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
             do { try write(try await phone.send(request)) }
-            catch PilotError.missingResponse { try write(["status": "unknown"]) }
+            // The drop fixture closes the stream after the Mac accepted the write.
+            catch PilotError.emptyResponse, PilotError.missingResponse { try write(["status": "unknown"]) }
         }
         await phone.client.close()
     }

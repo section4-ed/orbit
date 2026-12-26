@@ -10,9 +10,11 @@ import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES } from '../../
 import type { CliProvider, NormalizedEvent } from '../../../src/shared/types'
 import * as attachments from '../../../src/main/attachments'
 import { macOSBlocks } from '../../../src/main/folderGrant'
+import { answerStartProposal, managedRequests, proposeStart, startProposals, type Pending } from '../../../src/main/managedRequests'
 import { dropWaitingFollowUps, wakeFollowUps } from '../../../src/main/mobile/controls'
 import { mobileHome } from '../../../src/main/mobile/home'
-import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
+import { mobileRun, selected, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
+import { approval as copilotApproval, form as copilotForm } from '../../../src/main/providers/copilot/requests'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
@@ -30,7 +32,8 @@ class BoundFake extends FakeAdapter {
     if (event.type === 'turn.started') this.turn = event.turnId
     else if (event.type === 'turn.completed') this.turn = undefined
     else if (event.type === 'request.opened') {
-      this.deliveries.set(event.providerRequestId, { request: event.prompt, generation: randomUUID() })
+      this.deliveries.set(event.providerRequestId, { request: event.prompt,
+        generation: this.provider === 'copilot' ? event.providerRequestId : randomUUID() })
     } else if (event.type === 'request.closed') this.deliveries.delete(event.providerRequestId)
     super.emit(id, event)
   }
@@ -59,17 +62,18 @@ async function setup(provider: CliProvider = 'codex') {
   })
   const agents = {
     codex: new BoundFake('codex'), claude: new FakeAdapter('claude'),
-    gemini: new BoundFake('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
+    gemini: new BoundFake('gemini'), copilot: new BoundFake('copilot'), dot: new FakeAdapter('dot'),
   }
   const agent = agents[provider]
   const wake = (id: string) => wakeFollowUps(db, [id])
   const supervisor = new RunSupervisor(db, agents, wake, {}, { onDeliveryIdle: wake })
   const run = await supervisor.startRun(provider, msg('Check the totals'), { folder: root })
   const deps: MobileDeps = { db, supervisor, home: root, sources: [], folderChecks: macOSBlocks(),
-    interactive: () => interactive, claude: { currentRequest: () => undefined }, codex: agents.codex, gemini: agents.gemini }
+    interactive: () => interactive, claude: { currentRequest: () => undefined },
+    codex: agents.codex, gemini: agents.gemini, copilot: agents.copilot, copilotHome: () => provider === 'copilot' }
   const emit = (event: NormalizedEvent) => agent.emit(run.id, event)
   emit({ type: 'turn.started', turnId: 'turn-a' })
-  const target = targetOf(run, true)!
+  const target = targetOf(run, true, provider === 'copilot')!
   const card = 'opaque-card'
   const send = (raw: object, peer = 'phone') => mobileRun(deps, target, 'phone', () => active, card)(peer, { session: card, ...raw })
   const read = async () => {
@@ -102,6 +106,111 @@ it('requires an opted-in Home card, an authenticated peer and the same confirmed
   expect(h.agent.callsOf('interrupt')).toHaveLength(1)
   h.optOut()
   expect(await h.send({ ...fresh, id: 'another' })).toEqual({ status: 'denied' })
+})
+
+it('keeps managed-agent and start proposals on the Mac and blocks stale queue and steer offers', async () => {
+  const h = await setup()
+  const steer = vi.fn()
+  h.deps.steer = { current: () => true, send: steer }
+  const generation = await h.read()
+  const queued = { action: 'queue', id: 'queue', generation, text: 'Keep this draft' }
+  const steering = { ...queued, action: 'steer', id: 'steer' }
+  const pending = managedRequests(h.deps.db)
+  pending.set(h.run.id, { expiresAt: Date.now() + 60_000 } as Pending)
+  const blocked = { blocked: 'Review this proposal on your Mac.', controls: { queue: false, steer: false, stop: true } }
+  expect(await h.send({ action: 'read' })).toMatchObject(blocked)
+  expect(await h.send({ action: 'read' })).not.toHaveProperty('settings')
+  expect(await h.send(queued)).toEqual({ status: 'busy' })
+  expect(await h.send(steering)).toEqual({ status: 'stale' })
+  expect(await h.send({ ...queued, action: 'reply' })).toEqual({ status: 'busy' })
+  pending.delete(h.run.id)
+
+  const proposed = proposeStart(h.deps.db, h.run.id, { topLevel: true, provider: 'codex', model: 'fixture',
+    folder: h.root, task: 'Private synthetic proposal' }, 60_000)
+  const [proposal] = startProposals(h.deps.db, h.run.id)
+  onTestFinished(() => { answerStartProposal(h.deps.db, h.run.id, proposal!.id, false) })
+  const page = await h.send({ action: 'read' })
+  expect(page).toMatchObject(blocked)
+  expect(JSON.stringify(page)).not.toContain('Private synthetic proposal')
+  expect(await h.send(queued)).toEqual({ status: 'busy' })
+  expect(await h.send(steering)).toEqual({ status: 'stale' })
+  expect(steer).not.toHaveBeenCalled()
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  expect(await h.send({ action: 'receipt', id: queued.id })).toEqual({ status: 'missing' })
+  expect(answerStartProposal(h.deps.db, h.run.id, proposal!.id, false)).toBe(true)
+  await expect(proposed).resolves.toBe('dismissed')
+  expect(await h.send({ action: 'read' })).toMatchObject({ controls: { queue: true, steer: true, stop: true } })
+})
+
+it('allows Copilot only through an opted-in Home target and stops only its exact native turn', async () => {
+  const h = await setup('copilot')
+  expect(targetOf(h.run)).toBeUndefined()
+  expect(targetOf({ ...h.run, extraFolders: [h.root] }, true)).toBeUndefined()
+  expect(targetOf({ ...h.run, permissionProfile: 'full' }, true)).toBeUndefined()
+  expect(await mobileRun(h.deps, h.target, 'phone', () => true)('phone', { action: 'read' })).toEqual({ status: 'denied' })
+  expect(await h.send({ action: 'read' })).toMatchObject({ controls: { queue: true, steer: false, stop: true } })
+  const old = { action: 'stop', id: 'stop', generation: await h.read(), confirmed: true }
+  h.emit({ type: 'turn.completed' })
+  h.emit({ type: 'turn.started', turnId: 'turn-b' })
+  expect(await h.send(old)).toEqual({ status: 'stale' })
+  const generation = await h.read()
+  expect(await h.send({ action: 'steer', id: 'steer', text: 'Focus', generation })).toEqual({ status: 'stale' })
+  expect(await h.send({ ...old, generation, confirmed: false })).toEqual({ status: 'invalid' })
+  expect(await h.send({ ...old, generation })).toEqual({ status: 'stopRequested' })
+  expect(await h.send({ ...old, generation })).toEqual({ status: 'stopRequested' })
+  expect(h.agent.callsOf('interrupt')).toHaveLength(1)
+  h.optOut()
+  expect(selected(h.deps, h.target, undefined, true, true)).toBeUndefined()
+  expect(await h.send({ action: 'read' })).toEqual({ status: 'denied' })
+})
+
+it('answers only the current Copilot approval and moves incomplete tool reviews to the Mac', async () => {
+  const h = await setup('copilot')
+  const open = (rawInput: object, options: object[], kind = 'execute') => {
+    const view = copilotApproval({ toolCall: { toolCallId: 'call', kind, title: 'Run fixture', rawInput }, options })!
+    const providerRequestId = randomUUID()
+    h.emit({ type: 'request.opened', kind: 'approval', providerRequestId, prompt: view.prompt })
+    return providerRequestId
+  }
+  const once = { kind: 'allow_once', optionId: 'allow' }
+  const incomplete = open({ fileName: '/fixture/notes.txt' }, [once], 'edit')
+  const fallback = await h.send({ action: 'read' })
+  expect(fallback).toMatchObject({ blocked: 'Review this request on your Mac.', controls: { queue: false, stop: true } })
+  expect(fallback).not.toHaveProperty('prompt')
+  h.emit({ type: 'request.closed', providerRequestId: incomplete })
+  const denyOnly = open({ command: 'printf one\t\u200b' }, [{ kind: 'allow_always', optionId: 'always' }])
+  const first = await h.send({ action: 'read' })
+  if (!('prompt' in first) || !first.prompt || first.prompt.kind !== 'approval') throw new Error('Missing Copilot approval')
+  expect(first.prompt).toMatchObject({ allow: false, deny: true })
+  expect(first.prompt.details).toContain('\\t\\u200b')
+  const allow = { action: 'allowOnce', id: 'decision', generation: first.prompt.generation }
+  expect(await h.send(allow)).toEqual({ status: 'invalid' })
+  h.emit({ type: 'request.closed', providerRequestId: denyOnly })
+  const freshId = open({ command: 'printf one\t\u200b' }, [once])
+  expect(await h.send(allow)).toEqual({ status: 'stale' })
+  const page = await h.send({ action: 'read' })
+  if (!('prompt' in page) || !page.prompt) throw new Error('Missing replacement approval')
+  expect(await h.send({ ...allow, generation: page.prompt.generation })).toEqual({ status: 'answered' })
+  expect(h.agent.callsOf('answer')).toMatchObject([{ providerRequestId: freshId, answer: { kind: 'approval', decision: 'accept' } }])
+})
+
+it('answers the visible fields of a Copilot native form through the existing answer path', async () => {
+  const h = await setup('copilot')
+  const view = copilotForm({ mode: 'form', message: 'Which format?', requestedSchema: { type: 'object', properties: {
+    nativeKey: { title: 'Choose a format', type: 'string', enum: ['Text', 'CSV'] },
+  } } })!
+  const providerRequestId = randomUUID()
+  h.emit({ type: 'request.opened', kind: 'question', providerRequestId, prompt: view.prompt })
+  const page = await h.send({ action: 'read' })
+  if (!('prompt' in page) || !page.prompt) throw new Error('Missing Copilot question')
+  expect(page.prompt).toMatchObject({ kind: 'question', questions: [{ text: 'Choose a format', header: 'Which format?', freeText: false }] })
+  expect(JSON.stringify(page.prompt)).not.toContain('nativeKey')
+  const answer = { action: 'answer', id: 'copilot-form', generation: page.prompt.generation }
+  expect(await h.send({ ...answer, answers: [{ choices: [], text: 'PDF' }] })).toEqual({ status: 'invalid' })
+  expect(await h.send({ ...answer, answers: [{ choices: [1], text: '' }] })).toEqual({ status: 'answered' })
+  expect(h.agent.callsOf('answer')).toMatchObject([{ providerRequestId, answer: { kind: 'question', answers: { nativeKey: 'CSV' } } }])
+  h.optOut()
+  expect(await h.send({ action: 'read' })).toEqual({ status: 'denied' })
 })
 
 it('queues a single text follow-up behind the named turn and tracks final delivery', async () => {
@@ -237,7 +346,7 @@ it('rechecks the turn and authorization in the strict native steer and reserves 
 it.each(['decline', 'cancel'])('binds the offered %s decision to the exact mobile request', async (negativeDecision) => {
   const h = await setup()
   const prompt = { method: 'item/commandExecution/requestApproval', params: {
-    threadId: h.run.nativeRef, itemId: 'command', turnId: 'turn-a', command: 'pwd', cwd: h.root,
+    threadId: h.run.nativeRef, itemId: 'command', turnId: 'turn-a', command: 'pwd\u200b', cwd: h.root,
     availableDecisions: ['acceptForSession', negativeDecision],
   } }
   const providerRequestId = h.run.nativeRef + ':command'
@@ -246,6 +355,7 @@ it.each(['decline', 'cancel'])('binds the offered %s decision to the exact mobil
   const first = await h.send({ action: 'read' })
   if (!('prompt' in first) || !first.prompt) throw new Error('Missing approval')
   expect(first.prompt).toMatchObject({ kind: 'approval', allow: false, deny: true })
+  expect(first.prompt).toMatchObject({ details: expect.stringContaining('pwd\\u200b') })
   const request = { action: 'denyRequest', id: 'decision', generation: first.prompt.generation }
   expect(await h.send({ ...request, action: 'allowOnce' })).toEqual({ status: 'invalid' })
   expect(await h.send({ ...request, action: 'acceptForSession' })).toEqual({ status: 'invalid' })

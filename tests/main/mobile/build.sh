@@ -42,7 +42,8 @@ CGO_CFLAGS=-mmacosx-version-min=14.0 CGO_LDFLAGS=-mmacosx-version-min=14.0 MACOS
 mkdir -p "$out/transport"
 cp "$here/transport_test.go" "$root/native/mobile/gateway.go" "$out/transport/"
 go test -c -tags ts_omit_portmapper,ts_omit_captiveportal -o "$out/gateway" "$out"/transport/*.go
-xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$sources/Alerts.swift" "$here/SmartAlertsTests.swift" -o "$out/smart-alert-tests"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library \
+  "$sources/Alerts.swift" "$root/native/ios/Shared/OrbitActivity.swift" "$here/SmartAlertsTests.swift" -o "$out/smart-alert-tests"
 "$out/smart-alert-tests"
 common=("$sources/Theme.swift" "$out/BuiltIns.swift" -swift-version 6 -parse-as-library -I "$app/include" swift/Sources/TailcatKit/*.swift "$sources/Phone.swift" -framework CoreFoundation -framework Security -lresolv)
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$out/mac.a" "$here/fixtures/Driver.swift" -o "$out/phone"

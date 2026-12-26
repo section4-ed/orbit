@@ -41,12 +41,35 @@ function sessionRelation(db: DatabaseSync, provider: Provider, ref: unknown, lab
   return url && hasSession(db, provider, ref) ? [{ url, label }] : []
 }
 
+interface SitePage {
+  offset: number
+  limit: number
+  more: boolean
+  seen: ReadonlyMap<string, unknown>
+}
+
+// Skip manual links before looking one record ahead. Assign new addresses only to displayed rows.
+function pageOf<T>(rows: Iterable<T>, page: SitePage, excluded: (row: T) => boolean) {
+  let skip = page.offset
+  const selected: T[] = []
+  for (const row of rows) {
+    if (excluded(row)) continue
+    if (skip > 0) { skip--; continue }
+    if (selected.length === page.limit) { page.more = true; break }
+    selected.push(row)
+  }
+  return selected
+}
+
 /** Local site metadata. The only writes are first-time addresses for matching sites. */
-export function siteRelations(db: DatabaseSync, url: string, hub?: SitesHub): WorkRelation[] {
+export function siteRelations(db: DatabaseSync, url: string, hub?: SitesHub, page?: SitePage): WorkRelation[] {
   const target = typeof url === 'string' ? parseOrbitTarget(url) : null
   if (target?.kind === 'session' && target.provider === 'claude') {
     if (!hasSession(db, 'claude', target.ref)) return []
-    const sites = stmt(db, PUBLISHED_SITES).all(target.ref) as { url: string; id: string | null }[]
+    type Published = { url: string; id: string | null }
+    const query = stmt(db, PUBLISHED_SITES)
+    const sites = page ? pageOf(query.iterate(target.ref) as unknown as Iterable<Published>, page,
+      row => !!row.id && page.seen.has(orbitUrl({ kind: 'site', id: row.id })!)) : query.all(target.ref) as Published[]
     return sites.map(({ url, id }) => ({
       url: id ? orbitUrl({ kind: 'site', id })! : objectUrl(db, 'site', ARTIFACT_KEY_PREFIX + url),
       label: 'Published',
@@ -54,9 +77,23 @@ export function siteRelations(db: DatabaseSync, url: string, hub?: SitesHub): Wo
   }
   if (target?.kind === 'session' && target.provider === 'codex') {
     const keys = hub?.chatgptEdits?.siteKeys(target.ref)
-    return keys?.length && hasSession(db, 'codex', target.ref)
-      ? keys.map((key) => ({ url: objectUrl(db, 'site', key), label: 'Edited' }))
-      : []
+    if (!keys?.length || !hasSession(db, 'codex', target.ref)) return []
+    let selected = keys
+    if (page) {
+      // Only explicit site links can overlap. Skipping an earlier page needs no per-site lookup.
+      const excluded = new Set<string>()
+      for (const address of page.seen.keys()) {
+        if (!address.startsWith('orbit://site/')) continue
+        const key = objectKey(db, address)
+        if (key) excluded.add(key)
+      }
+      if (excluded.size) selected = pageOf(keys, page, key => excluded.has(key))
+      else {
+        page.more = keys.length > page.offset + page.limit
+        selected = keys.slice(page.offset, page.offset + page.limit)
+      }
+    }
+    return selected.map(key => ({ url: objectUrl(db, 'site', key), label: 'Edited' }))
   }
   if (target?.kind !== 'site') return []
 

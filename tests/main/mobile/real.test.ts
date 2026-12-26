@@ -3,10 +3,12 @@ import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { StatementSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { MobileHost } from '../../../src/main/mobile/host'
-import { mobileRun, targetOf } from '../../../src/main/mobile/run'
+import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { getRun, setNativeRef, setRunDone } from '../../../src/main/store/runs'
 import { deferred } from '../../deferred'
 import { pilot } from './host'
@@ -19,7 +21,7 @@ async function fixture() {
   let active = true
   const request = { subtype: 'can_use_tool' as const, tool_name: 'Bash', input: { command: 'npm test' } }
   const live = { request, generation: 'first' }
-  const deps = { ...h.deps, claude: { currentRequest: () => live } }
+  const deps: MobileDeps = { ...h.deps, claude: { currentRequest: () => live } }
   const open = () => mobileRun(deps, target, 'peer', () => active)
   const handle = open()
   const send = (request: object) => handle('peer', request)
@@ -50,18 +52,113 @@ it('rejects stale and unsupported approvals and never repeats a decision', async
   const h = await fixture()
   await h.send(h.reply)
   h.agent.emit(h.session, { type: 'request.opened', kind: 'approval', providerRequestId: 'test', prompt: h.live.request })
-  const decision = { action: 'deny', session: h.session, generation: 'first', id: 'two' }
-  expect(await h.send({ action: 'read' })).toMatchObject({ command: 'npm test', generation: 'first' })
+  const first = await h.send({ action: 'read' })
+  if (!('generation' in first) || typeof first.generation !== 'string') throw new Error('Missing approval')
+  const decision = { action: 'deny', session: h.session, generation: first.generation, id: 'two' }
   h.live.request.tool_name = 'Write'
   expect(await h.send({ action: 'read' })).toMatchObject({ blocked: expect.any(String) })
   expect((await h.send(decision)).status).toBe('stale')
   h.live.request.tool_name = 'Bash'
   h.live.generation = 'second'
   expect((await h.send(decision)).status).toBe('stale')
-  decision.generation = 'second'
+  const second = await h.send({ action: 'read' })
+  if (!('generation' in second) || typeof second.generation !== 'string') throw new Error('Missing replacement approval')
+  decision.generation = second.generation
   expect((await h.send(decision)).status).toBe('answered')
   expect((await h.open()('peer', decision)).status).toBe('answered')
   expect(h.agent.callsOf('answer').map(c => c.answer)).toEqual([{ kind: 'approval', decision: 'decline' }])
+})
+
+it('shows all supported Bash arguments and unambiguously escapes invisible characters on legacy reads', async () => {
+  const h = await fixture()
+  const input = { command: 'printf "\\u200b"\t\n# \u200b\u202e', description: 'Check\routput', timeout: 25 }
+  const request = Object.assign(h.live.request, { input, cwd: h.root, blocked_path: 'synthetic\u00a0path', description: 'Review\u200f' })
+  await h.send(h.reply)
+  h.agent.emit(h.session, { type: 'request.opened', kind: 'approval', providerRequestId: 'test', prompt: request })
+  const page = await h.send({ action: 'read' })
+  if (!('command' in page) || typeof page.command !== 'string') throw new Error('Missing Bash review')
+  expect(JSON.parse(page.command)).toEqual({ input, cwd: h.root, requestedPath: 'synthetic\u00a0path', reason: 'Review\u200f' })
+  expect(page.command).toContain('\\\\u200b')
+  expect(page.command).toContain('\\u200b\\u202e')
+  expect(page.command).toContain('\\t\\n')
+  expect(page.command).not.toMatch(/[\u200b\u200f\u202e\u00a0\r\t]/)
+  expect(page.generation).toMatch(/^bash-v1:[a-f0-9]{64}$/)
+  const decision = { action: 'allow', session: h.session, generation: page.generation, id: 'two' }
+  input.timeout = 30
+  expect(await h.send(decision)).toEqual({ status: 'stale' })
+  const next = await h.send({ action: 'read' })
+  if (!('generation' in next)) throw new Error('Missing changed approval')
+  expect(await h.send({ ...decision, generation: next.generation })).toEqual({ status: 'answered' })
+  expect(h.agent.callsOf('answer')).toMatchObject([{ answer: { kind: 'approval', decision: 'accept' } }])
+})
+
+it('offers no Bash decision when validation or the complete review size fails', async () => {
+  const h = await fixture()
+  await h.send(h.reply)
+  h.agent.emit(h.session, { type: 'request.opened', kind: 'approval', providerRequestId: 'test', prompt: h.live.request })
+  const first = await h.send({ action: 'read' })
+  if (!('generation' in first)) throw new Error('Missing approval')
+  for (const input of [
+    { command: 'pwd', dangerouslyDisableSandbox: true },
+    { command: 'pwd', timeout: '50' },
+    { command: 'pwd\0' },
+    { command: 'pwd\ud800' },
+    { command: 'pwd', description: '\u200b'.repeat(4000) },
+  ]) {
+    h.live.request.input = input
+    const page = await h.send({ action: 'read' })
+    expect(page).toMatchObject({ blocked: 'Review this request on your Mac.' })
+    expect(page).not.toHaveProperty('command')
+    expect(page).not.toHaveProperty('generation')
+    expect(await h.send({ action: 'allow', session: h.session, generation: first.generation, id: 'two' })).toEqual({ status: 'stale' })
+  }
+  expect(h.agent.callsOf('answer')).toHaveLength(0)
+})
+
+it('reads visible live progress once per authorized thread read, independently of the transcript digest', async () => {
+  const h = await fixture()
+  const progress = new McpProgress(() => {})
+  const current = vi.spyOn(progress, 'current')
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => reads.mockRestore())
+  const fallbackReads = () => reads.mock.contexts.filter(context => (context as StatementSync).sourceSQL.includes("type = 'tool.started'")).length
+  h.deps.mcpProgress = progress
+  const read = { action: 'read', trackTranscript: true }
+  expect(await h.send(read)).not.toHaveProperty('toolProgress')
+  expect(await h.handle('other', read)).toEqual({ status: 'denied' })
+  expect(current).not.toHaveBeenCalled()
+  expect(fallbackReads()).toBe(0)
+  await h.send(h.reply)
+  h.agent.emit(h.session, { type: 'turn.started', turnId: 'turn-a' })
+  h.agent.emit(h.session, { type: 'tool.started', name: 'Search', summary: 'Private synthetic argument' })
+  expect(await h.send(read)).not.toHaveProperty('toolProgress')
+  expect(current).not.toHaveBeenCalled()
+  h.deps.extended = () => true
+  expect(await h.send(read)).not.toHaveProperty('toolProgress')
+  expect(current).not.toHaveBeenCalled()
+  const first = await h.send({ ...read, trackResultSeen: true })
+  if (!('transcriptDigest' in first)) throw new Error('Missing transcript digest')
+  expect(first).toMatchObject({ toolProgress: { name: 'Search' } })
+  expect(first).not.toHaveProperty('toolProgress.summary')
+  expect(JSON.stringify(first)).not.toContain('Private synthetic argument')
+  progress.start(h.session, 'call', 'MCP search')
+  progress.update(h.session, 'call', 'Looking up pages')
+  const next = { ...read, trackResultSeen: true, transcriptDigest: first.transcriptDigest }
+  expect(await h.send(next)).toMatchObject({
+    transcriptUnchanged: true, toolProgress: { name: 'MCP search', summary: 'Looking up pages' },
+  })
+  expect(current.mock.calls).toEqual([[h.session], [h.session]])
+  expect(fallbackReads()).toBe(1)
+  progress.finish(h.session, 'call')
+  expect(await h.send(next)).not.toHaveProperty('toolProgress.summary')
+  h.agent.emit(h.session, { type: 'turn.completed' })
+  h.agent.emit(h.session, { type: 'turn.started', turnId: 'turn-b' })
+  h.agent.emit(h.session, { type: 'tool.started', name: 'History', summary: '', historical: true })
+  expect(await h.send(next)).not.toHaveProperty('toolProgress')
+  h.agent.emit(h.session, { type: 'turn.completed' })
+  expect(await h.send(next)).not.toHaveProperty('toolProgress')
+  expect(current.mock.calls).toEqual([[h.session], [h.session], [h.session], [h.session]])
+  expect(fallbackReads()).toBe(3)
 })
 
 it('rechecks access immediately before delivery and keeps uncertain writes reserved', async () => {

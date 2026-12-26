@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { isUuid } from '../../shared/guards'
+import { GROUP_LABEL_MAX } from '../../shared/board'
+import { isRecord, isUuid } from '../../shared/guards'
 import type { ManagedState } from '../../shared/managedRuns'
 import type { AgentDraft } from '../../shared/portableAgents'
 import type { Run, Todo } from '../../shared/types'
@@ -9,9 +10,11 @@ import { DeliveryCancelledError } from '../providers/types'
 import { heldOnBoard } from '../sessions'
 import { afterCommit, stmt, transaction } from '../store/db'
 import { externalSessionsOfRuns } from '../store/external'
+import { objectUrl } from '../store/linkedWork'
 import { getRun, lastEventSeq } from '../store/runs'
 import { recentShiftRuns } from '../store/shifts'
 import { closeTodo, createTodo, openTodoPage } from '../store/todos'
+import { mobileDay } from './day'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { selected, targetOf, type MobileDeps } from './run'
 
@@ -42,22 +45,48 @@ interface StartScope {
   model(provider: string, model: string): string | undefined
 }
 
-export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run: Run) => string, startScope: () => StartScope) {
+type AgentGroup = { id: string; label: string; order: number }
+
+type WorkSource = NonNullable<MobileDeps['work']>
+
+function indexAgentGroups(layout: unknown) {
+  const membership = new Map<string, AgentGroup>()
+  if (Array.isArray(layout)) {
+    const ids = new Set<string>()
+    for (const [order, group] of layout.entries()) {
+      if (!isRecord(group)) continue
+      const { id, label: name, members } = group
+      if (!isUuid(id) || typeof name !== 'string' || !Array.isArray(members) || ids.has(id)) continue
+      const label = safeText(name, GROUP_LABEL_MAX).trim()
+      if (!label) continue
+      ids.add(id)
+      const entry = { id, label, order }
+      for (const member of members) {
+        if (isUuid(member)) membership.set(member, entry)
+      }
+    }
+  }
+  return membership
+}
+
+export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run: Run) => string, startScope: () => StartScope,
+  day = mobileDay(deps, cardId)) {
   const { db, work } = deps
   const epoch = randomUUID()
   const revision = () => [epoch, deps.controlRevision?.()]
   const permitted = () => active() && deps.interactive?.() === true
 
-  function eligibleRun(id: string | null | undefined) {
+  function eligibleRun(id: string | null | undefined, managed = false) {
     if (!id) return
     const run = getRun(db, id)
-    const target = run && targetOf(run, true)
-    return run && target && selected(deps, target, run, true) &&
+    const target = run && targetOf(run, true, deps.copilotHome?.() === true)
+    // Managed checks can continue after an automatic Done. A manual Done clears managedResult.
+    return run && target && selected(deps, target, run, true, managed && run.managedResult === 'done') &&
       !heldOnBoard(deps, run, externalSessionsOfRuns(db, [id]).get(id) ?? null) ? run : undefined
   }
 
-  function session(id: string | null | undefined) {
-    const run = eligibleRun(id)
+  function session(id: string | null | undefined, managed = false) {
+    const run = eligibleRun(id, managed)
     return run && cardId(run)
   }
 
@@ -95,7 +124,7 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     if (draft.imported || draft.definition.schemaVersion === 1) return { wire: { ...base, state: 'reference' } }
     const state = displayed ?? managed.state(ref)
     const binding = state.binding
-    const current = eligibleRun(state.runId)
+    const current = eligibleRun(state.runId, true)
     const card = current && cardId(current)
     const reviewOnMac = current && !current.stopping && (hasManagedReview(db, current.id) ||
       !!(current.nativeRef && deps.approvals?.forSession(current.provider, current.nativeRef).length))
@@ -115,16 +144,32 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
       project: generation && binding ? safeText(basename(binding.folder), 80) : undefined,
       model: generation ? model : undefined, scheduled: binding?.enabled, session: card, linked: !!state.runId,
       attempts: state.history.slice(0, 3).map(a => ({
-        id: a.id, at: a.at, state: a.outcome, trigger: a.trigger, session: session(a.runId), linked: !!a.runId,
+        id: a.id, at: a.at, state: a.outcome, trigger: a.trigger,
+        session: a.runId === state.runId ? card : session(a.runId, true), linked: !!a.runId,
       })),
     }
     return { wire, binding, current, witnesses }
   }
 
-  function agentsPage(managed: NonNullable<MobileDeps['work']>['managed']) {
+  let groupLayout: unknown
+  let membership = new Map<string, AgentGroup>()
+  function agentsPage(source: WorkSource) {
+    const { managed } = source
     const { drafts, more, incomplete, states } = managed.mobileList(agentLimit)
     const scope = startScope()
-    return { status: 'ok', agents: drafts.map(draft => agentRow(draft, managed, scope, states.get(draft.id)).wire), more, incomplete }
+    const layout = deps.extended?.() === true ? source.agentGroups?.() : undefined
+    if (layout !== groupLayout) {
+      membership = indexAgentGroups(layout)
+      groupLayout = layout
+    }
+    const groups = new Set<AgentGroup>()
+    const agents = drafts.map(draft => {
+      const group = membership.get(draft.id)
+      if (group) groups.add(group)
+      return { ...agentRow(draft, managed, scope, states.get(draft.id)).wire, ...(group && { groupId: group.id }) }
+    })
+    const agentGroups = [...groups].sort((a, b) => a.order - b.order).map(({ id, label }) => ({ id, label }))
+    return { status: 'ok', agents, more, incomplete, ...(agentGroups.length > 0 && { agentGroups }) }
   }
 
   function receipt(id: string, hash?: string) {
@@ -143,6 +188,14 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     const only = (...fields: string[]) => Object.keys(raw).every(key => key === 'action' || fields.includes(key))
     try {
       if (action === 'work') {
+        if (work.ensureGroups && deps.extended?.() && (workSection === 'agents' || workSection === 'links' || workSection === 'resolve')) {
+          const grant = deps.controlRevision?.()
+          await work.ensureGroups()
+          if (!permitted() || !deps.extended() || deps.controlRevision?.() !== grant) return status('locked')
+        }
+        if (workSection === 'today' || workSection === 'links' || workSection === 'resolve') {
+          return deps.extended?.() === false ? status('locked') : day.read(raw, active)
+        }
         const start = offset ?? 0
         if (workSection === 'tasks' && only('workSection', 'offset') &&
             typeof start === 'number' && Number.isSafeInteger(start) && start >= 0) {
@@ -150,7 +203,7 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
           return { status: 'ok', tasks: rows.slice(0, pageSize).map(taskRow), more: rows.length > pageSize }
         }
         if (workSection === 'shifts' && only('workSection')) return shiftPage()
-        if (workSection === 'agents' && only('workSection')) return agentsPage(work.managed)
+        if (workSection === 'agents' && only('workSection')) return agentsPage(work)
         return status('invalid')
       }
 
@@ -172,10 +225,24 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
         afterCommit(db, () => work.todosChanged())
         return status('accepted')
       })
-      if (action === 'workTaskAdd') {
+      if (action === 'workTaskAdd' || action === 'workMeetingTaskAdd') {
+        const meeting = action === 'workMeetingTaskAdd'
+        if (meeting && deps.extended?.() !== true) return status('locked')
         const captured = taskText(text)
-        if (!captured || !only('id', 'text')) return status('invalid')
-        return receipt(key, hash) ?? commitTask(() => { createTodo(db, { text: captured, by: 'chad', origin: 'manual' }) })
+        if (!captured || !(meeting ? only('id', 'text', 'workTarget', 'generation') : only('id', 'text'))) return status('invalid')
+        const prior = receipt(key, hash)
+        if (prior) return prior
+        const create = () => createTodo(db, { text: captured, by: 'chad', origin: 'manual' })
+        if (!meeting) return commitTask(create)
+        // withMeeting owns the transaction. Check for concurrent retries after reading Plan.
+        return await day.withMeeting(workTarget, generation, active, link => {
+          const prior = receipt(key, hash)
+          if (prior) return prior
+          link(objectUrl(db, 'task', create().id))
+          reserve(key, hash, 'accepted')
+          afterCommit(db, () => work.todosChanged())
+          return status('accepted')
+        })
       }
       if (!isUuid(workTarget) || typeof generation !== 'string' || generation.length !== 43) return status('invalid')
       if (action === 'workTaskDone') {
@@ -203,7 +270,7 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
       const guard = (dispatch?: boolean) => {
         if (!sameGrant()) refuse()
         const scope = startScope()
-        const run = eligibleRun(current?.id)
+        const run = eligibleRun(current?.id, true)
         const eligible = current ? run && cardId(run) === priorCard
           : scope.projectRuns(binding.folder).some(run => witnessIds.has(run.id))
         if (!eligible || !scope.model(binding.provider, binding.model)) refuse()

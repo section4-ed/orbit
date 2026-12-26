@@ -33,8 +33,10 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
       }
     }
     function save(next: AgentGroup[]) {
-      try { localStorage.setItem(storageKey, JSON.stringify(next)) }
+      const json = JSON.stringify(next)
+      try { localStorage.setItem(storageKey, json) }
       catch { throw new Error('Could not save agent groups on this device.') }
+      void window.orbit?.mobile?.updateWork?.('groups', json)
       setLayout(next)
     }
     function without(...ids: string[]) {

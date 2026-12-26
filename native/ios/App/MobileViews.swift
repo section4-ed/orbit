@@ -22,10 +22,15 @@ struct HomeBrowsing {
     var expandedAgents = Set<String>()
     var position: (id: Data, anchor: UnitPoint)?
     var collapsed: Set<String> = []
+    var viewedRecentExpanded = true
     var sideFilters: [Data: SideFilter] = [:]
 }
 
-private let aiSharingNotice = "Your Mac can send messages, files and project context to OpenAI, Anthropic, Google or OpenRouter and its model providers. Delegated work can reach more than one provider. Their privacy policies apply."
+private let aiSharingNotice = "Your Mac can send messages, files and project context to OpenAI, Anthropic, Google, GitHub Copilot, or OpenRouter and its model providers. Delegated work can reach more than one provider. Their privacy policies apply."
+
+extension EnvironmentValues {
+    @Entry var orbitResultDisplayed: Device? = nil
+}
 
 private struct PairingMark: View {
     let spinning: Bool
@@ -99,6 +104,10 @@ struct MobileRoot: View {
         .onChange(of: device.completionFeedback) { _, feedback in
             if feedback.fromThread { selectTab(.home) }
         }
+        .onChange(of: resultDisplayUncovered, initial: true) { _, visible in
+            device.resultDisplayUncovered = visible
+        }
+        .onDisappear { device.resultDisplayUncovered = false }
         .disabled(showingSettings || explore != nil || alerts.unavailable)
         .alert("Allow sharing with AI services?", isPresented: $device.showingAIConsent) {
             Button("Allow") { device.allowsAISharing = true }
@@ -124,7 +133,8 @@ struct MobileRoot: View {
 
     private func board(_ home: HomePage) -> some View {
         Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
-              collapsed: $browsing.collapsed, sideFilters: $browsing.sideFilters,
+              collapsed: $browsing.collapsed, viewedRecentExpanded: $browsing.viewedRecentExpanded,
+              sideFilters: $browsing.sideFilters,
               showHistory: { explore = $0 }, tab: device.destination, select: selectTab) {
             showingSettings = true
         }
@@ -165,11 +175,19 @@ struct MobileRoot: View {
                 Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
                     Task { await device.submit(action, shown: target) }
                 }
+                .modifier(OrbitLinkHandler(device: device))
+                .environment(\.orbitResultDisplayed, resultDisplayEnabled ? device : nil)
                 .modifier(SessionSwipe(back: device.backToHome))
                 .id(device.threadID.map { Data($0.utf8) })
             }
         }
     }
+
+    private var resultDisplayUncovered: Bool {
+        phase == .active && !showingSettings && explore == nil && !alerts.unavailable && !device.showingAIConsent
+    }
+
+    private var resultDisplayEnabled: Bool { resultDisplayUncovered && device.mode == .home && device.threadID != nil }
 
     private func selectTab(_ tab: HomeTab) {
         guard !device.session.busy else { return }
@@ -421,6 +439,7 @@ private struct Board: View {
     @Binding var search: String
     @Binding var position: (id: Data, anchor: UnitPoint)?
     @Binding var collapsed: Set<String>
+    @Binding var viewedRecentExpanded: Bool
     @Binding var sideFilters: [Data: SideFilter]
     let showHistory: (ExploreRoute) -> Void
     let tab: HomeTab
@@ -435,6 +454,11 @@ private struct Board: View {
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canLoadMore: Bool {
         !device.boardBusy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
+    }
+    private var needsMoreButton: Bool {
+        guard query.isEmpty, !page.pinnedOnly, !viewedRecentExpanded, let last = page.cards.last else { return false }
+        // A collapsed tail does not push the footer offscreen as each page loads.
+        return last.section == "Recent · Idle" && last.unseen != true && !last.pinned
     }
 
     private var lanes: [Lane] {
@@ -495,7 +519,7 @@ private struct Board: View {
     private var cards: some View {
         let offset = page.nextOffset
         let canCollapse = query.isEmpty && !page.pinnedOnly
-        let autoLoad = canLoadMore && !device.homeLoadFailed && (!query.isEmpty || nearbyOffset == offset)
+        let autoLoad = canLoadMore && !device.homeLoadFailed && !needsMoreButton && (!query.isEmpty || nearbyOffset == offset)
             ? offset : nil
         return ScrollView {
             LazyVStack(spacing: 9) {
@@ -534,12 +558,10 @@ private struct Board: View {
                         header
                     }
                     if !hidden {
-                        ForEach(lane.stacks, id: \.location) { stack in
-                            familyCard(stack).id(stack.id)
-                                // Starting a new session or locking the phone also removes the board.
-                                .onGeometryChange(for: UnitPoint?.self, of: Self.homeAnchor) { anchor in
-                                    if let anchor { position = (stack.id, anchor) }
-                                }
+                        if lane.title == "Recent · Idle" && query.isEmpty {
+                            recentRows(lane.stacks)
+                        } else {
+                            familyRows(lane.stacks)
                         }
                     }
                 }
@@ -552,6 +574,55 @@ private struct Board: View {
             if let autoLoad { await device.loadMoreHome(at: autoLoad) }
         }
         .clipped()
+    }
+
+    private func familyRows(_ stacks: [HomeStack], compact: Bool = false) -> some View {
+        ForEach(stacks, id: \.location) { stack in
+            familyCard(stack, compact: compact).id(stack.id)
+                // Starting a new session or locking the phone also removes the board.
+                .onGeometryChange(for: UnitPoint?.self, of: Self.homeAnchor) { anchor in
+                    if let anchor { position = (stack.id, anchor) }
+                }
+        }
+    }
+
+    private func recentRows(_ stacks: [HomeStack]) -> some View {
+        var unread: [HomeStack] = []
+        var pins: [HomeStack] = []
+        var viewed: [HomeStack] = []
+        for stack in stacks {
+            if stack.primary?.unseen == true || stack.children.contains(where: { $0.unseen == true }) {
+                unread.append(stack)
+            } else if page.pinnedOnly || stack.primary?.pinned == true || stack.children.contains(where: \.pinned) {
+                pins.append(stack)
+            } else {
+                viewed.append(stack)
+            }
+        }
+        return Group {
+            familyRows(unread)
+            if !pins.isEmpty {
+                if !page.pinnedOnly {
+                    Text("Pinned").font(.subheadline.weight(.semibold)).foregroundStyle(theme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                }
+                familyRows(pins, compact: true)
+            }
+            if !viewed.isEmpty {
+                Button {
+                    viewedRecentExpanded.toggle()
+                } label: {
+                    HStack {
+                        Text("Viewed")
+                        Text(String(viewed.count)).monospacedDigit()
+                        Spacer()
+                        Image(systemName: viewedRecentExpanded ? "chevron.down" : "chevron.right")
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(theme.secondary)
+                    .accessibilityValue(viewedRecentExpanded ? "Expanded" : "Collapsed")
+                if viewedRecentExpanded { familyRows(viewed) }
+            }
+        }
     }
 
     // A family can span several screens. Remember the visible part in roughly
@@ -579,6 +650,10 @@ private struct Board: View {
                 ProgressView("Searching sessions…").accessibilityIdentifier("home.loadingMore")
             } else if device.loadingMoreHome {
                 ProgressView("Loading sessions…").accessibilityIdentifier("home.loadingMore")
+            } else if needsMoreButton {
+                Button("Load more sessions") {
+                    Task { await device.loadMoreHome(at: offset) }
+                }.frame(minHeight: 44).disabled(!canLoadMore)
             }
         }
         .onGeometryChange(for: Bool.self) { geometry in
@@ -592,7 +667,7 @@ private struct Board: View {
         .onDisappear { if nearbyOffset == offset { nearbyOffset = nil } }
     }
 
-    private func familyCard(_ stack: HomeStack) -> some View {
+    private func familyCard(_ stack: HomeStack, compact: Bool) -> some View {
         let interactive = stack.primary != nil && query.isEmpty && !page.pinnedOnly
         let selected = interactive ? $sideFilters[stack.id] : .constant(.all)
         return HomeDraftBadges(device: device, stack: stack) { badges in
@@ -605,7 +680,7 @@ private struct Board: View {
                 Task { await device.setPin(card) }
             }, setCompletion: { card, completion, choice in
                 Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
-            })
+            }, compact: compact)
         }
     }
 
@@ -763,6 +838,15 @@ private struct StartComposer: View {
         let revision = draft.choices.revision
         let locked = device.boardBusy || device.pendingStart != nil
         VStack(alignment: .leading, spacing: 4) {
+            if let meeting = draft.meeting {
+                HStack {
+                    Image(systemName: "calendar")
+                    Text(verbatim: meeting.title).lineLimit(2)
+                    Spacer()
+                    Button("Remove link", systemImage: "xmark.circle") { draft.meeting = nil }
+                        .labelStyle(.iconOnly).disabled(locked).frame(minWidth: 44, minHeight: 44)
+                }.font(.subheadline)
+            }
             if needsTarget || editing || reviewingTarget {
                 // Keep dismissal reachable when the expanded editor leaves one row for options.
                 HStack(alignment: .bottom, spacing: 4) {
@@ -845,7 +929,7 @@ private struct StartComposer: View {
             .disabled(device.boardBusy && pending == nil)
             HStack(spacing: 4) {
                 Label {
-                    Text(verbatim: pending?.permissions ?? draft.choices.permissions)
+                    Text(verbatim: pending?.permissions ?? draft.permissions)
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "shield.lefthalf.filled")
@@ -873,7 +957,7 @@ private struct StartComposer: View {
 
     @ViewBuilder private func modelAndEffort(_ pending: StartSubmission?) -> some View {
         if let pending {
-            targetLabel("Model", symbol: "cpu", value: pending.model)
+            targetLabel("Model", symbol: "cpu", value: pending.model, asset: startModelIcon(pending.provider))
             targetLabel("Effort", symbol: "gauge.with.dots.needle.50percent", value: effortName(pending.effort))
         } else {
             modelControl
@@ -881,13 +965,13 @@ private struct StartComposer: View {
         }
     }
 
-    private func targetLabel(_ name: String, symbol: String, value: String) -> some View {
+    private func targetLabel(_ name: String, symbol: String, value: String, asset: String? = nil) -> some View {
         Label {
             Text(verbatim: value)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: symbol)
+            optionIcon(symbol, asset: asset)
         }
         .font(.subheadline).foregroundStyle(theme.secondary)
         .frame(minHeight: 44)
@@ -913,11 +997,16 @@ private struct StartComposer: View {
             })) {
                 if draft.model == nil { Text("Select a model").tag(nil as String?) }
                 ForEach(draft.choices.models, id: \.id) { model in
-                    Text(verbatim: model.label).tag(Optional(model.id))
+                    Label {
+                        Text(verbatim: model.label)
+                    } icon: {
+                        optionIcon("cpu", asset: startModelIcon(model.provider))
+                    }.tag(Optional(model.id))
                 }
             }
         } label: {
-            option("Model", symbol: "cpu", value: draft.selectedModel?.label, fallback: "Choose model")
+            option("Model", symbol: "cpu", value: draft.selectedModel?.label, fallback: "Choose model",
+                   asset: startModelIcon(draft.selectedModel?.provider))
         }.disabled(draft.choices.models.isEmpty)
     }
 
@@ -984,9 +1073,19 @@ private struct StartComposer: View {
 
     private func effortName(_ value: String) -> String { value.isEmpty ? "Default" : value.capitalized }
 
-    private func option(_ name: String, symbol: String, value: String?, fallback: String) -> some View {
-        HStack(spacing: 5) {
+    private func startModelIcon(_ provider: String?) -> String? { provider == "copilot" ? "host-copilot" : nil }
+
+    @ViewBuilder private func optionIcon(_ symbol: String, asset: String?) -> some View {
+        if let asset {
+            Image(asset).resizable().scaledToFit().frame(width: 15, height: 15).accessibilityHidden(true)
+        } else {
             Image(systemName: symbol).accessibilityHidden(true)
+        }
+    }
+
+    private func option(_ name: String, symbol: String, value: String?, fallback: String, asset: String? = nil) -> some View {
+        HStack(spacing: 5) {
+            optionIcon(symbol, asset: asset)
             Text(verbatim: value ?? fallback)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1130,6 +1229,7 @@ struct HomeFamilyCard: View {
     @Environment(\.dynamicTypeSize) private var type
     var setPin: ((HomeCard) -> Void)? = nil
     var setCompletion: ((HomeCard, SessionCompletion, SessionCompletionChoice) -> Void)? = nil
+    var compact = false
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 18.0
 
@@ -1145,6 +1245,8 @@ struct HomeFamilyCard: View {
                 if primary.sideSession == true {
                     sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
                     if hasSides { countsRow.padding(.horizontal, 14) }
+                } else if compact && stack.children.isEmpty {
+                    sideSession(primary, parentFolder: nil, showSideSessionLabel: false, compact: true)
                 } else {
                     header(primary)
                     footer(primary, hasSides: hasSides)
@@ -1297,13 +1399,13 @@ struct HomeFamilyCard: View {
         }
     }
 
-    @ViewBuilder private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
+    @ViewBuilder private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool, compact: Bool = false) -> some View {
         sessionLayout {
             Button {
                 open(card)
             } label: {
                 ChildRow(theme: theme, card: card, status: draftStatus(card), parentFolder: parentFolder,
-                         showSideSessionLabel: showSideSessionLabel)
+                         showSideSessionLabel: showSideSessionLabel, compact: compact)
                     .contentShape(Rectangle()).accessibilityElement(children: .combine)
             }.buttonStyle(.plain).disabled(openDisabled)
             sessionActions(card)
@@ -1560,6 +1662,7 @@ private struct ChildRow: View {
     let status: HomeDraftStatus?
     let parentFolder: String?
     let showSideSessionLabel: Bool
+    var compact = false
 
     private var statusColor: Color {
         if card.unseen == true { return theme.recent }
@@ -1575,7 +1678,7 @@ private struct ChildRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: card.title).font(.subheadline.weight(.medium))
                     .lineLimit(type.isAccessibilitySize ? nil : 2)
-                let labels = [showSideSessionLabel ? "Side session" : "", card.unseen == true ? "New output" : card.section,
+                let labels = [showSideSessionLabel ? "Side session" : "", card.unseen == true ? "New output" : compact ? "" : card.section,
                               card.detail, status?.rawValue ?? ""]
                     .filter { !$0.isEmpty }
                 HStack(spacing: 4) {
@@ -1588,7 +1691,7 @@ private struct ChildRow: View {
                 if let folder = card.folderLabel(relativeTo: parentFolder) {
                     Text(verbatim: folder).font(.caption).foregroundStyle(theme.secondary)
                 }
-                if let group = card.pin?.group {
+                if let group = compact ? card.group : card.pin?.group {
                     Label(group, systemImage: "square.stack").font(.caption).foregroundStyle(theme.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1596,7 +1699,7 @@ private struct ChildRow: View {
                 Image(systemName: "pin.fill").accessibilityLabel("Pinned")
             }
         }.foregroundStyle(theme.primary).font(.caption)
-            .padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6)
+            .padding(.leading, compact ? 14 : 22).padding(.trailing, 14).padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 }

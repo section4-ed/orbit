@@ -83,36 +83,38 @@ function sessionState(db: DatabaseSync, { provider, ref }: OrbitLink) {
 }
 
 /** Read the live, authoritative neighbors of one desktop address. */
-export function workRelations(db: DatabaseSync, url: string): WorkRelation[] {
+export function workRelations(db: DatabaseSync, url: string, distinctLimit?: number): WorkRelation[] {
+  // Desktop requests all labels. A compact mobile page needs only the first label per address.
+  const read = distinctLimit === undefined ? 'all' : 'iterate'
   const target = typeof url === 'string' && parseOrbitTarget(url)
   if (!target) return []
 
   const now = Date.now()
   const closedSince = now - CLOSED_LIST_MS
-  let objects: ObjectNeighbor[] = []
-  let sessions: SessionNeighbor[] = []
+  let objects: Iterable<ObjectNeighbor> = []
+  let sessions: Iterable<SessionNeighbor> = []
   if (target.kind === 'session') {
     const state = sessionState(db, target)
     if (!state) return []
     // Pending reminders retain their explicit original-session link after dismissal.
     const link = orbitUrl(target)
     objects = (state === 'dismissed'
-      ? stmt(db, SESSION_REMINDERS).all({ link, now })
-      : stmt(db, FROM_SESSION).all({ provider: target.provider, ref: target.ref, link, now, closedSince })) as ObjectNeighbor[]
+      ? stmt(db, SESSION_REMINDERS)[read]({ link, now })
+      : stmt(db, FROM_SESSION)[read]({ provider: target.provider, ref: target.ref, link, now, closedSince })) as unknown as Iterable<ObjectNeighbor>
   } else {
     if (target.kind !== 'task' && target.kind !== 'shift' && target.kind !== 'agent' && target.kind !== 'reminder') return []
     const id = objectKey(db, url)
     if (!id) return []
     switch (target.kind) {
       case 'task':
-        sessions = stmt(db, TASK_SESSIONS).all({ id, closedSince }) as SessionNeighbor[]
-        objects = stmt(db, TASK_REMINDERS).all({ id, now, closedSince }) as ObjectNeighbor[]
+        sessions = stmt(db, TASK_SESSIONS)[read]({ id, closedSince }) as unknown as Iterable<SessionNeighbor>
+        objects = stmt(db, TASK_REMINDERS)[read]({ id, now, closedSince }) as unknown as Iterable<ObjectNeighbor>
         break
       case 'shift':
-        sessions = stmt(db, SHIFT_SESSIONS).all(id) as SessionNeighbor[]
+        sessions = stmt(db, SHIFT_SESSIONS)[read](id) as unknown as Iterable<SessionNeighbor>
         break
       case 'agent':
-        sessions = stmt(db, AGENT_SESSIONS).all(id) as SessionNeighbor[]
+        sessions = stmt(db, AGENT_SESSIONS)[read](id) as unknown as Iterable<SessionNeighbor>
         break
       case 'reminder': {
         const row = stmt(db, `SELECT r.link, t.id AS task FROM reminders r
@@ -130,9 +132,14 @@ export function workRelations(db: DatabaseSync, url: string): WorkRelation[] {
 
   const relations = new Map<string, WorkRelation>()
   const add = (url: string | null, label: string) => {
-    if (url) relations.set(JSON.stringify([url, label]), { url, label })
+    if (!url) return
+    const key = distinctLimit === undefined ? JSON.stringify([url, label]) : url
+    if (!relations.has(key)) relations.set(key, { url, label })
   }
-  for (const object of objects) add(existingObjectUrl(db, object.kind, object.id), object.label)
+  for (const object of objects) {
+    add(existingObjectUrl(db, object.kind, object.id), object.label)
+    if (relations.size === distinctLimit) return [...relations.values()]
+  }
   const available = new Map<string, boolean>()
   for (const { provider, ref, label } of sessions) {
     if (!isProvider(provider) || !ref) continue
@@ -146,6 +153,7 @@ export function workRelations(db: DatabaseSync, url: string): WorkRelation[] {
       available.set(address, present)
     }
     if (present) add(address, label)
+    if (relations.size === distinctLimit) break
   }
   return [...relations.values()]
 }

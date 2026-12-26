@@ -49,6 +49,15 @@ it('offers expanded controls only for Home and lets the user turn them back off'
   expect(await button('Enable controls')).toBeEnabled()
 })
 
+it('offers Today and Copilot to a paired phone with earlier Work access', async () => {
+  const bridge = createFixtureBridge({ mobile: 'home' })
+  vi.spyOn(bridge.mobile, 'status').mockResolvedValue({ state: 'home', revision: 4, interactive: true, workEnabled: true, extended: false })
+  const act = vi.spyOn(bridge.mobile, 'act').mockResolvedValue(undefined)
+  render(<MobileSettings bridge={bridge} />)
+  fireEvent.click(await button('Enable Today and Copilot'))
+  expect(act).toHaveBeenCalledWith('enableControls', 4)
+})
+
 it('offers Work separately to a phone with earlier controls', async () => {
   const bridge = createFixtureBridge({ mobile: 'home' })
   vi.spyOn(bridge.mobile, 'status').mockResolvedValue({ state: 'home', revision: 3, interactive: true, workEnabled: false })

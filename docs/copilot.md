@@ -1,4 +1,4 @@
-# Copilot on Mac
+# GitHub Copilot in Orbit
 
 Orbit runs the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
 on your Mac. Choose **Install** in setup or **Settings → Providers** to install it with Homebrew. If you
@@ -31,6 +31,14 @@ The CLI keeps its event log in `~/.copilot/session-state/<id>/events.jsonl`. If 
 `COPILOT_HOME`, look under that directory instead of `~/.copilot`. Orbit keeps a
 [local working copy](privacy.md#removing-local-data) as well.
 
+## Use Copilot from iPhone
+
+Use compatible builds on both devices and pair with Orbit Home. On the Mac, install and sign in to Copilot CLI and show GitHub Copilot in **Settings → Providers**. In **Settings → Mobile**, choose **Enable controls** or the upgrade button shown for your pairing, such as **Enable Today and Copilot**, and approve the additional access.
+
+Choose **GitHub Copilot default** or an available Copilot model in the Home composer. You can start in Scratch or an eligible project and read and reply to eligible single-folder Copilot sessions started in Orbit. Close any terminal that owns the session before continuing from your phone. The Mac runs the CLI with Manual permissions.
+
+The phone can queue one follow-up or stop a turn when Orbit can verify the current Copilot turn. It can also present supported forms and complete command reviews for one-time decisions. Use the Mac for incomplete reviews, edits and other unsupported requests. **Send now** steering is available for eligible Codex turns. [Mobile controls and approvals](mobile-controls.md)
+
 ## Usage
 
 The usage corner shows the percentage used on the Copilot CLI account limit closest to running out.
@@ -55,6 +63,6 @@ For its launches Orbit requests `--disable-client-telemetry` and `--sync-session
 disable model traffic, erase previously synced conversations or change server-side processing. Local history
 stays on your Mac. [GitHub describes session storage and sync](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data).
 
-Copilot support covers interactive Mac sessions. Automated delegation, Tasks, housekeeping, Shifts,
-managed agents and iPhone sessions are outside that scope. Access to work data comes from tools enabled in
-Copilot CLI. Orbit has no separate Work IQ setup or Microsoft 365 integration.
+Copilot support covers interactive sessions on Mac and through an eligible paired Orbit Home connection.
+Automated delegation, Tasks automation, housekeeping, Shifts and managed agents stay outside Copilot’s scope.
+Access to work data comes from tools enabled in Copilot CLI. Orbit has no separate Work IQ setup or Microsoft 365 integration.

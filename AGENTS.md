@@ -265,7 +265,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,
   `explore.test.ts`, `alerts.test.ts` and `work.test.ts`. Queued follow-ups wake on changes and share one
-  expiry alarm (`controls.test.ts`). On the phone, count visible reads, prefix visits, recovery attempts,
+  expiry alarm (`controls.test.ts`). Check saved view reads, linked writes and pinned-site lookups in `day.test.ts`,
+  closed-window storage reads in `pageStorage.test.ts`, agent group reuse in `work.test.ts` and visible tool reads in `real.test.ts`. On the phone, count visible reads, prefix visits, recovery attempts,
   surviving message rows, receipt writes and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
   `SmartAlertsTests.swift` and `ControlsTests.swift`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.

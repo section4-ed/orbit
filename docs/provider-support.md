@@ -2,7 +2,7 @@
 
 [Install Orbit](../README.md#install) and sign in using the provider’s own tool. ChatGPT sessions use Codex. Gemini uses Antigravity. [GitHub Copilot CLI](copilot.md) supports interactive sessions on Mac with one project folder and manual approvals.
 
-In Settings → Providers, choose **Compare supported features** to see the comparison with your available models. The phone app row below refers to each provider’s remote controls. [Orbit for iPhone](using-orbit.md#connect-an-iphone) is a separate companion for eligible Claude, Codex and Gemini sessions.
+In Settings → Providers, choose **Compare supported features** to see the comparison with your available models. The phone app row below refers to each provider’s own remote controls. [Orbit for iPhone](using-orbit.md#connect-an-iphone) is a separate companion for eligible Claude, Codex and Gemini sessions. Compatible builds also support eligible [GitHub Copilot sessions](copilot.md#use-copilot-from-iphone) when you approve the additional access in **Settings → Mobile** on the Mac.
 
 |Feature|Claude|ChatGPT|Gemini|Copilot|
 |---|---|---|---|---|

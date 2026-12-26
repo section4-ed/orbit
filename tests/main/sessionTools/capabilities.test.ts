@@ -38,7 +38,7 @@ describe('capability registry', () => {
 
   it.each([
     ['live MCP progress', 'live-mcp-progress'], ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
-    ['mobile Linear badge', 'iphone-ticket-badges'],
+    ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['automatically mark successful runs as done', 'managed-auto-done'],

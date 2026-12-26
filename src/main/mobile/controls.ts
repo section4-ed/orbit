@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { toUSVString } from 'node:util'
 import { isRecord } from '../../shared/guards'
-import { codexCommandDecision, describePending, GEMINI_PERMISSION_METHOD } from '../../shared/pendingPrompt'
+import { codexCommandDecision, describePending, geminiOption, GEMINI_PERMISSION_METHOD } from '../../shared/pendingPrompt'
 import { effectiveModelVisibility, effortsFor, findModel, geminiEffort, listedRunModels, MODELS_SHOWN_KEY, parseShown } from '../../shared/models'
+import { oneLine } from '../../shared/text'
 import { type AgentChoice, type Run, type RequestAnswer } from '../../shared/types'
+import { visible } from '../../shared/visibleText'
+import { hasManagedReview } from '../managedRequests'
 import { QUESTION_METHOD, requestKey } from '../providers/codex/requests'
+import { FORM_METHOD, PERMISSION_METHOD } from '../providers/copilot/requests'
 import { DeliveryCancelledError, type DeliveryGuard } from '../providers/types'
 import { getSetting } from '../store/settings'
 import { stmt } from '../store/db'
@@ -17,6 +21,10 @@ const questionKey = (key: string) => !['__proto__', 'constructor', 'prototype'].
 const displayText = (value: string) => toUSVString(value) === value && !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)
 const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
+// Keep the whole JSON review, including invisible characters and literal backslashes, unambiguous in plain text.
+export const approvalJSON = (value: unknown) => JSON.stringify(value, null, 2).replace(/[^\x20-\x7e\n]/g,
+  char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+
 export function mobileModelVisibility(deps: MobileDeps, saved: AgentChoice | undefined) {
   return effectiveModelVisibility(parseShown(getSetting(deps.db, MODELS_SHOWN_KEY)),
     deps.providerShown?.('claude') === false, deps.providerShown?.('gemini') === false,
@@ -26,12 +34,12 @@ export function mobileModelVisibility(deps: MobileDeps, saved: AgentChoice | und
 // A session keeps its provider and route. Always include its current model, even when hidden on Home.
 export function sessionSettings(deps: MobileDeps, run: Run) {
   const { supervisor } = deps
-  if (!supervisor.setModel || !supervisor.setEffort) return
+  if (!supervisor.setModel || !supervisor.setEffort || hasManagedReview(deps.db, run.id)) return
   const current = findModel(run.model, run.provider)
   if (!current) return
-  // Only the Claude and Gemini catalogs share models. Codex polls need no Home defaults.
-  const shown = run.provider === 'codex' ? parseShown(getSetting(deps.db, MODELS_SHOWN_KEY))
-    : mobileModelVisibility(deps, deps.startingChoice?.())
+  // Only the Claude and Gemini catalogs share models. The other providers need no Home defaults.
+  const shown = run.provider === 'claude' || run.provider === 'gemini' ? mobileModelVisibility(deps, deps.startingChoice?.())
+    : parseShown(getSetting(deps.db, MODELS_SHOWN_KEY))
   const models = listedRunModels(run, shown)
     .sort((a, b) => Number(b === current) - Number(a === current)).slice(0, 16)
     .map(({ id, label }) => ({ id, label }))
@@ -67,13 +75,14 @@ export function mobileTurn(deps: MobileDeps, run: Run, action?: 'queue' | 'steer
   if (run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(deps.db, run.id)) return
   const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
   if (start <= end || failed || sent) return
-  const waits = action !== 'stop' && !!listOpenPendingForRun(deps.db, run.id).length
+  const waits = action !== 'stop' && (hasManagedReview(deps.db, run.id) || !!listOpenPendingForRun(deps.db, run.id).length)
   const queued = !!queuedFor(deps.db, run.id)
   const codexTurn = run.provider === 'codex' && typeof turnId === 'string' && turnId ? turnId : undefined
   // The Codex adapter can verify the named turn at the native write. Desktop send can fall back to a new turn.
   const steer = (action === undefined || action === 'steer') && !waits && !!codexTurn && deps.steer?.current(run.id, run.nativeRef!, codexTurn) === true
   const liveStop = deps.supervisor.interruptCurrentTurn ? deps.supervisor.currentStopTurn?.(run.id, run.nativeRef!) : undefined
   const stopTurn = liveStop === turnId ? liveStop : undefined
+  if (run.provider === 'copilot' && !stopTurn) return
   return { start, codexTurn, stopTurn, wire: {
     generation: digest([run.id, run.nativeRef, run.folder, deps.controlRevision?.(), start, stopTurn]),
     queue: !!deps.supervisor.heldFor && !queued && !waits && queueRoom(deps.db),
@@ -81,7 +90,43 @@ export function mobileTurn(deps: MobileDeps, run: Run, action?: 'queue' | 'steer
   } }
 }
 
+export function mobileToolProgress(deps: MobileDeps, run: Run, currentStart?: number) {
+  if (run.status !== 'running' || run.stopping || run.stopUnfinished) return
+  const live = deps.mcpProgress?.current(run.id)
+  const bounded = (text: string, max: number) => oneLine(visible(toUSVString(text.slice(0, 4 * max))), max)
+  if (live) return { name: bounded(live.name, 80) || 'Tool', summary: bounded(live.summary, 180) }
+  let start = currentStart
+  if (start === undefined) {
+    const turn = turnEvents(deps.db, run.id)
+    if (turn.start <= turn.end || turn.failed || turn.sent) return
+    start = turn.start
+  }
+  // Inspect only the latest few tool events in this turn, including any replayed records.
+  // The stored summary can contain command arguments or paths.
+  const row = stmt(deps.db, `SELECT substr(json_extract(payload, '$.name'), 1, 320) AS name FROM (
+    SELECT seq, payload FROM events WHERE run_id = ? AND type = 'tool.started' AND seq > ? ORDER BY seq DESC LIMIT 8
+  ) WHERE ${currentEvent} ORDER BY seq DESC LIMIT 1`).get(run.id, start)
+  if (typeof row?.name === 'string') return { name: bounded(row.name, 80) || 'Tool' }
+}
+
+function copilotApproval(prompt: Record<string, unknown>): Extract<PromptBody, { kind: 'approval' }> | undefined {
+  if (prompt.method !== PERMISSION_METHOD || !isRecord(prompt.params)) return
+  const { toolCall, options } = prompt.params
+  if (!isRecord(toolCall) || toolCall.kind !== 'execute' || !isRecord(toolCall.rawInput)) return
+  const { rawInput } = toolCall
+  // A title, partial edit, or opaque connector payload doesn't establish the operation being approved.
+  const keys = Object.keys(rawInput)
+  const command = keys.length === 1 && (keys[0] === 'command' || keys[0] === 'CommandLine') ? rawInput[keys[0]] : undefined
+  if (typeof command !== 'string' || !command.trim() || command.length > 4096 ||
+      command.includes('\0') || toUSVString(command) !== command) return
+  // ACP can carry bulky output alongside the input. An incomplete review is Mac-only.
+  if (Buffer.byteLength(JSON.stringify(toolCall)) > 12_000) return
+  return { kind: 'approval', title: 'Run a Copilot command', details: approvalJSON(toolCall),
+    allow: !!geminiOption(options, 'allow_once'), deny: true }
+}
+
 function approvalView(run: Run, prompt: Record<string, unknown>): Extract<PromptBody, { kind: 'approval' }> | undefined {
+  if (run.provider === 'copilot') return copilotApproval(prompt)
   const params = isRecord(prompt.params) ? prompt.params : undefined
   if (run.provider === 'codex' && params) {
     if (prompt.method === 'item/commandExecution/requestApproval') {
@@ -90,12 +135,12 @@ function approvalView(run: Run, prompt: Record<string, unknown>): Extract<Prompt
         (params.kind == null || params.kind === 'command') && typeof params.command === 'string' && !!params.command.trim() &&
         typeof params.cwd === 'string' && !!params.cwd && params.additionalPermissions == null && params.networkApprovalContext == null
       const deny = !!codexCommandDecision(decisions, 'decline')
-      return { kind: 'approval', title: 'Run a command', details: JSON.stringify(params, null, 2), allow, deny }
+      return { kind: 'approval', title: 'Run a command', details: approvalJSON(params), allow, deny }
     }
     if (prompt.method === 'item/fileChange/requestApproval') {
       const allow = params.grantRoot == null && Array.isArray(prompt.paths) && prompt.paths.length > 0 &&
         prompt.paths.every(path => typeof path === 'string' && !!path)
-      return { kind: 'approval', title: 'Change files', details: JSON.stringify({ ...params, paths: prompt.paths }, null, 2), allow, deny: true }
+      return { kind: 'approval', title: 'Change files', details: approvalJSON({ ...params, paths: prompt.paths }), allow, deny: true }
     }
   }
   if (run.provider === 'gemini' && prompt.method === GEMINI_PERMISSION_METHOD && params && isRecord(params.toolCall)) {
@@ -104,19 +149,20 @@ function approvalView(run: Run, prompt: Record<string, unknown>): Extract<Prompt
     const exact = call.kind === 'execute' && typeof rawInput?.CommandLine === 'string' && !!rawInput.CommandLine.trim()
     const options = Array.isArray(params.options) ? params.options : []
     const allow = exact && options.some(o => isRecord(o) && o.kind === 'allow_once' && typeof o.optionId === 'string')
-    return { kind: 'approval', title: 'Tool approval', details: JSON.stringify(call, null, 2), allow, deny: true }
+    return { kind: 'approval', title: 'Tool approval', details: approvalJSON(call), allow, deny: true }
   }
   if (run.provider === 'claude' && ['Read', 'Edit', 'Write'].includes(String(prompt.tool_name)) && isRecord(prompt.input) &&
       typeof prompt.input.file_path === 'string' && prompt.input.file_path && (!prompt.cwd || prompt.cwd === run.folder)) {
     const { tool_name: tool, input, cwd, blocked_path: path } = prompt
-    return { kind: 'approval', title: String(tool), details: JSON.stringify({ input, cwd, path }, null, 2), allow: true, deny: true }
+    return { kind: 'approval', title: String(tool), details: approvalJSON({ input, cwd, path }), allow: true, deny: true }
   }
 }
 
 export function mobilePrompt(deps: MobileDeps, run: Run) {
   const requests = listOpenPendingForRun(deps.db, run.id)
   const pending = requests[0]
-  if (requests.length !== 1 || !pending || run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id)) return
+  if (requests.length !== 1 || !pending || run.status !== 'running' || hasManagedReview(deps.db, run.id) ||
+      deps.supervisor.folderChangeBusy(run.id)) return
   const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
   const event = stmt(deps.db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = 'request.opened'
     AND json_extract(payload, '$.providerRequestId') = ? ORDER BY seq DESC LIMIT 1`).get(run.id, pending.providerRequestId)
@@ -124,7 +170,8 @@ export function mobilePrompt(deps: MobileDeps, run: Run) {
   const opened = JSON.parse(String(event.payload))
   if (opened.kind !== pending.kind) return
   const provider = run.provider === 'claude' ? deps.claude
-    : run.provider === 'codex' ? deps.codex : run.provider === 'gemini' ? deps.gemini : undefined
+    : run.provider === 'codex' ? deps.codex : run.provider === 'gemini' ? deps.gemini
+      : run.provider === 'copilot' ? deps.copilot : undefined
   const live = provider?.currentRequest(run.id, pending.providerRequestId)
   const prompt: unknown = live?.request
   if (!live || !isRecord(prompt)) return
@@ -132,15 +179,19 @@ export function mobilePrompt(deps: MobileDeps, run: Run) {
   if (run.provider === 'codex' && (!isRecord(prompt.params) || !turnId || prompt.params.turnId !== turnId ||
       prompt.params.threadId !== run.nativeRef || requestKey(prompt.params) !== pending.providerRequestId)) return
   if (run.provider === 'gemini' && (!isRecord(prompt.params) || prompt.params.sessionId !== run.nativeRef)) return
+  if (run.provider === 'copilot' && (live.generation !== pending.providerRequestId || typeof turnId !== 'string' ||
+      deps.supervisor.currentStopTurn?.(run.id, run.nativeRef!) !== turnId)) return
   const finish = (body: PromptBody, keys: string[] = []) => {
-    const wire: MobilePrompt = { ...body, generation: digest([run.id, run.nativeRef, start, pending.id, live.generation, body, keys]) }
+    const wire: MobilePrompt = { ...body, generation: digest([run.id, run.nativeRef, deps.controlRevision?.(), start,
+      pending.id, live.generation, body, keys]) }
     if (Buffer.byteLength(JSON.stringify(wire)) <= 12_000) return { id: pending.id, nativeGeneration: live.generation, wire, keys }
   }
   if (pending.kind === 'approval') {
     const approval = approvalView(run, prompt)
     if (approval && (approval.allow || approval.deny) && displayText(approval.details)) return finish(approval)
   } else if ((run.provider === 'claude' && prompt.tool_name === 'AskUserQuestion') ||
-             (run.provider === 'codex' && prompt.method === QUESTION_METHOD)) {
+             (run.provider === 'codex' && prompt.method === QUESTION_METHOD) ||
+             (run.provider === 'copilot' && prompt.method === FORM_METHOD)) {
     const question = describePending({ kind: 'question', prompt })
     const input = run.provider === 'claude' ? prompt.input : prompt.params
     if (question.kind !== 'question' || !isRecord(input) || !Array.isArray(input.questions) ||
@@ -274,7 +325,8 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
       if (events?.start !== start || events.sent || events.failed ||
           (run.status !== 'running' && run.status !== 'idle')) return finish('dropped')
       if (run.status !== 'idle' || Number(events.end) <= start || supervisor.folderChangeBusy(runId) ||
-          hasUncertainDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) return
+          hasUncertainDelivery(db, runId) || hasManagedReview(db, runId) ||
+          listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) return
       entry.sending = true
       entry.deadline = Infinity
       arm(queue)
@@ -283,7 +335,7 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
         if (!next) throw new DeliveryCancelledError('Queued follow-up expired or access changed')
         const latest = queuedTurn(db, runId, next.status === 'idle')
         if (latest?.start !== start || latest.end !== events.end || latest.failed || latest.sent ||
-            hasUncertainDelivery(db, runId) || listOpenPendingForRun(db, runId).length) {
+            hasUncertainDelivery(db, runId) || hasManagedReview(db, runId) || listOpenPendingForRun(db, runId).length) {
           throw new DeliveryCancelledError('Queued follow-up no longer available')
         }
         // The adapter calls the guard with true immediately before writing. Until then a

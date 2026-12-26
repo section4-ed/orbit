@@ -3,24 +3,29 @@ import Foundation
 import Observation
 
 enum WorkSection: String {
-    case tasks, shifts, agents
+    case today, tasks, shifts, agents
 }
 
 @MainActor @Observable final class MobileWorkState {
-    static let controlsInstructions = "On your Mac, open Settings → Mobile and choose Enable Work or Enable controls."
+    static let controlsInstructions = "On your Mac, open Settings → Mobile and choose Enable Today and Copilot, Enable Work or Enable controls."
     let draft = MobileDraft(isTask: true)
     var pending: Request?
     var notice = ""
     var revision = 0
     var outcomeUnknown = false
+    var meetingTask = ""
+    var showingToday = false
+    var agentGroupFilter: String?
 
     func sent(_ result: ResultPage, request: Request, checking: Bool) {
         outcomeUnknown = false
         switch result.status {
         case "accepted":
             if request.action == "workTaskAdd", draft.text == request.text { draft.text = "" }
+            if request.action == "workMeetingTaskAdd", meetingTask == request.text { meetingTask = "" }
             pending = nil
             notice = switch request.action {
+            case "workMeetingTaskAdd": "Task saved and linked."
             case "workTaskAdd": "Task saved."
             case "workTaskDone": "Task marked done."
             default: "Run handed off on your Mac."
@@ -47,7 +52,10 @@ enum WorkSection: String {
         pending = nil
         outcomeUnknown = false
         draft.text = ""
+        meetingTask = ""
         notice = ""
+        showingToday = false
+        agentGroupFilter = nil
         revision += 1
     }
 }

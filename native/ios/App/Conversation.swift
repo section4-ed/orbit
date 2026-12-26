@@ -451,9 +451,10 @@ struct Conversation: View {
 
     private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
         let thread = page.session.map { Data($0.utf8) }
+        let hasRequest = page.prompt != nil || (page.command != nil && !needsMacReview(page))
         return PhoneTranscript(incoming: TranscriptHistory(rows: session.transcriptRows, revision: session.transcriptRevision),
-                               approval: page.command == nil && page.prompt == nil ? nil : target) { emptyHeight, visibleRows in
-            if page.command != nil || page.prompt != nil {
+                               approval: hasRequest ? target : nil, sessionID: page.session, seenToken: page.resultSeenToken) { emptyHeight, visibleRows in
+            if hasRequest {
                 currentRequest(page, target: target)
                     .padding(16)
                     .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -562,7 +563,8 @@ struct Conversation: View {
     }
 
     private func dock(_ page: ResultPage, target: WriteTarget) -> some View {
-        let showsComposer = page.command == nil && page.prompt == nil && !session.refreshNeeded && session.pending == nil
+        let showsComposer = page.command == nil && page.prompt == nil && !needsMacReview(page) &&
+            !session.refreshNeeded && session.pending == nil
 
         return VStack(alignment: .leading, spacing: 8) {
             if session.busy {
@@ -575,12 +577,17 @@ struct Conversation: View {
                     .foregroundStyle(theme.warning)
                     .textSelection(.enabled)
             }
-            if let blocked = page.blocked, mode.isLive, page.prompt == nil,
+            if needsMacReview(page) {
+                macReview(page)
+            } else if let blocked = page.blocked, mode.isLive, page.prompt == nil,
                page.controls == nil || blocked != "Waiting for the Mac to finish." {
                 Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
                     .font(.footnote)
                     .foregroundStyle(theme.warning)
                     .textSelection(.enabled)
+            }
+            if let progress = page.toolProgress, !needsMacReview(page) {
+                toolProgress(progress)
             }
             if let controls = page.controls {
                 let canSteer = showsComposer && controls.steer && session.composer.hasContent && session.composer.items.isEmpty
@@ -634,9 +641,11 @@ struct Conversation: View {
     }
 
     @ViewBuilder private func workingActions(_ page: ResultPage, _ controls: TurnControls, canSteer: Bool, target: WriteTarget) -> some View {
-        if let settings = page.settings, session.pending == nil, page.prompt == nil, page.command == nil {
+        if let settings = page.settings, session.pending == nil, page.prompt == nil, page.command == nil,
+           !needsMacReview(page) {
             settingsMenu(settings, page: page)
-        } else {
+        } else if !needsMacReview(page) && page.prompt == nil && page.command == nil &&
+                    (controls.queued || page.toolProgress == nil) {
             Label(controls.queued ? "Follow-up queued" : "Working",
                   systemImage: controls.queued ? "clock" : "waveform")
                 .font(.footnote.weight(.medium))
@@ -734,7 +743,7 @@ struct Conversation: View {
                     .font(.footnote).foregroundStyle(theme.secondary)
             }
             MessageComposer(draft: session.composer,
-                            prompt: controls == nil ? (mode.isLive ? "Message the session" : "Message the test agent") : (controls?.queued == true ? "Draft a message" : "Queue a follow-up"),
+                            prompt: controls == nil ? (mode.isLive ? "Message the session" : "Message the test agent") : (controls?.queue == true ? "Queue a follow-up" : "Draft a message"),
                             sendLabel: controls == nil ? "Send message" : "Queue follow-up",
                             editing: $composing, locked: session.busy,
                             supportsAttachments: page.attachments == true && (controls == nil || page.queueAttachments == true),
@@ -795,9 +804,9 @@ struct Conversation: View {
             }.font(.callout)
             if let page = session.page {
                 let target = WriteTarget(page)
-                let focus: ScrollFocus = page.command == nil && page.prompt == nil
-                    ? .latest(session: page.session, messageCount: page.messages?.count ?? 0, last: page.lastMessage ?? page.messages?.last)
-                    : .approval(target)
+                let hasRequest = page.prompt != nil || (page.command != nil && !needsMacReview(page))
+                let focus: ScrollFocus = hasRequest ? .approval(target)
+                    : .latest(session: page.session, messageCount: page.messages?.count ?? 0, last: page.lastMessage ?? page.messages?.last)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: page.title ?? "Session").font(.title2.bold()).lineLimit(2)
                     if mode == .pilot {
@@ -812,15 +821,20 @@ struct Conversation: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            if page.command != nil || page.prompt != nil {
+                            if hasRequest {
                                 currentRequest(page, target: target).id(ScrollPoint.approval)
                             }
-                            if let blocked = page.blocked, mode.isLive, page.prompt == nil,
+                            if needsMacReview(page) {
+                                macReview(page)
+                            } else if let blocked = page.blocked, mode.isLive, page.prompt == nil,
                                page.controls == nil || blocked != "Waiting for the Mac to finish." {
                                 Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
                                     .foregroundStyle(.orange)
                             }
-                            if (page.command != nil || page.prompt != nil) && page.messages?.isEmpty == false {
+                            if let progress = page.toolProgress, !needsMacReview(page) {
+                                toolProgress(progress)
+                            }
+                            if hasRequest && page.messages?.isEmpty == false {
                                 Divider()
                                 Text("Conversation history").font(.caption).foregroundStyle(.secondary)
                                     .accessibilityAddTraits(.isHeader)
@@ -864,7 +878,7 @@ struct Conversation: View {
                             Button(pending.retryLabel) { submit("retry", pending.target) }.disabled(controlsDisabled)
                         }
                     }
-                } else if page.command == nil && page.prompt == nil {
+                } else if page.command == nil && page.prompt == nil && !needsMacReview(page) {
                     HStack {
                         TextField(mode.isLive ? "Message the session" : "Message the test agent",
                                   text: $session.draft, axis: .vertical)
@@ -912,8 +926,48 @@ struct Conversation: View {
 
     private var controlsDisabled: Bool { session.busy || checking }
 
+    private func needsMacReview(_ page: ResultPage) -> Bool {
+        guard mode.isLive, page.prompt == nil else { return false }
+        if page.command != nil { return page.generation?.hasPrefix("bash-v1:") != true }
+        if let review = page.reviewOnMac { return review }
+        return page.blocked == "Review this proposal on your Mac." || page.blocked == "Review this request on your Mac."
+    }
+
+    private func macReview(_ page: ResultPage) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("Review on Mac", systemImage: "macbook")
+                .font(.subheadline.weight(.semibold))
+            if page.blocked == "Review this proposal on your Mac." {
+                Text("Open the conversation on your Mac to review the proposal.")
+                    .font(.footnote)
+            }
+        }
+        .foregroundStyle(theme.warning)
+    }
+
+    private func toolProgress(_ progress: MobileToolProgress) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label {
+                if progress.summary == nil {
+                    Text("Last tool: \(progress.name)")
+                } else {
+                    Text(verbatim: progress.name)
+                }
+            } icon: {
+                Image(systemName: progress.summary == nil ? "clock" : "waveform")
+            }
+            .font(.footnote.weight(.medium))
+            .lineLimit(1)
+            if let summary = progress.summary {
+                Text(verbatim: summary).font(.footnote).lineLimit(2)
+            }
+        }
+        .foregroundStyle(theme.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder private func currentRequest(_ page: ResultPage, target: WriteTarget) -> some View {
-        if let command = page.command {
+        if let command = page.command, !needsMacReview(page) {
             approval(command, page: page, target: target)
         } else if let prompt = page.prompt {
             let available = !controlsDisabled && !session.refreshNeeded && session.pending == nil && session.decided != target
@@ -955,7 +1009,7 @@ struct Conversation: View {
                 exactText(page.title ?? "")
                 exactText(page.folder ?? "")
                 exactText(page.session ?? "").font(.caption)
-                Text("Command").font(.caption).foregroundStyle(theme.secondary)
+                Text("Bash command and arguments").font(.caption).foregroundStyle(theme.secondary)
             }
             exactText(command).monospaced()
             if session.decided == target {

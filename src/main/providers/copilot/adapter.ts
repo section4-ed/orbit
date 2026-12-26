@@ -271,7 +271,10 @@ export class CopilotAdapter implements ProviderAdapter {
 
   currentStopTurn(runId: string, nativeRef: string): string | undefined {
     const session = this.sessions.get(runId)
-    if (session?.id === nativeRef && !session.conn.rpc.closed && !session.turn?.cancelled) return session.turn?.id
+    // Mobile guards a decision with the same ID emitted by startTurn.
+    if (session?.id === nativeRef && !session.conn.rpc.closed && !session.turn?.cancelled) {
+      return session.turn?.nativeId ?? session.turn?.id
+    }
   }
 
   async interruptCurrentTurn(runId: string, nativeRef: string, turnId: string, beforeWrite: () => void): Promise<boolean> {

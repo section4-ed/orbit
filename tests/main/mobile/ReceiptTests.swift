@@ -52,6 +52,7 @@ import SwiftUI
                      "An earlier unknown receipt must stay unconfirmed")
         precondition(session.composer === draft)
         try checkStartDraft(file)
+        try await checkDisplayedResult()
         try checkHomeStacks()
         try await checkHomeLoading()
         try await checkRefreshDestinations()
@@ -190,6 +191,27 @@ import SwiftUI
         let submitted = draft.version
         draft.remove(draft.items[0].id)
         precondition(!draft.canSend && !submitted.matches(draft))
+    }
+
+    @MainActor private static func checkDisplayedResult() async throws {
+        let phone = FakePhone()
+        var page = threadResult("session")
+        page.resultSeenToken = "offered"
+        let device = try composerDevice(phone, page: page)
+        phone.handler = { _ in ResultPage(status: "ok") }
+        await device.acknowledgeDisplayedResult(session: "session", token: "offered")
+        device.resultDisplayUncovered = true
+        await device.acknowledgeDisplayedResult(session: "session", token: "stale")
+        await device.acknowledgeDisplayedResult(session: "other", token: "offered")
+        precondition(phone.requests.isEmpty)
+        phone.beforeWrite = { _ in device.resultDisplayUncovered = false }
+        await device.acknowledgeDisplayedResult(session: "session", token: "offered")
+        precondition(phone.requests.isEmpty)
+        phone.beforeWrite = nil
+        device.resultDisplayUncovered = true
+        for _ in 0..<3 { await device.acknowledgeDisplayedResult(session: "session", token: "offered") }
+        precondition(phone.requests.map(\.action) == ["resultSeen"])
+        precondition(phone.requests.first?.generation == "offered")
     }
 
     @MainActor private static func checkSubmissionPriority() async throws {
@@ -1384,6 +1406,17 @@ import SwiftUI
         var board = ResultPage(status: "ok", attachments: true, cards: [], projects: [scratch, project],
                                models: [model], permissions: "Auto", revision: "v1")
         let original = try HomePage(board).startOptions
+        var copilot = board
+        copilot.models?[0].provider = "copilot"
+        let linked = StartDraft(try HomePage(copilot).startOptions)
+        linked.meeting = MeetingDraft(address: "orbit://meeting/test", generation: "current", title: "Meeting")
+        linked.message.text = "Follow up"
+        let linkedStart = linked.submission(revision: "v1")!
+        precondition(linkedStart.permissions.hasPrefix("Manual") && linked.permissions == linkedStart.permissions)
+        precondition(linkedStart.request.workTarget == linked.meeting?.address)
+        precondition(linkedStart.request.generation == "current" && linked.matches(linkedStart.request))
+        linked.meeting = nil
+        precondition(!linked.matches(linkedStart.request))
         let idle = StartDraft(original)
         let customized = StartDraft(original)
         customized.selectProject(project.id)

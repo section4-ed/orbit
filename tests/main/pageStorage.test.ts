@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { CARRY_ATTEMPTS, carriedMarker, carryOnce, carryToAppScheme, fileOriginEntries, type StoragePage, writeLocalStorage } from '../../src/main/pageStorage'
+import { CARRY_ATTEMPTS, carriedMarker, carryOnce, carryToAppScheme, fileOriginEntries, readSavedView, type StoragePage, writeLocalStorage } from '../../src/main/pageStorage'
 import { batch, log } from './leveldbFiles'
 
 /** A local storage as a page sees it. */
@@ -98,6 +98,19 @@ function folders(logRecords: Buffer[] | null) {
   }
   return { renderer: join(base, 'renderer'), userData: base }
 }
+
+it('reads a saved view with the app window closed and always disposes the storage page', async () => {
+  const { renderer } = folders(null)
+  const saved = storage({ 'orbit.plan.day.v1': 'fixture' })
+  const page = fakePage(saved)
+  const read = () => readSavedView(renderer, "localStorage.getItem('orbit.plan.day.v1')", () => page)
+  expect(await read()).toBe('fixture')
+  expect(page.loads).toEqual(['orbit-app://orbit/assets/index-abc.css'])
+  expect(page.closed).toBe(1)
+  const failed = fakePage(saved, { run: true })
+  await expect(readSavedView(renderer, 'unused', () => failed)).rejects.toThrow('crashed')
+  expect(failed.closed).toBe(1)
+})
 
 describe('carrying the page’s local storage to Orbit’s scheme', () => {
   it('reads the old origin’s entries from disk and writes them on a stylesheet of the built page', async () => {

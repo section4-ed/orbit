@@ -16,6 +16,14 @@ private struct Counts: View {
         if state.failed > 0 {
             Label("\(state.failed) stopped", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
         }
+        if let agents = state.agentAttention, agents > 0 {
+            Label("\(agents) agent\(agents == 1 ? " needs" : "s need") you", systemImage: "sparkle")
+                .foregroundStyle(.orange)
+        }
+        if let reminders = state.remindersDue, reminders > 0 {
+            Label("\(reminders) recent reminder\(reminders == 1 ? "" : "s")", systemImage: "bell")
+                .foregroundStyle(.orange)
+        }
         HStack(spacing: 6) {
             if context.isStale { Label("Stale", systemImage: "clock") }
             if let refreshedAt = state.refreshedAt {
@@ -60,7 +68,14 @@ private struct Counts: View {
     }
 
     @ViewBuilder private func indicator(_ state: OrbitActivity.ContentState) -> some View {
-        if state.needsYou > 0 { Text("\(state.needsYou)!").foregroundStyle(.orange) }
+        if state.needsYou > 0 {
+            Text("\(state.needsYou)!").foregroundStyle(.orange)
+                .accessibilityLabel("\(state.needsYou) need your input")
+        }
+        else if let reminders = state.remindersDue, reminders > 0 {
+            Image(systemName: "bell.fill").foregroundStyle(.orange)
+                .accessibilityLabel("\(reminders) recent reminder\(reminders == 1 ? "" : "s")")
+        }
         else if state.failed > 0 { Text("\(state.failed)!").foregroundStyle(.orange) }
         else if state.working == 0 { Image(systemName: "checkmark").foregroundStyle(.mint) }
         else { Text("\(state.working)") }

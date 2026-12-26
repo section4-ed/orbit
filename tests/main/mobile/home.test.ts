@@ -16,6 +16,7 @@ import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { boardProjection } from '../../../src/main/boardProjection'
 import { boardRows } from '../../../src/main/outside/file'
 import { mobileHome, mobileSummary } from '../../../src/main/mobile/home'
+import { mobileRun, targetOf } from '../../../src/main/mobile/run'
 import * as explore from '../../../src/main/mobile/explore'
 import * as sessions from '../../../src/main/sessions'
 import * as sharedBoard from '../../../src/shared/board'
@@ -34,7 +35,7 @@ import { pilot } from './host'
 type Board = {
   theme: { id: string }
   status: string
-  models: { id: string; effort: string }[]
+  models: { id: string; effort: string; label: string; provider?: CliProvider }[]
   projects: { id: string; label: string }[]
   cards: {
     session: string
@@ -67,13 +68,15 @@ async function setup(provider: CliProvider = 'claude') {
   onTestFinished(h.dispose)
   let active = true
   let interactive = false
+  let extended = false
   let controlRevision = 0
   const boardChanged = vi.fn()
+  const mobileOutputSeen = vi.fn()
   const hidden = new Set<string>()
   const model = listedModels(provider, {}).find(m => !m.route)!
   const deps = { ...h.deps, claude: { currentRequest: () => undefined }, providerShown: (p: string) => !hidden.has(p),
     startingChoice: () => choiceForModel(model.id, false, undefined, provider),
-    interactive: () => interactive, controlRevision: () => controlRevision, boardChanged }
+    interactive: () => interactive, extended: () => extended, controlRevision: () => controlRevision, boardChanged, mobileOutputSeen }
   const connect = () => mobileHome(deps, 'phone', () => active)
   const handle = connect()
   const send = (value: object) => handle('phone', value)
@@ -82,7 +85,11 @@ async function setup(provider: CliProvider = 'claude') {
   const start = { action: 'start', project: page.projects[0]!.id, text: 'Start a test', revision: page.revision,
     model: page.models[0]!.id, effort: page.models[0]!.effort, id: 'first' }
   return { ...h, deps, start, hidden, connect, handle, send, board, page, revoke: () => { active = false },
-    controls: (enabled: boolean) => { interactive = enabled; controlRevision++ }, boardChanged }
+    controls: (enabled: boolean, grantExtended = enabled) => {
+      interactive = enabled
+      extended = grantExtended
+      controlRevision++
+    }, boardChanged }
 }
 
 it('shares only verified linked issue IDs and states with each card and thread, rereading just changed sessions', async () => {
@@ -215,6 +222,113 @@ it('sends unseen only for a recent row with output the Mac has not seen', async 
   expect((await h.board()).cards[0]).toMatchObject({ section: 'Recent · Idle', unseen: true })
   expect(markOutputSeen(db, run.id)).toBe(true)
   expect((await h.board()).cards[0]!.unseen).toBeUndefined()
+})
+
+it('orders Recent by the newest unread result in each family, then viewed pins', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const now = Date.now()
+  const seed = (title: string, age: number, { parentRef, unread = false, pinned = false }: {
+    parentRef?: string; unread?: boolean; pinned?: boolean
+  } = {}) => {
+    const run = createRun(db, { provider: 'codex', folder: h.root, nativeRef: title, instruction: title,
+      model: 'gpt-5.5', effort: null, status: 'idle', permissionProfile: 'auto', parentRef })
+    db.prepare('UPDATE runs SET last_event_at = ?, has_output = ? WHERE id = ?').run(now - age, Number(unread), run.id)
+    if (pinned) setPinned(db, sessionRefKey(run.provider, title), true)
+    return run
+  }
+  db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
+  const family = seed('Viewed root', 4000, { pinned: true })
+  const side = seed('Newest side result', 2000, { unread: true, parentRef: sessionRefKey(family.provider, family.nativeRef!) })
+  seed('Earlier unread pin', 3000, { unread: true, pinned: true })
+  seed('Viewed pin', 1000, { pinned: true })
+  seed('Viewed', 500)
+  const projection = boardProjection(db, () => ({}))
+  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => true)
+  const read = async (pinnedOnly = false) => (await home('phone', { action: 'read', pinnedOnly, trackBoard: true }) as Board).cards
+  const first = await read()
+  expect(first.map(card => card.title)).toEqual(['Newest side result', 'Viewed root', 'Earlier unread pin', 'Viewed pin', 'Viewed'])
+  expect(first[0]).toMatchObject({ parent: first[1]!.session, unseen: true })
+  expect((await read(true)).map(card => card.title)).toEqual(['Earlier unread pin', 'Viewed pin', 'Viewed root'])
+  markOutputSeen(db, side.id)
+  projection.changed({ kind: 'sessions', runIds: [side.id] })
+  expect((await read()).map(card => card.title)).toEqual(['Earlier unread pin', 'Viewed pin', 'Viewed root', 'Newest side result', 'Viewed'])
+})
+
+it('acknowledges only a current displayed result and refreshes that run on the board', async () => {
+  const h = await setup()
+  const { db, mobileOutputSeen } = h.deps
+  const projection = boardProjection(db, () => ({}))
+  mobileOutputSeen.mockImplementation(runId => projection.changed({ kind: 'sessions', runIds: [runId] }))
+  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => true)
+  const send = (request: object) => home('phone', request)
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => gets.mockRestore())
+  const stampReads = () => gets.mock.contexts.filter(context =>
+    (context as StatementSync).sourceSQL.includes('r.done_revision AS lifecycle')).length
+  const session = h.page.cards[0]!.session
+  const read = { action: 'read', session, trackTranscript: true, trackResultSeen: true }
+  const ack = (generation: string, target = session) => ({ action: 'resultSeen', session: target, generation })
+  const full = async (extra = {}) => await send({ ...read, ...extra }) as {
+    status: string; resultSeenToken?: string; transcriptDigest: string; transcriptUnchanged?: boolean
+  }
+  expect((await full()).resultSeenToken).toBeUndefined()
+  h.controls(true, false)
+  expect((await full()).resultSeenToken).toBeUndefined()
+  h.controls(true)
+  expect(await send({ ...read, trackResultSeen: undefined })).not.toHaveProperty('resultSeenToken')
+  expect(stampReads()).toBe(0)
+  const original = await full()
+  expect(original.resultSeenToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  expect(stampReads()).toBe(1)
+  expect(await full({ transcriptDigest: original.transcriptDigest })).toMatchObject({
+    transcriptUnchanged: true, resultSeenToken: original.resultSeenToken,
+  })
+  expect(getRun(db, h.runId)?.outputSeenAt).toBeNull()
+  expect(mobileOutputSeen).not.toHaveBeenCalled()
+  expect(await home('other', ack(original.resultSeenToken!))).toEqual({ status: 'denied' })
+  expect(await send(ack(original.resultSeenToken!, session.replace(/^[^:]+/, 'another-run')))).toEqual({ status: 'stale' })
+  expect(await h.connect()('phone', ack(original.resultSeenToken!))).toEqual({ status: 'stale' })
+
+  h.agent.emit(h.runId, { type: 'turn.started' })
+  h.agent.emit(h.runId, { type: 'message', role: 'assistant', text: 'The newer result', final: true })
+  h.agent.emit(h.runId, { type: 'turn.completed' })
+  projection.changed({ kind: 'sessions', runIds: [h.runId] })
+  expect(await send(ack(original.resultSeenToken!))).toEqual({ status: 'stale' })
+  const latest = await full()
+  expect(latest.resultSeenToken).toBeDefined()
+  expect(latest.resultSeenToken).not.toBe(original.resultSeenToken)
+  const boardRead = { action: 'read' }
+  expect((await send(boardRead) as Board).cards[0]?.unseen).toBe(true)
+  expect(stampReads()).toBe(4)
+  expect(await send(ack(latest.resultSeenToken!))).toEqual({ status: 'stale' })
+  expect(stampReads()).toBe(4)
+  const beforeGrantChange = await full()
+  h.controls(false)
+  expect(await send(ack(beforeGrantChange.resultSeenToken!))).toEqual({ status: 'denied' })
+  h.controls(true)
+  expect(await send(ack(beforeGrantChange.resultSeenToken!))).toEqual({ status: 'stale' })
+  expect(getRun(db, h.runId)?.outputSeenAt).toBeNull()
+  expect(mobileOutputSeen).not.toHaveBeenCalled()
+
+  const displayed = await full()
+  expect(await send(ack(displayed.resultSeenToken!))).toEqual({ status: 'ok' })
+  expect(await send(ack(displayed.resultSeenToken!))).toEqual({ status: 'stale' })
+  expect(mobileOutputSeen).toHaveBeenCalledExactlyOnceWith(h.runId)
+  expect((await send(boardRead) as Board).cards[0]?.unseen).toBeUndefined()
+  const acknowledged = stampReads()
+  expect((await full()).resultSeenToken).toBeUndefined()
+  expect(stampReads()).toBe(acknowledged)
+})
+
+it('issues no seen token when the final answer is absent from the displayed tail', async () => {
+  const h = await setup()
+  h.controls(true)
+  const read = { action: 'read', session: h.page.cards[0]!.session, trackTranscript: true, trackResultSeen: true }
+  appendEvent(h.deps.db, h.runId, { type: 'message', role: 'assistant', text: 'Unfinished reply', final: false })
+  expect(await h.send(read)).not.toHaveProperty('resultSeenToken')
+  expect(getRun(h.deps.db, h.runId)?.outputSeenAt).toBeNull()
+  expect(h.deps.mobileOutputSeen).not.toHaveBeenCalled()
 })
 
 async function workingBoard() {
@@ -445,6 +559,70 @@ it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s car
   expect(await h.send(read)).toMatchObject({ blocked: 'Review this request on your Mac.' })
   expect(await h.send({ action: 'allow', session, generation: 'q', id: 'three' })).toEqual({ status: 'stale' })
   setNativeRef(h.deps.db, id, 'other')
+  expect(await h.send(read)).toEqual({ status: 'unavailable' })
+})
+
+it('offers Copilot only to opted-in interactive Home clients and starts in an eligible Copilot project', async () => {
+  const h = await setup()
+  const { db, supervisor } = h.deps
+  const folder = join(h.root, 'copilot-project')
+  await mkdir(folder)
+  const witness = createRun(db, { provider: 'copilot', folder, nativeRef: 'copilot-project', instruction: 'Copilot project',
+    model: 'copilot-default', effort: null, status: 'idle', permissionProfile: 'auto' })
+  const blocked = createRun(db, { provider: 'copilot', folder, nativeRef: 'full', instruction: 'Copilot Full',
+    model: 'copilot-default', effort: null, status: 'idle', permissionProfile: 'full' })
+  const held = createRun(db, { provider: 'copilot', folder, nativeRef: 'held', instruction: 'Copilot terminal',
+    model: 'copilot-default', effort: null, status: 'idle', permissionProfile: 'auto' })
+  const terminal = vi.spyOn(supervisor, 'terminalHolds').mockImplementation(id => id === held.id)
+  onTestFinished(() => terminal.mockRestore())
+  const opted = { action: 'read', includeCopilot: true, trackBoard: true }
+  const board = async (request = opted) => await h.send(request) as Board
+  const expectLegacy = (page: Board) => {
+    expect(page.cards.every(card => card.provider !== 'copilot')).toBe(true)
+    expect(page.models.every(model => model.provider !== 'copilot')).toBe(true)
+    expect(page.projects.every(project => project.label !== '~/copilot-project')).toBe(true)
+  }
+  expectLegacy(await board())
+  h.controls(true, false)
+  expectLegacy(await board())
+  h.controls(true)
+  expectLegacy(await h.board())
+  expectLegacy(await board({ ...opted, includeCopilot: false }))
+  const page = await board()
+  const copilot = page.cards.find(card => card.provider === 'copilot')!
+  expect(copilot.session).toMatch(new RegExp('^' + witness.id + ':'))
+  expect(page.cards.some(card => card.session.startsWith(blocked.id + ':') || card.session.startsWith(held.id + ':'))).toBe(false)
+  const model = page.models.find(model => model.provider === 'copilot')!
+  expect(model.label).toContain('GitHub Copilot')
+  const project = page.projects.find(project => project.label === '~/copilot-project')!
+  const read = { ...opted, session: copilot.session }
+  expect(await h.send({ ...read, includeCopilot: undefined })).toEqual({ status: 'unavailable' })
+  expect(await h.send(read)).toMatchObject({ status: 'ok', title: 'Copilot project' })
+  expect(targetOf(witness)).toBeUndefined()
+  expect(targetOf(witness, true)).toBeUndefined()
+  expect(await mobileRun(h.deps, { id: witness.id, folder, nativeRef: witness.nativeRef! }, 'phone', () => true)
+    ('phone', read)).toEqual({ status: 'denied' })
+
+  const start = { ...h.start, project: project.id, model: model.id, effort: model.effort, revision: page.revision }
+  expect(await h.send(start)).toEqual({ status: 'stale' })
+  h.controls(false)
+  expect(await h.send(read)).toEqual({ status: 'unavailable' })
+  expect(await h.send({ ...start, includeCopilot: true })).toEqual({ status: 'stale' })
+  h.controls(true)
+  expect(await h.send({ ...start, includeCopilot: true })).toEqual({ status: 'stale' })
+  const refreshed = await board()
+  expect(refreshed.revision).toBe(page.revision)
+  const result = await h.send({ ...start, includeCopilot: true })
+  expect(result).toMatchObject({ status: 'accepted', session: expect.any(String) })
+  if (!('session' in result) || typeof result.session !== 'string') throw new Error('Missing Copilot card')
+  expect(getRun(db, result.session.split(':')[0]!)).toMatchObject({ provider: 'copilot', folder,
+    permissionProfile: 'auto', extraFolders: [] })
+  expect((await board()).cards).toContainEqual(expect.objectContaining({ session: result.session, provider: 'copilot' }))
+  const reconnect = h.connect()
+  expect(await reconnect('phone', { action: 'receipt', id: start.id })).toEqual(result)
+  expect(await reconnect('phone', { ...read, session: result.session })).toMatchObject({ status: 'ok' })
+  h.hidden.add('copilot')
+  expectLegacy(await board())
   expect(await h.send(read)).toEqual({ status: 'unavailable' })
 })
 

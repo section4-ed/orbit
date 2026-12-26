@@ -63,6 +63,9 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
 
     let incoming: TranscriptHistory<Row>
     let approval: WriteTarget?
+    let sessionID: String?
+    let seenToken: String?
+    @Environment(\.orbitResultDisplayed) private var displayed
     @ViewBuilder let content: (CGFloat, [Row]) -> Content
 
     @State private var layout: Layout?
@@ -103,6 +106,13 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
                     }
                 }
                 .coordinateSpace(name: Space.viewport)
+                .task(id: displayed != nil && approval == nil && layout?.atBottom == true &&
+                      layout?.revision == incoming.revision && !hasDeferredHistory ? seenToken : nil) {
+                    guard let displayed, let sessionID, let seenToken, !visible.rows.isEmpty, approval == nil,
+                          layout?.atBottom == true, layout?.revision == incoming.revision,
+                          !hasDeferredHistory, !Task.isCancelled else { return }
+                    await displayed.acknowledgeDisplayedResult(session: sessionID, token: seenToken)
+                }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: visible, initial: true) { _, current in presented = current }
@@ -297,6 +307,14 @@ private func inline(_ nodes: [MarkdownBlock]?, intent: InlinePresentationIntent 
         case "link":
             run = inline(node.c, intent: intent)
             if let href = node.href, let url = webLink(href) { run.link = url }
+            #if os(iOS)
+            if let href = node.href, let url = mobileOrbitURL(href) {
+                if String(run.characters) == href, let kind = url.host {
+                    run = AttributedString("Orbit " + kind)
+                }
+                run.link = url
+            }
+            #endif
         case "image":
             run = AttributedString(node.alt.flatMap { $0.isEmpty ? nil : $0 } ?? "Image")
             run.inlinePresentationIntent = intent

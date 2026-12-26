@@ -30,7 +30,7 @@ struct TranscriptLayout<Approval: Equatable>: Equatable {
     enum Destination: Hashable { case top, bottom }
 
     private let messageCount: Int
-    private let revision: Data?
+    let revision: Data?
     private let approval: Approval?
     let viewportHeight: CGFloat
     private let contentHeight: CGFloat

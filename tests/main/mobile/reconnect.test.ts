@@ -103,6 +103,20 @@ async function saved(options: { grant?: string } = {}) {
   }
 }
 
+it('retains earlier Work access without implicitly expanding the saved grant', async () => {
+  const grant = JSON.stringify({ peer: 'phone', identity: {}, target: 'home', interactive: true, work: true })
+  const t = await saved({ grant })
+  t.host.start()
+  await t.connect()
+  expect(t.host.workEnabled).toBe(true)
+  expect(t.host.extended).toBe(false)
+  await t.host.setControls(true)
+  expect(t.host.extended).toBe(true)
+  await t.host.setControls(false)
+  expect(t.host.extended).toBe(false)
+  expect(t.host.interactive).toBe(false)
+})
+
 it('starts a saved pairing again after its helper exits, without a click', async () => {
   const t = await saved()
   t.host.start()

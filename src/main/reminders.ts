@@ -52,7 +52,7 @@ export class Reminders {
         const due = stmt(this.db, 'DELETE FROM reminders WHERE due_at <= ? RETURNING *').all(at) as unknown as Pending[]
         return due.sort((a, b) => a.due_at - b.due_at).map(row => {
           const notice: SessionNotice = { title: 'Reminder', body: row.message, session: row.session, link: row.link }
-          keepNotice(this.db, { ...notice, at })
+          keepNotice(this.db, { ...notice, at, reminderId: row.id })
           return { notice, id: row.id }
         })
       })

@@ -8,7 +8,7 @@ import { ManagedRuns } from '../../../src/main/managedRuns'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { PortableAgents } from '../../../src/main/portableAgents'
 import { claimManagedAttempt } from '../../../src/main/store/managedAttempts'
-import { getRun, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
+import { getRun, setManagedResult, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { addItem, createRun, finishSettledRuns, recordCheck, recordOutcome, setPhase, setSession } from '../../../src/main/store/shifts'
 import { createTodo, listTodos, updateTodo } from '../../../src/main/store/todos'
 import { compilePlan, emptySections } from '../../../src/shared/agentPlan'
@@ -31,8 +31,10 @@ async function setup() {
   let interactive = true
   let revision = 0
   const todosChanged = vi.fn()
-  const deps = { ...sessions, claude: { currentRequest: () => undefined }, work: { managed, todosChanged },
-    interactive: () => interactive, controlRevision: () => revision }
+  const agentGroups = vi.fn<() => unknown>(() => undefined)
+  const deps = { ...sessions, claude: { currentRequest: () => undefined }, work: { managed, todosChanged, agentGroups },
+    saveSessionDone: vi.fn(),
+    interactive: () => interactive, extended: () => interactive, controlRevision: () => revision }
   const connect = () => mobileHome(deps, 'phone', () => active)
   const handle = connect()
   const send = (raw: object) => handle('phone', raw)
@@ -42,7 +44,7 @@ async function setup() {
     managed.configure(ref, null, { folder, provider: 'claude', model, time: null })
     return ref
   }
-  return { ...h, deps, hidden, connect, handle, send, read, managed, portable, review, todosChanged,
+  return { ...h, deps, hidden, connect, handle, send, read, managed, portable, review, todosChanged, agentGroups,
     controls(value: boolean) { interactive = value; revision++ },
     revoke() { active = false },
   }
@@ -222,6 +224,93 @@ it('runs a structured plan from the phone without exposing its instructions on t
   expect(await h.send({ action: 'workAgentRun', id: randomUUID(), workTarget: draft.id, generation: row!.generation, confirmed: true }))
     .toEqual({ status: 'accepted' })
   expect(h.agent.callsOf('start').at(-1)?.firstMessage).toContain(compilePlan(definition))
+})
+
+it('opens and runs an automatically completed managed session through its existing link', async () => {
+  const h = await setup()
+  const draft = h.review()
+  await h.managed.runNow(draft, h.managed.state(draft).binding!.token)
+  const id = h.managed.state(draft).runId!
+  h.agent.emit(id, { type: 'message', role: 'assistant', text: 'Run complete.', final: true })
+  h.agent.emit(id, { type: 'turn.completed' })
+  setManagedResult(h.deps.db, id, 'done')
+
+  const { agents: [row] } = await h.read<AgentPage>('agents')
+  expect(row).toMatchObject({ id: draft.id, state: 'ready', generation: expect.any(String), session: expect.any(String),
+    attempts: [{ state: 'completed', session: expect.any(String) }] })
+  expect(row!.attempts[0]!.session).toBe(row!.session)
+  expect(await h.send({ action: 'read', session: row!.session })).toEqual({ status: 'unavailable' })
+  expect(await h.send({ action: 'read', session: row!.session, includeDone: true })).toMatchObject({
+    status: 'ok', completion: { done: true }, blocked: 'Reopen this session to send a message.',
+  })
+  const request = { action: 'workAgentRun', id: randomUUID(), workTarget: draft.id, generation: row!.generation, confirmed: true }
+  h.hidden.add('claude')
+  expect((await h.read<AgentPage>('agents')).agents[0]).toMatchObject({
+    generation: undefined, session: undefined, attempts: [{ session: undefined }],
+  })
+  expect(await h.send(request)).toEqual({ status: 'stale' })
+  h.hidden.delete('claude')
+  expect(await h.send(request)).toEqual({ status: 'accepted' })
+  expect(h.agent.callsOf('start')).toHaveLength(2)
+  expect(h.agent.callsOf('send')).toEqual([expect.objectContaining({ runId: id })])
+})
+
+it('removes a managed link and rejects an offered Run now after a manual Done', async () => {
+  const h = await setup()
+  const draft = h.review()
+  await h.managed.runNow(draft, h.managed.state(draft).binding!.token)
+  const id = h.managed.state(draft).runId!
+  h.agent.emit(id, { type: 'turn.completed' })
+  setManagedResult(h.deps.db, id, 'done')
+  const { agents: [row] } = await h.read<AgentPage>('agents')
+  expect(row!.generation).toEqual(expect.any(String))
+
+  setRunDone(h.deps.db, id, true)
+  expect((await h.read<AgentPage>('agents')).agents[0]).toMatchObject({
+    state: 'unavailable', linked: true, generation: undefined, session: undefined,
+    attempts: [{ linked: true, session: undefined }],
+  })
+  expect(await h.send({ action: 'workAgentRun', id: randomUUID(), workTarget: draft.id, generation: row!.generation, confirmed: true }))
+    .toEqual({ status: 'stale' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+})
+
+it('offers desktop group labels and membership only for agents on the visible page', async () => {
+  const h = await setup()
+  const first = h.review()
+  const second = h.portable.save({ ...plan, name: 'Reference' }, undefined, true)
+  const absent = randomUUID()
+  const release = { id: randomUUID(), label: 'Release /example/private/path', members: [absent, first.id] }
+  const reference = { id: randomUUID(), label: 'Reference', members: [second.id] }
+  const cached = await h.read<AgentPage>('agents')
+  expect(JSON.parse(JSON.stringify(cached))).not.toHaveProperty('agentGroups')
+  const read = vi.spyOn(h.portable, 'get')
+  const readLabel = vi.fn(() => release.label)
+  h.agentGroups.mockReturnValue([
+    { id: randomUUID(), label: 'Other desktop agents', members: [absent, 'provider:other'] },
+    reference, { ...release, get label() { return readLabel() } },
+    { id: '/example/private/id', label: 'Invalid', members: [first.id] },
+  ])
+  const grouped = await h.read('agents')
+  expect(grouped).toMatchObject({
+    agentGroups: [{ id: reference.id, label: reference.label }, { id: release.id, label: 'Release [local path]' }],
+    agents: expect.arrayContaining([
+      expect.objectContaining({ id: first.id, groupId: release.id }),
+      expect.objectContaining({ id: second.id, groupId: reference.id }),
+    ]),
+  })
+  expect(await h.read('agents')).toEqual(grouped)
+  expect(readLabel).toHaveBeenCalledTimes(1)
+  expect(read).not.toHaveBeenCalled()
+  h.agentGroups.mockReturnValue([{ ...release, label: 'Launches', members: [first.id, second.id] }])
+  expect(await h.read('agents')).toMatchObject({ agentGroups: [{ id: release.id, label: 'Launches' }],
+    agents: [expect.objectContaining({ groupId: release.id }), expect.objectContaining({ groupId: release.id })] })
+  expect(read).not.toHaveBeenCalled()
+  h.agentGroups.mockClear()
+  await h.read('tasks')
+  h.controls(false)
+  expect(await h.read('agents')).toEqual({ status: 'locked' })
+  expect(h.agentGroups).not.toHaveBeenCalled()
 })
 
 it('distinguishes a finished answer from an open question even when their thread headers match', async () => {

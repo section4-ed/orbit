@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
-import { StatementSync } from 'node:sqlite'
+import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { runLink } from '../../../src/shared/orbitLinks'
 import { boardProjection } from '../../../src/main/boardProjection'
+import { answerStartProposal, managedRequests, onComposerRequests, proposeStart, startProposals, type Pending } from '../../../src/main/managedRequests'
 import { mobileAlerts } from '../../../src/main/mobile/alerts'
-import { mobileSummary } from '../../../src/main/mobile/home'
+import { mobileDisplay, mobileSummary } from '../../../src/main/mobile/home'
+import { Reminders } from '../../../src/main/reminders'
 import { appendEvent, createRun, getRun, setRunStatus } from '../../../src/main/store/runs'
 import { pilot } from './host'
 
@@ -18,6 +21,28 @@ async function setup() {
   return { ...h, deps, alerts, read: () => JSON.parse(alerts.summary().explore) }
 }
 
+it('only adds Copilot to background summaries after the foreground phone offers support and the Mac opts in', async () => {
+  const h = await setup()
+  let extended = false
+  const deps = { ...h.deps, extended: () => extended }
+  const display = vi.fn(mobileDisplay(deps))
+  const alerts = mobileAlerts(deps, 'phone', display)
+  alerts.foreground({ includeCopilot: true })
+  extended = true
+  alerts.foreground({})
+  alerts.summary()
+  alerts.foreground({ includeCopilot: true })
+  alerts.summary()
+  extended = false
+  alerts.summary()
+  expect(display.mock.calls.map(call => call[1])).toEqual([false, false, false, true, true, false])
+})
+
+function reminderFixture(db: DatabaseSync) {
+  return db.prepare(`INSERT INTO session_notices (link, title, body, session, created_at, reminder_id)
+    VALUES (?, 'Reminder', 'Private reminder body', 'Private session title', ?, ?)`)
+}
+
 it('returns only opaque status and keeps foreground links compatible and scoped to the original peer', async () => {
   const h = await setup()
   const [{ session }] = mobileSummary(h.deps)
@@ -27,7 +52,7 @@ it('returns only opaque status and keeps foreground links compatible and scoped 
   const item = { key: expect.stringMatching(hex), state: 'idle', event: expect.stringMatching(hex),
     at: expect.any(Number) }
   expect(summary).toEqual({
-    working: 0, needsYou: 0, completed: 1, failed: 0, items: [item],
+    working: 0, needsYou: 0, completed: 1, failed: 0, agentAttention: 0, items: [item],
     available: false, registeredDevice: false, registeredActivity: false, failedPush: false,
   })
   for (const privateValue of [session, run.id, run.folder, run.nativeRef!, run.title, 'Two checks failed']) {
@@ -150,6 +175,150 @@ it('advances for a new request or turn without re-alerting when one of two reque
   expect(h.read().items[0].event).not.toBe(both.event)
 })
 
+it('uses the projected review state and sends a single attention item for outstanding proposals on the same card', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const projection = boardProjection(db, () => ({}))
+  const changed = (id = h.runId) => projection.changed({ kind: 'sessions', runIds: [id] })
+  onComposerRequests(db, changed)
+  const alerts = mobileAlerts({ ...h.deps, displayBoard: projection }, 'phone')
+  const read = () => JSON.parse(alerts.summary().explore)
+  h.agent.emit(h.runId, { type: 'turn.started' })
+  expect(read()).toMatchObject({ working: 1, needsYou: 0, agentAttention: 0 })
+
+  const abort = new AbortController()
+  onTestFinished(() => abort.abort())
+  const propose = () => proposeStart(db, h.runId, { provider: 'codex', model: 'fixture model',
+    folder: h.root, task: 'Private side-session proposal' }, 60_000, abort.signal)
+  const side = propose()
+  const sideId = startProposals(db, h.runId)[0]!.id
+  expect(projection.home().entries[0]?.row.managedReview).toBe(true)
+  const first = read()
+  expect(first).toMatchObject({ working: 0, needsYou: 1, agentAttention: 1 })
+  expect(first.items).toEqual([{ key: expect.stringMatching(hex), state: 'needsYou', event: expect.stringMatching(hex), agent: true }])
+  expect(alerts.foreground({ session: first.items[0].key }).session).toBe(mobileSummary(h.deps)[0]?.session)
+  expect(alerts.summary().explore).not.toMatch(/Private side-session proposal|fixture model/)
+  expect(alerts.summary().explore).not.toContain(sideId)
+
+  const managed = managedRequests(db)
+  managed.set(h.runId, { view: { id: 'fixture-managed-proposal' }, expiresAt: Date.now() + 60_000 } as Pending)
+  changed()
+  const both = read()
+  expect(both).toMatchObject({ working: 0, needsYou: 1, agentAttention: 1 })
+  expect(both.items[0]).toMatchObject({ state: 'needsYou', key: first.items[0].key })
+  expect(both.items[0].event).not.toBe(first.items[0].event)
+  expect(alerts.summary().explore).not.toContain('fixture-managed-proposal')
+  expect(answerStartProposal(db, h.runId, sideId, false)).toBe(true)
+  expect(await side).toBe('dismissed')
+  expect(read()).toEqual(both)
+  managed.delete(h.runId)
+  changed()
+  expect(read()).toMatchObject({ working: 1, needsYou: 0, agentAttention: 0 })
+
+  db.prepare('UPDATE runs SET started_by_managed_agent = 1 WHERE id = ?').run(h.runId)
+  h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId: 'agent-question' })
+  changed()
+  expect(read()).toMatchObject({ working: 0, needsYou: 1, agentAttention: 1, items: [{ agent: true, state: 'needsYou' }] })
+  const hold = vi.spyOn(h.deps.supervisor, 'boardHolders').mockReturnValue({ terminals: new Set([h.runId]), codex: new Set() })
+  onTestFinished(() => hold.mockRestore())
+  expect(read()).toMatchObject({ working: 0, needsYou: 0, agentAttention: 0, items: [] })
+  expect(alerts.foreground({ session: first.items[0].key }).session).toBeUndefined()
+})
+
+it('resolves reminders to an eligible session even if a newer run is outside the grant', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  const view = mobileDisplay(h.deps)()
+  const session = mobileSummary(h.deps)[0]!.session
+  const newer = createRun(db, { instruction: 'Review', provider: run.provider, model: 'fixture', effort: null,
+    permissionProfile: 'full', folder: h.root, nativeRef: run.nativeRef!, status: 'idle' })
+  db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(Date.now() + 1000, newer.id)
+  reminderFixture(db).run(runLink(run)!, Date.now(), 'fixture-reminder')
+  const alerts = mobileAlerts(h.deps, 'phone', () => view, () => 1)
+  const [reminder] = JSON.parse(alerts.summary().explore).reminders
+  expect(alerts.foreground({ session: reminder.session }).session).toBe(session)
+})
+
+it('returns only recent typed reminder deliveries for eligible sessions and reuses the Bell read', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const projection = boardProjection(db, () => ({}))
+  const deps = { ...h.deps, displayBoard: projection }
+  let revision: number | undefined
+  const alerts = mobileAlerts(deps, 'phone', undefined, () => revision)
+  const read = () => JSON.parse(alerts.summary().explore)
+  const run = getRun(db, h.runId)!
+  const url = runLink(run)!
+  const now = Math.floor(Date.now() / 60_000) * 60_000
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now - 60_000)
+  const reminders = new Reminders(db, () => {})
+  onTestFinished(() => { reminders.stop(); clock.mockRestore() })
+  const instant = new Date(now).toISOString()
+  const delivered = JSON.parse(reminders.call({ ...run, nativeRef: run.nativeRef! }, {
+    action: 'set', date: instant.slice(0, 10), time: instant.slice(11, 16), timeZone: 'UTC', message: 'Private reminder body',
+  }))
+  clock.mockReturnValue(now)
+  reminders.wake()
+
+  const add = reminderFixture(db)
+  add.run(url, now - 3_600_001, 'fixture-expired-reminder')
+  add.run(url, now, null)
+  add.run('orbit://session/claude/another-session', now, 'fixture-out-of-scope-reminder')
+
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  onTestFinished(() => all.mockRestore())
+  const reads = () => all.mock.contexts.filter(s => (s as StatementSync).sourceSQL.includes('SELECT reminder_id')).length
+  const iterate = vi.spyOn(StatementSync.prototype, 'iterate')
+  onTestFinished(() => iterate.mockRestore())
+  const owners = () => iterate.mock.contexts.filter(s => (s as StatementSync).sourceSQL.includes('SELECT id FROM runs WHERE provider = ? AND native_ref = ?')).length
+  expect(read()).not.toHaveProperty('reminders')
+  expect(reads()).toBe(0)
+  expect(owners()).toBe(0)
+  revision = 1
+  const summary = read()
+  expect(summary).toMatchObject({ completed: 1, needsYou: 0, reminders: [{
+    key: expect.stringMatching(hex), session: summary.items[0].key, at: now,
+  }] })
+  const [due] = summary.reminders
+  expect(due.key).not.toBe(due.session)
+  expect(due.key).toBe(createHash('sha256').update(JSON.stringify(['phone', 'reminder', delivered.id])).digest('hex'))
+  expect(alerts.summary()).not.toHaveProperty('session')
+  expect(alerts.summary().explore).not.toContain(delivered.id)
+  expect(alerts.summary().explore).not.toMatch(/Private reminder body|Private session title|orbit:\/\//)
+  const target = alerts.foreground({ session: due.session })
+  expect(target.session).toBe(mobileSummary(deps)[0]?.session)
+  expect(JSON.parse(target.explore)).toEqual(summary)
+  expect(read()).toEqual(summary)
+  expect(reads()).toBe(1)
+  projection.changed({ kind: 'sessions', runIds: [h.runId] })
+  expect(read().reminders).toEqual([due])
+  expect(reads()).toBe(1)
+  expect(owners()).toBe(0)
+
+  const other = mobileAlerts(deps, 'another phone', undefined, () => revision)
+  expect(other.foreground({ session: due.session }).session).toBeUndefined()
+  const otherDue = JSON.parse(other.summary().explore).reminders[0]
+  expect(otherDue.key).not.toBe(due.key)
+  expect(otherDue.session).not.toBe(due.session)
+
+  clock.mockReturnValue(now + 3_600_000)
+  expect(read().reminders).toEqual([])
+  expect(reads()).toBe(2)
+  add.run(url, Date.now(), 'fixture-next-reminder')
+  revision++
+  expect(read().reminders).toEqual([{ key: expect.stringMatching(hex), session: due.session, at: Date.now() }])
+  expect(reads()).toBe(3)
+  const hold = vi.spyOn(h.deps.supervisor, 'boardHolders').mockReturnValue({ terminals: new Set([h.runId]), codex: new Set() })
+  onTestFinished(() => hold.mockRestore())
+  expect(read().reminders).toEqual([])
+  expect(alerts.foreground({ session: due.session }).session).toBeUndefined()
+  expect(reads()).toBe(3)
+  revision = undefined
+  expect(read()).not.toHaveProperty('reminders')
+  expect(reads()).toBe(3)
+})
+
 it('caps item count and reply size while counting every eligible card and keeping active cards visible', async () => {
   const h = await setup()
   const { db } = h.deps
@@ -165,10 +334,15 @@ it('caps item count and reply size while counting every eligible card and keepin
     const ended = card('idle-' + i, 'idle')
     appendEvent(db, ended.id, { type: 'turn.completed' })
   }
+  const reminders = reminderFixture(db)
+  const url = runLink(busy)!
+  for (let i = 0; i < 50; i++) reminders.run(url, Date.now(), `fixture-reminder-${i}`)
   const session = mobileSummary(h.deps).find(card => card.session.startsWith(busy.id + ':'))!.session
-  const result = h.alerts.foreground({ id: session })
+  const result = mobileAlerts(h.deps, 'phone', undefined, () => 1).foreground({ id: session })
   const { items, viewing, ...counts } = JSON.parse(result.explore)
   expect(counts).toMatchObject({ working: 1, needsYou: 0, completed: 202, failed: 1 })
+  expect(counts.reminders).toHaveLength(50)
+  expect(new Set(counts.reminders.map((item: { key: string }) => item.key)).size).toBe(50)
   expect(items).toHaveLength(200)
   expect(items[0]).toMatchObject({ key: viewing, state: 'working' })
   expect(items.slice(1).every((item: { at?: number }) => typeof item.at === 'number')).toBe(true)

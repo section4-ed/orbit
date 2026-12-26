@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { PATHS } from '../../../src/renderer/board/hostPaths.ts'
 
 // Keep the phone's template images identical to the board's single-color marks.
-for (const host of ['claude', 'codex', 'gemini', 'openrouter']) {
+for (const host of ['claude', 'codex', 'gemini', 'copilot', 'openrouter']) {
   const dir = join(process.argv[2], `host-${host}.imageset`)
   mkdirSync(dir)
   writeFileSync(join(dir, 'Contents.json'), JSON.stringify({

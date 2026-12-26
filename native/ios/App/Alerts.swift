@@ -5,6 +5,16 @@ private func alertDigest(_ value: String) -> Data {
     Data(SHA256.hash(data: Data(value.utf8)))
 }
 
+private extension OrbitReminderUpdate {
+    var receipt: Data { alertDigest("reminder:" + key) }
+    var eventDate: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+
+    func isRecent(at now: Date) -> Bool {
+        let age = now.timeIntervalSince(eventDate)
+        return age >= 0 && age < 60 * 60
+    }
+}
+
 struct SmartAlertSummary: Decodable {
     enum State: String, Codable {
         case working, needsYou, idle, failed
@@ -22,12 +32,14 @@ struct SmartAlertSummary: Decodable {
         let state: State
         let event: String
         let at: Int64?
+        let agent: Bool?
 
-        init(key: String, state: State, event: String, at: Int64? = nil) {
+        init(key: String, state: State, event: String, at: Int64? = nil, agent: Bool? = nil) {
             self.key = key
             self.state = state
             self.event = event
             self.at = at
+            self.agent = agent
         }
 
         var receipt: Data { alertDigest(key + ":" + state.rawValue + ":" + event) }
@@ -43,6 +55,8 @@ struct SmartAlertSummary: Decodable {
     let failed: Int
     let viewing: String?
     let items: [Item]?
+    var agentAttention: Int?
+    var reminders: [OrbitReminderUpdate]?
 
     static func isLink(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -51,7 +65,9 @@ struct SmartAlertSummary: Decodable {
     static func decode(_ json: String) throws -> Self {
         let summary = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
         guard [summary.working, summary.needsYou, summary.completed, summary.failed].allSatisfy({ $0 >= 0 }),
-              summary.viewing.map(isLink) != false else { throw InvalidSummary() }
+              summary.viewing.map(isLink) != false,
+              summary.agentAttention.map({ $0 >= 0 && $0 <= summary.needsYou }) != false,
+              OrbitReminderUpdate.areValid(summary.reminders, isLink: isLink) else { throw InvalidSummary() }
         if let items = summary.items {
             var keys = Set<String>()
             guard items.allSatisfy({ isLink($0.key) && !$0.event.isEmpty && $0.event.utf8.count <= 256 &&
@@ -64,7 +80,7 @@ struct SmartAlertSummary: Decodable {
 }
 
 struct SmartAlert: Equatable {
-    enum Kind: Equatable { case completion(Int), needsYou, failed }
+    enum Kind: Equatable { case completion(Int), needsYou, agentAttention, failed, reminder }
     let kind: Kind
     let link: String?
 
@@ -73,7 +89,9 @@ struct SmartAlert: Equatable {
         case .completion(1): "A session finished."
         case .completion(let count): "\(count) sessions finished."
         case .needsYou: "A session needs your input."
+        case .agentAttention: "An agent needs your input."
         case .failed: "A session stopped unexpectedly."
+        case .reminder: "A reminder is due."
         }
     }
 }
@@ -90,7 +108,12 @@ struct SmartAlertDelivery {
         if let priorKey { return priorKey }
         let keys = receipts.map { $0.base64EncodedString() }
         if let key = keys.first, keys.count == 1 {
-            return (alert.kind == .needsYou ? Self.needsYouPrefix : "session.") + key
+            let prefix = switch alert.kind {
+            case .needsYou, .agentAttention: Self.needsYouPrefix
+            case .reminder: "reminder."
+            case .completion, .failed: "session."
+            }
+            return prefix + key
         }
         return Self.groupPrefix + alertDigest(keys.sorted().joined()).base64EncodedString()
     }
@@ -148,7 +171,8 @@ struct SmartAlertHistory: Codable, Equatable {
             retry[receipt] = retrySince ?? now
             switch item.state {
             case .needsYou:
-                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: .needsYou, link: item.key), receipts: [receipt]))
+                let kind: SmartAlert.Kind = item.agent == true ? .agentAttention : .needsYou
+                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: kind, link: item.key), receipts: [receipt]))
             case .failed:
                 deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: .failed, link: item.key), receipts: [receipt]))
             case .idle:
@@ -160,6 +184,17 @@ struct SmartAlertHistory: Codable, Equatable {
             case .working:
                 break
             }
+        }
+        for reminder in summary.reminders ?? [] where reminder.isRecent(at: now) {
+            let receipt = reminder.receipt
+            let firstObservation = seen.insert(receipt).inserted
+            if firstObservation { receipts.append(receipt) }
+            guard let sampledAt, reminder.session != summary.viewing, reminder.session != opening else { continue }
+            let retrySince = pending?[receipt]
+            guard retrySince != nil || (firstObservation && reminder.eventDate > sampledAt) else { continue }
+            retry[receipt] = retrySince ?? now
+            let alert = SmartAlert(kind: .reminder, link: reminder.session)
+            deliveries.append(SmartAlertDelivery(alert: alert, receipts: [receipt]))
         }
         previous = next
         // A turn may finish after the Mac took this snapshot but before it arrived.
@@ -482,7 +517,8 @@ import UserNotifications
         }
         guard existing != nil || start else { return }
         let state = OrbitActivity.ContentState(working: summary.working, needsYou: summary.needsYou,
-            completed: summary.completed, failed: summary.failed, refreshedAt: now)
+            completed: summary.completed, failed: summary.failed, refreshedAt: now,
+            agentAttention: summary.agentAttention, remindersDue: summary.reminders?.count(where: { $0.isRecent(at: now) }))
         let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(20 * 60))
         if let existing {
             await existing.update(content)
@@ -598,7 +634,7 @@ import UserNotifications
         guard current() else { return }
         let publicKey = StatusRefresh.prepare(owner: address)
         do {
-            let result = try await device.mobileRead(Request(action: "summary", id: viewed, session: link, text: publicKey),
+            let result = try await device.mobileRead(Request(action: "summary", id: viewed, session: link, text: publicKey, includeCopilot: true),
                                                      current: current)
             guard current() else { return }
             // mobileRead has checked the authenticated connection, including after the reply.

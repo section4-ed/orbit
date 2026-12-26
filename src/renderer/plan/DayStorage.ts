@@ -38,7 +38,9 @@ export function readDayLocal<T>(key: string, fallback: T): T {
 
 export function writeDayLocal<T>(key: string, value: T): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    const json = JSON.stringify(value)
+    localStorage.setItem(key, json)
+    if (key === dayStorageKey) void window.orbit?.mobile?.updateWork?.('plan', json)
     return true
   } catch {
     return false

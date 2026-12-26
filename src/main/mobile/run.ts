@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { toUSVString } from 'node:util'
 import { isRecord } from '../../shared/guards'
 import { isObserved, markHolds } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
@@ -8,9 +9,11 @@ import { discardAttachments, isRecorded, saveAttachments, sendOrDiscard } from '
 import type { BoardProjection } from '../boardProjection'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import type { ManagedRuns } from '../managedRuns'
+import { hasManagedReview } from '../managedRequests'
 import { userInput } from '../providers/codex/adapter'
 import type { TurnSteerParams } from '../providers/codex/protocol/v2/TurnSteerParams'
 import type { TurnSteerResponse } from '../providers/codex/protocol/v2/TurnSteerResponse'
+import type { McpProgress } from '../providers/mcpProgress'
 import { DeliveryCancelledError, type DeliveryGuard } from '../providers/types'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
 import { oneDiscoveryPerAction } from '../skills/discover'
@@ -19,7 +22,7 @@ import { waitAtMost } from '../timeout'
 import { stmt, transaction } from '../store/db'
 import { appendEvent, getRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
-import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
+import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileToolProgress, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { transcriptWindow } from './transcript'
@@ -43,12 +46,21 @@ export interface MobileDeps extends SessionsDeps {
   claude: Pick<ClaudeAdapter, 'currentRequest'>
   codex?: MobileRequestSource
   gemini?: MobileRequestSource
+  copilot?: MobileRequestSource
+  mcpProgress?: Pick<McpProgress, 'current'>
+  extended?: () => boolean
+  reminderRevision?: () => number
+  mobileOutputSeen?: (id: string) => void
+  copilotHome?: () => boolean
   interactive?: () => boolean
   controlRevision?: () => number
   saveSessionDone?: (refs: SessionRef[], done: boolean) => void
   work?: {
     managed: Pick<ManagedRuns, 'mobileList' | 'mobileDraft' | 'state' | 'runNow'>
     todosChanged(): void
+    day?: import('./day').MobileDaySources
+    agentGroups?(): unknown
+    ensureGroups?(): Promise<void>
   }
   /** Codex's strict steer, on Orbit's owning connection. Recheck current immediately before the native RPC write. */
   steer?: {
@@ -57,8 +69,8 @@ export interface MobileDeps extends SessionsDeps {
   }
 }
 
-export function targetOf(run: Run, home = false): Target | undefined {
-  if (run.provider === 'copilot' || (!home && run.provider !== 'claude') || !isCliProvider(run.provider) || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
+export function targetOf(run: Run, home = false, includeCopilot = false): Target | undefined {
+  if ((run.provider === 'copilot' && !includeCopilot) || (!home && run.provider !== 'claude') || !isCliProvider(run.provider) || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
       run.permissionProfile !== 'auto' || run.extraFolders.length || run.extraFoldersError ||
       run.stopping || run.stopUnfinished || !run.folder) return
   return { id: run.id, nativeRef: run.nativeRef, folder: run.folder }
@@ -66,7 +78,8 @@ export function targetOf(run: Run, home = false): Target | undefined {
 
 export function selected(deps: MobileDeps, target: Target, run = getRun(deps.db, target.id), home = false, allowDone = false) {
   const { db } = deps
-  if (!run || targetOf(run, home)?.nativeRef !== target.nativeRef || run.folder !== target.folder ||
+  if (!run || targetOf(run, home, deps.copilotHome?.() === true)?.nativeRef !== target.nativeRef || run.folder !== target.folder ||
+      (run.provider === 'copilot' && (deps.interactive?.() !== true || deps.extended?.() === false)) ||
       heldElsewhere(deps, run) || deps.providerShown?.(run.provider) === false) return
   if (!allowDone) {
     const mark = runDoneMark(db, run)
@@ -79,7 +92,7 @@ export const mobileTitle = (run: Run) => (run.sessionTitle || run.generatedTitle
 
 // Fetch the exact input from the current Claude process. An id in the database
 // alone cannot distinguish a cancelled approval from its replacement.
-function approval({ db, claude }: MobileDeps, run: Run) {
+function approval({ db, claude, controlRevision }: MobileDeps, run: Run) {
   const open = listOpenPendingForRun(db, run.id)
   if (!open.length) return null
   const pending = open[0]
@@ -87,15 +100,25 @@ function approval({ db, claude }: MobileDeps, run: Run) {
   if (run.provider !== 'claude') return
   const live = claude.currentRequest(run.id, pending.providerRequestId)
   const req = live?.request
-  if (!live || req?.tool_name !== 'Bash' || !isRecord(req.input)) return
-  const { command } = req.input
+  if (!live || req?.subtype !== 'can_use_tool' || req.tool_name !== 'Bash' || !isRecord(req.input)) return
+  const { command, description, timeout } = req.input
   if (typeof command !== 'string' || !command.trim() || command.length > 4096 ||
-      /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(command) ||
+      command.includes('\0') || toUSVString(command) !== command ||
+      (description !== undefined && (typeof description !== 'string' || description.length > 4096 || toUSVString(description) !== description)) ||
+      (timeout !== undefined && (!Number.isSafeInteger(timeout) || Number(timeout) < 0)) ||
       Object.keys(req.input).some(k => !['command', 'description', 'timeout'].includes(k))) return
-  if (req.cwd && req.cwd !== run.folder) return
+  if (req.cwd !== undefined && req.cwd !== run.folder) return
+  if (req.description !== undefined && (typeof req.description !== 'string' || req.description.length > 4096 ||
+      toUSVString(req.description) !== req.description)) return
   const path = req.blocked_path
-  if (path !== undefined && (typeof path !== 'string' || path.length > 2048)) return
-  return { id: pending.id, generation: live.generation, command, path }
+  if (path !== undefined && (typeof path !== 'string' || path.length > 2048 || toUSVString(path) !== path)) return
+  // Older phones already render the entire command field verbatim. Put the complete review there too.
+  const review = approvalJSON({ input: req.input, cwd: run.folder, requestedPath: path, reason: req.description })
+  if (Buffer.byteLength(JSON.stringify(review)) > 12_000) return
+  const generation = 'bash-v1:' + createHash('sha256').update(JSON.stringify([
+    run.id, run.nativeRef, controlRevision?.(), pending.id, live.generation, review,
+  ])).digest('hex')
+  return { id: pending.id, generation, nativeGeneration: live.generation, command: review }
 }
 
 export interface SessionCompletion {
@@ -106,15 +129,19 @@ export interface SessionCompletion {
 
 function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string, unknown>, deps: MobileDeps,
   run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
-  controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt, completion?: SessionCompletion,
-  settings?: ReturnType<typeof sessionSettings>, fastQueue = false) {
+  turn?: ReturnType<typeof mobileTurn>, prompt?: MobilePrompt, completion?: SessionCompletion,
+  settings?: ReturnType<typeof sessionSettings>, fastQueue = false, proposal = false) {
   const { db } = deps
   const receiptID = fastQueue && raw.session === session && typeof raw.receiptID === 'string' &&
     raw.receiptID.length === 36 && operationUUID.test(raw.receiptID)
     ? raw.receiptID : undefined
+  const controls = turn?.wire
+  const toolProgress = raw.trackResultSeen === true && deps.extended?.() === true && !completion?.done &&
+    !proposal && ask === null ? mobileToolProgress(deps, run, turn?.start) : undefined
   const page = {
     status: 'ok' as const, session, title: mobileTitle(run), ...mobileAttachmentSupport, theme: mobileTheme(db),
-    folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
+    folder: run.folder,
+    ...(toolProgress ? { toolProgress } : {}),
     ...(settings ? { settings } : {}),
     ...(controls ? { controls, queueAttachments: true as const } : {}),
     ...(fastQueue ? { fastQueue: true as const } : {}),
@@ -122,8 +149,9 @@ function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string,
     ...(completion ? { completion } : {}),
     ...(prompt ? { prompt } : {}),
     ...(completion?.done ? { blocked: 'Reopen this session to send a message.' }
+      : proposal ? { reviewOnMac: true, blocked: 'Review this proposal on your Mac.' }
       : ask ? { command: ask.command, generation: ask.generation }
-      : ask === undefined ? { blocked: 'Review this request on your Mac.' }
+      : ask === undefined ? { reviewOnMac: true, blocked: 'Review this request on your Mac.' }
       : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
   }
   return read(db, run, deps.controlRevision?.(), page, raw)
@@ -200,11 +228,12 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const session = card ?? run.id
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
     if (action === 'read') {
-      const ask = completedRead ? null : approval(deps, run)
+      const proposal = !completedRead && hasManagedReview(db, run.id)
+      const ask = completedRead || proposal ? null : approval(deps, run)
       const controls = interactive() && !completedRead
-      return snapshot(read, raw, deps, run, session, ask, busy(), controls ? mobileTurn(deps, run)?.wire : undefined,
+      return snapshot(read, raw, deps, run, session, ask, busy(), controls ? mobileTurn(deps, run) : undefined,
         controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
-        completion, controls ? sessionSettings(deps, run) : undefined, interactive() && !!supervisor.heldFor)
+        completion, controls ? sessionSettings(deps, run) : undefined, interactive() && !!supervisor.heldFor, proposal)
     }
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
@@ -250,7 +279,8 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
               if (!latest || sessionSettings(deps, latest)?.generation !== generation) throw new Error('Settings changed')
               status = 'refused'
               return () => {
-                if (!interactiveRun()) throw new Error('Mobile access changed')
+                const current = interactiveRun()
+                if (!current || hasManagedReview(db, current.id)) throw new Error('Mobile control changed')
               }
             })
             status = 'updated'
@@ -264,7 +294,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       }
       const turnAction = action === 'queue' || action === 'steer' || action === 'stop' ? action : undefined
       const turn = turnAction ? mobileTurn(deps, run, turnAction) : undefined
-      const prompt = !turnAction && approval(deps, run) === undefined ? mobilePrompt(deps, run) : undefined
+      const prompt = !turnAction && !hasManagedReview(db, run.id) && approval(deps, run) === undefined ? mobilePrompt(deps, run) : undefined
       if (typeof generation !== 'string' || generation !== (turnAction ? turn?.wire.generation : prompt?.wire.generation)) {
         return { status: 'stale' }
       }
@@ -321,6 +351,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,
       ...(message ? attachmentHashInput(message.images) : [])])).digest('hex')
     if (prior) return { status: prior.hash === hash ? String(raw.pendingReceipt === true ? priorStatus : prior.status) : 'conflict' }
+    if (hasManagedReview(db, run.id)) return { status: message ? 'busy' : 'stale' }
     const ask = approval(deps, run)
     const revision = deps.controlRevision?.()
     const key = replyKey(id)
@@ -335,7 +366,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       try {
         const sent = await deliverMobileMessage(deps, run, message, dispatch => {
           lease.signal.throwIfAborted()
-          if (!current() || deps.controlRevision?.() !== revision || listOpenPendingForRun(db, run.id).length) {
+          if (!current() || deps.controlRevision?.() !== revision || hasManagedReview(db, run.id) || listOpenPendingForRun(db, run.id).length) {
             throw new DeliveryCancelledError('Mobile session unavailable')
           }
           if (dispatch) lease.dispatched()
@@ -350,8 +381,11 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     try {
       if (ask) {
         const result = await supervisor.answer(ask.id, { kind: 'approval', decision: action === 'allow' ? 'accept' : 'decline' }, {
-          generation: ask.generation,
-          current: () => !!current() && approval(deps, run)?.generation === ask.generation,
+          generation: ask.nativeGeneration,
+          current: () => {
+            const latest = current()
+            return !!latest && !hasManagedReview(db, run.id) && approval(deps, latest)?.generation === ask.generation
+          },
         })
         status = result.ok ? 'answered' : 'stale'
       }

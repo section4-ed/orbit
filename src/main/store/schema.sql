@@ -755,7 +755,9 @@ CREATE TABLE IF NOT EXISTS session_notices (
   -- with no session or link; null for a session's.
   sending TEXT,
   -- 0 until a sending notice has been shown on the desktop (each is shown once); every other notice is shown as sent.
-  shown INTEGER NOT NULL DEFAULT 1
+  shown INTEGER NOT NULL DEFAULT 1,
+  -- The original scheduled reminder's ID, present only on its delivered notice.
+  reminder_id TEXT
 );
 
 -- Like mobile history, the message index keys the append-only event log by rowid.

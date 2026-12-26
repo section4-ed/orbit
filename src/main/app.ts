@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron'
 import { refreshVortexIcon } from './dockIcon'
 import { wakeFollowUps } from './mobile/controls'
+import { mobileSnapshots } from './mobile/snapshots'
 import { mobileMenu } from './mobile/menu'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
@@ -106,7 +107,7 @@ import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
 import { guardWebContents, isOrbitPage, onAppReload, setOrbitPage } from './navigation'
 import { APP_ORIGIN, APP_PAGE_URL, APP_SCHEME, serveAppScheme } from './appScheme'
-import { carriedMarker, carryOnce, carryToAppScheme } from './pageStorage'
+import { carriedMarker, carryOnce, carryToAppScheme, isAppWindow, readSavedView } from './pageStorage'
 import { guardPermissions } from './permissions'
 import type { ClaudeLiveness } from './outside/liveness'
 import { liveReplies } from './outside/liveReplies'
@@ -177,7 +178,7 @@ import { pluginCardEvents, pluginCardRows } from './plugins/cardUpdates'
 import { registerPluginSurfaces } from './plugins/surface'
 import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
-import { registerTrustedRenderer, sendToTrustedRenderer, trustedHandle } from './trustedIpc'
+import { registerTrustedRenderer, sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { registerVoiceIpc, sendVoice } from './voice/ipc'
 import { CodexLiveVoice } from './voice/live'
 import { appSpeechBinary, DeviceSpeech } from './voice/speech'
@@ -324,7 +325,7 @@ const teardown = new QuitTeardown({
   closeWindows: () => {
     // Destroyed windows never emit close, so each one's place is saved here for the next launch.
     for (const win of BrowserWindow.getAllWindows()) {
-      savePlace(db, win)
+      if (isAppWindow(win)) savePlace(db, win)
       win.destroy()
     }
   },
@@ -1156,7 +1157,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   dotWiring = dotParts
   // A Codex sign-in change (signed in, out, or as someone else) decides the dot again: the account may have its own dot.
+  let reminderRevision = 0
   const stopBroadcasts = onBroadcast((e) => {
+    if (e.kind === 'notifications') reminderRevision++
     if (!directBoardChanges.has(e)) board.changed(e)
     if (e.kind === 'sessions') wakeFollowUps(db, e.runIds)
     if (e.kind === 'thread' && e.key.startsWith('run:')) wakeFollowUps(db, [e.key.slice(4)])
@@ -1439,6 +1442,16 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
   })
 
+  const snapshots = mobileSnapshots(async source => {
+    await pageStorageCarried()
+    const win = BrowserWindow.getAllWindows().find(w => isOrbitPage(w.webContents.getURL()))
+    if (!win && devUrl) return
+    // Fixed scripts only. No phone input is passed to the renderer.
+    const script = source === 'plan'
+      ? "localStorage.getItem('orbit.plan.day.v1')" : "localStorage.getItem('orbit.agents.groups.v1')"
+    const json: unknown = win ? await win.webContents.executeJavaScript(script) : await readSavedView(rendererDir, script)
+    return typeof json === 'string' && json.length <= 5_242_880 ? json : null
+  })
   registerIpc(db, supervisor, jobs, {
     briefingRows: board.read,
     mcpProgress,
@@ -1464,6 +1477,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     openSession: (url) => deepLinks.follow(url),
     onSetting,
     mobile: () => mobile,
+    updateMobileWork: snapshots.update,
     remoteControl: {
       status: (provider) => remotes[provider].status(),
       devices: () => codexRemoteControl.devices(),
@@ -1531,8 +1545,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             held: heldReplies, providerShown: isProviderShown, ...replies,
             boardChanged: () => broadcast({ kind: 'board' }),
             saveSessionDone: completion.save,
-            work: { managed: managed.runs, todosChanged: notifyTodos },
-            codex: codexAdapter, gemini: geminiAdapter,
+            work: {
+              managed: managed.runs, todosChanged: notifyTodos, agentGroups: snapshots.agentGroups, ensureGroups: snapshots.ensureGroups,
+              day: {
+                plan: snapshots.plan,
+                sites: siteHub,
+                linksChanged: (from, to) => sendToTrustedRenderers('orbit:mobile:links', [from, to]),
+              },
+            },
+            codex: codexAdapter, gemini: geminiAdapter, copilot: copilotAdapter, mcpProgress,
+            mobileOutputSeen: runId => broadcast({ kind: 'sessions', runIds: [runId] }),
+            reminderRevision: () => reminderRevision,
             steer: {
               current: (runId, threadId, turnId) => codexAdapter.canSteer(runId, threadId, turnId),
               send: async (runId, params, current) => {
@@ -1552,7 +1575,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   }
   app.on('activate', () => {
     // Not during a quit's teardown, which has closed the windows for good.
-    if (!quitGuard.quitting && BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!quitGuard.quitting && !BrowserWindow.getAllWindows().some(isAppWindow)) createWindow()
   })
   // Coming back to Orbit drops a pending quit-when-idle and the restart into an update it was holding, unless the quit
   // dialog is what Chad came back to (QuitGuard.activated); a system shutdown is never held.
@@ -1717,7 +1740,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         releaseWhenIdle: (runId) => supervisor.releaseWhenIdle(runId),
         continuedElsewhere: (runId) => supervisor.continuedElsewhere(runId),
         // Sessions are read while anything shows them: a window, or the menu bar, which shows Needs you with none open.
-        shown: () => menuBar !== undefined || BrowserWindow.getAllWindows().length > 0,
+        shown: () => menuBar !== undefined || BrowserWindow.getAllWindows().some(isAppWindow),
       })
       watcher.start()
       // Open Linear tickets' states, re-read every ten minutes through the housekeeping lookup (read only, Claude's own
@@ -1741,7 +1764,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         adapters: { claude: claudeAdapter, codex: codexAdapter, gemini: geminiAdapter },
         agents: agents.current,
         detected: () => agents.detect(),
-        hasWindow: () => BrowserWindow.getAllWindows().length > 0,
+        hasWindow: () => BrowserWindow.getAllWindows().some(isAppWindow),
         onChange: notifyTodos,
         onStatus: () => broadcast({ kind: 'foryou' }),
         onIdle: () => quitGuard.turnEnded(),
@@ -2006,12 +2029,12 @@ function linksReady(): undefined {
   deepLinks.ready({
     resolve: (link) => resolveLink(db, link),
     window: () => {
-      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(isAppWindow)
       return win ? linkWindow(win) : null
     },
     createWindow: () => {
       createWindow()
-      const win = BrowserWindow.getAllWindows()[0]
+      const win = BrowserWindow.getAllWindows().find(isAppWindow)
       if (!win) throw new Error('no window opened')
       return linkWindow(win)
     },

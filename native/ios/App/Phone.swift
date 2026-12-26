@@ -1,5 +1,9 @@
 import Foundation
 
+struct MeetingDraft: Equatable {
+    let address, generation, title: String
+}
+
 struct Request: Codable, Sendable {
     let action: String
     var orbit: Int?
@@ -26,6 +30,8 @@ struct Request: Codable, Sendable {
     var workSection: String?
     var workTarget: String?
     var includeDone: Bool?
+    var includeCopilot: Bool?
+    var trackResultSeen: Bool?
     var receiptID: String?
     var pendingReceipt: Bool?
 
@@ -193,6 +199,7 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
         case "codex": "Codex"
         case "claude": "Claude"
         case "gemini": "Gemini"
+        case "copilot": "GitHub Copilot"
         case "openrouter": "OpenRouter"
         default: nil
         }
@@ -295,6 +302,7 @@ struct HomeModel: Codable, Equatable, Sendable {
     let label: String
     let efforts: [String]
     let effort: String
+    var provider: String?
 }
 
 struct HomePage: Equatable {
@@ -464,6 +472,15 @@ struct HomePage: Equatable {
     }
 }
 
+struct MobileToolProgress: Codable, Sendable {
+    let name: String
+    let summary: String?
+}
+
+struct WorkAgentGroup: Codable, Identifiable, Sendable {
+    let id, label: String
+}
+
 struct ResultPage: Codable, Sendable {
     var explore: String? = nil
     let status: String
@@ -509,6 +526,11 @@ struct ResultPage: Codable, Sendable {
     var fastQueue: Bool?
     var receiptID: String?
     var receiptStatus: String?
+    var reviewOnMac: Bool?
+    var meetingLinked: Bool?
+    var agentGroups: [WorkAgentGroup]?
+    var toolProgress: MobileToolProgress?
+    var resultSeenToken: String?
 }
 
 struct WorkTask: Codable, Identifiable, Sendable {
@@ -558,6 +580,7 @@ struct WorkAgent: Codable, Identifiable, Sendable {
     let scheduled, linked: Bool?
     let attempts: [Attempt]?
     var needsYou: Bool?
+    var groupId: String?
 
     // Older Macs also use this thread header for ordinary finished answers.
     var activityDetail: String? {

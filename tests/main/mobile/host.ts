@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { macOSBlocks } from '../../../src/main/folderGrant'
+import { wakeFollowUps } from '../../../src/main/mobile/controls'
 import { boardRows } from '../../../src/main/outside/file'
 import type { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
@@ -30,9 +31,10 @@ export async function pilot(live?: ClaudeAdapter) {
   const agent = new FakeAdapter('claude')
   const codex = new FakeAdapter('codex')
   const gemini = new FakeAdapter('gemini')
+  const wake = (runId: string) => wakeFollowUps(db, [runId])
   const supervisor = new RunSupervisor(db, {
     claude: live ?? agent, codex, gemini, copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
-  }, () => {})
+  }, wake, {}, { onDeliveryIdle: wake })
   const deps = { db, supervisor, sources: [], home: root, folderChecks: macOSBlocks() }
   const run = await supervisor.startRun('claude', msg(live ? 'Reply only READY. Do not use tools.' : 'Check the checkout totals'),
     { folder: root, ...(live ? { model: 'claude-haiku-5-5' } : {}) }).catch(error => { dispose(); throw error })

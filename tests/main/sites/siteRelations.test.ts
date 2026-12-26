@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { DatabaseSync } from 'node:sqlite'
+import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { chatgptSitesReader, type ChatgptSite } from '../../../src/main/sites/chatgptSites'
 import { sitesHub } from '../../../src/main/sites/index'
@@ -29,6 +29,42 @@ function publish(url: string, by: string | null, at = 1) {
 }
 
 const address = (url: string) => objectUrl(db, 'site', `claude-artifacts:${url}`)
+
+it('pages edited sites without resolving or allocating any earlier addresses', () => {
+  addSession('editor', 'codex')
+  const hub = sitesHub([], { onChange: vi.fn() })
+  const keys = Array.from({ length: 180 }, (_, i) => 'chatgpt-sites:fixture-' + i)
+  const edits = { siteKeys: () => keys, threadOf: () => 'editor', titleOf: () => 'Fixture' }
+  const page = { offset: 160, limit: 16, more: false, seen: new Map<string, unknown>() }
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  try {
+    const rows = siteRelations(db, 'orbit://session/codex/editor', { ...hub, chatgptEdits: edits }, page)
+    expect(rows).toHaveLength(16)
+    expect(page.more).toBe(true)
+    expect(get.mock.calls.length).toBeLessThanOrEqual(33)
+  } finally { get.mockRestore() }
+  expect(db.prepare('SELECT count(*) AS n FROM orbit_object_ids').get()?.n).toBe(16)
+})
+
+it('stops after one extra eligible edit when a manual link overlaps', () => {
+  addSession('editor', 'codex')
+  const hub = sitesHub([], { onChange: vi.fn() })
+  let visited = 0
+  const keys = new Proxy(Array.from({ length: 180 }, (_, i) => 'chatgpt-sites:fixture-' + i), {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visited++
+      return Reflect.get(target, key, receiver)
+    },
+  })
+  const manual = objectUrl(db, 'site', 'chatgpt-sites:fixture-3')
+  const edits = { siteKeys: () => keys, threadOf: () => 'editor', titleOf: () => 'Fixture' }
+  const page = { offset: 0, limit: 16, more: false, seen: new Map([[manual, true]]) }
+  const rows = siteRelations(db, 'orbit://session/codex/editor', { ...hub, chatgptEdits: edits }, page)
+  expect(rows).toHaveLength(16)
+  expect(rows.map(row => row.url)).not.toContain(manual)
+  expect(page.more).toBe(true)
+  expect(visited).toBe(18)
+})
 
 it('issues addresses only for matching live artifacts, then reuses them on a read-only database', () => {
   addSession('first')

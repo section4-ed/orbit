@@ -103,11 +103,13 @@ struct StartSubmission {
     let draftVersion: MobileDraft.Version
     let project: String
     let model: String
+    var provider: String? = nil
     let effort: String
     let permissions: String
 }
 
 @MainActor @Observable final class StartDraft {
+    var meeting: MeetingDraft?
     private(set) var choices: HomePage.StartOptions
     let message: MobileDraft
     private var customized = false
@@ -130,6 +132,10 @@ struct StartSubmission {
     var selectedProject: HomeProject? { choices.projects.first { $0.id == project } }
     var selectedModel: HomeModel? { choices.models.first { $0.id == model } }
     var hasApprovedSelection: Bool { selection != nil }
+
+    var permissions: String {
+        selectedModel?.provider == "copilot" ? "Manual · Review GitHub Copilot requests before approving." : choices.permissions
+    }
 
     private var selection: (project: HomeProject, model: HomeModel, effort: String)? {
         guard let project = selectedProject, let model = selectedModel, let effort,
@@ -175,16 +181,21 @@ struct StartSubmission {
     func submission(revision: String) -> StartSubmission? {
         guard let selection, choices.revision == revision,
               message.canSend, choices.attachments || message.items.isEmpty else { return nil }
-        let request = Request(action: "start", id: UUID().uuidString, text: message.text,
+        var request = Request(action: "start", id: UUID().uuidString, text: message.text,
                               project: selection.project.id, model: selection.model.id,
-                              effort: selection.effort, revision: revision, images: message.images, pendingReceipt: true)
+                              effort: selection.effort, revision: revision, images: message.images,
+                              includeCopilot: true, pendingReceipt: true)
+        request.workTarget = meeting?.address
+        request.generation = meeting?.generation
         return StartSubmission(request: request, draftVersion: message.version,
                                project: selection.project.label, model: selection.model.label,
-                               effort: selection.effort, permissions: choices.permissions)
+                               provider: selection.model.provider,
+                               effort: selection.effort, permissions: permissions)
     }
 
     func matches(_ request: Request) -> Bool {
-        hasApprovedSelection && request.revision == choices.revision &&
+        request.workTarget == meeting?.address && request.generation == meeting?.generation &&
+            hasApprovedSelection && request.revision == choices.revision &&
             request.project == project && request.model == model && request.effort == effort &&
             (choices.attachments || request.images == nil)
     }
@@ -244,6 +255,9 @@ struct StartSubmission {
     private(set) var loadingMoreHome = false
     private(set) var homeLoadFailed = false
     private(set) var threadID: String?
+    @ObservationIgnored var resultDisplayUncovered = false
+    @ObservationIgnored private var resultSeenInFlight: String?
+    @ObservationIgnored private var acknowledgedResult: String?
     private(set) var completionFeedback = CompletionFeedback()
     private(set) var homeNotice = ""
     private(set) var startDraft: StartDraft?
@@ -642,6 +656,8 @@ struct StartSubmission {
                 settingStatus = receipt.status
             }
             var request = session.readRequest(mode: mode, session: threadID, includeDone: true)
+            request.includeCopilot = true
+            request.trackResultSeen = resultDisplayUncovered ? true : nil
             if session.page?.fastQueue == true, let queued = session.thread.queued, queued.request.session == threadID,
                let id = queued.request.id, UUID(uuidString: id) != nil {
                 request.receiptID = id
@@ -682,6 +698,9 @@ struct StartSubmission {
         if showsHome && !homeAlreadyRead {
             try await readHome(via: phone)
         } else if !showsHome && probeHidden {
+            #if os(iOS)
+            if destination == .work && work.showingToday { return }
+            #endif
             // Establish that the selected destination is reachable without loading Home.
             let scope = homeScope
             let probe = try await send(Request(action: "work", workSection: destination == .agents ? "agents" : "tasks"), via: phone)
@@ -710,6 +729,34 @@ struct StartSubmission {
             throw PilotError.denied
         }
         return result
+    }
+
+    // Called by the visible transcript row after Session.apply accepts the read.
+    // The transport rechecks the same view and token immediately before writing.
+    func acknowledgeDisplayedResult(session id: String, token: String) async {
+        guard resultSeenInFlight != token, acknowledgedResult != token,
+              let phone = session.phone else { return }
+        let request = Request(action: "resultSeen", session: id, generation: token)
+        let context = submissionContext
+        @MainActor func current(_ device: Device) -> Bool {
+            device.mode == .home && device.resultDisplayUncovered && device.threadID == id &&
+                device.session.page?.session == id && device.session.page?.resultSeenToken == token &&
+                device.permitsSubmission(context, via: phone, request: request)
+        }
+        guard current(self) else { return }
+        resultSeenInFlight = token
+        defer { if resultSeenInFlight == token { resultSeenInFlight = nil } }
+        do {
+            let result = try await phone.send(request) { [weak self] in
+                guard let self else { return false }
+                return current(self)
+            }
+            if current(self), result.status == "ok" || result.status == "stale" {
+                acknowledgedResult = token
+            }
+        } catch {
+            // A seen acknowledgement never interrupts the conversation or repeats a read.
+        }
     }
 
     func mobileRead(_ request: Request, current: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> ResultPage {
@@ -741,7 +788,7 @@ struct StartSubmission {
     #if os(iOS)
     var canPrefillHomeDraft: Bool {
         guard let draft = startDraft else { return false }
-        return pendingStart == nil && !draft.message.hasContent && !draft.message.loading &&
+        return pendingStart == nil && draft.meeting == nil && !draft.message.hasContent && !draft.message.loading &&
             !draft.message.isDictating && !draft.choices.projects.isEmpty && !draft.choices.models.isEmpty
     }
 
@@ -808,7 +855,7 @@ struct StartSubmission {
         do {
             let result = try await send(Request(action: "read", offset: offset == 0 ? nil : offset,
                                                 trackBoard: true, prefixLength: prefix?.length, prefixDigest: prefix?.digest,
-                                                pinnedOnly: pinnedOnly ? true : nil, includeDone: true), via: phone)
+                                                pinnedOnly: pinnedOnly ? true : nil, includeDone: true, includeCopilot: true), via: phone)
             guard scope == nil || scope == homeScope else { throw CancellationError() }
             return try HomePage(result, deduplicate: offset == 0)
         } catch {
@@ -1117,15 +1164,20 @@ struct StartSubmission {
         await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
     }
 
-    func openThread(_ id: String, fromSearch: Bool = false, fromWork: Bool = false, current: () -> Bool = { true }) async {
-        guard mode == .home, online, !connecting, !recovering, !session.busy, threadID == nil, pendingStart == nil,
+    func openLinkedSession(_ id: String, from origin: String?) async {
+        guard origin != id else { return }
+        await openThread(id, fromSearch: true, fromWork: destination == .work || destination == .agents, replacing: origin)
+    }
+
+    func openThread(_ id: String, fromSearch: Bool = false, fromWork: Bool = false, replacing: String? = nil, current: () -> Bool = { true }) async {
+        guard mode == .home, online, !connecting, !recovering, !session.busy, threadID == replacing, pendingStart == nil,
               !id.isEmpty, id.utf8.count <= 256,
               let phone = session.phone, permits(phone) else { return }
         session.busy = true
         defer { session.busy = false }
         poll?.cancel()
         await poll?.value
-        guard !Task.isCancelled, current(), online, permits(phone),
+        guard !Task.isCancelled, current(), threadID == replacing, online, permits(phone),
               fromSearch || fromWork || home?.cards.contains(where: { $0.session.utf8.elementsEqual(id.utf8) }) == true else { return }
         homeNotice = ""
         selectThread(id, fromWork: fromWork)
@@ -1511,6 +1563,7 @@ struct StartSubmission {
 
     private func acceptStart(_ result: ResultPage) -> Bool {
         guard result.status == "accepted", let id = result.session, !id.isEmpty else { return false }
+        let checkLink = pendingStart?.request.workTarget != nil && result.meetingLinked != true
         if let pendingStart, let draft = startDraft, pendingStart.draftVersion.matches(draft.message) {
             startDraft = home.map { StartDraft($0.startOptions) }
         }
@@ -1519,6 +1572,7 @@ struct StartSubmission {
         startNotice = ""
         homeNotice = ""
         selectThread(id)
+        if checkLink { session.notice = "Session started. Check the meeting link on your Mac." }
         return true
     }
 

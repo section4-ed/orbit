@@ -33,6 +33,8 @@ function session(nativeRef: string) {
 let caller: ReturnType<typeof session>
 const call = (args: Record<string, unknown>, run = caller) => JSON.parse(reminders.call(run, args))
 const bell = () => new Notifications(db, 'dev', () => ({ releases: null, error: null })).list()
+const deliveries = () => db.prepare(`SELECT reminder_id, link, created_at FROM session_notices
+  WHERE reminder_id IS NOT NULL ORDER BY id`).all()
 
 function launch(desktop: ShowNotice = show) {
   db = openDb(join(folder, 'fixture.db'))
@@ -83,9 +85,11 @@ it('keeps a single alarm, deduplicates equivalent requests and delivers exactly 
 it('catches up after sleep in one bell change even if macOS refuses, and does not repeat on launch', async () => {
   show.mockRejectedValueOnce(new Error('disabled'))
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-  call(request)
-  call({ ...request, message: 'Second' })
-  vi.setSystemTime(new Date('2030-01-09T12:00Z'))
+  const first = call(request)
+  const second = call({ ...request, message: 'Second' })
+  expect(deliveries()).toEqual([])
+  const woke = new Date('2030-01-09T12:00Z')
+  vi.setSystemTime(woke)
   reminders.wake()
   reminders.wake()
   await Promise.resolve()
@@ -95,6 +99,10 @@ it('catches up after sleep in one bell change even if macOS refuses, and does no
   expect(changed).toHaveBeenCalledOnce()
   expect(show).toHaveBeenCalledTimes(2)
   expect(bell()).toHaveLength(2)
+  expect(deliveries()).toHaveLength(2)
+  expect(deliveries()).toEqual(expect.arrayContaining(
+    [first, second].map(({ id, link }) => ({ reminder_id: id, link, created_at: woke.getTime() })),
+  ))
 })
 
 it('persists edits across launches, links the bell and desktop click to the original conversation, and respects cancellation', () => {
@@ -117,23 +125,30 @@ it('persists edits across launches, links the bell and desktop click to the orig
   vi.setSystemTime(new Date('2030-07-09T00:00Z'))
   launch(nativeNotices({ open, create: () => notice }))
   expect(bell()).toEqual([expect.objectContaining({ kind: 'session', link: moved.link, body: request.message, read: false })])
+  expect(deliveries()).toEqual([{ reminder_id: id, link: moved.link, created_at: Date.now() }])
   notice.emit('click')
   expect(open).toHaveBeenCalledWith(moved.link)
   expect(resolveLink(db, parseOrbitUrl(moved.link)!)).toEqual({ type: 'run', id: resumed.id })
   expect(call({ action: 'list' }).pending).toEqual([])
 })
 
-it('keeps the pending request on a failed bell write and retries without duplicating the desktop alert', () => {
+it('rolls back the delivery batch on a failed bell write and retries each reminder once', () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  call(request)
-  db.exec("CREATE TRIGGER fail BEFORE INSERT ON session_notices BEGIN SELECT RAISE(ABORT, 'test'); END")
-  vi.advanceTimersByTime(60_000)
-  expect(call({ action: 'list' }).pending).toHaveLength(1)
+  const first = call(request)
+  const second = call({ ...request, message: 'Second', time: '09:01' })
+  db.exec(`CREATE TRIGGER fail BEFORE INSERT ON session_notices WHEN NEW.body = 'Second'
+    BEGIN SELECT RAISE(ABORT, 'test'); END`)
+  vi.setSystemTime(new Date('2030-01-07T14:02:00Z'))
+  reminders.wake()
+  expect(call({ action: 'list' }).pending).toHaveLength(2)
+  expect(deliveries()).toEqual([])
   expect(show).not.toHaveBeenCalled()
   db.exec('DROP TRIGGER fail')
   vi.advanceTimersByTime(60_000)
-  expect(show).toHaveBeenCalledOnce()
-  expect(bell()).toHaveLength(1)
+  expect(call({ action: 'list' }).pending).toEqual([])
+  expect(show).toHaveBeenCalledTimes(2)
+  expect(bell()).toHaveLength(2)
+  expect(deliveries()).toEqual([first, second].map(({ id, link }) => ({ reminder_id: id, link, created_at: Date.now() })))
 })
 
 it('refreshes the cleanup offer once when a linked reminder protects the last candidate', () => {

@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-private struct ExploreContent<Value: Decodable, Content: View, Legacy: View>: View {
+struct ExploreContent<Value: Decodable, Content: View, Legacy: View>: View {
     @Environment(\.orbitTheme) private var theme
     let state: ExploreRead<Value>.State
     let retry: () -> Void
@@ -22,7 +22,7 @@ private struct ExploreContent<Value: Decodable, Content: View, Legacy: View>: Vi
                 legacy()
             } else {
                 ContentUnavailableView("Mobile access is limited", systemImage: "lock",
-                                       description: Text("On your Mac, open Orbit → Settings → Mobile and choose Enable controls."))
+                                       description: Text("In Settings → Mobile on your Mac, choose Enable controls or Enable Today and Copilot."))
             }
         case .unavailable: status("This content is unavailable.", icon: "exclamationmark.circle")
         case .failed: status("Couldn’t load from your Mac.", icon: "wifi.exclamationmark")
@@ -191,7 +191,7 @@ struct ExploreRoute: Identifiable {
 
 struct ExploreThread: View {
     private enum Tab: String, CaseIterable {
-        case history = "History", activity = "Activity", files = "Files"
+        case history = "History", activity = "Activity", files = "Files", links = "Linked"
     }
 
     @Environment(\.orbitTheme) private var theme
@@ -250,6 +250,7 @@ struct ExploreThread: View {
         }
         .foregroundStyle(theme.primary).tint(theme.accent)
         .preferredColorScheme(theme.scheme)
+        .modifier(OrbitLinkHandler(device: device))
         .onChange(of: tab) {
             history.invalidate()
             activity.invalidate()
@@ -265,6 +266,8 @@ struct ExploreThread: View {
 
     @ViewBuilder private var details: some View {
         switch tab {
+        case .links:
+            MobileLinkedWork(device: device, target: route.session).padding(.horizontal, 16).id(revision)
         case .history:
             ExploreContent(state: history.state, retry: { historyPages = [nil]; reload() }) { page in
                 ScrollView {
@@ -355,6 +358,7 @@ struct ExploreThread: View {
 
     private func reload() {
         switch tab {
+        case .links: break
         case .history: history.invalidate()
         case .activity: activity.invalidate()
         case .files: files.invalidate()
@@ -375,6 +379,7 @@ struct ExploreThread: View {
         let version = revision
         let valid = { self.current && self.tab == selected && self.revision == version }
         switch selected {
+        case .links: break
         case .history:
             await history.load(current: valid) {
                 try await device.mobileRead(Request(action: "explore", session: route.session, text: "history",

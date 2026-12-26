@@ -1,16 +1,17 @@
 # Mobile Home search and session details
 
-Search from Home to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. Macs that predate search fall back to filtering the current Home page.
+Search from Home to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. With controls off or a Mac that predates full search, the phone filters the Home board.
 
-The session toolbar opens **History**, **Activity**, and **Files**.
+Open **Session details** from the conversation toolbar.
 
 - History opens on the latest page, or on a message selected from search. **Earlier** and **Later** move through the recording. Long messages span pages. **Latest messages** returns to the end.
 - Activity shows the session’s current state and recent recorded turn events, tools, progress headlines, and project-relative file changes. It refreshes every five seconds while the tab is visible and also supports manual refresh.
 - Files shows recorded references, fenced code and diff blocks, and small embedded PNG or JPEG images. Open a preview to read the recorded content. A file-change reference shows its name when the recording has no preview bytes.
+- **Linked** shows available work related to the session, such as tasks, meetings, reminders, sites or agents. Tap an eligible session to open it. Other available items open a short preview and may have links of their own. Supported Orbit links in a conversation also open through the paired Mac. [Today and linked work](../tests/main/mobile/README.md#agents-and-work)
 
 ## Scope and access
 
-This uses the paired Home grant and the same current eligibility as Home and thread reads. Both new actions require interactive mobile access on the Mac. Eligibility is checked for every request, including pages and previews. The push integration can call `mobileSummary(deps)` for eligible card IDs and their states without titles, project names, or message text.
+Full search, History, Activity and Files require controls for the paired Home connection. Linked work and Orbit link previews also require the expanded grant on a compatible Mac. In **Settings → Mobile**, choose **Enable controls** or the upgrade button shown for your pairing. The Mac checks current access and eligibility on each read, including pages and previews. Protected calendar time has no phone detail view. The phone uses bounded previews for linked records, and the Mac remains the place to see full briefs and project files.
 
 History and search cover user and assistant messages in Orbit’s event recording. Provider-only history, unrecorded tool output, and attachments stored as paths are outside the scope. Files is a view of recorded content and references. It never opens a local file, follows a symlink, loads a URL, or runs a Git command. It omits references outside the session’s project. Recorded prose is presented with common local path forms removed. Code and diff previews show up to 8,000 UTF-16 units with a shortened-preview label. Embedded images are bounded in bytes and decoded dimensions. Preview discovery scans the first 160,000 UTF-16 units of each recorded assistant message and keeps up to 16 previews or references per event.
 
@@ -38,5 +39,6 @@ Responses use `status: ok` for a JSON payload in `explore`. `locked` indicates t
 - Search for an older message and open its result. History shows the match. Page earlier and later, then return to the latest messages. Repeat with a session omitted from the current Home page.
 - Open details for a working side session. Let it record a tool and a file change. Confirm Activity updates and that the parent’s tool calls do not appear in the child’s view.
 - Preview a named fenced code block, a recorded diff, and an embedded image. Confirm a reported file change with a symlink is a reference only.
+- Open Linked and follow an eligible session or work link. Check that hidden sessions, deleted records and protected meetings cannot be resolved, including by entering a previously available link. Test an older Mac and a pairing without expanded consent.
 - Disable interactive access and refresh to see the locked state. Archive a card and refresh or reopen it to verify the unavailable state. Change the search query or project during a read and verify that a late response cannot replace the current results. On an older Mac, verify the current Home page still filters by title or project.
 - Focused host checks run with `node --run test -- tests/main/mobile/explore.test.ts --maxWorkers=1`. `ExploreReadTests.swift` is a standalone runner enabled with `EXPLORE_TESTS` for out-of-order, invalidated, cancelled, locked, and legacy replies.

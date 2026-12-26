@@ -4117,6 +4117,17 @@ describe('remote control channels', () => {
   const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
 
+  it('only mirrors bounded Plan and group snapshots for the paired phone', async () => {
+    const updateMobileWork = vi.fn()
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, updateMobileWork })
+    const snapshot = (key: string, value: unknown) => call('orbit:mobile:work', key, value)
+    await expect(snapshot('other', '[]')).rejects.toThrow('Invalid mobile data')
+    await expect(snapshot('groups', {})).rejects.toThrow('Invalid mobile snapshot')
+    await snapshot('groups', '[]')
+    await snapshot('plan', 'x'.repeat(5_242_881))
+    expect(updateMobileWork.mock.calls).toEqual([['groups', '[]'], ['plan', null]])
+  })
+
   it('accepts only known actions for Mobile', async () => {
     const act = vi.fn(async () => {})
     const controller = () => ({ status: () => ({ state: 'off' as const, revision: 3 }), act })

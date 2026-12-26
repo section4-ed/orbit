@@ -114,7 +114,7 @@ vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Orbit for iPhone
 
-[Get Orbit for iPhone on the App Store](https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180). Check eligible Claude, Codex and Gemini sessions, reply by typing or dictation, listen to responses and start Auto sessions in an eligible project or Scratch. Supported versions on both devices add optional controls for pins, shift results, task capture and running eligible agents you’ve already approved.
+[Get Orbit for iPhone on the App Store](https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180). Check eligible Claude, Codex and Gemini sessions, reply by typing or dictation, listen to responses and start Auto sessions in an eligible project or Scratch. With compatible builds and additional access approved in **Settings → Mobile** on the Mac, you can also use eligible Copilot sessions, view Today and linked work, manage tasks and run eligible agents you’ve already approved.
 
 The companion requires iOS 17 or later and Orbit on an Apple silicon Mac running macOS 26 or later. Keep the Mac awake, connected and running Orbit. On the Mac, open **Settings → Mobile → Pair iPhone** to start QR pairing. See [Connect an iPhone](docs/using-orbit.md#connect-an-iphone) for setup, version requirements and pairing recovery.
 

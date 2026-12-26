@@ -69,6 +69,9 @@ export async function writeLocalStorage(page: StoragePage, entries: readonly (re
   }
 }
 
+const storageWindows = new WeakSet<BrowserWindow>()
+export const isAppWindow = (win: BrowserWindow) => !storageWindows.has(win)
+
 /**
  * A hidden, sandboxed window with no preload, on the default session (where the app's page keeps its storage). Each
  * call settles with the load or script it runs, or fails at once when the window's page process ends, so the carry
@@ -76,6 +79,7 @@ export async function writeLocalStorage(page: StoragePage, entries: readonly (re
  */
 export function hiddenStoragePage(): StoragePage {
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } })
+  storageWindows.add(win)
   const gone = new Promise<never>((_resolve, reject) => {
     win.webContents.once('render-process-gone', (_event, details) => reject(new Error(`its page process ended (${details.reason})`)))
     win.once('closed', () => reject(new Error('its window closed')))
@@ -88,6 +92,22 @@ export function hiddenStoragePage(): StoragePage {
       if (!win.isDestroyed()) win.destroy()
     },
   }
+}
+
+function storageDocument(rendererDir: string): string {
+  const sheet = readdirSync(join(rendererDir, 'assets')).find(name => name.endsWith('.css'))
+  if (!sheet) throw new Error('the built page has no stylesheet to load')
+  return `${APP_ORIGIN}/assets/${encodeURIComponent(sheet)}`
+}
+
+/** Read the same app origin without loading the renderer or its preload after the window closes. */
+export async function readSavedView(rendererDir: string, script: string, open = hiddenStoragePage) {
+  const url = storageDocument(rendererDir)
+  const page = open()
+  try {
+    await page.load(url)
+    return await page.run(script)
+  } finally { page.close() }
 }
 
 /**
@@ -112,9 +132,8 @@ export async function carryToAppScheme(
   if (skipped && !lastAttempt) throw new Error(`${skipped} saved page ${skipped === 1 ? 'file' : 'files'} could not be read`)
   const entries = fileOriginEntries(db)
   if (!entries.length) return 0
-  const sheet = readdirSync(join(rendererDir, 'assets')).find((name) => name.endsWith('.css'))
-  if (!sheet) throw new Error('the built page has no stylesheet to load')
-  return writeLocalStorage(page(), entries, `${APP_ORIGIN}/assets/${encodeURIComponent(sheet)}`)
+  const url = storageDocument(rendererDir)
+  return writeLocalStorage(page(), entries, url)
 }
 
 /**

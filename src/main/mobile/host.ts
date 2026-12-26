@@ -15,7 +15,7 @@ import { retireInactiveDeliveries } from './receipts'
 import { mobileRun, selected, type MobileDeps, type Target } from './run'
 
 type Scope = Target | 'home'
-interface Grant { target: Scope; peer: string; identity: object; interactive?: boolean; work?: boolean }
+interface Grant { target: Scope; peer: string; identity: object; interactive?: boolean; work?: boolean; extended?: boolean }
 type Vault = Pick<SafeStorage, 'encryptStringAsync' | 'decryptStringAsync' | 'isAsyncEncryptionAvailable'>
 
 export function mobilePipe(bin: string, pairing = false) {
@@ -122,10 +122,15 @@ export class MobileHost {
     return this.interactive && this.grant?.work === true
   }
 
+  // Earlier consent covered Tasks and Shifts but not calendar details, sites or Copilot.
+  get extended() {
+    return this.workEnabled && this.grant?.extended === true
+  }
+
   async setControls(enabled: boolean) {
     const grant = this.grant
-    if (!this.connected || grant?.target !== 'home' || (enabled ? this.workEnabled : !this.interactive)) return
-    const updated = { ...grant, interactive: enabled, work: enabled }
+    if (!this.connected || grant?.target !== 'home' || (enabled ? this.extended : !this.interactive)) return
+    const updated = { ...grant, interactive: enabled, work: enabled, extended: enabled }
     const sealed = await this.vault.encryptStringAsync(JSON.stringify(updated))
     if (this.grant !== grant) return
     stmt(this.deps.db, 'UPDATE mobile_grant SET sealed=? WHERE id=1').run(sealed)
@@ -289,12 +294,14 @@ export class MobileHost {
       // Completion also changes linked checks. Older grants exclude Work until the Mac enables it.
       const completion = () => active() && this.workEnabled ? this.deps.saveSessionDone : undefined
       const deps = {
-        ...this.deps, interactive: () => active() && this.interactive, controlRevision: () => this.revision,
+        ...this.deps,
+        extended: () => active() && this.extended,
+        interactive: () => active() && this.interactive, controlRevision: () => this.revision,
         get saveSessionDone() { return completion() },
       }
       void pipe.closed.then(fail)
       const display = mobileDisplay(deps)
-      const alerts = grant.target === 'home' ? mobileAlerts(deps, grant.peer, display) : undefined
+      const alerts = grant.target === 'home' ? mobileAlerts(deps, grant.peer, display, () => this.extended ? deps.reminderRevision?.() : undefined) : undefined
       const handle = grant.target === 'home' ? mobileHome(deps, grant.peer, active, display) : mobileRun(this.deps, grant.target, grant.peer, active)
       for await (const line of pipe.lines) {
         if (!active()) return

@@ -23,7 +23,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   function status(): MobileStatus {
     const { state, revision } = host
     if (state === 'connecting') return { state: host.hasGrant ? 'restoring' : 'pairing', revision, ...(host.retrying && { retrying: true }) }
-    if (state === 'paired') return host.target === 'home' ? { state: 'home', revision, interactive: host.interactive, workEnabled: host.workEnabled } : { state: 'session', revision }
+    if (state === 'paired') return host.target === 'home' ? { state: 'home', revision, interactive: host.interactive, workEnabled: host.workEnabled, extended: host.extended } : { state: 'session', revision }
     return { state, revision }
   }
 
@@ -59,10 +59,12 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
     }
     if (state === 'paired' && host.target === 'home') {
       if (action === 'disableControls') return host.setControls(false)
-      if (action === 'enableControls' && !host.workEnabled) {
+      if (action === 'enableControls' && !host.extended) {
         const detail = [
           'Your iPhone can pin cards, mark sessions done or reopen them, search conversations, preview changes and receive private status updates until you disable controls.',
           'It can add and complete tasks, review shifts and start agents on this Mac.',
+          'It can view Today, linked work, agent groups and pinned sites, link tasks and follow-ups to meetings, receive reminder alerts and sync read status.',
+          'It can also start, read and reply to eligible GitHub Copilot sessions. Messages may be sent to GitHub and its model providers.',
           'It can also change a session’s model and effort, queue messages with attachments, steer or stop sessions, answer questions and approve supported actions once. Agents can change files or run commands.',
         ].join('\n\n')
         if (await confirm(shown, 'Allow session controls on this iPhone?', detail, 'Allow controls')) await host.setControls(true)

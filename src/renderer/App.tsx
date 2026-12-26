@@ -1228,6 +1228,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="board" backdrop={homeSky} mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         {...sessionCards}
+                        clockAt={projection.clockAt}
                         victoryLap={orbit.intent?.victoryLap}
                         fold={previousFold}
                         tasks={{

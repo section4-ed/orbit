@@ -2,7 +2,7 @@ import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { CardSignals } from '../state/signals'
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { CircleMinus, Layers, Ungroup } from 'lucide-react'
-import { useEffect } from 'react'
+import { memo, useEffect } from 'react'
 import type { CSSProperties, HTMLAttributes } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
@@ -20,7 +20,7 @@ import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
 import { useSideList, type SideVisits } from './sideVisits'
-import { FoldedRows, FoldToggle, FRESH_MS, unreadFill, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
+import { useCardDragProps, FoldedRows, FoldToggle, FRESH_MS, unreadFill, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 
 export interface GroupCardProps {
@@ -45,7 +45,7 @@ export interface GroupCardProps {
   onOpen(id: string): Promise<unknown>
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
   /** Makes the card a drop target (useCardDrag). */
-  dropProps?: HTMLAttributes<HTMLLIElement>
+  dropProps?: Pick<HTMLAttributes<HTMLLIElement>, 'onDragOver' | 'onDragLeave' | 'onDrop'>
   dropActive?: boolean
   /** Makes a member row draggable (useCardDrag). */
   memberDrag?(row: OutsideRow): HTMLAttributes<HTMLElement>
@@ -60,7 +60,12 @@ export interface GroupCardProps {
  * group; a member's "+N" unfolds its side sessions under it. A member drags out (by its own row, not its side sessions)
  * to another card or to a column's empty space. Every control is its own button: none nests.
  */
-export function GroupCard({
+export function GroupCard(props: GroupCardProps) {
+  const drop = useCardDragProps(props.dropProps)
+  return <GroupView {...props} dropProps={props.dropProps && drop} />
+}
+
+const GroupView = memo(function GroupView({
   card,
   sideVisits,
   now,
@@ -157,7 +162,7 @@ export function GroupCard({
       )}
     </li>
   )
-}
+})
 
 /**
  * A group's mark and name in a card's band. Clicking the name renames it in place (`edit`, a useInlineEdit on the name):

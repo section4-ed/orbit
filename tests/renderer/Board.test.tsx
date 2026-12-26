@@ -412,12 +412,15 @@ describe('Board tracks outside sessions', () => {
     expect(within(col('Working').getByRole('listitem', { name: 'Harbor development' })).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
   })
 
-  it('keeps the accessible new output label and folds viewed sessions out of the way', () => {
+  it('shows Viewed by default and labels only unread results as new output', () => {
     const { col } = setup()
-    expect(within(col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })).getByText('New output')).toBeInTheDocument()
+    const recent = col('Recent · Idle')
+    expect(within(recent.getByRole('listitem', { name: 'Finished ask' })).getByText('New output')).toBeInTheDocument()
+    expect(within(recent.getByRole('listitem', { name: 'Seen ask' })).queryByText('New output')).not.toBeInTheDocument()
+    const toggle = recent.getByRole('button', { name: 'Viewed 1', expanded: true })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('listitem', { name: 'Seen ask' })).toBeNull()
-    fireEvent.click(col('Recent · Idle').getByRole('button', { name: 'Viewed 1' }))
-    expect(within(col('Recent · Idle').getByRole('listitem', { name: 'Seen ask' })).queryByText('New output')).not.toBeInTheDocument()
   })
 
   it('keeps the one-hour title band for working cards', () => {
@@ -1677,10 +1680,41 @@ describe('Board card tools: pin and group', () => {
     expect(group()!.style.getPropertyValue('--unread-fill')).toBe('9%')
     const read = { ...side, seenAt: at(0) }
     rerender(board(read))
+    expect(group()).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Viewed 1' }))
     expect(group()).toBeNull()
     rerender(board(read, { cardKey: 'group:g' }))
     expect(group()).toHaveAttribute('data-flash')
     expect(group()!.style.getPropertyValue('--unread-fill')).toBe('')
+  })
+
+  it('leaves a viewed group alone when another card changes and updates its age on the board clock', () => {
+    const group = sessionFamilies([session('a', 'Parent', { seenAt: at(0) }), session('b', 'Other', { seenAt: at(0) })], NOW)
+    const current = vi.fn()
+    const board = (row: OutsideRow, now: number, clockAt: number, onViewSession = vi.fn()) => (
+      <Board families={[...group, ...sessionFamilies([row], now)]} layout={ops}
+        now={now} clockAt={clockAt} onViewSession={onViewSession} />
+    )
+    const { rerender } = render(board(session('c', 'Unread'), NOW, NOW))
+    const parent = screen.getByRole('listitem', { name: 'Parent' })
+    expect(parent).toHaveTextContent('2m ago')
+    const draws = vi.spyOn(signals, 'CardSignals')
+    try {
+      rerender(board(session('c', 'Edited'), NOW + 100, NOW, current))
+      expect(draws).toHaveBeenCalledTimes(1)
+      expect(draws.mock.calls[0]![0].rows[0]!.title).toBe('Edited')
+      fireEvent.click(within(parent).getByRole('button', { name: 'Open Parent' }))
+      expect(current).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+      const newer = session('c', 'New output', { recordActivityAt: at(1) })
+      draws.mockClear()
+      rerender(board(newer, NOW + 200, NOW))
+      expect(draws).toHaveBeenCalledTimes(1)
+      expect(draws.mock.calls[0]![0].rows[0]).toBe(newer)
+      rerender(board(newer, NOW + 60_000, NOW + 60_000))
+      expect(parent).toHaveTextContent('3m ago')
+    } finally {
+      draws.mockRestore()
+    }
   })
 
   it('does not render folded viewed cards when their rows change', () => {
@@ -1688,11 +1722,13 @@ describe('Board card tools: pin and group', () => {
     const read = session('c', 'Read', { seenAt: at(0) })
     const board = (row: OutsideRow) => <BoardOf now={NOW} outside={[shown, row]} />
     const { rerender } = render(board(read))
+    const toggle = screen.getByRole('button', { name: 'Viewed 1' })
+    fireEvent.click(toggle)
     const draws = vi.spyOn(cost, 'costLines')
     try {
       rerender(board({ ...read, title: 'Edited' }))
       expect(draws).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: 'Viewed 1' }))
+      fireEvent.click(toggle)
       expect(draws).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('button', { name: 'Open Edited' })).toBeVisible()
     } finally {
@@ -1744,7 +1780,6 @@ describe('Board card tools: pin and group', () => {
   it('a viewed pin stays above the expanded Viewed list, its pin lit, newest first among the rest', () => {
     const rows = [session('new', 'Newest ask', { recordActivityAt: at(1) }), session('mid', 'Middle ask', { recordActivityAt: at(5) }), session('old', 'Pinned ask', { recordActivityAt: at(60) })].map(row => ({ ...row, seenAt: at(0) }))
     render(<BoardOf now={NOW} outside={rows} layout={{ ...EMPTY_LAYOUT, pinned: ['claude:old'] }} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Viewed 2' }))
     const cards = within(col('Recent · Idle')).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))
     expect(cards).toEqual(['Pinned ask', 'Newest ask', 'Middle ask'])
     expect(screen.getByRole('button', { name: 'Unpin Pinned ask' })).toHaveAttribute('aria-pressed', 'true')

@@ -277,6 +277,9 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
     const prev = was.get(c.key)
     const prevMembers = prev?.kind === 'group' ? prev.members : []
     const members = keepPlaces(prevMembers, c.members, (m) => `${m.placement.column}|${m.row.cardKey}`)
+    // New output elsewhere can reorder Recent. Its unchanged groups have no waiting member or live job order to refresh.
+    if (c.column === 'recent' && prev?.kind === 'group' && prev.group === c.group && prev.pinned === c.pinned &&
+      members.length === prevMembers.length && members.every((member, i) => member === prevMembers[i])) return recentCard(prev)
     return recentCard({ ...c, members })
   })
   return [...keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`), ...previous].sort((a, b) => {

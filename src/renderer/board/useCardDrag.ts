@@ -16,9 +16,11 @@ export interface CardDragActions {
 /** The type a session card's drag carries; a drag without it (a tab, a file from Finder) is never a card's. */
 export const CARD_DRAG_TYPE = 'application/x-orbit-card'
 
+const cardKey = (row: Pick<OutsideRow, 'cardKey'>) => row.cardKey
+
 export function useCardDrag({ layout, group, join, leave, run, onGrouped }: CardDragActions) {
   return useGroupDrag<Pick<OutsideRow, 'cardKey' | 'folder'>>({
-    type: CARD_DRAG_TYPE, run, key: row => row.cardKey,
+    type: CARD_DRAG_TYPE, run, key: cardKey,
     groupOf: row => groupIdOf(layout, row.cardKey),
     // Section headings are list items too, but only cards own their drops.
     refusesSection: event => !!(event.target as Element).closest('[data-card-key]'),

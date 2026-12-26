@@ -182,24 +182,28 @@ export interface SessionCardProps {
   polling?: boolean
 }
 
+export function useCardDragProps(props: SessionCardProps['dragProps']) {
+  // A drag can start or end on another card. Forward events to the latest committed
+  // drop handlers without redrawing this card whenever the board refreshes.
+  const latest = useRef(props)
+  useLayoutEffect(() => { latest.current = props })
+  return useMemo<SessionCardProps['dragProps']>(() => ({
+    draggable: props?.draggable,
+    onDragStart: (e) => latest.current?.onDragStart?.(e),
+    onDragEnd: (e) => latest.current?.onDragEnd?.(e),
+    onDragOver: (e) => latest.current?.onDragOver?.(e),
+    onDragLeave: (e) => latest.current?.onDragLeave?.(e),
+    onDrop: (e) => latest.current?.onDrop?.(e),
+  }), [props?.draggable])
+}
+
 /**
  * A session's title opens its thread or the side session waiting for a reply. Pin and Done act on the parent,
  * as do Open in app and Rename in its menu. The host before the folder gives the family's cost on hover.
  * The counts at the right unfold all side sessions, just those working, or those with new results.
  */
 export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSessions, live: resolved, ...props }: SessionCardProps) {
-  // A drag can start or end on another card. Forward events to the latest committed
-  // drop handlers without redrawing this card whenever the board refreshes.
-  const latest = useRef(props.dragProps)
-  useLayoutEffect(() => { latest.current = props.dragProps })
-  const drag = useMemo<SessionCardProps['dragProps']>(() => ({
-    draggable: props.dragProps?.draggable,
-    onDragStart: (e) => latest.current?.onDragStart?.(e),
-    onDragEnd: (e) => latest.current?.onDragEnd?.(e),
-    onDragOver: (e) => latest.current?.onDragOver?.(e),
-    onDragLeave: (e) => latest.current?.onDragLeave?.(e),
-    onDrop: (e) => latest.current?.onDrop?.(e),
-  }), [props.dragProps?.draggable])
+  const drag = useCardDragProps(props.dragProps)
   const at = activeAt ?? activityAt(props.row)
   const elapsed = now - Date.parse(at)
   const compact = props.column === 'recent' && !!props.pinned && !props.unseen

@@ -67,6 +67,8 @@ export interface BoardProps {
   /** The focus was handled, so a later return to the board does not repeat it. */
   onFocused?(): void
   now?: number
+  /** The minute clock keeps viewed group ages independent of unrelated session updates. */
+  clockAt?: number
   /**
    * The host filter (useHostFilter), kept by the shell so Sites and search share it; drawn at the columns' top right.
    * Without it the board keeps its own.
@@ -120,7 +122,7 @@ export { useBoardOrder, type BoardOrder } from './useSessionCards'
 
 /**
  * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed by time and by what it waits
- * on (arrangeBoard). After the assistant, Recent shows unread results above pins and folded viewed work.
+ * on (arrangeBoard). After the assistant, Recent shows unread results above pins and viewed sessions.
  * Working and Needs you keep their places (steadyOrder). A side session sits on the
  * card of the session that started it, not on a card of its own; sessions Chad grouped sit on their group's card, in
  * its most pressing member's column. Dragging one session card onto another groups them.
@@ -145,6 +147,7 @@ export function Board({
   focus = null,
   onFocused = noop,
   now = Date.now(),
+  clockAt = now,
   hostFilter,
 }: BoardProps) {
   const pageRef = useRef<HTMLDivElement>(null)
@@ -185,6 +188,7 @@ export function Board({
   const { run, error } = useAction()
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
+  const finishNaming = useCallback(() => setNaming(null), [])
   const drag = useCardDrag({ layout, group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
   // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
   const dot = useDot().status
@@ -209,7 +213,7 @@ export function Board({
   }, [families, layout, host, managed, filtered, victoryLap])
   const cards = useOrderedCards(visible, layout, order, orderKey)
   const index = useMemo(() => partitionCards(cards), [cards])
-  const [viewedOpen, setViewedOpen] = useState(false)
+  const [viewedOpen, setViewedOpen] = useState(true)
   const { Unread, Pinned, Viewed } = index.recent
   // Keep cards direct children of their column for drag targets and Done animations.
   const recentRows = useMemo(() => {
@@ -280,14 +284,14 @@ export function Board({
           key={c.key}
           card={c}
           sideVisits={sideVisits}
-          now={now}
+          now={recentSection(c) === 'Viewed' ? clockAt : now}
           naming={naming === c.group.id}
-          onNamed={() => setNaming(null)}
+          onNamed={finishNaming}
           board={board}
-          onView={onViewSession}
-          onApprove={onApprove}
+          onView={handlers.onView}
+          onApprove={handlers.onApprove}
           sessionExtensions={sessionExtensions}
-          onOpen={onOpenOutside}
+          onOpen={handlers.onOpen}
           onSetDone={handlers.onSetDone}
           dropProps={target.props}
           dropActive={target.active}

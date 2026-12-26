@@ -44,225 +44,246 @@
 <main>
   <div class="page-head wrap">
     <p class="eyebrow">Features</p>
-    <h1>What Orbit does.</h1>
-    <p>Everything your agents are doing, in one place, and everything that keeps the work moving while you're elsewhere.</p>
-    <p><a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md">User guide</a> · <a href="https://github.com/section4-ed/orbit/releases">Release notes</a> · <a href="#iphone">iPhone companion</a></p>
+    <h1>What you can do in Orbit</h1>
+    <nav aria-label="Feature shortcuts">
+      <a href="#plan">Plan</a>
+      <a href="#agents">Agents</a>
+      <a href="#developers">Developer tools</a>
+      <a href="#iphone">iPhone</a>
+      <a href="#supported">Compare providers</a>
+      <a href="#setup">Setup</a>
+    </nav>
   </div>
 
-  <div class="wrap">
-    <article class="feature wide">
+  <div class="directory wrap">
+    <article class="feature">
       <div class="feature-text">
-        <div class="feature-head">
-          <p class="eyebrow">Shifts</p>
-          <h3>Work that gets done while you're away</h3>
-        </div>
-        <div class="feature-body">
-          <p>Queue work in Shifts. Turn on scheduled Night shift starts and choose a time, or start a group yourself. Keep Orbit running and your Mac awake. You can close the window.</p>
-          <p>With a Git commit, each task gets a separate worktree. Without one, it can edit files directly in the folder you chose. If a check runs and fails, Orbit gives the session one repair turn and checks again.</p>
-        </div>
+        <p class="eyebrow">Shifts</p>
+        <h2>Set up an overnight run</h2>
+        <ul>
+          <li>Queue a group of tasks and choose a model for each one.</li>
+          <li>Start by hand or schedule Night shift. Leave Orbit running and your Mac awake.</li>
+          <li>Run each task in a separate worktree when the folder has a Git commit. Otherwise tasks can edit files directly in the folder.</li>
+        </ul>
       </div>
-      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/shifts-dark.mp4" data-light="media/shifts-light.mp4" data-dark-poster="media/shifts-dark-poster.avif" data-light-poster="media/shifts-light-poster.avif" aria-label="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/shifts-light-poster.avif"><img src="media/shifts-dark-poster.avif" width="1440" height="900" alt="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></picture></noscript></div>
     </article>
-
     <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Morning brief</p>
-        <h3>One page to start the day</h3>
-        <p>Open the brief to see questions first, then failed checks and finished work. Each task links to its session and shows what changed. After a week, Orbit can clean up idle shift worktrees, keeping unmerged work on its branch.</p>
+        <h2>Review last night’s work</h2>
+        <ul>
+          <li>See questions and failed checks first, then finished tasks.</li>
+          <li>Open a task’s session to see what changed.</li>
+          <li>See whether a fix worked. If a check fails, Orbit gives the agent one repair attempt and checks again.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Morning brief</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/shift-brief-light.avif"><img loading="lazy" src="media/shift-brief-dark.avif" data-dark="media/shift-brief-dark.avif" data-light="media/shift-brief-light.avif" width="1600" height="1380" alt="Last night&#39;s Night shift brief: one task needs you with its question, one check failed after a repair, and one task done with its check passed"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/shift-brief-light.avif"><img loading="lazy" src="media/shift-brief-dark.avif" data-dark="media/shift-brief-dark.avif" data-light="media/shift-brief-light.avif" width="1600" height="1380" alt="Last night&#39;s Night shift brief: one task needs you with its question, one check failed after a repair, and one task done with its check passed"></picture></div>
     </article>
-
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Plan</p>
-        <h3 id="plan">Pick up where the meeting ended</h3>
-        <p>Add an ad hoc meeting in Plan, save a private note and choose Linked work → Add task. Start a session from that meeting. Come back to find the task and conversation together.</p>
-        <p>For hourly calendar updates, choose a default provider that supports managed agents and enable Calendar Agent. Pause sync in Agents. Hiding a calendar only changes what Plan shows. <a href="https://github.com/section4-ed/orbit/blob/main/docs/plan.md">Plan your day</a>.</p>
+        <h2 id="plan">Prepare for your next meeting</h2>
+        <ul>
+          <li>See meetings, focus time and waiting sessions in <a href="https://github.com/section4-ed/orbit/blob/main/docs/plan.md">Plan</a>.</li>
+          <li>Add an ad hoc meeting and save a private note.</li>
+          <li>Use <a href="https://github.com/section4-ed/orbit/blob/main/docs/linked-work.md">Linked work</a> to connect a meeting to a task or session.</li>
+          <li>Enable the Calendar Agent for hourly updates with a supported provider.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Plan</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/plan-light.avif"><img loading="lazy" src="media/plan-dark.avif" data-dark="media/plan-dark.avif" data-light="media/plan-light.avif" width="1440" height="900" alt="Plan showing the day’s schedule and work for a selected meeting"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/plan-light.avif"><img loading="lazy" src="media/plan-dark.avif" data-dark="media/plan-dark.avif" data-light="media/plan-light.avif" width="1440" height="900" alt="Plan showing the day’s schedule and work for a selected meeting"></picture></div>
     </article>
-
-    <article class="feature wide">
-      <div class="feature-text">
-        <div class="feature-head">
-          <p class="eyebrow">The board</p>
-          <h3>One board for every session</h3>
-        </div>
-        <div class="feature-body">
-          <p>See what needs you and what’s still running, including Claude Code and Codex sessions started outside Orbit. Pin a session to keep it close. Switch from Previous work to Tasks to check off a due item without leaving Home.</p>
-          <p>Choose your providers and default model in setup. Start in Scratch when you don’t need a project folder. Read a result in Recent and it folds away, or returns to a compact row if pinned.</p>
-        </div>
-      </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit’s Home board with Previous work folded, the Pricing launch group in Recent, and sessions in Working and Needs you"></picture></div>
-    </article>
-
     <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Groups</p>
-        <h3>Group sessions across projects</h3>
-        <p>A launch touches the pricing service, the docs site and the marketing page. Drag those sessions onto each other and follow the launch as one piece of work, whichever repos and agents it spans.</p>
+        <p class="eyebrow">Tasks</p>
+        <h2>Keep track of follow-ups</h2>
+        <ul>
+          <li>Check due tasks from Home without leaving the board.</li>
+          <li>Drag related tasks together and send ready ones to an agent.</li>
+          <li>Ask for a one-time reminder without changing a due date.</li>
+          <li>Review older task suggestions after an eligible upgrade and keep the ones you want.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Tasks</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
+        </details>
       </div>
-      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/drag-to-group-dark.mp4" data-light="media/drag-to-group-light.mp4" data-dark-poster="media/drag-to-group-dark-poster.avif" data-light-poster="media/drag-to-group-light-poster.avif" aria-label="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/drag-to-group-light-poster.avif"><img src="media/drag-to-group-dark-poster.avif" width="1440" height="900" alt="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></picture></noscript></div>
     </article>
-
-    <article class="feature flip">
-      <div class="feature-text">
-        <p class="eyebrow">Side sessions</p>
-        <h3>Split the work, keep one card</h3>
-        <p>Hand part of a job to another agent, or try a second approach, without losing the thread. Follow each side session under the same card, then mark them done individually or finish the whole group from the parent.</p>
-      </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sessions-light.avif"><img loading="lazy" src="media/sessions-dark.avif" data-dark="media/sessions-dark.avif" data-light="media/sessions-light.avif" width="1800" height="1125" alt="A session's thread with its card's other sessions listed from the top bar: one finished, one working, one idle"></picture></div>
-    </article>
-
     <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Agent handoffs</p>
-        <h3>Agents hand work back and forth</h3>
-        <p>Ask once and let your agents run the loop: Claude writes the proposal, Codex builds it, Claude reviews, Codex fixes, all under one card while you do something else.</p>
-        <p>Choose how much work the lead model hands off, which models can execute or review it, and whether work can cross providers.</p>
+        <p class="eyebrow">The board</p>
+        <h2>Find a conversation</h2>
+        <ul>
+          <li>Pick up Claude Code and Codex sessions started outside Orbit.</li>
+          <li>Filter the board by provider or group cards across projects.</li>
+          <li>Press ⌘K to find a session, task, site or agent. Open a matching excerpt to jump to the message.</li>
+          <li>Pin sessions and reopen them with ⌘P.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for the board</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img loading="lazy" src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit’s Home board with Previous work folded, the Pricing launch group in Recent, and sessions in Working and Needs you"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/handoff-light.avif"><img loading="lazy" src="media/handoff-dark.avif" data-dark="media/handoff-dark.avif" data-light="media/handoff-light.avif" width="1800" height="1125" alt="A Claude session's thread: it starts a Codex side session, relays Codex's reply, sends a fix back to the same session, and lists that Codex session under its card"></picture></div>
     </article>
-
-    <article class="feature flip">
-      <div class="feature-text">
-        <p class="eyebrow">One composer</p>
-        <h3>Four providers, one starting point</h3>
-        <p>Choose Claude Code, Codex, Gemini or <a href="https://github.com/section4-ed/orbit/blob/main/docs/copilot.md">GitHub Copilot CLI</a>. Install Copilot with Homebrew from Settings → Providers and sign in with <code>copilot login</code> in Terminal. Start in one folder with Copilot default. Review each request manually.</p>
-        <p>Copilot manages your tools and connections. It supports interactive Mac sessions. For Tasks automation, Shifts, managed agents and automatic delegation, choose Claude, Codex or Gemini. <a href="#supported">Compare providers</a>.</p>
-      </div>
-      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
-    </article>
-
     <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Approvals</p>
-        <h3>Answer without switching apps</h3>
-        <p>Approve eligible requests in Needs you. For a truncated request from another app, open the thread and choose Show full input before approving. If the request is too large to display, you can only deny it in Orbit.</p>
+        <h2>Decide when to step in</h2>
+        <ul>
+          <li>Open a session from an alert in the menu bar.</li>
+          <li>Approve eligible requests from Needs you or open the thread to inspect the full input.</li>
+          <li>Keep Claude and Codex sessions running through an Orbit update.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Approvals</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
     </article>
-
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Tasks</p>
-        <h3>Follow-ups that don't get lost</h3>
-        <p>Drag related tasks together, then send the ones that are ready to a session. Ask for a one-time reminder in a conversation to return to it later. The reminder can refer to a task without changing its due date.</p>
-        <p>For a briefing without a ChatGPT dot, choose <strong>Personal briefing</strong> in Agents → Templates. Specify sources and a time window, then install an editable draft. You choose its provider and when it runs.</p>
-        <p>After upgrading, Home and Tasks offer an optional one-time review if you have eligible open tasks Orbit generated before the upgrade. Choose <strong>Keep all</strong> to skip the review permanently, cancel to come back later, or check <strong>Keep</strong> for exceptions and dismiss the rest with <strong>Undo</strong> available. The review runs on your Mac without calling a dot or an AI provider.</p>
-        <p>The review excludes tasks you added, accepted or sent, tasks added or edited after the upgrade, and tasks with pending reminders. Orbit dismisses tasks only when you choose to and continues generating future tasks as before.</p>
+        <p class="eyebrow">Agent handoffs</p>
+        <h2>Split a job across models</h2>
+        <ul>
+          <li>Choose which models can lead, do the work or review it.</li>
+          <li>Decide whether agents can share work across providers.</li>
+          <li>Start a side session to try another approach. Copilot supports fresh sessions only.</li>
+          <li>Follow the replies under one card and finish the group together.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Agent handoffs</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/handoff-light.avif"><img loading="lazy" src="media/handoff-dark.avif" data-dark="media/handoff-dark.avif" data-light="media/handoff-light.avif" width="1800" height="1125" alt="A Claude session's thread: it starts a Codex side session, relays Codex's reply, sends a fix back to the same session, and lists that Codex session under its card"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
     </article>
-
     <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Agents</p>
-        <h3>What runs without you</h3>
-        <p>Group agents by project in Overview. Open Templates, tailor a recurring report and install it as a draft. Approving a schedule enables it unless you choose to keep it paused. Use ROI to review the results.</p>
-        <p>Open a failed run and choose Investigate to review a repair. Successful scheduled runs can move to Previous work and stay in Recent runs.</p>
+        <h2 id="agents">Set up a recurring report</h2>
+        <ul>
+          <li>Create a personal briefing from a template and choose the sources and time window.</li>
+          <li>Approve a schedule when you’re ready or leave it paused.</li>
+          <li>Group agents by project and inspect recent runs.</li>
+          <li>Choose Investigate on a failed run to review a proposed fix.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Agents</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="Agents Overview with scheduled reports that need attention and running jobs"></picture></div>
+        </details>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="Agents Overview with scheduled reports that need attention and running jobs"></picture></div>
     </article>
-
-    <article class="feature flip">
-      <div class="feature-text">
-        <p class="eyebrow">Sites</p>
-        <h3>Everything you've published</h3>
-        <p>Browse Claude artifacts, ChatGPT Sites and pages from your own host, newest first. Filter by host, copy a link or pin a site to open it from the Pins menu anywhere in Orbit. Right-click there to unpin it.</p>
-      </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="Sites grouped by host, with actions to copy links, open pages and manage published work"></picture></div>
-    </article>
-
     <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Cost and hours</p>
-        <h3>See estimated costs and active agent hours</h3>
-        <p>See estimated API prices where available. For <a href="https://github.com/section4-ed/orbit/blob/main/docs/copilot.md#usage">Copilot</a>, the usage corner shows account limits and resets. The composer shows reported tokens, AI credits or premium requests. Missing figures stay blank. Settings shows actual spend for an OpenRouter key.</p>
-        <p>The weekly ratio compares active agent hours with scheduled human hours so far. Parallel sessions count separately, including work at night. Hover to compare with last week.</p>
+        <p class="eyebrow">Composer</p>
+        <h2>Give an agent context</h2>
+        <ul>
+          <li>Start in Scratch when you don’t need a project folder.</li>
+          <li>Add folders with Claude, Codex or Gemini and mention files with <code>@</code>.</li>
+          <li>Paste an image or attach your most recent Desktop screenshot with a supported model.</li>
+          <li>Type <code>/</code> to find available commands and skills, or press Up to reuse a prompt.</li>
+        </ul>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-no-zoom data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
     </article>
-
-    <article class="feature wide">
+    <article class="feature">
       <div class="feature-text">
-        <div class="feature-head">
-          <p class="eyebrow">ChatGPT dot <span class="experimental">Experimental</span></p>
-          <h3>Your dot, first on the board</h3>
-        </div>
-        <div class="feature-body">
-          <p>If you use a ChatGPT dot, it lives on your board beside your coding agents, pinned and always first. When it needs your go-ahead, say before it sends an email, it lands in Needs you and you approve it right there.</p>
-          <p>With a connected dot, choose <strong>Brief me with …</strong> in Tasks. Select up to six items from recent top-level sessions and open personal tasks you added yourself, preview the exact message with source links, then choose Send to deliver it to the dot’s existing conversation. The briefing works independently of experimental update batches.</p>
-        </div>
+        <p class="eyebrow">Conversation</p>
+        <h2>Choose how to work</h2>
+        <ul>
+          <li>Dictate on your Mac or have replies read aloud.</li>
+          <li>Talk live with Codex in a supported Orbit session.</li>
+          <li>Switch between Chat, Shell and Trace, widen the thread or hide timestamps.</li>
+          <li>Choose a <a href="themes.html">theme</a> or create your own colors, text styles and icons.</li>
+        </ul>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip as the first tab, and its card first in Recent, its new answer marked New"></picture></div>
+    </article>
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Developer tools</p>
+        <h2 id="developers">Follow a change through review</h2>
+        <ul>
+          <li>Connect to a live <a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md#share-a-codex-session-with-a-terminal">Codex terminal</a> session.</li>
+          <li>Watch a command from Home and draft a fix from failed output.</li>
+          <li>See uncommitted, committed and merged work. Check for changes before removing a worktree.</li>
+          <li>Link project tickets and choose which actions the provider can take in <a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md#set-ticket-permissions">ticket settings</a>.</li>
+        </ul>
+      </div>
+    </article>
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Sites</p>
+        <h2>Return to what you built</h2>
+        <ul>
+          <li>Find Claude artifacts, ChatGPT Sites and pages from your own host.</li>
+          <li>Filter by host, group related sites and copy a link.</li>
+          <li>Pin a site so you can open it from anywhere in Orbit.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Sites</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="Sites grouped by host, with actions to copy links, open pages and manage published work"></picture></div>
+        </details>
+      </div>
+    </article>
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Usage</p>
+        <h2>Track time and cost</h2>
+        <ul>
+          <li>Compare active agent hours with elapsed scheduled hours. Parallel work counts separately.</li>
+          <li>Check account limits and estimated API costs where available. See actual spend for an OpenRouter key in Settings.</li>
+          <li>See reported Copilot tokens, AI credits or premium requests in the composer.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for Usage</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-no-zoom data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
+        </details>
+      </div>
+    </article>
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">ChatGPT dot <span class="experimental">Experimental</span></p>
+        <h2>Brief your dot</h2>
+        <ul>
+          <li>Keep a connected dot pinned at the top of Home.</li>
+          <li>Review requests for approval in Needs you.</li>
+          <li>Select up to six recent top-level sessions or open personal tasks you added. Preview the briefing and its source links before sending.</li>
+        </ul>
+        <details>
+          <summary>View screenshot<span class="vh"> for ChatGPT dot</span></summary>
+          <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip as the first tab, and its card first in Recent, its new answer marked New"></picture></div>
+        </details>
+      </div>
     </article>
   </div>
 
-  <section id="iphone" aria-labelledby="iphone-title">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 id="iphone-title">Orbit for iPhone</h2>
-        <p>Keep up with eligible sessions on an awake, connected Mac running Orbit. Requires iOS 17 or later and an Apple silicon Mac on macOS 26 or later.</p>
-      </div>
-      <div class="reasons">
-        <div><h3>See what needs you</h3><p>Check which sessions are working and which need your input. Search your sessions, open a side session, dictate a reply or listen to a response.</p></div>
-        <div><h3>Start a session</h3><p>Pick an available project or Scratch and review the model and permissions before you send. Standard access covers eligible Claude Code, Codex and Gemini sessions.</p></div>
-        <div><h3>Manage work on the go</h3><p>On compatible builds, approve expanded access in <strong>Settings → Mobile</strong> on the Mac for Today, linked work and eligible GitHub Copilot sessions. Some requests and agent proposals require review on the Mac.</p></div>
-      </div>
-      <div class="prose measure">
-        <p>On your Mac, open <strong>Settings → Mobile → Pair iPhone</strong>. Scan the QR code in Orbit on your iPhone and confirm on the Mac. <a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md#connect-an-iphone">Pairing and recovery guide</a> · <a href="./#iphone-privacy">iPhone privacy</a></p>
-        <a class="button primary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180">Get Orbit for iPhone</a>
-      </div>
+  <section id="iphone" class="wrap" aria-labelledby="iphone-title">
+    <div class="section-head">
+      <h2 id="iphone-title">Orbit for iPhone</h2>
+      <p>Search sessions, dictate replies, listen to answers or start work from your phone. Keep your Mac awake, connected and running Orbit.</p>
+    </div>
+    <div class="prose measure">
+      <p>In Settings → Mobile on your Mac, choose Pair iPhone. Scan the code in Orbit on your phone and confirm on the Mac. Requires iOS 17 or later and an Apple silicon Mac on macOS 26 or later.</p>
+      <p>Standard access covers eligible Claude Code, Codex and Gemini sessions. On compatible builds, approve expanded access on the Mac for Today, linked work and eligible Copilot sessions. Some requests still need your Mac.</p>
+      <p><a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md#connect-an-iphone">Pairing guide</a> · <a href="./#iphone-privacy">iPhone privacy</a></p>
+      <a class="button primary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180">Get Orbit for iPhone</a>
     </div>
   </section>
 
-  <section id="developers">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">For developers</p>
-        <h2>Built around how you ship.</h2>
-      </div>
-      <div class="reasons">
-        <div><h3>Tickets and permissions</h3><p>A badge links to a ticket. Manage automatically lets sessions use their provider’s connector to create, edit, comment on, close and delete tickets and share conversation content with a confirmed tracker, subject to provider permissions. <a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md#set-ticket-permissions">Review settings</a>.</p></div>
-        <div><h3>Git progress at a glance</h3><p>See whether changes are uncommitted, committed or merged without opening a terminal.</p></div>
-        <div><h3>Worktree cleanup</h3><p>When you mark work done, Orbit checks for changes and other sessions using the worktree. Choose Keep worktree if you still need it when prompted.</p></div>
-        <div><h3>Commands and skills</h3><p>Reuse skills across Claude, Codex and Gemini. Copilot offers supported commands from the live session. Image support depends on your model.</p></div>
-        <div><h3>Coordinating sessions</h3><p>Pass work between eligible sessions when session tools are available. Start a fresh Copilot child from the Mac composer. A Copilot session cannot be forked.</p></div>
-        <div><h3>Several repos in one session</h3><p>In Claude, Codex and Gemini, add folders from the prompt box and mention files across them. Work on an API and the app that calls it together.</p></div>
-      </div>
+  <section class="wrap" id="setup">
+    <div class="section-head">
+      <h2>Setup and reference</h2>
+      <p>Install Claude Code, Codex, Gemini or <a href="https://github.com/section4-ed/orbit/blob/main/docs/copilot.md">GitHub Copilot CLI</a> in Settings → Providers. Sign in with your existing account. Copilot requires Homebrew and <code>copilot login</code> in Terminal.</p>
+      <p>For Shifts, managed agents and automatic delegation, choose Claude, Codex or Gemini. Copilot uses one project folder and manual approvals.</p>
+      <p><a href="https://github.com/section4-ed/orbit/blob/main/docs/using-orbit.md">User guide</a> · <a href="https://github.com/section4-ed/orbit/releases">Release notes</a></p>
     </div>
-  </section>
-
-  <section>
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">And the rest</p>
-        <h2>The small things that add up.</h2>
-      </div>
-      <div class="reasons">
-        <div><h3>Open in Claude, Open in Codex</h3><p>Pick up a Claude or Codex session in its own app, with its whole history.</p></div>
-        <div><h3>Dictation and voice</h3><p>Talk instead of typing. Speech is turned into text on your Mac, replies can be read aloud, and you can hold a live voice conversation with Codex.</p></div>
-        <div><h3>Keeps running when you quit</h3><p>Quit or update Orbit mid-task and your Claude and Codex sessions keep working; Orbit picks them back up, and tells you if one needs your approval meanwhile.</p></div>
-        <div><h3>See what it's thinking</h3><p>While an agent works, a live line says what it's thinking about and what it's doing, so Working never leaves you guessing.</p></div>
-        <div><h3>Read on your terms</h3><p>Choose Chat, Shell or Trace under Appearance. Hide message timestamps or widen a thread when you need more space.</p></div>
-        <div><h3>Prompt history</h3><p>Press Up to bring back an earlier prompt, just like in your shell.</p></div>
-        <div><h3>Agents installed and up to date</h3><p>Install Claude Code, Codex, Gemini or GitHub Copilot CLI from Orbit, and update Claude Code and Gemini with a click.</p></div>
-        <div><h3>Alerts in the app and menu bar</h3><p>See session alerts, updates and release notes newest first. Click a session alert to open the thread. Opening it or marking it done clears its existing alerts.</p></div>
-        <div><h3>Find work from the top bar</h3><p>Press ⌘K to search sessions, tasks, sites and agents. Include a word of at least three characters to search recorded prompts and replies. Select an excerpt to jump to the message in the conversation. Filter the board by provider from its columns.</p></div>
-        <div><h3>Themes</h3><p>Color, text and icon themes, including your own. <a href="themes.html">See them →</a></p></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="supported">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">What it supports</p>
-        <h2>Per agent, honestly.</h2>
-        <p>Settings › Providers › Compare supported features shows this comparison with the models available on your Mac.</p>
-      </div>
+    <details>
+      <summary>Compare providers</summary>
+      <div id="supported">
+        <p>In Settings → Providers, choose Compare supported features to see this comparison with the models available on your Mac.</p>
 <!-- supported:start -->
 <div class="table-wrap"><table>
 <thead><tr><th>Feature</th><th>Claude</th><th>ChatGPT</th><th>Gemini</th><th>Copilot</th></tr></thead>
@@ -321,14 +342,11 @@
 <li>Gemini and Copilot sessions started outside Orbit</li>
 </ul>
 <!-- supported:end -->
-    </div>
-  </section>
-
-  <section id="data">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Your data</p>
-        <h2>Saved where your tools save it.</h2>
+      </div>
+    </details>
+    <details>
+      <summary>Where your sessions are saved</summary>
+      <div id="data" class="section-head">
         <p>Each CLI saves its own history. Orbit keeps a local working copy of messages too. Settings → Export opens the listed folders for Claude, Codex, Gemini and Orbit. For Copilot, use the path below.</p>
       </div>
       <div class="table-wrap"><table>
@@ -344,14 +362,10 @@
       <div class="prose measure">
         <p>Orbit clears data it no longer needs (finished task text, unreferenced attachments) after 90 days. Set <code>ORBIT_HOME</code> to keep a separate data folder; <code>ORBIT_USAGE=0</code> stops plan-usage and model-list reads.</p>
       </div>
-    </div>
-  </section>
-
-  <section id="build">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Build from source</p>
-        <h2>Run your own copy.</h2>
+    </details>
+    <details>
+      <summary>Build from source</summary>
+      <div id="build" class="section-head">
         <p>You need Node 24 (24.15.0 or later), pnpm 9 and the Xcode Command Line Tools.</p>
       </div>
       <div class="prose measure">
@@ -361,7 +375,7 @@ ORBIT_HOME=$(mktemp -d) pnpm dev   # run from source on a throwaway data folder
 pnpm package:local                 # build an ad hoc signed Orbit.app</pre>
         <p>The <a href="https://github.com/section4-ed/orbit#readme">README</a> covers signed builds from a fork, and <a href="https://github.com/section4-ed/orbit/blob/main/AGENTS.md">AGENTS.md</a> how changes are made.</p>
       </div>
-    </div>
+    </details>
   </section>
 
   <div class="closing narrow">

@@ -66,6 +66,7 @@ a {
   color: var(--accent);
   text-decoration: none;
 }
+main :is(p, li) a,
 a:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -309,7 +310,7 @@ pre {
   text-wrap: balance;
 }
 .shifts-intro,
-.shifts-intro .feature {
+.shifts-intro .feature.wide {
   padding-top: 24px;
 }
 .orbit {
@@ -450,8 +451,7 @@ section {
   text-transform: uppercase;
   color: var(--accent);
 }
-h2,
-.punchline {
+h2 {
   margin: 0;
   font-size: clamp(30px, 3.8vw, 44px);
   line-height: 1.1;
@@ -484,8 +484,6 @@ h3 {
 }
 
 /* Lists drawn as rows, tags or chips, without bullets. */
-.points,
-.worries,
 .platforms ul,
 .egress,
 .facts,
@@ -495,40 +493,8 @@ h3 {
   list-style: none;
 }
 
-/* Why Orbit: the questions you stop carrying, what Orbit shows instead, the agents, the reasons. */
-
-.why-top {
-  display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  gap: 56px;
-  align-items: end;
-}
-.worries {
-  margin-top: 22px;
-  display: grid;
-  gap: 6px;
-}
-.worries li {
-  font-size: clamp(22px, 2.4vw, 27px);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--fg-2);
-}
-.answers {
-  border-left: 3px solid var(--accent);
-  padding: 4px 0 4px 28px;
-  display: grid;
-  gap: 32px;
-}
-.punchline {
-  color: var(--accent);
-}
-.answers .lead {
-  font-size: 17px;
-}
-
 .platforms {
-  margin-top: 64px;
+  margin-top: 32px;
   padding: 22px 0;
   border-block: 1px solid var(--line);
   display: flex;
@@ -614,46 +580,67 @@ h3 {
   height: 20px;
 }
 
-/* Why Orbit's points: a two-column list of rows, ruled like the site's other lists, centred under the platforms. */
-.points {
-  max-width: 920px;
-  margin: 40px auto 0;
+/* The six smaller highlights follow the two opening previews, Shifts and handoffs. */
+.highlights,
+.directory {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 48px;
+  gap: 56px 40px;
+  margin-top: 64px;
 }
-.points li {
-  display: flex;
-  gap: 14px;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-.points p {
-  margin: 0;
-  color: var(--fg-2);
-}
-.points strong {
-  color: var(--fg);
-  font-weight: 600;
-}
-
-.reasons {
-  margin-top: 48px;
+.highlights article {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 44px 48px;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 20px;
+  align-items: start;
 }
-.reasons h3 {
-  margin-top: 16px;
-  font-size: 18px;
+.highlights h3,
+.directory h2 {
+  font-size: clamp(22px, 2.1vw, 27px);
+  line-height: 1.2;
+  letter-spacing: -0.025em;
 }
-.reasons p {
-  margin: 8px 0 0;
-  color: var(--fg-2);
-  font-size: 16px;
+.tour-links,
+.page-head nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 24px;
+}
+.tour-links {
+  justify-content: space-between;
+  margin-top: 48px;
+}
+.tour-links p {
+  margin: 0;
+}
+.page-head nav {
+  margin-top: 24px;
+}
+.directory {
+  gap: 32px 56px;
+  margin-top: 48px;
+}
+.directory .feature {
+  display: block;
+  border-top: 1px solid var(--line-strong);
+  padding-top: 24px;
+}
+.directory summary {
+  padding-block: 10px;
+  font-size: 15px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.directory summary:hover {
+  text-decoration: underline;
+}
+.directory .shot {
+  margin-top: 8px;
 }
 
-/* Feature rows: text beside media, alternating. */
+/* A feature with text beside the screenshot. */
 
 .feature {
   display: grid;
@@ -662,14 +649,7 @@ h3 {
   align-items: center;
   padding-top: 96px;
 }
-/* A row marked flip puts its text second; the rows name it, so adding a row moves no other. */
-.feature.flip {
-  grid-template-columns: 7fr 5fr;
-}
-.feature.flip .feature-text {
-  order: 2;
-}
-.feature-text p {
+.feature-text p:not(.eyebrow) {
   margin: 14px 0 0;
   color: var(--fg-2);
 }
@@ -692,7 +672,7 @@ h3 {
   column-gap: 56px;
   align-items: start;
 }
-.feature.wide h3 {
+.feature.wide h2 {
   font-size: clamp(24px, 2.6vw, 32px);
   letter-spacing: -0.03em;
   line-height: 1.15;
@@ -706,22 +686,34 @@ h3 {
 .out {
   color: var(--fg-3);
 }
-.more {
-  margin-top: 18px;
-  display: inline-block;
-  font-weight: 600;
+
+/* Privacy and setup keep the full reference available on request. */
+:is(#privacy, #setup) .section-head {
+  margin-bottom: 24px;
 }
-
-/* Privacy: what leaves the Mac as a list, then one section per topic, label beside content. */
-
-.privacy-block {
-  margin-top: 64px;
+:is(#privacy, #setup) details {
+  border-top: 1px solid var(--line);
+}
+:is(#privacy, #setup) details:last-child {
+  border-bottom: 1px solid var(--line);
+}
+:is(#privacy, #setup) summary {
+  padding: 16px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+:is(#privacy, #setup) summary::marker,
+:is(#privacy, #setup) summary:hover {
+  color: var(--accent);
+}
+:is(#privacy, #setup) details[open] {
+  padding-bottom: 32px;
 }
 .lead {
   margin: 10px 0 0;
   color: var(--fg-2);
 }
-.privacy-block > .lead {
+#privacy details > .lead {
   max-width: 44rem;
 }
 .egress {
@@ -788,15 +780,15 @@ h3 {
 }
 
 .topic {
-  margin-top: 72px;
-  padding-top: 40px;
-  border-top: 1px solid var(--line);
+  padding-top: 12px;
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
   gap: 48px;
 }
 .topic + .topic {
-  margin-top: 56px;
+  border-top: 1px solid var(--line);
+  margin-top: 32px;
+  padding-top: 32px;
 }
 .topic pre {
   margin-top: 18px;
@@ -949,7 +941,7 @@ td {
 /* Page heads on Features and Themes */
 
 .page-head {
-  padding: 88px 0 0;
+  padding: clamp(28px, 5vw, 72px) 0 0;
 }
 .page-head h1 {
   margin: 0;
@@ -1020,14 +1012,13 @@ td {
   display: none;
 }
 @media (max-width: 860px) {
-  .why-top,
-  .reasons,
+  .directory,
+  .highlights,
   .facts,
   .topic,
   .items.pairs {
     grid-template-columns: minmax(0, 1fr);
   }
-  .why-top,
   .topic {
     gap: 28px;
   }
@@ -1045,14 +1036,10 @@ td {
   .gallery {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .feature,
-  .feature.flip {
+  .feature {
     grid-template-columns: 1fr;
     gap: 28px;
     padding-top: 72px;
-  }
-  .feature.flip .feature-text {
-    order: 0;
   }
   .feature.wide .feature-text {
     grid-template-columns: minmax(0, 1fr);
@@ -1114,9 +1101,6 @@ td {
   }
   .stage:has(input:checked) p {
     margin-top: 0;
-  }
-  .points {
-    grid-template-columns: minmax(0, 1fr);
   }
   .nav,
   .header-end .button,

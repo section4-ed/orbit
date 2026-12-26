@@ -88,6 +88,24 @@
     })
   }
 
+  // Some browsers scroll to a fragment without opening its enclosing disclosure.
+  function revealSection() {
+    const target = document.getElementById(location.hash.slice(1))
+    const closed = target?.closest('details:not([open])')
+    if (closed) {
+      closed.open = true
+      target.scrollIntoView()
+    }
+  }
+  revealSection()
+  window.addEventListener('hashchange', revealSection)
+  // Following the same shortcut again after closing its details fires no hashchange.
+  for (const link of document.querySelectorAll('main a[href^="#"]')) {
+    link.addEventListener('click', () => {
+      if (link.hash === location.hash) revealSection()
+    })
+  }
+
   // Following the system until the visitor picks: a change there applies at once.
   system.addEventListener('change', (e) => {
     let picked = null

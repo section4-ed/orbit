@@ -1,4 +1,5 @@
 import { dotBriefing } from './dot/briefing'
+import { cleanupStatus, dismissCleanup, finishCleanup, keepTasks, reviewCleanup } from './store/taskCleanup'
 import { briefingTasks } from './store/todos'
 import { DOT_MODEL } from '../shared/models'
 import type { OutsideRow } from '../shared/types'
@@ -105,7 +106,7 @@ import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos
 import { type ForYouRunner } from './foryou/runner'
 import { housekeepingSetting } from '../shared/housekeeping'
 import type { HousekeeperJobs } from './housekeeper-jobs'
-import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
+import { groupSimilar, screenGroup, sendGroup, sendPreview, taskSending, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
 import { isFolder, NotSentError, QUITTING, type RunSupervisor } from './supervisor'
 import { defaultAgentChoice, type Agents } from './agents'
@@ -1302,7 +1303,16 @@ export function registerIpc(
       if (result !== false) notifyTodos()
       return result
     })
-  early('orbit:todos:list', () => listTodos(db, Date.now(), sessions.sources), outsideChanged)
+  early('orbit:todos:list', () => {
+    const cleanup = cleanupStatus(db)
+    const list = listTodos(db, Date.now(), sessions.sources)
+    return cleanup ? { ...list, cleanup } : list
+  }, outsideChanged)
+  handle('orbit:tasks:cleanupReview', () => reviewCleanup(db))
+  todoMutate('orbit:tasks:cleanupDismiss', (token: unknown, ids: unknown) => dismissCleanup(db, token, ids, id => taskSending(db, id)))
+  todoMutate('orbit:tasks:cleanupKeep', () => keepTasks(db))
+  todoMutate('orbit:tasks:cleanupUndo', (batch: unknown) => finishCleanup(db, batch, true))
+  todoMutate('orbit:tasks:cleanupFinish', (batch: unknown) => finishCleanup(db, batch, false))
   todoMutate('orbit:todos:create', (input: unknown) =>
     createTodo(db, { ...parseNewTodo(input), by: 'chad', origin: 'manual' }, sessions.sources),
   )

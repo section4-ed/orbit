@@ -9,7 +9,8 @@ import { resolveLink } from '../../src/main/deepLink'
 import { nativeNotices, type ShowNotice } from '../../src/main/notices'
 import { Notifications } from '../../src/main/notifications'
 import { Reminders } from '../../src/main/reminders'
-import { openDb } from '../../src/main/store/db'
+import { cleanupStatus } from '../../src/main/store/taskCleanup'
+import { migrate, openDb } from '../../src/main/store/db'
 import { createRun, setNativeRef } from '../../src/main/store/runs'
 import { recordSend } from '../../src/main/store/taskGroups'
 import { createTodo, deleteTodo } from '../../src/main/store/todos'
@@ -20,6 +21,7 @@ let db: DatabaseSync
 let reminders: Reminders
 const changed = vi.fn()
 const pending = vi.fn()
+const cleanupChanged = vi.fn()
 const show = vi.fn<ShowNotice>(async () => 'shown')
 const request = { action: 'set', date: '2030-01-07', timeZone: 'America/New_York', message: 'Review the sample' }
 
@@ -34,7 +36,7 @@ const bell = () => new Notifications(db, 'dev', () => ({ releases: null, error: 
 
 function launch(desktop: ShowNotice = show) {
   db = openDb(join(folder, 'fixture.db'))
-  reminders = new Reminders(db, changed, desktop, pending)
+  reminders = new Reminders(db, changed, desktop, pending, cleanupChanged)
   reminders.wake()
 }
 
@@ -44,6 +46,7 @@ beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), 'orbit-alarm-'))
   changed.mockClear()
   pending.mockClear()
+  cleanupChanged.mockClear()
   show.mockClear()
   launch()
   caller = session('demo')
@@ -131,6 +134,21 @@ it('keeps the pending request on a failed bell write and retries without duplica
   vi.advanceTimersByTime(60_000)
   expect(show).toHaveBeenCalledOnce()
   expect(bell()).toHaveLength(1)
+})
+
+it('refreshes the cleanup offer once when a linked reminder protects the last candidate', () => {
+  const task = createTodo(db, { origin: 'session', by: 'for_you', source: caller, text: 'Sample' })
+  db.exec('DROP TABLE task_cleanup')
+  migrate(db)
+  expect(cleanupStatus(db)).toEqual({ state: 'offer', count: 1 })
+  call(request)
+  expect(cleanupChanged).not.toHaveBeenCalled()
+  call({ ...request, taskId: task.id })
+  call({ ...request, taskId: task.id })
+  expect(cleanupStatus(db)).toBeUndefined()
+  vi.advanceTimersByTime(60_000)
+  expect(cleanupStatus(db)).toBeUndefined()
+  expect(cleanupChanged).toHaveBeenCalledTimes(1)
 })
 
 it('only exposes tasks sourced from or sent to the caller, leaving every task and due date intact', () => {

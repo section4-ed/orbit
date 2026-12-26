@@ -543,6 +543,13 @@ CREATE TRIGGER IF NOT EXISTS todo_events_no_delete BEFORE DELETE ON todo_events 
   SELECT RAISE(ABORT, 'todo_events is append-only');
 END;
 
+-- One local upgrade review. Empty after Keep or Finish. Only row references are retained.
+CREATE TABLE IF NOT EXISTS task_cleanup (
+  todo_id TEXT PRIMARY KEY REFERENCES todos(id),
+  event_id TEXT NOT NULL REFERENCES todo_events(id),
+  batch_id TEXT
+);
+
 -- Changes the Tasks session proposed instead of making (Suggests only mode, and a close of a manual todo).
 CREATE TABLE IF NOT EXISTS todo_suggestions (
   id TEXT PRIMARY KEY,
@@ -716,6 +723,20 @@ CREATE TABLE IF NOT EXISTS reminders (
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at);
 CREATE INDEX IF NOT EXISTS idx_reminders_task ON reminders(task_id, due_at) WHERE task_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_reminders_request ON reminders(link, due_at, message, coalesce(task_id, ''));
+
+-- Only changed rows leave the snapshot. Scheduling a reminder protects that task even after delivery.
+CREATE TRIGGER IF NOT EXISTS cleanup_task_changed
+AFTER UPDATE OF text, due_on, group_id, kind, state, deleted_at, run_id, sent_at ON todos BEGIN
+  DELETE FROM task_cleanup WHERE todo_id = NEW.id;
+END;
+-- Accepting a merge leaves its retained task unchanged.
+CREATE TRIGGER IF NOT EXISTS cleanup_task_accepted AFTER UPDATE OF state ON todo_suggestions
+WHEN NEW.state = 'accepted' AND NEW.target_id IS NOT NULL BEGIN
+  DELETE FROM task_cleanup WHERE todo_id = NEW.target_id AND batch_id IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS cleanup_reminder_added AFTER INSERT ON reminders WHEN NEW.task_id IS NOT NULL BEGIN
+  DELETE FROM task_cleanup WHERE todo_id = NEW.task_id AND batch_id IS NULL;
+END;
 
 -- Notifications sessions sent (the orbit server's notify tool), as the bell lists them beside release notes: kept from the
 -- notify call, whether or not macOS showed it, the newest MAX_NOTIFICATIONS of them (notifications.ts). `session` is the

@@ -66,6 +66,30 @@ describe('capability registry', () => {
     expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
   })
 
+  it('finds an editable personal briefing template without claiming automatic history access', () => {
+    const scope = { provider: 'codex' as const, exposed: [] }
+    expect(discoveryAnswer({ topic: 'personal briefing template' }, scope).matches[0]).toMatchObject({
+      id: 'personal-briefing', access: 'unverified', exposure: 'built-in',
+      guidance: expect.stringContaining('install as draft'), limitation: expect.stringContaining('grants no access'),
+    })
+    expect(discoveryAnswer({ id: 'personal-briefing', available: true }, scope).matches).toEqual([])
+  })
+
+  it('finds the local upgrade cleanup in Tasks without claiming eligibility or a callable tool', () => {
+    const id = 'task-cleanup'
+    const scope = { provider: 'codex' as const, exposed: [] }
+    const topic = 'task cleanup after upgrade'
+    expect(findCapabilities(topic)[0]).toMatchObject({ id, destination: 'tasks' })
+    expect(discoveryAnswer({ topic }, scope).matches[0]).toMatchObject({
+      id, owner: 'Orbit', supported: true, exposure: 'built-in', access: 'unverified', approval: 'review',
+      purpose: expect.stringContaining('use Undo to restore them'),
+      guidance: expect.stringMatching(/eligible tasks.*one-time review from Home or Tasks.*without calling a dot or an AI provider/),
+      limitation: expect.stringContaining('tasks with pending reminders are excluded'),
+      related: ['task-preferences'],
+    })
+    expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
+  })
+
   it('limits live MCP progress to supported adapters without claiming a particular tool is reporting', () => {
     for (const provider of ['claude', 'codex', 'gemini'] as const) {
       const answer = discoveryAnswer({ id: 'live-mcp-progress' }, { provider, exposed })

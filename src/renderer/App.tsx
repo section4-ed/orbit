@@ -34,6 +34,7 @@ import { familyMembers, rowTitle, sideSessionsUnder } from '../shared/outside'
 import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
+import { TaskCleanup } from './foryou/TaskCleanup'
 import { HomeTasks } from './board/HomeTasks'
 import { ForYou } from './foryou/ForYou'
 import { submittedDefinition, useManagedList } from './agents/ManagedAgents'
@@ -1048,6 +1049,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {/* Settings covers the thread while voice stays on. Keep its notice with the navigation. */}
               <div ref={setVoiceBar} aria-live="polite" />
             </div>
+            {!covered && viewReady && (view.kind === 'board' || view.kind === 'for-you') && orbit.taskCleanup && bridge.tasks.cleanup && (
+              <TaskCleanup api={bridge.tasks.cleanup} status={orbit.taskCleanup} />
+            )}
             <main className={styles.area} ref={mainRef} tabIndex={-1}>
               {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
               <Covered.Provider value={covered}>

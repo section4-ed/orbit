@@ -1,7 +1,7 @@
 import { latestRead } from './useBridgeRead'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
-  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, SessionHit, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef, WorktreeCleanup,
+  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, SessionHit, TaskGroup, TaskPassRate, TodoKind, TodoPatch, KeptWorktree, RowRef, WorktreeCleanup,
 } from '../../shared/types'
 import { pinnedOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
@@ -181,7 +181,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const sessionRows = projection.source('run')
   const boardLayout = projection.layout
   const refreshRunningRows = useRef<() => Promise<string[]>>()
-  const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
+  const [followUps, setFollowUps] = useState<Awaited<ReturnType<OrbitBridge['todos']['list']>>>({ todos: [], suggestions: [] })
   /** The live task groups and this week's screen pass rate. */
   const [tasks, setTasks] = useState<{ groups: TaskGroup[]; passRate: TaskPassRate }>({ groups: [], passRate: { ready: 0, screened: 0 } })
   const [forYouPaused, setForYouPaused] = useState<string | null>(null)
@@ -346,7 +346,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setFollowUps((old) => {
         const todos = shareRows(old.todos, next.todos)
         const suggestions = shareRows(old.suggestions, next.suggestions)
-        return todos === old.todos && suggestions === old.suggestions ? old : { todos, suggestions }
+        const cleanup = keep(old.cleanup, next.cleanup)
+        return todos === old.todos && suggestions === old.suggestions && cleanup === old.cleanup
+          ? old : { todos, suggestions, ...(cleanup && { cleanup }) }
       })
     }, 'tasks')
     const loadTaskGroups = listReader(() => bridge.tasks.groups(), (next) => setTasks((old) => keep(old, next)), 'groups')
@@ -723,6 +725,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     sessionRows,
     projection,
     boardRevision,
+    taskCleanup: followUps.cleanup,
     todos: followUps.todos,
     suggestions: followUps.suggestions,
     /** The live task groups, oldest first. */

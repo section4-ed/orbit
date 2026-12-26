@@ -172,6 +172,29 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  it('offers a local cleanup without a dot and notifies once per committed batch', async () => {
+    const { createTodo } = await import('../../src/main/store/todos')
+    const { migrate } = await import('../../src/main/store/db')
+    const ids = ['A', 'B'].map(text => createTodo(db, { by: 'for_you', origin: 'session', text, source: { provider: 'codex', nativeRef: 'example' } }).id)
+    db.exec('DROP TABLE task_cleanup')
+    migrate(db)
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS })
+    const changes = vi.fn()
+    const off = onBroadcast(event => { if (event.kind === 'todos') changes() })
+    try {
+      expect(await call('orbit:todos:list')).toMatchObject({ cleanup: { state: 'offer', count: 2 } })
+      const { token } = await call('orbit:tasks:cleanupReview') as { token: string }
+      await expect(call('orbit:tasks:cleanupDismiss', token, ['other'])).rejects.toThrow()
+      expect(changes).not.toHaveBeenCalled()
+      await call('orbit:tasks:cleanupDismiss', token, ids)
+      expect(changes).toHaveBeenCalledTimes(1)
+      const { cleanup } = await call('orbit:todos:list') as { cleanup: { batchId: string } }
+      await call('orbit:tasks:cleanupUndo', cleanup.batchId)
+      expect(changes).toHaveBeenCalledTimes(2)
+      expect(await call('orbit:todos:list')).not.toHaveProperty('cleanup')
+    } finally { off() }
+  })
+
   it('briefs the existing dot with the exact reviewed manual commitment once', async () => {
     const { createTodo, closeTodo, deleteTodo } = await import('../../src/main/store/todos')
     const { createRun } = await import('../../src/main/store/runs')

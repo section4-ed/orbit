@@ -207,6 +207,13 @@ const orbit: OrbitBridge = {
     dismissSuggestion: (id) => ipcRenderer.invoke('orbit:todos:suggestions:dismiss', id),
   },
   tasks: {
+    cleanup: {
+      review: () => ipcRenderer.invoke('orbit:tasks:cleanupReview'),
+      dismiss: (token, ids) => ipcRenderer.invoke('orbit:tasks:cleanupDismiss', token, ids),
+      keep: () => ipcRenderer.invoke('orbit:tasks:cleanupKeep'),
+      undo: batch => ipcRenderer.invoke('orbit:tasks:cleanupUndo', batch),
+      finish: batch => ipcRenderer.invoke('orbit:tasks:cleanupFinish', batch),
+    },
     groups: () => ipcRenderer.invoke('orbit:tasks:groups'),
     createGroup: (name, todoIds) => ipcRenderer.invoke('orbit:tasks:createGroup', name, todoIds),
     renameGroup: (id, name) => ipcRenderer.invoke('orbit:tasks:renameGroup', id, name),

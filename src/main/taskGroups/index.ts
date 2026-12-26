@@ -47,6 +47,10 @@ interface InFlight {
   sending: Set<string>
 }
 const inFlight = new WeakMap<DatabaseSync, InFlight>()
+export function taskSending(db: DatabaseSync, id: string): boolean {
+  return inFlight.get(db)?.sending.has(id) ?? false
+}
+
 function inFlightOf(db: DatabaseSync): InFlight {
   let f = inFlight.get(db)
   if (!f) inFlight.set(db, (f = { screens: new Map(), sending: new Set() }))

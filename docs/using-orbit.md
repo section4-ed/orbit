@@ -30,6 +30,8 @@ Press **⌘K** and describe the outcome you want, such as “weekly checks” or
 
 You can also ask a session how to do something in Orbit. A listed tool can still require approval. **Unverified** means Orbit cannot confirm access from the information it already has. If an older session is missing a new tool, reconnect or relaunch the session to refresh its tool list.
 
+For a briefing without a personal agent, open **Agents → Templates → Personal briefing**. Enter the sources and time window you approve, edit the instructions and choose **Install as draft**. Choose a provider, test the draft and run it on demand or set a schedule. The template asks for up to three decisions or commitments, with evidence and any gaps in coverage. It grants no access to your Orbit history. Supply specific session links or notes the chosen provider can read.
+
 In **Agents**, switch between **Overview**, **Templates** and **ROI**. Open an agent, then select **Agents** next to the navigation arrows to return to the same tab and filters. The main Agents icon returns to Overview.
 
 To import an agent, paste its exported JSON by itself into the Agents composer and press Enter. Review the definition locally and choose **Save draft** to keep it. This does not start an interview or enable a schedule.
@@ -186,6 +188,10 @@ Side sessions stay under their parent card and have their own done checks. Use t
 ## Organize tasks and run a shift
 
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
+
+After upgrading, look for an optional one-time cleanup review on **Home** and **Tasks** if you have eligible open tasks that Orbit generated before the upgrade. The review runs on your Mac without calling a dot or an AI provider. Choose **Keep all** to skip the review permanently, cancel to come back later, or check **Keep** beside any task you want to save. **Dismiss** applies to unchecked tasks across all pages. **Undo** restores untouched dismissals until you close the notice.
+
+The review excludes tasks you added, accepted or sent, tasks added or edited after the upgrade, and tasks with pending reminders. Orbit dismisses tasks only when you choose to and continues generating future tasks as before.
 
 With a connected ChatGPT dot, open **Tasks** and choose **Brief me with …**. The button shows your dot’s name. Select up to six items from the 50 most recent eligible top-level sessions and open personal tasks you added yourself. Side sessions and sessions started by managed agents are excluded. **Preview** shows the exact message with source links. It includes session titles and status, the latest user and assistant excerpts when available, and task titles and dates for the items you selected. Choose **Send** to deliver it to your dot’s existing conversation.
 

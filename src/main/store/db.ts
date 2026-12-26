@@ -213,7 +213,21 @@ export function migrate(db: DatabaseSync): void {
         UPDATE large_messages SET pending_folder = (SELECT folder FROM message_search_runs WHERE run_id = large_messages.run_id)
         WHERE next IS NOT NULL`)
     }
+    // Capture the existing backlog exactly once. A fresh installation gets an empty review.
+    const firstCleanup = !hasTable(db, 'task_cleanup') && hasTable(db, 'todo_events')
     db.exec(schema)
+    if (firstCleanup) db.exec(`INSERT INTO task_cleanup (todo_id, event_id)
+      SELECT t.id, e.id FROM todos t JOIN todo_events e ON e.rowid =
+        (SELECT max(rowid) FROM todo_events WHERE todo_id = t.id)
+      WHERE t.state = 'open' AND t.deleted_at IS NULL AND t.origin = 'session' AND t.created_by = 'for_you'
+        AND NOT EXISTS (SELECT 1 FROM task_sends WHERE todo_id = t.id AND decision = 'sent')
+        AND t.id NOT IN (SELECT target_id FROM todo_suggestions WHERE state = 'accepted' AND target_id IS NOT NULL)
+        -- An accepted add has no target ID. Its batch may include unrelated automatic changes.
+        AND NOT EXISTS (SELECT 1 FROM todo_events a JOIN todo_suggestions s ON a.batch_id = coalesce(s.batch_id, s.id)
+          WHERE a.todo_id = t.id AND a.kind = 'added' AND s.state = 'accepted' AND s.target_id IS NULL
+            AND CASE WHEN json_valid(s.op) AND json_valid(a.after)
+              THEN coalesce(trim(json_extract(s.op, '$.text')) = json_extract(a.after, '$.text'), 1) ELSE 1 END)
+        AND NOT EXISTS (SELECT 1 FROM reminders WHERE task_id = t.id)`)
   })
   addMissingColumns(db, 'managed_attempts', [
     { column: 'failure', decl: 'TEXT' }, { column: 'provider', decl: 'TEXT' }, { column: 'model', decl: 'TEXT' },

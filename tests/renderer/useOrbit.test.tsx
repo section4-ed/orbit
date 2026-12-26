@@ -28,6 +28,21 @@ function setup() {
 }
 
 describe('useOrbit refresh', () => {
+  it('shares Tasks reads with upgrade cleanup and updates an offer even when no task changed', async () => {
+    const { bridge, fire } = setup()
+    const empty = { todos: [], suggestions: [] }
+    const list = vi.spyOn(bridge.todos, 'list').mockResolvedValue({ ...empty, cleanup: { state: 'offer', count: 2 } })
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.taskCleanup?.count).toBe(2))
+    const reads = list.mock.calls.length
+    await fire({ kind: 'sessions', runIds: ['other'] })
+    expect(list).toHaveBeenCalledTimes(reads)
+    list.mockResolvedValue(empty)
+    await fire({ kind: 'todos' })
+    await waitFor(() => expect(result.current.taskCleanup).toBeUndefined())
+    expect(list).toHaveBeenCalledTimes(reads + 1)
+  })
+
   it('keeps the link context callbacks stable as streamed steps change the board', async () => {
     const { bridge, fire } = setup()
     const open = vi.spyOn(bridge, 'openLink').mockRejectedValue(new Error('Cannot open this file'))

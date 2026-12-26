@@ -17,7 +17,7 @@ import { getRun } from '../../../src/main/store/runs'
 import { createTaskGroup, dissolveTaskGroup, listTaskGroups, moveTodo, recordScreen, setTaskGroupFolder, undoBatch } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, deleteTodo, listTodos, updateTodo } from '../../../src/main/store/todos'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import { firstMessage, groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from '../../../src/main/taskGroups'
+import { firstMessage, groupSimilar, screenGroup, sendGroup, sendPreview, taskSending, type TaskGroupsDeps } from '../../../src/main/taskGroups'
 import { sessionCardKey } from '../../../src/shared/board'
 import { extraFolderGone } from '../../../src/shared/extraFolders'
 import { homeRelative } from '../../../src/shared/outside'
@@ -744,11 +744,13 @@ describe('sendGroup', () => {
 
     const first = send(null, g, [a])
     await waitUntil(() => expect(reached).toBe(true))
+    expect(taskSending(db, a)).toBe(true)
     const second = await send(null, g, [a])
     expect(second).toEqual({ started: [], failed: [{ todoId: a, error: 'It is already being sent' }], boardGroupId: null })
     release()
     const out = await first
 
+    expect(taskSending(db, a)).toBe(false)
     expect(out.started).toEqual([{ todoId: a, runId: expect.any(String) }])
     expect(claude.callsOf('start')).toHaveLength(1)
     expect(sends()).toEqual([{ todoId: a, decision: 'sent', runId: out.started[0]!.runId, screenId: null }])

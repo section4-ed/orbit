@@ -31,7 +31,8 @@ function details(row: Pending) {
 export class Reminders {
   private timer?: NodeJS.Timeout
 
-  constructor(private db: DatabaseSync, private changed: () => void, private show?: ShowNotice, private pendingChanged?: (ids: string[]) => void) {}
+  constructor(private db: DatabaseSync, private changed: () => void, private show?: ShowNotice, private pendingChanged?: (ids: string[]) => void,
+    private cleanupChanged?: () => void) {}
 
   stop(): void {
     clearTimeout(this.timer)
@@ -117,11 +118,13 @@ export class Reminders {
     if (same && !prior) return JSON.stringify({ status: 'scheduled', ...details(same), link })
 
     const key = prior?.id ?? randomUUID()
+    const protectsTask = !prior && task && stmt(this.db, 'SELECT 1 FROM task_cleanup WHERE todo_id = ? AND batch_id IS NULL').get(task)
     const saved = prior
       ? stmt(this.db, 'UPDATE reminders SET due_at = ?, time_zone = ? WHERE id = ? RETURNING *').get(due, zone, key)
       : stmt(this.db, 'INSERT INTO reminders (id, link, session, task_id, message, due_at, time_zone) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
         .get(key, link, runDisplayTitle(run), task, body, due, zone)
     this.arm()
+    if (protectsTask) this.cleanupChanged?.()
     this.pendingChanged?.([key])
     return JSON.stringify({ status: 'scheduled', ...details(saved as unknown as Pending), link })
   }

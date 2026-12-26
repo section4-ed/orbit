@@ -7,6 +7,7 @@ import type { FileListing } from './files'
 import type { Attachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
+import type { CleanupStatus, TaskCleanupApi } from './taskCleanup'
 import type { DotBriefingApi } from './dotBriefing'
 import type { DotStatus } from './dot'
 import type { OpenRouterStatus } from './openrouter'
@@ -383,7 +384,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   }
   todos: {
     /** Open follow-ups, those closed in the last 7 days, and the suggestions still waiting on Chad. */
-    list(): Promise<{ todos: Todo[]; suggestions: TodoSuggestion[] }>
+    list(): Promise<{ todos: Todo[]; suggestions: TodoSuggestion[]; cleanup?: CleanupStatus }>
     create(input: NewTodo): Promise<Todo>
     update(id: string, patch: TodoPatch): Promise<void>
     /** Closes it as done (the default) or dismisses it. */
@@ -402,6 +403,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   }
   /** Task groups: gathering tasks, Group similar, and Screen and send. Every change tells the windows `todos`. */
   tasks: {
+    cleanup?: TaskCleanupApi
     /** The live task groups, oldest first, and this week's screen pass rate. */
     groups(): Promise<{ groups: TaskGroup[]; passRate: TaskPassRate }>
     /**

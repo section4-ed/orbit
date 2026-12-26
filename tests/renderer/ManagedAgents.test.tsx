@@ -671,6 +671,7 @@ it('keeps a failed install editable and discards changes without mutating the te
 })
 
 it.each([
+  ['Personal briefing', 'at most three priorities'],
   ['Focus follow-up', 'one explicitly chosen follow-up'],
   ['End-of-day wrap-up', 'unfinished commitments'],
 ])('offers %s in the Agents library as a scoped private draft', async (name, task) => {

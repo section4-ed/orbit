@@ -24,7 +24,7 @@ export function DotBriefing({ api, onOpenRun }: BriefingProps) {
   const guidance = status.state === 'looking'
     ? 'Orbit is looking for your ChatGPT dot.'
     : status.state === 'none'
-      ? 'Your ChatGPT account has no dot. See Settings > Experimental.'
+      ? 'No dot connected. For a briefing, try Agents → Templates → Personal briefing.'
       : 'Could not connect to your ChatGPT dot. Try again in Settings > Experimental.'
   return <Text variant="body-sm" tone="secondary" role="status">{guidance}</Text>
 }

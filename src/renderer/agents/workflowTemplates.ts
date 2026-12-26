@@ -63,6 +63,15 @@ export const planTemplates: readonly AgentTemplate[] = [
   },
   {
     category: 'Productivity',
+    name: 'Personal briefing',
+    summary: 'See the decisions and commitments that need you, with links to the evidence.',
+    scope: 'Name the account, time window and sources to review. Include approved session links, meeting notes or a task list you supply.',
+    instructions: 'Give me a short personal briefing with at most three priorities. Find explicit commitments I made and decisions waiting on me. Group repeated requests, check later evidence for completion or delegation, and distinguish drafts from confirmed delivery. For each open item give the next step, any documented deadline and a source link. Leave out automated suggestions unless I accepted them. If nothing needs me, say so. Report missing coverage separately. Never assume access to all Orbit sessions or tasks. Do not create tasks, reminders or follow-ups.',
+    review: 'Check that each priority has evidence, resolved items stay out and missing access is clear. Choose a provider and run on demand or set your own schedule.',
+    formatInstructions: privateInstructions,
+  },
+  {
+    category: 'Productivity',
     name: 'Focus follow-up',
     summary: 'Prepare a handoff for one follow-up you choose.',
     scope: 'Name the commitment, intended session and approved records to consult.',

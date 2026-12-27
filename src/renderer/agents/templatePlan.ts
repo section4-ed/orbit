@@ -1,7 +1,6 @@
 import { emptySections, type StructuredPlan } from '../../shared/agentPlan'
-import type { AgentTemplate } from './AgentTemplates'
-import library from './templates.json'
-import { reviewWorkflowPlan } from './workflowTemplates'
+import library from '../../shared/templates.json'
+import { reviewWorkflowPlan, type AgentTemplate } from '../../shared/workflowTemplates'
 
 // Short, invented cases accompany the bundled definitions. Never infer a plan
 // from arbitrary text or apply a library example to a user's replacement.

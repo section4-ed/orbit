@@ -183,6 +183,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const active = reveal ? 'Overview' : view
   const showingROI = active === 'ROI'
   const templates = active === 'Templates'
+  const unavailable = templates && !list.drafts.length && managed.errors.length > 0
   const visible = (provider: Provider) => reveal || (!native && matchesHost(host, provider))
   const agents = editing ? standing?.agents.filter(a => a.key === (focus?.key ?? editorResult)) ?? []
     : templates ? [] : standing?.agents.filter(a => visible(a.provider)) ?? []
@@ -308,7 +309,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
                 </button>
               ))}
             </div>}
-            {(!templates || editing) && <HoverTooltip content="Refresh" focusable={false}>
+            {(!templates || editing || unavailable) && <HoverTooltip content="Refresh" focusable={false}>
               <Button hierarchy="ghost" size="sm" iconOnly startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
                 aria-label="Refresh agents" aria-busy={refreshing} onClick={() => void refresh()} />
             </HoverTooltip>}
@@ -329,7 +330,9 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
           </Text>}
           {editor}
           {(!editing || templates) && <div id={panelId} role="tabpanel" aria-labelledby={panelId + active} className={styles.content} hidden={editing}>
-            {templates ? <AgentTemplates choose={managed.chooseTemplate} calendar={!!bridge?.calendarAgent} editing={editing} scroll={scroll} position={templatePosition} /> : <>
+            {unavailable ? null : templates ? <AgentTemplates choose={managed.chooseTemplate} manage={managed.edit} calendar={!!bridge?.calendarAgent}
+              loading={managed.loading} drafts={list.drafts} schedules={list.localSchedules} calendarAgentId={list.calendarAgentId}
+              editing={editing} scroll={scroll} position={templatePosition} /> : <>
               {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
                 : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
               {!showingROI ? <AgentSections cards={cards} list={list} loading={managed.loading} /> : <>

@@ -12,6 +12,7 @@ import type { ChangeEvent } from '../../src/shared/types'
 import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { slackScreen } from '../../src/main/managedSlack'
+import * as calendar from '../../src/main/agents/calendar'
 import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
@@ -38,7 +39,7 @@ import { NO_TOKENS } from '../../src/main/cost/types'
 import type { ManagedConfig } from '../../src/shared/managedRuns'
 import { DEFAULT_MODEL, GEMINI_FASTEST, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 import { REVIEWER, type AgentPlan } from '../../src/shared/portableAgents'
-import templates from '../../src/renderer/agents/templates.json'
+import templates from '../../src/shared/templates.json'
 
 const PLAN: AgentPlan = {
   schemaVersion: 2, name: 'Upstream release watcher',
@@ -2617,6 +2618,21 @@ it('preserves a reused Calendar Agent draft and account setting when configurati
   expect(getSetting(db, CALENDAR_ACCOUNT)).toBe(account)
 })
 
+it('retains an older template link on both composer and editor revisions', () => {
+  const template = templates.find(t => t.name === 'Quiet deals')!
+  const plan: StructuredPlan = { schemaVersion: 3, name: 'Old copy', instructions: '',
+    plan: { ...emptySections(), objective: template.summary, successCriteria: [template.review] } }
+  const edited = { ...plan, plan: { ...plan.plan, objective: 'Review new accounts.' } }
+  const composer = agents.save(plan)
+  const editor = agents.save(plan)
+  expect(composer.templateKey).toBeUndefined()
+  managed.revise(composer, edited)
+  agents.save(edited, editor)
+  for (const draft of [composer, editor]) {
+    expect(agents.get(draft.id)).toMatchObject({ revision: 2, templateKey: template.name, definition: edited })
+  }
+})
+
 it('marks only older, untouched session Calendar Agent drafts as redundant in both managed list modes', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {
@@ -2642,12 +2658,22 @@ it('marks only older, untouched session Calendar Agent drafts as redundant in bo
     const before = agents.list()
     for (const metrics of [true, false]) {
       const details = managed.listDetails(before.drafts, metrics)
+      expect(details.calendarAgentId).toBe(linked.id)
       expect(details.calendarDuplicates?.ids).toEqual([duplicate.id])
       expect(details.calendarDuplicates?.candidates).toContain(duplicate.id)
       expect(details.portfolio[linked.id]).toBeDefined()
       expect(details.localSchedules[duplicate.id]).toBeUndefined()
     }
-    expect(managed.listDetails([linked], false).calendarDuplicates).toBeUndefined()
+    const checks = vi.spyOn(calendar, 'isCalendarFolder')
+    try {
+      expect(managed.listDetails([linked], false).calendarDuplicates).toBeUndefined()
+      expect(managed.listDetails([linked]).calendarAgentId).toBe(linked.id)
+      expect(checks).not.toHaveBeenCalled()
+      managed.listDetails([linked, duplicate])
+      expect(checks).toHaveBeenCalledTimes(1)
+    } finally {
+      checks.mockRestore()
+    }
     managed.pauseCalendar(linked.id)
     expect(managed.listDetails(before.drafts).calendarDuplicates?.ids).toEqual([duplicate.id])
     expect(agents.list()).toEqual(before)

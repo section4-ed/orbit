@@ -2,9 +2,9 @@ import { createRef } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
-import libraryEntries from '../../src/renderer/agents/templates.json'
+import libraryEntries from '../../src/shared/templates.json'
 import { templatePlan } from '../../src/renderer/agents/templatePlan'
-import { planTemplates } from '../../src/renderer/agents/workflowTemplates'
+import { planTemplates } from '../../src/shared/workflowTemplates'
 import { Agents } from '../../src/renderer/agents/Agents'
 import { asStructured, compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
@@ -14,7 +14,7 @@ import { buildInboxPrompt } from '../../src/shared/planWorkflows'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 
-function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calendarAgent?: CalendarBridge) {
+function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calendarAgent?: CalendarBridge, initial?: Promise<DraftList>) {
   const listeners = new Set<(event: ChangeEvent) => void>()
   const change = (event: ChangeEvent) => listeners.forEach((listener) => listener(event))
   const drafts: AgentDraft[] = []
@@ -40,6 +40,7 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calenda
     ]),
     testPlan: vi.fn(async () => ['Flag the delayed release.']),
   }
+  if (initial) vi.mocked(api.list).mockReturnValueOnce(initial)
   const openRun = vi.fn()
   const onChange = (cb: (event: ChangeEvent) => void) => {
     listeners.add(cb)
@@ -768,10 +769,10 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   definition.instructions = 'Check the last 21 days.'
   expect(definition.plan.examples).toHaveLength(1)
   expect(definition.plan.successCriteria).toEqual([entry.review])
-  vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 1, definition, updatedAt: '' })
+  vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 1, templateKey: 'Quiet deals', definition, updatedAt: '' })
   await click('Install as draft')
   await screen.findByText(/Awaiting approval/)
-  expect(vi.mocked(api.save).mock.calls).toEqual([[definition]])
+  expect(vi.mocked(api.save).mock.calls).toEqual([[definition, undefined, undefined, 'Quiet deals']])
   expect(screen.getByLabelText('Additional instructions')).toHaveValue(definition.instructions)
   expect(screen.queryByLabelText('Sources and scope')).toBeNull()
   expect(screen.getByText('Continue').closest('button')).toBeDisabled()
@@ -781,9 +782,87 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   expect(managed.schedule).not.toHaveBeenCalled()
   expect(managed.runNow).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My revision' } })
-  vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 2, definition: { ...definition, name: 'My revision' }, updatedAt: '' })
+  vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 2, templateKey: 'Quiet deals', definition: { ...definition, name: 'My revision' }, updatedAt: '' })
   await click('Save draft')
   expect(api.save).toHaveBeenLastCalledWith({ ...definition, name: 'My revision' }, { id: 'fresh', revision: 1 }, undefined)
+})
+
+it('manages a renamed deployment from the filtered gallery without installing or losing focus', async () => {
+  const { api, managed, update } = localExecution()
+  const draft: AgentDraft = {
+    id: 'work', revision: 2, updatedAt: '', templateKey: 'Quiet deals',
+    definition: { schemaVersion: 2, name: 'My pipeline', instructions: 'Check replies.' },
+  }
+  const list: DraftList = { drafts: [draft], problems: [], model: null, localSchedules: {} }
+  vi.mocked(api.list).mockResolvedValue(list)
+  await update({ kind: 'portable' })
+  await click('Templates')
+  const search = screen.getByRole('searchbox', { name: 'Search templates' })
+  fireEvent.change(search, { target: { value: 'quiet deals' } })
+  expect(screen.getByRole('button', { name: /Quiet deals.*Install$/ })).toBeVisible()
+  vi.mocked(api.list).mockResolvedValue({ ...list, localSchedules: { work: null } })
+  await update({ kind: 'portable', configuredId: 'work' })
+  const card = screen.getByRole('button', { name: /Quiet deals Installed.*Manage$/ })
+  expect(card.querySelector('img')).toHaveAttribute('src', orbitIcon)
+  const reads = vi.mocked(api.list).mock.calls.length
+  fireEvent.click(card)
+  expect(screen.getByLabelText('Name')).toHaveValue('My pipeline')
+  await waitFor(() => expect(managed.state).toHaveBeenCalledWith({ id: 'work', revision: 2 }, undefined))
+  await click('Close')
+  expect(screen.getByRole('searchbox')).toHaveValue('quiet deals')
+  expect(screen.getByRole('button', { name: /Quiet deals Installed/ })).toHaveFocus()
+  expect(api.list).toHaveBeenCalledTimes(reads)
+  expect(api.save).not.toHaveBeenCalled()
+  expect(managed.configure).not.toHaveBeenCalled()
+  expect(managed.runNow).not.toHaveBeenCalled()
+  vi.mocked(api.list).mockResolvedValue({ ...list, drafts: [] })
+  await update({ kind: 'portable', archivedId: 'work' })
+  expect(screen.getByRole('button', { name: /Quiet deals.*Install$/ })).toBeVisible()
+})
+
+it('offers a retry instead of a second setup while installed agents are unknown', async () => {
+  const initial = deferred<DraftList>()
+  const { api } = mount(undefined, undefined, undefined, initial.promise)
+  await click('Templates')
+  expect(screen.getByText('Checking installed agents…')).toBeVisible()
+  expect(screen.queryByText('Install')).toBeNull()
+  await act(async () => initial.reject(new Error('Read failed')))
+  expect(screen.getByRole('alert')).toHaveTextContent('Read failed')
+  expect(screen.queryByText('Install')).toBeNull()
+  const draft = { id: 'old', revision: 1, updatedAt: '', templateKey: 'Quiet deals', definition: PLAN }
+  vi.mocked(api.list).mockResolvedValue({ drafts: [draft], localSchedules: { old: null }, problems: [], model: null })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
+  expect(await screen.findByRole('button', { name: /Quiet deals Installed.*Manage/ })).toBeVisible()
+  expect(api.list).toHaveBeenCalledTimes(2)
+})
+
+it('recognizes the linked calendar and older template plans without matching unrelated names', async () => {
+  const status = vi.fn()
+  const { api, update } = mount(undefined, undefined, { status, enable: vi.fn(), pause: vi.fn() })
+  const template = libraryEntries.find(t => t.name === 'Decision history')!
+  const other: AgentDraft = { id: 'other', revision: 1, updatedAt: '',
+    definition: { schemaVersion: 2, name: 'Quiet deals', instructions: 'Something else.' } }
+  const list: DraftList = {
+    drafts: [
+      other,
+      { ...other, id: 'legacy', definition: templatePlan(template, 'Notes', template.instructions, 'Old copy') },
+      { ...other, id: 'report', templateKey: 'Calendar Agent' },
+      { ...other, id: 'linked', definition: { ...other.definition, name: 'Team calendar' } },
+    ],
+    localSchedules: { other: null, legacy: { time: '08:00', cadence: 'daily' }, report: null, linked: null },
+    problems: [], model: null,
+  }
+  vi.mocked(api.list).mockResolvedValue(list)
+  await update({ kind: 'portable' })
+  await click('Templates')
+  expect(screen.getByRole('button', { name: /Quiet deals.*Install$/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: /Decision history Installed.*Manage/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: /Calendar Agent.*Install$/ })).toBeVisible()
+  vi.mocked(api.list).mockResolvedValue({ ...list, calendarAgentId: 'linked' })
+  await update({ kind: 'portable', calendar: true, configuredId: 'linked' })
+  fireEvent.click(screen.getByRole('button', { name: /Calendar Agent Installed.*Manage/ }))
+  expect(screen.getByLabelText('Name')).toHaveValue('Team calendar')
+  expect(status).not.toHaveBeenCalled()
 })
 
 it('keeps a failed install editable and discards changes without mutating the template', async () => {
@@ -834,7 +913,7 @@ it.each([
   expect(prompt).toContain('Do not send, change records or files, schedule actions or request additional access.')
   expect(prompt).toContain(scope)
   expect(prompt).toContain(task)
-  expect(api.save).toHaveBeenCalledExactlyOnceWith(expected)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(expected, undefined, undefined, name)
 })
 
 const savedTemplatesKey = 'orbit.plan.workflows.v1.templates'
@@ -923,7 +1002,7 @@ it('preserves saved Plan profile content and scope without enabling calendar syn
   await screen.findByRole('button', { name: 'Close' })
   expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     schemaVersion: 3, name: savedWorkflow.name, instructions: expect.stringContaining('Partner calendar only'),
-  }))
+  }), undefined, undefined, 'saved-' + savedWorkflow.id)
   const installed = screen.getByLabelText<HTMLTextAreaElement>('Additional instructions').value
   expect(installed).toContain('When to use — Friday at 09:00')
   expect(installed).not.toContain(savedWorkflow.sources)
@@ -960,7 +1039,7 @@ it.each(['preset', 'saved profile'])('installs the inbox %s with an in-session b
   vi.mocked(api.save).mockResolvedValueOnce({ id: 'inbox-copy', revision: 1, definition, updatedAt: '' })
   await click('Install as draft')
   await screen.findByText(/Awaiting approval/)
-  expect(api.save).toHaveBeenCalledExactlyOnceWith(definition)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(definition, undefined, undefined, saved ? 'saved-' + savedWorkflow.id : name)
   expect(screen.getByLabelText('Additional instructions')).toHaveValue(prompt)
   expect(prompt).toContain('Write a readable briefing in this session.')
   expect(prompt).toContain('private suggested reply')
@@ -1092,7 +1171,7 @@ it('enables the unedited Calendar Agent from Templates through the same Plan act
   const enable = vi.fn(async () => {})
   const { api } = mount(undefined, undefined, { enable, status: vi.fn(), pause: vi.fn() })
   await click('Templates')
-  await click('Review hourly sync')
+  fireEvent.click(screen.getByRole('button', { name: /Calendar Agent.*Install$/ }))
   expect(screen.getByLabelText('Name')).toHaveFocus()
   const scope = screen.getByLabelText('Sources and scope')
   fireEvent.change(scope, { target: { value: 'Work calendar' } })

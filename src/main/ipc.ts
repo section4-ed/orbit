@@ -1119,7 +1119,8 @@ export function registerIpc(
     const upgrade = !ids && mode !== 'status' && planUpgradeStatus(db, list.drafts)
     return { ...list, ...upgrade, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
   })
-  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
+  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown, templateKey?: unknown) =>
+    saveAgent(raw, previous, imported === true, undefined, templateKey === undefined ? undefined : id(templateKey, 'template key', 200)))
   handle('orbit:portable:retryPlan', (_e, ref: Revision) => retryPlan(ref))
   handle('orbit:portable:reviewPlan', (_e, ref: Revision) => reviewPlan(db, portable, ref))
   handle('orbit:portable:answerPlan', (_e, ref: Revision, review: unknown, accept: unknown) => {

@@ -345,14 +345,15 @@ export class ManagedRuns {
   }
 
   listDetails(drafts: AgentDraft[], metrics = true) {
-    const rows = stmt(this.sessions.db, 'SELECT agent_id, binding FROM managed_runs WHERE agent_id IN (SELECT value FROM json_each(?))')
-      .all(JSON.stringify(drafts.map(d => d.id))) as { agent_id: string; binding: string }[]
+    const rows = stmt(this.sessions.db, `SELECT agent_id, binding, agent_id = (SELECT value FROM settings WHERE key = ?) AS calendar
+      FROM managed_runs WHERE agent_id IN (SELECT value FROM json_each(?))`)
+      .all(CALENDAR_KEY, JSON.stringify(drafts.map(d => d.id))) as { agent_id: string; binding: string; calendar: number | null }[]
     const byId = new Map(rows.map((row) => [row.agent_id, row.binding]))
     const localSchedules: NonNullable<DraftList['localSchedules']> = {}
     const portfolio: NonNullable<DraftList['portfolio']> = {}
     // Compare drafts and the linked schedule in the same list, without fetching other rows on a patch.
     const proposals = drafts.filter(draft => draft.sourceRunId && isUntouchedCalendarDraft(draft) && !byId.has(draft.id))
-    const linkedId = proposals.length ? getSetting(this.sessions.db, CALENDAR_KEY) : null
+    const linkedId = rows.find(row => row.calendar)?.agent_id
     let duplicateIds: string[] = []
     for (const draft of drafts) {
       const raw = byId.get(draft.id)
@@ -368,7 +369,7 @@ export class ManagedRuns {
       const needsApproval = !b.folderId || !approved(b, draft, draft.definition)
       if (hasManagedSchedule(b) && b.enabledAt !== null && !needsApproval)
         localSchedules[draft.id] = managedTiming({ ...b })
-      if (draft.id === linkedId && !needsApproval && b.cron === HOURLY && !b.slackCheck && isCalendarPlan(draft.definition)) {
+      if (proposals.length && draft.id === linkedId && !needsApproval && b.cron === HOURLY && !b.slackCheck && isCalendarPlan(draft.definition)) {
         try {
           checkProjectFolder(b)
           if (isCalendarFolder(b.folder)) {
@@ -384,7 +385,7 @@ export class ManagedRuns {
         history: this.history(draft.id, b, metrics ? 'details' : 'status'),
       }
     }
-    return { localSchedules, portfolio, ...(proposals.length && {
+    return { localSchedules, portfolio, ...(linkedId && { calendarAgentId: linkedId }), ...(proposals.length && {
       calendarDuplicates: { candidates: proposals.map(item => item.id), ids: duplicateIds },
     }) }
   }

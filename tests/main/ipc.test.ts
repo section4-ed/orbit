@@ -871,6 +871,19 @@ describe('registerIpc before the launch check finishes', () => {
     expect(claude.calls).toEqual([])
   })
 
+  it('keeps the template key local across edits and rejects invalid keys', async () => {
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS })
+    const plan = { schemaVersion: 2, name: 'Pipeline review', instructions: 'Check notes.' }
+    const save = 'orbit:portable:save'
+    await expect(call(save, plan, undefined, undefined, 42)).rejects.toThrow(/template key/)
+    const draft = await call(save, plan, undefined, undefined, 'Quiet deals') as import('../../src/shared/portableAgents').AgentDraft
+    expect(draft.definition).toEqual(plan)
+    await call(save, { ...plan, name: 'Renamed' }, draft, undefined, 'Other')
+    expect(await call('orbit:portable:list')).toMatchObject({
+      drafts: [{ id: draft.id, revision: 2, templateKey: 'Quiet deals', definition: { name: 'Renamed' } }],
+    })
+  })
+
   it('enables a reviewed schedule in the approval write and rejects invalid or stale approvals', async () => {
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, {

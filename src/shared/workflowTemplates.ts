@@ -1,7 +1,19 @@
-import { emptySections, type PlanSections, type StructuredPlan } from '../../shared/agentPlan'
-import { isRecord } from '../../shared/guards'
-import { buildInboxPrompt } from '../../shared/planWorkflows'
-import type { AgentTemplate } from './AgentTemplates'
+import { emptySections, type PlanSections, type StructuredPlan } from './agentPlan'
+import { isRecord } from './guards'
+import { buildInboxPrompt } from './planWorkflows'
+import type { AgentDraft } from './portableAgents'
+import library from './templates.json'
+
+export interface AgentTemplate {
+  category: string
+  name: string
+  summary: string
+  scope: string
+  instructions: string
+  review: string
+  initialScope?: string
+  formatInstructions?(scope: string, instructions: string): string
+}
 
 export interface WorkflowProfile {
   id: string
@@ -142,6 +154,15 @@ export const planTemplates: readonly AgentTemplate[] = [
   },
   endOfDayWrapUp.template,
 ]
+
+// Older installs have no local key. A name alone can also belong to an unrelated agent.
+const byReview = new Map([...library, ...planTemplates].map(template => [template.review, template]))
+export function legacyTemplateKey({ definition, sourceRunId, imported }: AgentDraft) {
+  if (imported || sourceRunId || definition.schemaVersion !== 3) return
+  const template = byReview.get(definition.plan.successCriteria[0])
+  if (template && (definition.plan.objective === template.summary || definition.instructions.includes(template.instructions)))
+    return template.name
+}
 
 export function savedWorkflowTemplate(profile: WorkflowProfile): AgentTemplate {
   const inbox = profile.origin === inboxName

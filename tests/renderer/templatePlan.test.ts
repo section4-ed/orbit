@@ -2,8 +2,8 @@ import { expect, it } from 'vitest'
 import { compilePlan, emptySections } from '../../src/shared/agentPlan'
 import { parsePortableDefinition } from '../../src/shared/portableAgents'
 import { templatePlan } from '../../src/renderer/agents/templatePlan'
-import library from '../../src/renderer/agents/templates.json'
-import { planTemplates } from '../../src/renderer/agents/workflowTemplates'
+import library from '../../src/shared/templates.json'
+import { planTemplates } from '../../src/shared/workflowTemplates'
 
 it('carries each reviewed template, synthetic example and first-report check into an independent draft', () => {
   for (const entry of library) {

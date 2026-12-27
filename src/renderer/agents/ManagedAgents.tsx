@@ -36,7 +36,7 @@ import { visibleReads } from '../state/visibleReads'
 import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
 import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
-import type { AgentTemplate } from './AgentTemplates'
+import type { AgentTemplate } from '../../shared/workflowTemplates'
 import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
 import { PlanEditor } from './PlanEditor'
@@ -63,7 +63,7 @@ export function submittedDefinition(message: string) {
   if (raw && typeof raw === 'object' && Object.hasOwn(raw, 'schemaVersion')) return parsePortableDefinition(raw)
 }
 
-type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
+type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate; templateKey?: string }
 type Panel = { review: PlanReview } | 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }
 
 export const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>[string] | undefined) =>
@@ -140,7 +140,8 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
         dismissed.clear()
         setList(next)
       } else setList(prev => prev && ({
-        ...prev, ...(next.calendarDuplicates && { calendarDuplicates: next.calendarDuplicates }),
+        ...prev, ...(next.calendarAgentId && { calendarAgentId: next.calendarAgentId }),
+        ...(next.calendarDuplicates && { calendarDuplicates: next.calendarDuplicates }),
         portfolio: { ...prev.portfolio, ...next.portfolio },
         ...(patchSchedule && { localSchedules: { ...prev.localSchedules, ...next.localSchedules } }),
       }))
@@ -245,8 +246,8 @@ export function useManagedAgents(
     await Promise.all([source.refresh(), refreshRun.current?.()])
   }
   const edit = useCallback((draft: AgentDraft) => setEditing({ definition: draft.definition, current: draft }), [])
-  const chooseTemplate = useCallback((template: AgentTemplate) => setEditing({
-    template,
+  const chooseTemplate = useCallback((template: AgentTemplate, templateKey: string) => setEditing({
+    template, templateKey,
     definition: isLibraryTemplate(template) ? templatePlan(template, '', template.instructions, template.name)
       : { schemaVersion: 2, name: template.name, instructions: template.instructions },
   }), [])
@@ -382,7 +383,7 @@ function DraftEditor({
       await calendar.enable(active?.key)
       close()
     } else if (template && structured) {
-      installed(await api.save(parsePortableDefinition(structured)))
+      installed(await api.save(parsePortableDefinition(structured), undefined, undefined, editing.templateKey))
     } else {
       const saved = await api.save(d, previous, imported)
       if (managed) {

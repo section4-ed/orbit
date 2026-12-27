@@ -40,6 +40,8 @@ project when verified or Scratch with the failure report. Review any proposed re
 
 Open **Agents → Templates** to browse Orbit Managed agent templates, including any saved Plan copies. Search by name, outcome or suggested source and choose a category to narrow the results. The counts update as you type. Search covers every page. Use the arrows beside the result range to browse 24 templates at a time. From setup, choose **Templates** in the breadcrumb to return to your results or **Agents** to go to Overview.
 
+Choose **Install** to review a template. Once you configure the agent, the card shows **Installed** and **Manage** opens its editor, even if the schedule is paused. Saving a draft alone leaves the card available to install. If several copies are configured, Manage opens the most recently edited one. You can find all copies in **Agents → Overview**.
+
 For hourly calendar sync, open **Calendar Agent** and choose **Enable Calendar Agent**. This reuses Plan’s agent and starts the sync. Editing the template instead lets you install a separate draft.
 
 Try **Decisions waiting on me** for an executive review or **Overnight inbox** to prepare replies in [Plan](plan.md). Select a template to inspect its full instructions, suggested sources and an example of what to verify in the first report. Edit the name and instructions and enter the sources and scope. Describe where to look without pasting credentials or confidential records. The Product, Sales and Executive templates include editable steps, sample inputs and expected outcomes. **Install as draft** saves a separate copy with your scope and opens the new Orbit Managed agent.
@@ -50,7 +52,7 @@ Each install has a new identity and revision history. Reopen it from **Agents �
 
 ### Refresh the bundled catalog
 
-The sibling `orbit-agents` library maintains the source templates and their review checklist. From that checkout, run `node catalog.mjs` to generate a candidate. Inspect its complete text and diff before replacing `src/renderer/agents/templates.json` in an Orbit worktree. Run `node catalog.mjs /path/to/worktree/src/renderer/agents/templates.json` to check equality. Verify the worktree with the normal Orbit checks and exercise the gallery. Only the reviewed JSON ships. Orbit never fetches templates or uses their metadata to configure an agent.
+The sibling `orbit-agents` library maintains the source templates and their review checklist. From that checkout, run `node catalog.mjs` to generate a candidate. Inspect its complete text and diff before replacing `src/shared/templates.json` in an Orbit worktree. Run `node catalog.mjs /path/to/worktree/src/shared/templates.json` to check equality. Verify the worktree with the normal Orbit checks and exercise the gallery. Only the reviewed JSON ships. Orbit never fetches templates or uses their metadata to configure an agent.
 
 ## ROI
 

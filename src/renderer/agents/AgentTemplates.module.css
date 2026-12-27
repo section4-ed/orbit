@@ -69,7 +69,17 @@
 .group[data-category='Product'] { --accent: var(--fg-accent-blue); }
 .group[data-category='Executive'] { --accent: var(--fg-accent-pink); }
 .group[data-category='Sales'] { --accent: var(--fg-system-success); }
-.group h3 { margin: var(--padding-md) 0; }
+.group h3 {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  margin: var(--padding-sm) 0 var(--padding-md);
+  padding-inline: 14px;
+  border-radius: var(--border-radius-xs);
+  letter-spacing: -0.015em;
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-base));
+  color: color-mix(in srgb, var(--accent) 24%, var(--fg-primary));
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 264px), 1fr));
@@ -79,18 +89,36 @@
   composes: card from '../board/Board.module.css';
 }
 .grid .entry {
-  background: color-mix(in srgb, var(--accent) 3%, var(--bg-base));
+  background: color-mix(in srgb, var(--bg-elevation-1) 70%, var(--bg-base));
   padding: var(--padding-lg);
   gap: var(--gap-lg);
   text-align: left;
   cursor: pointer;
-  color: var(--accent);
+  color: var(--fg-secondary);
 }
 .grid .entry:hover, .grid .entry:focus-visible {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg-base));
+  border-color: var(--border-input-controls-primary-hover);
+  background: var(--bg-elevation-1);
 }
-.action { margin-top: auto; padding-top: var(--padding-sm); gap: var(--gap-md); }
+.title { width: 100%; align-items: flex-start; }
+.installed {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.action {
+  align-self: flex-end;
+  margin-top: auto;
+  padding-top: var(--padding-sm);
+  gap: var(--gap-md);
+  color: var(--fg-primary);
+}
+.action svg { color: var(--fg-secondary); }
 @container (width < 860px) {
   .catalog { grid-template-columns: minmax(0, 1fr); gap: var(--gap-md); }
   .tools { grid-template-columns: minmax(0, 1fr) minmax(0, 40%); }

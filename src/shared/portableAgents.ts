@@ -24,10 +24,11 @@ export type AgentPlan = { schemaVersion: 2; name: string; instructions: string }
 export type PortableDefinition = AgentDefinition | AgentPlan
 
 export type Revision = { id: string; revision: number }
-export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string; imported?: true; sourceRunId?: string }
+export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string; imported?: true; sourceRunId?: string; templateKey?: string }
 export type TestResult = { actual: string; reason: string }
 export type PlanReview = { plan: StructuredPlan; token: string }
 export type DraftList = {
+  calendarAgentId?: string
   planRetryIssues?: Record<string, string>
   planReviews?: Record<string, true>
   drafts: AgentDraft[]

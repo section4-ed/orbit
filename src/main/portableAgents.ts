@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import { legacyTemplateKey } from '../shared/workflowTemplates'
 import { asStructured } from '../shared/agentPlan'
 import { canonicalJson, isRecord, isUuid } from '../shared/guards'
 import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
@@ -57,6 +58,7 @@ export class PortableAgents {
     const draft: AgentDraft = {
       id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parsePortableDefinition(raw.definition),
       ...(raw.imported === true && { imported: true }),
+      ...(typeof raw.templateKey === 'string' && raw.templateKey.length <= 200 && { templateKey: raw.templateKey }),
       ...(isUuid(raw.sourceRunId) && { sourceRunId: raw.sourceRunId }),
     }
     return { raw, draft }
@@ -180,7 +182,7 @@ export class PortableAgents {
     return draft
   }
 
-  save(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string): AgentDraft {
+  save(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string): AgentDraft {
     const parsed = parsePortableDefinition(raw)
     const prior = previous === undefined ? null : this.current(previous)
     // An editor opened before the one-time upgrade can still submit a v2 revision.
@@ -190,9 +192,12 @@ export class PortableAgents {
     const dir = this.folder(id, !prior)
     if (prior) writePrivateJson(join(dir, prior.revision + '.json'), prior)
     const source = prior?.sourceRunId ?? sourceRunId
+    // Local gallery provenance belongs to the original install, never to the exported plan.
+    const origin = prior ? prior.templateKey ?? legacyTemplateKey(prior) : imported ? undefined : templateKey
     const draft: AgentDraft = {
       id, definition, revision: (prior?.revision ?? 0) + 1, updatedAt: new Date().toISOString(),
       ...(source && { sourceRunId: source }),
+      ...(origin && { templateKey: origin }),
       ...((prior?.imported || imported) && { imported: true }),
     }
     writePrivateJson(join(dir, 'definition.json'), draft)

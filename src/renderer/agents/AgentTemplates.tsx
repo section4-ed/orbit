@@ -6,23 +6,13 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { OrbitManagedMark } from '../board/brands'
+import type { AgentDraft, DraftList } from '../../shared/portableAgents'
 import { searchTerms } from '../../shared/text'
 import { calendarTemplate } from '../../shared/calendarAgent'
 import { useWorkflowStorage } from '../plan/WorkflowState'
-import library from './templates.json'
-import { isProfileList, planTemplates, savedWorkflowTemplate } from './workflowTemplates'
+import library from '../../shared/templates.json'
+import { isProfileList, legacyTemplateKey, planTemplates, savedWorkflowTemplate, type AgentTemplate } from '../../shared/workflowTemplates'
 import styles from './AgentTemplates.module.css'
-
-export interface AgentTemplate {
-  category: string
-  name: string
-  summary: string
-  scope: string
-  instructions: string
-  review: string
-  initialScope?: string
-  formatInstructions?(scope: string, instructions: string): string
-}
 
 const icons = new Map<string, LucideIcon>([
   [calendarTemplate.name, CalendarDays], ['Overnight inbox', Inbox], ['Personal briefing', Newspaper],
@@ -67,14 +57,33 @@ function matchingGroups(entries: typeof bundled, query: string) {
 export interface TemplatePosition { key?: string; top: number }
 
 interface Props {
-  choose(template: AgentTemplate): void
+  choose(template: AgentTemplate, key: string): void
+  manage(draft: AgentDraft): void
+  drafts: AgentDraft[]
+  schedules: DraftList['localSchedules']
+  calendarAgentId?: string
+  loading: boolean
   calendar: boolean
   editing: boolean
   scroll: RefObject<HTMLDivElement>
   position: MutableRefObject<TemplatePosition | undefined>
 }
 
-export const AgentTemplates = memo(function AgentTemplates({ choose, calendar, editing, scroll, position }: Props) {
+export const AgentTemplates = memo(function AgentTemplates({
+  choose, manage, drafts, schedules, calendarAgentId, calendar, loading, editing, scroll, position,
+}: Props) {
+  const installed = useMemo(() => {
+    const matches = new Map<string, AgentDraft>()
+    // The list is newest first. A paused or manual configuration is still installed.
+    for (const draft of drafts) {
+      if (draft.imported || !schedules || !Object.hasOwn(schedules, draft.id)) continue
+      // An edited calendar report must leave Plan's hourly setup available.
+      const key = draft.id === calendarAgentId ? calendarTemplate.name : draft.templateKey ?? legacyTemplateKey(draft)
+      if (calendar && key === calendarTemplate.name && draft.id !== calendarAgentId) continue
+      if (key && !matches.has(key)) matches.set(key, draft)
+    }
+    return matches
+  }, [drafts, schedules, calendarAgentId, calendar])
   const { value: profiles } = useWorkflowStorage('templates', [], isProfileList)
   const entries = useMemo(() => [
     entry(calendarTemplate, undefined, calendar ? calendarTemplate.summary : calendarTemplate.draftSummary),
@@ -98,6 +107,7 @@ export const AgentTemplates = memo(function AgentTemplates({ choose, calendar, e
 
   const { groups, total, filters } = useMemo(() => matchingGroups(entries, query), [entries, query])
   if (editing) return null
+  if (loading) return <Text role="status" variant="body-sm" tone="secondary">Checking installed agents…</Text>
   const count = category ? groups.get(category)!.length : total
   const start = page * pageSize
   const end = Math.min(start + pageSize, count)
@@ -169,22 +179,25 @@ export const AgentTemplates = memo(function AgentTemplates({ choose, calendar, e
             <section key={label} aria-label={label} data-category={label} className={styles.group}>
               <Text as="h3" variant="body-emphasis-md">{label}</Text>
               <div className={styles.grid}>
-                {items.map(({ key, template, summary, Icon }) => (
-                  <button key={key} type="button" className={styles.entry} ref={position.current?.key === key ? previous : undefined}
+                {items.map(({ key, template, summary, Icon }) => {
+                  const draft = installed.get(key)
+                  return <button key={key} type="button" className={styles.entry} ref={position.current?.key === key ? previous : undefined}
                     onClick={() => {
                       position.current = { key, top: scroll.current?.scrollTop ?? 0 }
-                      choose(template)
+                      if (draft) manage(draft)
+                      else choose(template, key)
                     }}>
                     <span className={styles.title}>
                       <Icon size={20} aria-hidden />
                       <Text as="span" variant="body-emphasis-md">{template.name}</Text>
+                      {draft && <span className={styles.installed}><OrbitManagedMark size={20} /> Installed</span>}
                     </span>
                     <Text as="span" variant="body-sm" tone="secondary">{summary}</Text>
                     <Text as="span" className={styles.action} variant="body-emphasis-sm" tone="inherit">
-                      {calendar && template === calendarTemplate ? 'Review hourly sync' : 'Set up draft'} <ArrowRight size={15} aria-hidden />
+                      {draft ? 'Manage' : 'Install'} <ArrowRight size={15} aria-hidden />
                     </Text>
                   </button>
-                ))}
+                })}
               </div>
             </section>
           ))}

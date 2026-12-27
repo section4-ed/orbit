@@ -1,4 +1,4 @@
-import templates from '../../src/renderer/agents/templates.json'
+import templates from '../../src/shared/templates.json'
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

@@ -29,29 +29,35 @@ export function ManagedScheduleReview({ draft, previous, config, timeZone, showA
   timeZone: string
   showAgent?: boolean
 }) {
+  return (
+    <div className={styles.details}>
+      <ScheduleFacts config={config} timeZone={timeZone} agent={showAgent ? draft.definition.name : undefined} />
+      <ManagedInstructions draft={draft} previous={previous} />
+    </div>
+  )
+}
+
+export function ScheduleFacts({ config, timeZone, agent }: { config: ManagedConfig; timeZone: string; agent?: string }) {
   const model = modelLabel(config.model, config.provider)
   const localZone = scheduleZone(config, timeZone)
   return (
-    <div className={styles.details}>
-      <dl className={styles.facts}>
-        {showAgent && <><dt>Agent</dt><dd>{draft.definition.name}</dd></>}
-        <dt>Schedule</dt><dd>{scheduleLabel(config)}
-          {hasManagedSchedule(config) && <span className={styles.exact}>{localZone && localZone !== timeZone ? `${localZone} (${timeZone})` : timeZone}</span>}
+    <dl className={styles.facts}>
+      {agent && <><dt>Agent</dt><dd>{agent}</dd></>}
+      <dt>Schedule</dt><dd>{scheduleLabel(config)}
+        {hasManagedSchedule(config) && <span className={styles.exact}>{localZone && localZone !== timeZone ? `${localZone} (${timeZone})` : timeZone}</span>}
+      </dd>
+      {config.slackCheck && <>
+        <dt>Slack check</dt><dd>{config.slackCheck.channelId}
+          <span className={styles.exact}>Codex reads this channel. Housekeeping screens new excerpts. Files and large batches go straight to the agent.</span>
         </dd>
-        {config.slackCheck && <>
-          <dt>Slack check</dt><dd>{config.slackCheck.channelId}
-            <span className={styles.exact}>Codex reads this channel. Housekeeping screens new excerpts. Files and large batches go straight to the agent.</span>
-          </dd>
-          <dt>Run when</dt><dd>{config.slackCheck.match}</dd>
-        </>}
-        <dt>Model</dt><dd>{PROVIDER_NAME[config.provider]} · {model}
-          {model !== config.model && <code className={styles.exact}>{config.model}</code>}
-        </dd>
-        <dt>Reasoning effort</dt><dd>{config.effort == null ? MANAGED_DEFAULT_EFFORT : effortLabel(config.effort)}</dd>
-        <dt>Project folder</dt><dd>{folderName(config.folder)}<span className={styles.exact}>{config.folder}</span></dd>
-        <dt>Permissions</dt><dd>Auto</dd>
-      </dl>
-      <ManagedInstructions draft={draft} previous={previous} />
-    </div>
+        <dt>Run when</dt><dd>{config.slackCheck.match}</dd>
+      </>}
+      <dt>Model</dt><dd>{PROVIDER_NAME[config.provider]} · {model}
+        {model !== config.model && <code className={styles.exact}>{config.model}</code>}
+      </dd>
+      <dt>Reasoning effort</dt><dd>{config.effort == null ? MANAGED_DEFAULT_EFFORT : effortLabel(config.effort)}</dd>
+      <dt>Project folder</dt><dd>{folderName(config.folder)}<span className={styles.exact}>{config.folder}</span></dd>
+      <dt>Permissions</dt><dd>Auto</dd>
+    </dl>
   )
 }

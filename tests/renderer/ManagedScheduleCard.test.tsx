@@ -425,6 +425,54 @@ it('reviews structured section changes and the compiled prompt before approving'
   expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'structured', true)
 })
 
+it('navigates the proposed plan and filters unchanged sections without answering or rereading', async () => {
+  const definition = asStructured({ schemaVersion: 2, name: 'Release check', instructions: '' })
+  definition.plan = { ...definition.plan, objective: 'Check releases.', sources: ['Notes'], steps: ['Read the tags.'] }
+  const saved = { ...draft, definition }
+  const proposed = { ...saved, revision: 4, definition: { ...definition, plan: {
+    ...definition.plan, sources: [], steps: ['Read the release dates.'], output: 'List the dates.',
+  } } }
+  const { api, conversation, update } = mount([saved])
+  const slackCheck = { channelId: 'C0123456789', match: 'Review requests' }
+  conversation.request = { id: 'revision', action: 'revise', draft: saved, proposed, timeZone: 'UTC', enable: true,
+    config: { ...config, time: null, cadence: 'cron', cron: '*/30 * * * *', slackCheck } }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const review = within(screen.getByRole('dialog', { name: 'Revise plan' }))
+  const reads = vi.mocked(api.conversation).mock.calls.length
+  expect(review.getByText(/schedule will stay active/)).toBeVisible()
+  expect(review.getByText(slackCheck.channelId)).toBeVisible()
+  expect(review.getByText(slackCheck.match)).toBeVisible()
+  expect(review.getByText(config.folder)).toBeVisible()
+  fireEvent.click(review.getByText(/Run settings ·/))
+  expect(review.getByText(config.folder)).not.toBeVisible()
+  fireEvent.click(review.getByText(/Run settings ·/))
+  expect(review.getByText(config.folder)).toBeVisible()
+  expect(review.getByText('Auto')).toBeVisible()
+  const menu = review.getByRole('combobox', { name: 'Jump to section' })
+  expect(within(menu).getByRole('option', { name: 'Objective · Unchanged' })).toBeInTheDocument()
+  fireEvent.keyDown(review.getByRole('radio', { name: 'All sections' }), { key: 'ArrowRight' })
+  expect(review.getByRole('radio', { name: 'Changes only (3)' })).toBeChecked()
+  expect(review.queryByRole('region', { name: 'Objective' })).toBeNull()
+  expect(within(menu).queryByRole('option', { name: /Objective/ })).toBeNull()
+  for (const label of ['Sources · Removed', 'Steps · Changed', 'Output · Added']) {
+    const option = within(menu).getByRole('option', { name: label }) as HTMLOptionElement
+    fireEvent.change(menu, { target: { value: option.value } })
+    expect(review.getByRole('heading', { name: label.split(' · ')[0] })).toHaveFocus()
+  }
+  fireEvent.change(menu, { target: { value: 'prompt' } })
+  expect(review.getByText('Compiled prompt')).toHaveFocus()
+  const prompt = review.getByLabelText('Compiled prompt text')
+  expect(prompt).toBeVisible()
+  expect(prompt.textContent).toBe(compilePlan(proposed.definition))
+  fireEvent.change(menu, { target: { value: 'top' } })
+  expect(review.getByLabelText('Plan comparison')).toHaveFocus()
+  fireEvent.click(review.getByRole('radio', { name: 'All sections' }))
+  expect(review.getByRole('region', { name: 'Objective' })).toBeVisible()
+  expect(api.conversation).toHaveBeenCalledTimes(reads)
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
 it('identifies both projects and the session change before approving a move from a different project', async () => {
   const { api, conversation, update } = mount([])
   conversation.request = { id: 'move', action: 'configure', draft, config, enable: true, timeZone: 'UTC', moveFrom: '/original/project' }

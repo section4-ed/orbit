@@ -93,9 +93,13 @@
   overflow: auto;
 }
 
+/* The plan has its own scroll area below the navigation. Allow the footer
+   to follow its minimum reading height in a very short window. */
+.reviewBody[data-plan] { min-height: 225px; }
+
 /* Keep the review and its controls in one scroll area when space is tight. */
 @media (max-height: 480px) {
-  .reviewBody { overflow: visible; }
+  .reviewBody:not([data-plan]) { overflow: visible; }
 }
 
 .dialogBody {
@@ -185,4 +189,26 @@
   max-height: 20dvh;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+
+.revisionContext summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-lg);
+  justify-content: space-between;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.revisionContext summary > span:last-child::before { content: '▸ '; }
+.revisionContext[open] summary > span:last-child::before { content: '▾ '; }
+.revisionContext summary:focus-visible { outline: 1px solid var(--fg-accent-blue); outline-offset: -1px; }
+.revisionContext summary:hover { color: var(--fg-primary); }
+.revisionContext .facts { margin-top: var(--padding-md); }
+
+@media (min-width: 760px) {
+  .revisionContext .facts {
+    grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: var(--gap-sm) var(--padding-lg);
+  }
 }

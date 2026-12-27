@@ -7,6 +7,7 @@ import { errorMessage } from '../../shared/errors'
 import type { ManagedAction, ManagedBridge, ManagedConversation, ManagedDraft, ManagedRequest } from '../../shared/managedRuns'
 import { ARCHIVE_AGENT_EFFECT, MANAGED_AGENTS_LABEL } from '../../shared/portableAgents'
 import type { OrbitBridge } from '../../shared/types'
+import { PlanPresentation } from '../agents/PlanPresentation'
 import { scheduleLabel } from '../agents/ManagedScheduleFields'
 import { useManagedState } from '../agents/useManagedState'
 import { ApprovalHeading } from '../thread/ApprovalControls'
@@ -16,7 +17,7 @@ import { useAction } from '../state/useAction'
 import { latestRead } from '../state/useBridgeRead'
 import { visibleReads } from '../state/visibleReads'
 import { ManagedScheduleEditor } from './ManagedScheduleEditor'
-import { ManagedInstructions, ManagedScheduleReview, scheduleZone } from './ManagedScheduleReview'
+import { ManagedInstructions, ManagedScheduleReview, ScheduleFacts, scheduleZone } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
 
 const REQUESTS: Record<ManagedAction, { action: string; effect: string }> = {
@@ -45,16 +46,36 @@ function reviewCopy(request: ManagedRequest) {
   }
   if (request.action === 'configure' && request.enable)
     return { action: 'Approve and enable', effect: 'Approve these instructions and settings and enable scheduled runs.' }
-  const structured = (request.proposed ?? request.draft).definition.schemaVersion === 3
-  const copy = structured && request.action === 'revise'
+  const copy = isPlanRevision(request)
     ? { action: 'Revise plan', effect: 'Save the changed plan as the next revision.' }
     : REQUESTS[request.action]
   if (!request.proposed) return copy
   return { ...copy, effect: copy.effect + (request.enable ? ' The schedule will stay active.' : ' Scheduled runs will stay off.') }
 }
 
+function isPlanRevision(request: ManagedRequest) {
+  return request.action === 'revise' && (request.proposed ?? request.draft).definition.schemaVersion === 3
+}
+
 function RequestReview({ request }: { request: ManagedRequest }) {
   const { draft, proposed, config, timeZone, replace } = request
+  if (proposed && isPlanRevision(request)) {
+    const identity = (
+      <Text as="span" variant="body-sm" tone="secondary">
+        Comparing with <strong>{draft.definition.name} · Revision {draft.revision}</strong>
+      </Text>
+    )
+    const context = config ? (
+      <details open className={styles.revisionContext}>
+        <summary>
+          {identity}
+          <span>Run settings · {scheduleLabel(config)}</span>
+        </summary>
+        <ScheduleFacts config={config} timeZone={timeZone} />
+      </details>
+    ) : identity
+    return <PlanPresentation plan={proposed.definition} previous={draft.definition} review={{ revision: proposed.revision, context }} />
+  }
   const next = proposed ?? draft
   const previous = proposed ? draft : undefined
   return (
@@ -201,9 +222,9 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
           openRun={openRun} editAgent={setEditorId} fallbackFocus={() => restoreFocus(true)} />
       )}
       {reviewing && (
-        <ScheduleDialog wide={!!request.config} title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
+        <ScheduleDialog wide={!!request.config || isPlanRevision(request)} title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
           close={() => setReviewingFrom(undefined)} fallbackFocus={() => restoreFocus(reviewingFrom.bar)}>
-          <div className={styles.reviewBody}>
+          <div className={styles.reviewBody} data-plan={isPlanRevision(request) || undefined}>
             <RequestReview request={request} />
           </div>
           <div className={styles.footer}>

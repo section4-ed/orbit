@@ -1,232 +1,141 @@
 # Orbit agent guide
 
-Orbit is Chad's MIT-licensed macOS Electron app for Claude Code, Codex, Gemini (Antigravity) and GitHub Copilot CLI
-sessions. See the [user guide](docs/using-orbit.md) and [provider support table](docs/provider-support.md) for
-their scope. This file is the guidance shared by every coding agent that works here.
+Orbit is Chad's MIT-licensed macOS Electron app for Claude Code, Codex, Gemini (Antigravity) and GitHub Copilot CLI.
+These instructions apply to every coding agent working here.
 
-`main` is the integration branch, and the first entry in `git worktree list` is the main checkout. Its `origin`
-is the public `section4-ed/orbit` on GitHub. There are no PRs and no CI on
-it: changes merge locally through the lifecycle below.
+## Ground rules
 
-origin's `main` is a squashed public mirror of local `main`, never local `main` itself. Local `main` keeps the full
-history and is never pushed (never run `git push origin main`). `ship` publishes each merge as one new commit on
-origin's `main` whose tree is that merge's, with the ship summary as its message and Chad's GitHub noreply address as
-author (`ORBIT_PUBLIC_AUTHOR` overrides it). Every ship origin lacks goes out as its own commit, so a ship whose
-publish failed is published by the next one with its own summary; `node scripts/worktree.mjs publish [--internal]
-"<summary>"` does the same by hand, a retry after a failed push (its summary is used only for a commit on `main` that
-is not a ship's merge). The last commit on `main` that was published is kept in `refs/orbit/published`, a local ref
-that is never pushed (never delete it: without it, publishing falls back to finding origin's tree on `main`, which a
-revert can fool, and says so). When no commit on `main`'s first-parent line has origin's tree, it publishes `main` as
-one commit with that summary and says so.
-
-## Local workflow and publication privacy
-
-Read the main checkout's local instructions at `$(git rev-parse --path-format=absolute --git-common-dir)/orbit-local.md`
-when present. Keep private tracker details, real session captures and organization names out of tracked files.
-Use invented examples for test data and demos.
-
-Use one matching fetch and push URL for a protected mirror. Before publishing to the official mirror,
-install Gitleaks and provision `orbit-public.json` in the common Git
-directory from the maintainer's private copy. Forks can opt in with their own file. Its `patterns` are case-insensitive
-regular expressions for private names, paths and ticket identifiers. Its `reviewed` list contains Git blob IDs of
-manually checked binary assets and JSONL recordings, and `fixtureIds` lists approved synthetic UUIDs. Review new captures and replace
-real identifiers before adding entries. Never copy the policy into a commit. Ship checks the candidate tree before
-merging, and publication checks every outgoing tree and message before pushing, including retries.
-
-For a private mirror checkout with an existing public `origin/main`, install the local Git guard from the trusted
-primary checkout:
-
-```sh
-node scripts/install-public-pre-push.mjs
-```
-
-The installer copies the hook and scanner into the common Git hooks directory so linked worktrees use the same
-copies. It refuses a symlinked hooks directory, an existing pre-push hook, an Orbit hook bundle, or a configured
-`core.hooksPath`. To update the hook, inspect and remove the installed `hooks/pre-push` and
-`hooks/orbit-public-pre-push` entries in the common Git directory, then rerun the installer. Keep Node and Gitleaks
-on the pushing process's `PATH` and the private policy in the common Git directory.
-
-The guard accepts the publication command's single raw commit ID update to the existing `origin/main`, with one
-matching fetch and push URL and a linear fast-forward from the remote's advertised tip. The remote tip must be
-available locally and its history must be separate from local `main`. The guard checks each outgoing snapshot and
-its commit metadata. It rejects branch sources, other destinations, ref creation and deletion, tags, merges, mixed
-updates, and history rewrites. When the advertised tip is missing locally, fetch `origin` before retrying.
-
-Git gives the hook pending ref updates. A fast-forward requested with `--force` looks the same as an ordinary
-fast-forward. Install only after bootstrapping the public branch. The guard is local to this clone and can be
-bypassed by `git push --no-verify` or a hook-path override. Existing public history and the coverage of the private
-policy and Gitleaks rules still require maintainer review.
+- Read `$(git rev-parse --path-format=absolute --git-common-dir)/orbit-local.md` when present.
+  Keep private tracker details, real session captures and organization names out of tracked files.
+  Use invented examples for tests and demos. Never commit the private publication policy.
+- Local `main` integrates changes and retains the full history. The first entry in `git worktree list` is
+  the main checkout. Never edit in the main checkout. Other sessions share it. Never stash, reset, commit
+  or overwrite their edits. If those edits block the merge, tell Chad.
+- `origin/main` is the public, squashed mirror on GitHub. Never run `git push origin main`.
+  Use the guarded publication workflow below. Never delete `refs/orbit/published` or `.git/orbit-main-mutex`.
+  Protected mirrors require one matching fetch and push URL. The official mirror requires Gitleaks and the
+  private `orbit-public.json` policy in the common Git directory. Forks can opt in. For private mirror
+  checkouts, install the local pre-push guard only after the public branch exists. Follow the
+  [publication guide](docs/publication.md) for setup. On protected mirrors, check the candidate tree before
+  merging and every outgoing snapshot and message before pushing, including retries. Keep secrets out of
+  public build logs.
+- Only ship requested changes after verification and review. Respect narrower task instructions and provider
+  decisions. Review new plugin authority with Chad before extending the shared API. Never grant a publisher
+  a shortcut around review.
+- Keep checks off Chad's data. Use a temporary Orbit home and temporary browser profiles. Run real Codex
+  checks only in temporary folders. Never launch Orbit through LaunchServices in a check, even with
+  `ORBIT_HOME` set. To test LaunchServices, first copy the app and change the copy's bundle ID.
 
 ## Lifecycle of a change
 
-A change is done when it is merged into `main` and its worktree and branch are gone. Until then it is
-unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step.
+Changes merge locally without PRs or a CI gate. A change is done when it is merged into `main` and its
+worktree and branch are gone. Report publication separately.
 
-1. **Start in a worktree.** Never edit in the main checkout, however small the change: several agent
-   sessions run against this repo at once and share it.
-
-   ```sh
-   node scripts/worktree.mjs new <slug>      # .claude/worktrees/<slug> on claude/<slug> from local main, deps installed
-   ```
-
-2. **Build and verify** in the worktree: `pnpm typecheck && node --run test` green, plus the real behavior
-   exercised (for UI, run the app and look at it). Pick up newer `main` with `git merge main`, not a rebase.
-
-3. **Pass the quality gate** on the final diff (`git diff main...HEAD`), in this order:
-   - **Simplify pass** for reuse, simplification, efficiency and altitude. Apply the fixes, then re-verify
-     the target behavior: a cleanup that reverts the fix is a regression.
-   - **Correctness review.** Fix every confirmed finding. A finding that is really a product or architecture
-     decision goes to Chad instead of looping. The review checks the diff against the [performance rules](docs/performance-rules.md).
-   - Any later change (a fix, a scope change, a `git merge main` that needed conflict resolution) means both
-     passes run again on what will actually merge.
-
-4. **Ship** as soon as the gate is clear, without asking, unless the branch would ship a product decision
+1. **Start clean.** Run `node scripts/worktree.mjs clean` at session start. It removes merged worktrees and
+   branches, keeps unmerged, fresh, dirty or busy worktrees and stops detectable orphan processes from
+   previously removed worktrees. Mention what it kept and what it stopped.
+2. **Work in isolation.** Run `node scripts/worktree.mjs new <slug>` even for a small change. This creates
+   `.claude/worktrees/<slug>` on `claude/<slug>` from local `main` and installs dependencies. Work there.
+   Read the applicable guides in the [task index](#task-index) before changing the feature.
+3. **Build and verify.** Run `pnpm typecheck && node --run test` in the worktree for every change.
+   Exercise the real behavior. For UI changes, run the app and look at it. Pick up newer `main` with
+   `git merge main`, never rebase. Verify the combined tree.
+4. **Review the final diff** with `git diff main...HEAD` in this order.
+   - **Simplify pass.** Check reuse, simplification, efficiency and altitude. Apply fixes and verify the
+     target behavior again.
+   - **Correctness review.** Check the [performance rules](docs/performance-rules.md) and fix every
+     confirmed finding. Bring product or architecture decisions to Chad.
+   - Repeat both passes after any fix, scope change or merge that needs conflict resolution.
+5. **Ship** as soon as the gate is clear, without asking, unless the branch would ship a product decision
    Chad has not made. For requested changes to this checkout, Chad's standing approval covers the local merge,
    publication of the privacy-checked snapshot to the public `section4-ed/orbit` mirror, and removal of the
    merged worktree and its branch by `ship`. Respect narrower task instructions and provider decisions.
 
    ```sh
-   node scripts/worktree.mjs ship <slug> "<what it does>"              # something a person using Orbit can see or use
-   node scripts/worktree.mjs ship <slug> --internal "<what it does>"   # nothing they can see or use
+   node scripts/worktree.mjs ship <slug> "<what it does>"
+   node scripts/worktree.mjs ship <slug> --internal "<what it does>"
    ```
 
-   This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
-   file), removes the worktree, deletes the branch, stops any parentless process the worktree left running, prints
-   `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It starts no release (see
-   Releases). It refuses, before touching `main`, when the summary is not a release note (below), when the worktree
-   has uncommitted changes, when a process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
-   last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
-   no second test run on `main`. Ship holds a lock on `main` from that check through its publish (as
-   `publish` does), so a ship started meanwhile waits, saying so, then checks `main` itself. The lock ends with the run
-   holding it, however it ends: never delete `.git/orbit-main-mutex`. The main checkout may hold another session's
-   uncommitted edits; leave them alone (never stash, reset, commit or overwrite them). If git refuses the merge because
-   of them, tell Chad.
+   The summary becomes the public commit message and release note in the app and on GitHub. Write one or
+   two short sentences about what people can see or use, at most 200 characters. Omit tool names, paths,
+   commands, ticket IDs and em dashes. Use `--internal` for tests, refactors, tooling, CI and other invisible
+   changes. Docs-only changes are automatically omitted from release notes.
 
-   The summary is the public commit's message on GitHub and the release note people using Orbit read, in the app's
-   bell, in Settings > Release notes and on the GitHub Release. Write it for them: one or two short sentences, at most
-   200 characters, saying what they can now see or use, with no tool names, paths, commands or ticket ids, and no em
-   dashes (ship refuses a longer one, a third sentence or an em dash). Ship with `--internal` when nothing changes for
-   them (tests, refactors, tooling, CI): the merge commit and the public commit end with a `Release-note: none`
-   paragraph and the notes leave it out. A docs-only change is left out without it.
+   Commit your work and stop processes in the worktree before shipping. If `main` has moved, merge and
+   re-verify. The script checks the summary and worktree, locks `main` through publication and merges
+   the exact verified tree with `--no-ff`. No second test run on `main` is needed. It attempts publication,
+   removes the merged worktree and branch, stops detectable orphans, prints `git worktree list` and runs
+   `pnpm codex:tidy`. Publication and tidy are best effort. Check their results.
 
-   Report the merge commit and the `git worktree list` output.
+   Report the merge commit and the `git worktree list` output. The Mac release tick runs separately and
+   handles patch releases automatically. Minor and major bumps require Chad's direction. The iPhone app
+   releases separately through App Store Connect. If an eligible change is still unreleased after half an
+   hour, inspect the tick and Release runs using the [release guide](docs/releases.md).
 
 ## Keeping the tree clean
 
-- **Session start:** run `node scripts/worktree.mjs clean`. It removes every worktree and branch already
-  merged into `main`, keeps anything unmerged, freshly created, dirty, or in use, and stops the parentless processes
-  that worktrees removed earlier left running. Mention what it kept and what it stopped.
-- **Subagent worktrees** follow the same lifecycle: merge the result into the parent branch, then remove the
-  worktree and branch when that task ends.
-- **Processes you start** end with the turn that started them: a dev or preview server, a probe, a watcher, anything
-  put in the background. Stop each one and check with `ps` that it is gone before you report. Never start CPU-burning
-  loops to put a test under load: the machine is shared by every session, and the slow process starts that make tests
-  time out here come from the endpoint-security agent, not from CPU. `clean` and `ship` stop the parentless processes
-  a removed worktree left behind when their command line names a path inside it; they cannot find anything else (one
-  started from `/tmp`, a bare `node -e`, one whose worktree is still there).
-- **Abandoned work** (Chad redirected, or the approach was dropped) is not parked. Confirm with Chad once
-  that nothing on it is wanted, then `git worktree remove` it and `git branch -D` the branch.
-
-## Plugins and integrations
-
-Start with [the plugin guide](docs/plugins.md) before adding a service integration. Prefer a plugin for a
-service-specific tab, Home action, session labels, linked records or reviewed context. Keep the service's UI,
-queries, matching rules and dependencies in the sibling `orbit-plugins` repository.
-Use [Session Shortcut](examples/session-shortcut/) for a basic view and
-`orbit-plugins/plugins/linear` for an approved connector.
-An Orbit plugin is separate from a provider plugin, MCP server or scheduled managed agent.
-
-Orbit owns installation, trust, identity, isolated views, navigation, session lifecycle and Send. If an integration
-needs something the bridge cannot do, describe the missing capability and the data it exposes. Review any new
-authority with Chad before extending the shared API. Keep provider details in the connector adapters. Plugins declare reviewed read mappings and never select
-a connection themselves. Test discovery, account changes, cancellation, revocation and replay with synthetic providers
-in `tests/main/plugins/`. Ship the host contract before releasing a plugin that pins it.
-List official plugins by verified repository ID, owner ID and manifest ID in `src/shared/plugins/catalog.ts`.
-Keep descriptions and raster previews in the release ZIP. Check update discovery, review, rollback and removal
-with fixture releases. Never grant a bundled or familiar publisher a shortcut around review. Keep the core usable with zero plugins.
-
-For host changes follow [the boundary and testing checklist](docs/plugin-architecture.md). Keep the parser,
-preload, portable declarations, examples and docs in sync. Check actual archives with `node --run plugin:check -- <zip> <tag>`.
-Keep synthetic fixtures here so normal Orbit tests work without another checkout or a live account.
-
-## Capability discovery
-
-Follow the [contributor map](docs/architecture.md). Add each native workflow to the catalog in
-`src/shared/capabilities.ts` (Mac entries live in `src/shared/desktopCapabilities.ts`) with a stable ID, owner, purpose, search terms,
-destination, prerequisites, limits, approval kind and related IDs. Tool IDs match their MCP names. Advance
-the entry revision when its meaning changes. Add or remove its binding and schema together in
-`src/main/sessionTools/mcp.ts`. Review Gemini Auto permissions separately. Keep provider comparisons in
-`src/shared/providerFeatures.ts` and check the public website against the bundled catalog.
-
-Resolve from the caller's run and actual bindings. Return only reviewed metadata. Missing evidence stays
-unverified. Discovery never scans history, starts a provider, refreshes a catalog, requests approval or
-executes a workflow. Recheck live scope and authorization in the action itself. Test both an unavailable
-feature and a successful lookup in `tests/main/sessionTools/capabilities.test.ts`.
+- End every process you start in the turn that started it, including background probes, servers and watchers.
+  Verify with `ps` before reporting. Cleanup can find orphan processes only when their command lines name
+  paths inside removed worktrees. Never start CPU-burning loops to put tests under load on this shared Mac.
+- Subagent worktrees follow the same lifecycle. Merge the result into the parent branch and remove the
+  worktree and branch when the task ends.
+- For abandoned work, confirm with Chad once that nothing is wanted before using `git worktree remove`
+  and `git branch -D`. Do not park abandoned work.
 
 ## Commands
 
-- `pnpm typecheck` and `node --run test` (vitest) are the verification floor for every change. Run the suite with
-  `node --run test`, not `pnpm test`: on Chad's Mac an endpoint-security agent adds most of a second to every process
-  started under a `#!` script and everything below it, and pnpm is one, so `pnpm test` makes every real-process test
-  (git, shells, stand-in CLIs) tens of times slower. `node --run` starts the same script with no `#!` in the chain.
-  Pass files after `--` (`node --run test -- tests/main/shell.test.ts`).
-- The suite runs on the repo's Electron binary as Node (`ELECTRON_RUN_AS_NODE=1`), the Node the app ships on, not on
-  the `node` in your PATH: the same agent takes about twice as long to start nvm's 127 MB `node` as the Electron
-  binary (measured 2026-12-04 beside a full run: median 0.7 s against 0.4 s, worst 8.5 s against 3.8 s), and every
-  test worker, stand-in CLI and keeper is one such start. On `node` the real-process stage failed 9 tests on time
-  limits; on Electron, minutes apart, none. It runs `Electron Helper.app`'s binary, not `Electron.app`'s: vitest
-  sets `process.title`, which checks the process in with LaunchServices, and under the main bundle every worker
-  became a Foreground app with its own Dock tile; the helper bundle is `LSUIElement`, so it stays out of the Dock
-  (probed 2026-12-07 with `lsappinfo list`: `process.title` set under each binary as Node registered `Foreground` and
-  `UIElement`; without it, neither registered). Stand-ins reach it by `node_modules/.orbit-test-node`, a link with no
-  spaces for their `#!` line (tests/fixtures/nodeLauncher.ts).
-- A flaky test, or one that is not testing the right thing, is fixed at its root in the branch that meets it, whatever
-  the branch's change is: no rerunning until green, no longer timeouts, no skipping, no handing it back as "unrelated".
-  Find why it fails (a dependency on the machine, its load, the user's shell or data, timing) and remove that cause.
-- Process starts wait on the process, not a clock (Chad, 2026-12-04). On Chad's Mac every start of a program that is not
-  Apple's queues on the endpoint-security agent (measured up to 17.6 s), so no bound sized to that queue is right: in
-  Orbit, a start waits while the process runs, fails at once with its output when it exits, and is ended by Stop; in
-  tests, wait with `waitUntil` (tests/processes.ts), passing the process's exit when there is one, and set no per-test
-  limit under the processes stage's 30 s (vitest.config.ts).
-- `pnpm build`, `pnpm dev` build and run the app.
-- On macOS the Codex shell sandbox can block LaunchServices and abort a new Electron or Chrome process at startup.
-  This includes Playwright, even headless Chrome. When a check needs a GUI launch, request the required permission
-  for that command before the first attempt if allowed. Respect a denial. Keep the temporary profiles described below.
-- `pnpm test:live`, `pnpm acceptance`, `pnpm bakeoff` hit real CLIs and are slow; run them when the change
-  touches what they cover, not as a dev-loop gate.
-- A worktree `pnpm dev` on the real data root takes Orbit's single-instance lock, so while Chad's Orbit runs, check
-  worktree builds with `ORBIT_HOME=$(mktemp -d) pnpm dev` (or `pnpm smoke`, or the fixture preview), never against
-  the real root.
-- `ORBIT_USAGE=0` turns off Orbit's usage reads (each provider's usage CLI, run every few minutes) and its model reads
-  (each provider's model list, read daily); smoke reads neither. The model lists saved in `models.json` still load.
-- `pnpm codex:tidy` archives the Codex threads Orbit's checks left in Chad's Codex app (Orbit-made threads in temp
-  folders). `ship` runs it. Any check you run against real Codex must run in a temp folder, so it is tidied, never in
-  a real project.
-- `pnpm package:local` builds `dist/mac-arm64/Orbit.app`, ad hoc signed, to check packaging without a certificate.
-  Check it with `ORBIT_SMOKE=1 dist/mac-arm64/Orbit.app/Contents/MacOS/Orbit` (a temp data folder, never Chad's).
-- Never launch Orbit through LaunchServices in a check (`open -a`, `open -b com.jinkxed.orbit`, `open orbit://...`):
-  `open` ignores `ORBIT_HOME`, can pick any registered Orbit.app, and that copy then starts on Chad's real data root,
-  rewrites his Claude and Codex approval hooks and takes the `orbit://` scheme (it happened on 2026-12-03). A check
-  that must exercise LaunchServices copies the app and gives the copy its own bundle id first.
+| Task | Command |
+| --- | --- |
+| Required checks | `pnpm typecheck && node --run test` |
+| Focused test | `node --run test -- tests/main/shell.test.ts` |
+| Build and run in isolation | `pnpm build` then `ORBIT_HOME=$(mktemp -d) pnpm dev` |
+| Smoke check or local package | `pnpm smoke` or `pnpm package:local` |
+| Real CLI coverage | `pnpm test:live`, `pnpm acceptance` or `pnpm bakeoff` when the change touches what they cover |
 
-## Reusing UI
+Use `node --run test` instead of `pnpm test` to avoid costly process starts. Fix flaky or incorrect tests at
+the root in the branch that encounters them. Never rerun until green, extend timeouts, skip a test or
+dismiss a failure as unrelated. Wait on process exit or readiness with `waitUntil` from `tests/processes.ts`.
+Pass the exit when available. Keep per-test limits at least as long as the processes stage's 30 seconds.
 
-Before adding a view of existing work, find the component, state, actions and regression tests that already
-serve it. Reuse those pieces. Extend a shared component with a small optional prop for a genuine contextual
-difference. If the existing behavior cannot be shared, explain the constraint and cover the difference in tests.
+On macOS the sandbox can abort Electron or Chrome at startup, including headless Playwright. When allowed,
+request the required GUI permission before the first launch attempt. Respect a denial. See the
+[development guide](docs/development.md) for isolation, packaging and troubleshooting.
 
-Home and Plan render session cards with `src/renderer/board/SessionCard.tsx`. Use `useOrderedCards` with the
-shell's `BoardOrder` and `useCardActions` from `src/renderer/board/useSessionCards.ts`. Use `familyCardProps`
-for a parent and its side sessions. Filter the ordered cards for the view, keeping each family together except
-for explicit pin shortcuts. Sorting again by activity makes live cards jump. Exercise the same updates across views, including
-navigation, new arrivals, pins and side sessions, in `tests/renderer/Attention.test.tsx` and `Board.test.tsx`.
+## Task index
+
+Read the relevant guides before implementing or reviewing work. Follow every matching row.
+
+| When working on | Read |
+| --- | --- |
+| Product behavior or provider support | [User guide](docs/using-orbit.md) and [provider table](docs/provider-support.md) |
+| Feature ownership, navigation, native workflows or tools | [Contributor map](docs/architecture.md) and [capability discovery](docs/architecture.md#capability-discovery) |
+| Views, session cards or shared UI | [UI reuse](docs/development.md#reusing-ui) |
+| Feature implementation or review | [Performance rules and counting tests](docs/performance-rules.md) |
+| Service integrations and plugin contracts | [Plugin guide](docs/plugins.md) and [host boundaries and checks](docs/plugin-architecture.md) |
+| Tests, process starts, previews, packaging or local data | [Development and testing](docs/development.md) |
+| Mirror setup, guard changes or failed publication | [Publication and recovery](docs/publication.md) |
+| Mac signing, release notes, versioning or a delayed release | [Release workflow](docs/releases.md) |
+| iPhone app, widget or release | [Mobile checks](tests/main/mobile/README.md#checks), [release scope](docs/releases.md#iphone) and [archive guide](tests/main/mobile/README.md#stage-for-an-archive) |
+
+## Shared implementation rules
+
+Reuse existing components, state, actions and regression tests before adding a new view. Explain and test
+any behavior that cannot be shared. Keep session families together and preserve board order except for
+explicit pin shortcuts.
+
+Prefer a plugin for service-specific work. Keep Orbit usable with zero plugins. Keep provider details in
+connector adapters, and require reviewed mappings for plugin reads. A plugin never chooses a connection.
+
+Add native workflows to the capability catalog. Keep tool IDs, schemas and bindings in sync. Discovery
+returns reviewed metadata from the caller's actual bindings. Leave missing evidence unverified. Never scan
+history, start providers, refresh catalogs, request approvals or run workflows during discovery. Check live
+scope and authorization in the action itself.
 
 ## Performance rules
 
-Work must scale with what changed. Before changing or reviewing a feature, read the applicable rules and
-counting tests in [Performance rules](docs/performance-rules.md). Never weaken or delete a guard to land a change.
-For features that listen to changes, list sessions or run on a timer, add a counting test and name it under its
-rule in that file. Keep this guide within Codex's 32 KiB project instruction limit.
+Work must scale with what changed. Never weaken or delete a guard to land a change. For features that
+listen to changes, list sessions or run on a timer, add a counting test and name it under its rule in
+[Performance rules](docs/performance-rules.md).
 
 - Name affected rows in change events and patch only those rows. Document and count unavoidable full reloads.
 - Use the shared board projection in the main process. Render only changed, visible rows and keep actions stable.
@@ -234,69 +143,12 @@ rule in that file. Keep this guide within Codex's 32 KiB project instruction lim
 - Keep discovery local. Limit composer work to the edit and destination. Share or skip process starts.
 - Test by counting operations, never by measuring elapsed time.
 
-## Releases
+## Maintaining this guide
 
-Orbit ships as a signed, notarized Mac app (`com.jinkxed.orbit`, config in `electron-builder.yml`) that updates
-itself from `section4-ed/orbit`'s own GitHub Releases (`publish` in `electron-builder.yml`).
+Keep mandatory safety rules, standing approval and the complete lifecycle here. Put task-specific procedures
+and examples in the relevant guide and link it from the task index. Keep one source for each procedure.
+Use relative Markdown links with stable headings. Keep Claude-specific notes in `CLAUDE.md`.
 
-The iPhone app and widget live under `native/ios/`. Keep experimental hosts and test fixtures under
-`tests/main/mobile/`. Check both targets with `tests/scripts/mobileStage.test.ts`.
-The iPhone companion releases separately through App Store Connect. Use the maintainer’s iOS release workflow
-and the [iPhone archive guide](tests/main/mobile/README.md#stage-for-an-archive) when preparing an iOS release.
-The automatic release tick below ships the Mac app only.
-
-- `pnpm release [patch|minor|major]` (default patch) refuses unless `origin/main`'s tree is local `main`'s (main is
-  published), then starts `.github/workflows/release.yml` on origin's repo (read from origin's URL, so a fork releases
-  to itself) with that bump. It tags nothing and cannot name the version: the run does both. Once it has a runner it
-  checks out origin's `main` as it stands then, takes the next version (origin's highest `vX.Y.Z` tag raised by the bump, or
-  `package.json`'s version when there is no tag), stamps it, builds, signs, notarizes, verifies the signature and
-  notarization, then publishes the dmg, zip, blockmap and `latest-mac.yml` as a GitHub Release here, creating the tag
-  with it on the commit it built. The notes are the ship summaries of the public commits since the previous published
-  release, less `--internal` and docs-only ships (`scripts/release-notes.mjs <tag>` prints a past release's, after
-  `git fetch --tags origin`); a release with none says "Behind-the-scenes fixes and improvements." Before packaging,
-  the build writes every published release's notes and its own to `out/release-notes.json`
-  (`scripts/release-history.mjs <version> <commit>`), which the app shows in its bell and in Settings > Release notes:
-  the same lines as each GitHub Release, since both read them from `scripts/changeNotes.mjs`, each dated as its GitHub
-  Release is (the UTC day it was published; the one being built by its build day).
-  A summary published before ship checked them is rewritten (or left out, as `null`) by its public commit's SHA in
-  `scripts/release-note-rewrites.json`, since a published commit never changes. Runners are
-  free because the repo is public; its logs are public, so nothing secret may be printed by the build. The version
-  lives only in the tag: nothing is committed for a release.
-- A run that publishes nothing (it failed, was cancelled, never got a runner, or was replaced while it waited: the
-  queue holds one running and one pending release) leaves no tag and uses up no version. For a patch run nothing is
-  lost: the next tick starts one that builds main's head. A minor or major run that published nothing is run again by
-  hand (`pnpm release minor|major`). A patch run whose main head is already released stops before it builds. Tags the
-  old tag-first flow left without a release are skipped, never reused. The workflow's header has the reasoning.
-- Without the signing secrets (a fork), a real release fails before it builds and publishes nothing; a dry run
-  (`dry_run`) needs no secrets and builds an unsigned dmg and zip of `main`, or of the branch or tag in `ref`. Dry runs
-  queue apart from releases.
-- Every change to more than docs is released, by the release tick (`.github/workflows/release-tick.yml`), not by
-  `ship`. The tick runs on every push to origin's `main` (so each ship's publish starts one) and whenever a release
-  run ends (the Release workflow's last job starts it, and it waits for that run to finish), and starts a patch release
-  when one is due: no release run is queued or running, origin's `main` head is not released, something other than
-  Markdown or `docs/` changed since the last published release, and fewer than three runs of that head failed in a
-  build step (`node scripts/release-version.mjs due` prints the head when one is due, from any checkout, starting
-  nothing). Merges that land while a release runs go out together in the next one, and a run that never got a macOS
-  runner is started again when it ends (GitHub ends such a run after about 15 minutes). A run cancelled by hand starts
-  no tick, so cancelling stops releases until the next push (or a scheduled tick). Nothing depends on its
-  10-minute schedule, which GitHub never fired here (see the workflow header). No one needs to ask Chad first, and there is nothing to run by
-  hand: if a change is not released within half an hour of its ship, read the tick's and the Release workflow's runs
-  (`gh run list -R section4-ed/orbit`). After three build failures on one head, fix it on `main` (the new head starts
-  again) or run `pnpm release`. Minor and major bumps (`pnpm release minor|major`) follow Chad's word.
-- The Developer ID certificate lives only in the workflow's secrets: no keychain holds a signing identity, and local
-  builds (`pnpm package:local`) are ad hoc. `node scripts/release-secrets.mjs` turns Apple's certificate, the private
-  key in `~/.orbit-signing` (owner-only) and the App Store Connect API key into those secrets on origin's repo (or
-  `--repo owner/name`), then deletes the key.
-  Renewal starts from a new key and CSR, uploaded to Apple for a new certificate:
-
-  ```sh
-  openssl genrsa -out ~/.orbit-signing/developer-id.key 2048
-  openssl req -new -key ~/.orbit-signing/developer-id.key -out ~/.orbit-signing/developer-id.csr -subj "/emailAddress=<apple id>/CN=Chad Upton/C=US"
-  ```
-- A release build must sign (`forceCodeSigning`), and needs macOS 26 (the speech helper's floor).
-- Orbit's data lives in `~/Library/Application Support/Orbit/Data` (dev and packaged alike). Orbit never reads
-  `~/Documents` at launch: an old `~/Documents/orbit` moves there once with `pnpm move-data-root`, run with Orbit quit
-  (it refuses while either database is open, or when the new root already exists; `pnpm move-data-root --replace`
-  sets that folder aside as `replaced-data-<time>` beside it, never deleting it). Orbit asks for no folder
-  access up front: macOS asks when a session first touches a protected folder, using the usage strings in
-  `electron-builder.yml`.
+Aim for 10–12 KiB. The 16 KiB ceiling leaves half of Codex's default project instruction budget free.
+Run the [guide checks](tests/docs/agentGuide.test.ts) after edits. Check the full prompt in a temporary
+repository with `codex debug prompt-input` when changing how instructions are loaded.

@@ -11,6 +11,23 @@ A new integration that fits the contract ships independently, without a host bui
 | A new reusable gesture, projection or contribution | A reviewed host contract change with a guest example |
 | Provider execution, background scheduling, approvals or sending a turn | Orbit core. Guests have no worker, arbitrary network or send capability |
 
+## Integration checklist
+
+Keep service-specific UI, queries, matching rules and dependencies in the sibling `orbit-plugins` repository.
+Use [Session Shortcut](../examples/session-shortcut/) for a basic view. An Orbit plugin is separate from a
+provider plugin, MCP server or scheduled managed agent. Keep Orbit usable with zero plugins.
+
+- Orbit owns installation, trust, identity, isolated views, navigation, session lifecycle and Send. Describe
+  any missing capability and the data it exposes. Review new authority with Chad before extending the API.
+  Keep provider details in the connector adapters. Plugins declare reviewed read mappings and never select a connection.
+- List official plugins by verified repository ID, owner ID and manifest ID in `src/shared/plugins/catalog.ts`.
+  Keep descriptions and raster previews in the release ZIP. Never give bundled or familiar publishers a shortcut around review.
+- Test discovery, account changes, cancellation, revocation and replay with synthetic providers in `tests/main/plugins/`.
+  Keep fixtures here so normal tests require neither another checkout nor a live account. Check update discovery,
+  review, rollback and removal with fixture releases.
+- Keep the parser, preload, portable declarations, examples and docs in sync. Check actual archives with
+  `node --run plugin:check -- <zip> <tag>`. Ship the host contract before releasing a plugin that pins it.
+
 ## Trace a request
 
 1. **Review and install.** [Settings](../src/renderer/plugins/PluginSettings.tsx) asks the

@@ -23,7 +23,21 @@ Try **Run a shift** in ⌘K. Then search for **Shifts & schedule**.
 | Storage or history | Use [SQLite primitives](../src/main/store/sqlite.ts) inside the store. [Database startup](../src/main/store/db.ts) owns migrations. Share [byte reads](../src/main/byteLines.ts) across providers. The [import test](../tests/main/runtimeCycles.test.ts) checks static runtime dependencies after type erasure. |
 | Provider or integration | Keep live provider checks in the [adapters](../src/main/providers/) and comparisons in [provider features](../src/shared/providerFeatures.ts). Use [connector evidence](../src/main/sessionTools/connectorDiscovery.ts) only for the requesting session. Consult the [plugin guide](plugins.md) for service-specific features. |
 
-See [the change lifecycle and performance rules](../AGENTS.md) before building and shipping.
+Read the [change lifecycle](../AGENTS.md#lifecycle-of-a-change) and [performance rules](performance-rules.md) before building and shipping.
+
+## Capability discovery
+
+Add each native workflow to the catalog in
+`src/shared/capabilities.ts` (Mac entries live in `src/shared/desktopCapabilities.ts`) with a stable ID, owner, purpose, search terms,
+destination, prerequisites, limits, approval kind and related IDs. Tool IDs match their MCP names. Advance
+the entry revision when its meaning changes. Add or remove its binding and schema together in
+`src/main/sessionTools/mcp.ts`. Review Gemini Auto permissions separately. Keep provider comparisons in
+`src/shared/providerFeatures.ts` and check the public website against the bundled catalog.
+
+Resolve from the caller's run and actual bindings. Return only reviewed metadata. Missing evidence stays
+unverified. Discovery never scans history, starts a provider, refreshes a catalog, requests approval or
+executes a workflow. Recheck live scope and authorization in the action itself. Test both an unavailable
+feature and a successful lookup in `tests/main/sessionTools/capabilities.test.ts`.
 
 ## Orbit addresses
 

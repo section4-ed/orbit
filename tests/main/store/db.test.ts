@@ -10,6 +10,7 @@ import { dbPath, orbitHome } from '../../../src/main/paths'
 import { afterCommit, iso, onRollback, openDb, openOrbitDb, transaction } from '../../../src/main/store/db'
 import { makeGroup, setPinned } from '../../../src/main/store/board'
 import { getExternalSession, setAppStates, upsertExternalSession } from '../../../src/main/store/external'
+import { isSettingKey } from '../../../src/shared/settingKeys'
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
 import { createRun, getRun } from '../../../src/main/store/runs'
 import { ensureSessionIndex } from '../../../src/main/store/sessionIndex'
@@ -872,6 +873,19 @@ describe('store', () => {
     const db = openDb(dbPath())
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT record_sig FROM external_sessions WHERE run_id = 'r'").all() as { detail: string }[]
     expect(plan.map((p) => p.detail).join('\n')).toContain('idx_external_sessions_run')
+    db.close()
+  })
+
+  it('retires the Home animation setting without changing other board preferences', () => {
+    const key = 'ui.board.solarSystemBackground'
+    expect(isSettingKey(key)).toBe(false)
+    const old = openDb(dbPath())
+    old.prepare("INSERT INTO settings(key, value) VALUES (?, 'off'), ('ui.board.previousCollapsed', '1')").run(key)
+    old.close()
+    const db = openDb(dbPath())
+    expect(db.prepare("SELECT key, value FROM settings WHERE key LIKE 'ui.board.%'").all()).toEqual([
+      { key: 'ui.board.previousCollapsed', value: '1' },
+    ])
     db.close()
   })
 

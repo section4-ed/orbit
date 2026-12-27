@@ -83,6 +83,7 @@
 
 /* The board scrolls; the composer stays on the bottom edge, as in a session's thread. */
 .boardView {
+  --composer-measure: 800px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -107,7 +108,7 @@
 .measure {
   box-sizing: border-box;
   width: 100%;
-  max-width: 800px;
+  max-width: var(--composer-measure);
   margin: 0 auto;
   padding: 0 var(--padding-2xl);
 }

@@ -1,24 +1,31 @@
+/* Keep the horizon in the theme. A hint of each time's hue keeps day and dusk
+   distinct even when a theme uses the same accent for blue and lilac. */
 .sky {
+  --horizon: color-mix(in oklab, var(--fg-accent-blue) 68%, var(--bg-base));
+  --morning: color-mix(in oklab, var(--fg-system-warning) 54%, oklch(from var(--fg-system-warning) l .16 73));
+  --day: color-mix(in oklab, var(--fg-accent-blue) 52%, oklch(from var(--fg-accent-blue) l .17 245));
+  --dusk: color-mix(in oklab, var(--fg-accent-lilac) 64%, oklch(from var(--fg-accent-lilac) l .16 312));
+  --night: color-mix(in oklab, oklch(from var(--fg-accent-blue) l .115 274) 58%, var(--bg-base));
   position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: clip;
+  right: 0;
+  bottom: var(--band-height);
+  width: min(320px, (100% - var(--composer-measure)) / 2);
+  color: color-mix(in oklab, var(--glow) 82%, var(--bg-base));
   pointer-events: none;
-  container-type: size;
-  opacity: 0.2;
-  mask-image: linear-gradient(transparent, black 30%, black 87%, transparent);
+  opacity: .8;
+  mask-image: linear-gradient(90deg, transparent, black 36%, black 80%, transparent);
 }
 
-/* Keep the sky transparent. Both layers scale together, including during live window resizing. */
-.sky canvas {
-  position: absolute;
-  left: 50%;
-  top: 60%;
-  transform: translate(-50%, -50%);
-  width: min(100cqw, 179cqh);
-  height: auto;
+:global([data-theme-kind='light']) .sky {
+  opacity: .64;
 }
 
-.sky canvas:first-child {
-  width: min(125cqw, 223.75cqh);
+/* With no room beside the composer, sit along its top-right edge in the dock padding. */
+@container (width < 1040px) {
+  .sky {
+    right: var(--padding-2xl);
+    bottom: calc(100% - var(--padding-lg));
+    width: 112px;
+    z-index: -1;
+  }
 }

@@ -23,7 +23,6 @@ import { ProvidersSettings } from './ProvidersSettings'
 import { ReleaseNotesSettings } from './ReleaseNotesSettings'
 import { ScheduleSettings } from './ScheduleSettings'
 import { ShiftSettings } from './ShiftSettings'
-import { SolarSystemBackgroundSetting, type SolarSystemBackgroundPreference } from './SolarSystemBackgroundSetting'
 import { SuggestedRepliesSetting } from './SuggestedRepliesSetting'
 import { FeatureFinder } from './FeatureFinder'
 import { SupportedFeatures } from './SupportedFeatures'
@@ -108,7 +107,6 @@ const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s &&
 /** The shell owns the selection so links from Shifts, the composer and the bell open the right panel. */
 export function SettingsPage({
   navigation,
-  solarSystemBackground,
   settings,
   tracker,
   chooseTrackerFolder,
@@ -128,7 +126,6 @@ export function SettingsPage({
   onBack,
 }: {
   navigation: NavigationPreferences
-  solarSystemBackground: SolarSystemBackgroundPreference
   settings: OrbitBridge['settings']
   tracker?: OrbitBridge['tracker']
   onChange?: OrbitBridge['onChange']
@@ -213,7 +210,6 @@ export function SettingsPage({
           <>
             <div className={styles.group}>
               <NavigationSettings preferences={navigation} />
-              <SolarSystemBackgroundSetting {...solarSystemBackground} />
             </div>
             <div className={styles.group}>
               <OpenStartedPicker key={version('composer.openStarted')} settings={detailed.settings} />

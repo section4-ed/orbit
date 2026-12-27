@@ -12,7 +12,7 @@ import { errorMessage } from '../shared/errors'
 import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold, type BoardProps } from './board/Board'
 import { PreviousPosition } from './board/PreviousWork'
-import { useHomeSky } from './board/HomeSky'
+import { HomeSky } from './board/HomeSky'
 import { useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
 import { SessionLinkCheck, SessionNames } from './sessionNames'
@@ -55,7 +55,6 @@ import { NotificationBell } from './NotificationBell'
 import { DelegationControls, useDelegationControls } from './composer/DelegationPicker'
 import { isSettingsSection, SettingsPage, type SettingsSection } from './settings/SettingsPage'
 import { readSchedule, SYSTEM_TZ } from './settings/ScheduleSettings'
-import { useSolarSystemBackground } from './settings/SolarSystemBackgroundSetting'
 import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
 import { setupPage, setupState } from '../shared/agents'
@@ -169,7 +168,7 @@ function StartDock({
   placeholder = 'Ask Claude, Codex, Gemini or Copilot to do anything',
   dockRef,
   blocked,
-  backdrop,
+  decoration,
   composerContext,
   children,
 }: {
@@ -179,7 +178,7 @@ function StartDock({
   placeholder?: string
   blocked?: string
   dockRef?: Ref<HTMLDivElement>
-  backdrop?: ReactNode
+  decoration?: ReactNode
   composerContext?: ReactNode
   children: ReactNode
 }) {
@@ -190,9 +189,9 @@ function StartDock({
   )
   return (
     <div className={styles.boardView}>
-      {backdrop}
       <div className={styles.boardScroll}>{children}</div>
       <div ref={dockRef} className={composerStyles.dock}>
+        {decoration}
         <div className={styles.measure}>{composerContext}{composer}</div>
       </div>
     </div>
@@ -281,8 +280,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   useAppliedThemes(bridge)
   // Held here, not in the board, so returning to the board from another view neither re-reads it nor flashes expanded.
   const previousFold = usePreviousFold(bridge.settings)
-  const solarSystemBackground = useSolarSystemBackground(bridge.settings)
-  const homeSky = useHomeSky(solarSystemBackground.ready && solarSystemBackground.enabled)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
   const planPinOrder = useRef<PinOrder>(new Map())
@@ -1225,7 +1222,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'session' ? (
                     sessionPane
                   ) : (
-                    <StartDock key="board" backdrop={homeSky} mode={startMode} draft={homeDraft} voice={bridge}>
+                    <StartDock key="board" decoration={<HomeSky clockAt={projection.clockAt} />} mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         {...sessionCards}
                         clockAt={projection.clockAt}
@@ -1266,7 +1263,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   <SettingsPage
                     onChange={bridge.onChange}
                     navigation={orbit}
-                    solarSystemBackground={solarSystemBackground}
                     settings={bridge.settings}
                     tracker={bridge.tracker}
                     chooseTrackerFolder={bridge.sessions.chooseFolder}

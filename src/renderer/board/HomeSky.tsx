@@ -1,79 +1,72 @@
-import { useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
+import { memo, useId, useLayoutEffect, useRef } from 'react'
 import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
-import { useTheme, type ThemeDef } from '../theme/core'
-import { prepareSky } from './sky/scene'
 import styles from './HomeSky.module.css'
 
-function makeScene(theme: ThemeDef | undefined) {
-  const stars = document.createElement('canvas')
-  const system = document.createElement('canvas')
-  const artwork = prepareSky(stars, system, theme?.kind === 'light')
-  return { theme, stars, system, artwork, elapsed: 0 }
+// Local hours. The glow blends between adjacent colors over two hours, then holds.
+const phases = [
+  [0, 'night'], [5, 'night'], [7, 'morning'], [9, 'morning'], [11, 'day'],
+  [16, 'day'], [18, 'dusk'], [19, 'dusk'], [21, 'night'], [24, 'night'],
+] as const
+
+function glowAt(clockAt: number): string {
+  const now = new Date(clockAt)
+  const hour = now.getHours() + now.getMinutes() / 60
+  const next = phases.findIndex(([start]) => start > hour)
+  const [start, from] = phases[next - 1]!
+  const [end, to] = phases[next]!
+  if (from === to || hour === start) return `var(--${from})`
+  return `color-mix(in oklab, var(--${from}), var(--${to}) ${100 * (hour - start) / (end - start)}%)`
 }
 
-type Cache = MutableRefObject<ReturnType<typeof makeScene> | undefined>
-
-/** One cache per shell. Leaving Home detaches the canvases but keeps their artwork and orbital positions.
- * Turning the preference off drops the entire cache. */
-export function useHomeSky(enabled: boolean) {
-  return useMemo(() => (enabled ? <HomeSky cache={{ current: undefined }} /> : undefined), [enabled])
-}
-
-/** An independent clock for the decoration. No board reads or React updates per frame. */
-function HomeSky({ cache }: { cache: Cache }) {
+/** Home shares the board's minute tick. No animation, theme subscription or separate timer. */
+export const HomeSky = memo(function HomeSky({ clockAt }: { clockAt: number }) {
   const visible = useDocumentVisible()
   const covered = useCovered()
-  const paused = !visible || covered
-  const theme = useTheme('color')
-  const host = useRef<HTMLDivElement>(null)
+  return <Eclipse glow={visible && !covered ? glowAt(clockAt) : null} />
+})
 
+const Eclipse = memo(function Eclipse({ glow }: { glow: string | null }) {
+  const id = useId()
+  const sky = useRef<SVGSVGElement>(null)
+  // Keep the last glow in place while hidden. Only a changed phase needs a style write on return.
   useLayoutEffect(() => {
-    if (cache.current?.theme !== theme) cache.current = undefined
-    if (paused || !window.requestIdleCallback) return
-    const scene = (cache.current ??= makeScene(theme))
-    const layer = host.current!
-    layer.replaceChildren(scene.stars, scene.system)
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-    let idle: number
-    let timer: number
-    let started = performance.now()
-    function paint(deadline: IdleDeadline) {
-      // Generate textures in small batches when Home has time to spare.
-      do {
-        const step = scene.artwork.next()
-        if (step.done) return
-        if (step.value) {
-          const now = performance.now()
-          if (!motion.matches) scene.elapsed += (now - started) / 1000
-          started = now
-          step.value(scene.elapsed)
-          if (!motion.matches) timer = window.setTimeout(schedule, 200)
-          return
-        }
-      } while (deadline.timeRemaining() > 4)
-      schedule()
-    }
-    function schedule() {
-      idle = window.requestIdleCallback(paint)
-    }
-    function stop() {
-      window.clearTimeout(timer)
-      window.cancelIdleCallback(idle)
-    }
-    function change() {
-      stop()
-      started = performance.now()
-      schedule()
-    }
-    schedule()
-    motion.addEventListener('change', change)
-    return () => {
-      stop()
-      layer.replaceChildren()
-      motion.removeEventListener('change', change)
-    }
-  }, [cache, paused, theme])
-
-  return <div ref={host} className={styles.sky} aria-hidden="true" data-paused={paused} />
-}
+    if (!glow) return
+    const { style } = sky.current!
+    if (style.getPropertyValue('--glow') !== glow) style.setProperty('--glow', glow)
+  }, [glow])
+  return (
+    <svg ref={sky} className={styles.sky} viewBox="0 -15 350 87" fill="none" aria-hidden data-paused={glow === null}>
+      <defs>
+        <radialGradient id={id}>
+          <stop offset=".43" stopColor="currentColor" stopOpacity=".64" />
+          <stop offset=".5" stopColor="currentColor" stopOpacity=".36" />
+          <stop offset=".72" stopColor="currentColor" stopOpacity=".1" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={id + '-rim'} x1=".2" y1="1" x2=".82" y2="0">
+          <stop stopColor="currentColor" stopOpacity="0" />
+          <stop offset=".62" stopColor="currentColor" stopOpacity=".4" />
+          <stop offset="1" stopColor="currentColor" />
+        </linearGradient>
+        <radialGradient id={id + '-glow'}>
+          <stop stopColor="currentColor" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <circle cx="224" cy="52" r="66" fill={`url(#${id})`} />
+      <ellipse cx="218" cy="61" rx="158" ry="25" fill={`url(#${id}-glow)`} opacity=".23" />
+      <path d="M22 68Q189 68 327 10" stroke="var(--horizon)" opacity=".26" />
+      <circle cx="224" cy="52" r="29" fill="var(--bg-base)" stroke={`url(#${id}-rim)`} strokeWidth="1.7" />
+      <path d="M217 23.8 A29 29 0 0 1 252.8 50 A30.5 30.5 0 0 0 217 23.8" fill="currentColor" />
+      <g fill="var(--horizon)">
+        <circle cx="147" cy="34" r="1.25" />
+        <circle cx="162" cy="52.7" r="2.2" />
+        <circle cx="282" cy="39" r="1.1" />
+      </g>
+      <path d="M0 72 Q175 40 350 61V80H0Z" fill="var(--bg-base)" />
+      <path d="M0 72 Q175 40 350 61" stroke="var(--horizon)" strokeWidth="1.2" opacity=".69" />
+      <path d="M0 72 Q175 46 350 65" stroke="var(--horizon)" opacity=".17" />
+    </svg>
+  )
+})

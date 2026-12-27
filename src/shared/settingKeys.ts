@@ -86,7 +86,6 @@ const KEYS = {
   'ui.selected': win('text'),
   'ui.markedUnread': win('json'),
   'ui.board.previousCollapsed': win('flag'),
-  'ui.board.solarSystemBackground': win('on-off'),
   // Orbit's own bookkeeping.
   'notifications.firstSeenVersion': main(),
   'notifications.lastReadVersion': main(),

@@ -216,6 +216,7 @@ export function migrate(db: DatabaseSync): void {
     // Capture the existing backlog exactly once. A fresh installation gets an empty review.
     const firstCleanup = !hasTable(db, 'task_cleanup') && hasTable(db, 'todo_events')
     db.exec(schema)
+    db.exec("DELETE FROM settings WHERE key = 'ui.board.solarSystemBackground'")
     if (firstCleanup) db.exec(`INSERT INTO task_cleanup (todo_id, event_id)
       SELECT t.id, e.id FROM todos t JOIN todo_events e ON e.rowid =
         (SELECT max(rowid) FROM todo_events WHERE todo_id = t.id)

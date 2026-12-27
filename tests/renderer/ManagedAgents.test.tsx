@@ -929,7 +929,7 @@ it('filters a large local catalog by task, sources and category without reading 
   const { api } = mount()
   await click('Templates')
   const library = within(screen.getByRole('region', { name: 'Agent templates' }))
-  expect(library.getByRole('heading', { name: 'Orbit Managed agent templates' })).toBeVisible()
+  expect(library.getByRole('heading', { name: 'Orbit Managed Agent Templates' })).toBeVisible()
   expect(library.getByRole('img', { name: 'Orbit Managed' })).toHaveAttribute('src', orbitIcon)
   const search = (value: string) => fireEvent.change(library.getByRole('searchbox'), { target: { value } })
   const categories = within(library.getByRole('group', { name: 'Template categories' }))

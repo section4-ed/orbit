@@ -138,7 +138,7 @@ export const AgentTemplates = memo(function AgentTemplates({
       <header className={styles.intro}>
         <OrbitManagedMark size={64} alt="Orbit Managed" />
         <div>
-          <Text as="h2" variant="heading-h2">Orbit Managed agent templates</Text>
+          <Text as="h2" variant="heading-h2">Orbit Managed Agent Templates</Text>
           <Text as="div" variant="body-sm" tone="secondary">
             Choose a task, customize your agent and review its access. Run it on demand or set a schedule.
           </Text>

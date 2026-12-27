@@ -42,6 +42,7 @@ import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, gitField, openWays, runOpenWays, runStep, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields, workFolderField } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
+import type { HousekeeperJobs } from './housekeeper-jobs'
 import type { ContextualReplies } from './housekeeping/contextualReplies'
 import { readThreadRecord, threadRecordRevision, type ThreadRecord } from './outside/thread/tail'
 import { WriterHeldError, type DeliveryGuard } from './providers/types'
@@ -70,6 +71,7 @@ export interface SessionsDeps {
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
     Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'boardHolders' | 'earlyReply' | 'extraFoldersChanged' | 'folderChangeBusy' | 'dotDestination'>>
   sources: SessionSource[]
+  handoffJobs?: Pick<HousekeeperJobs, 'housekeeper' | 'limited'>
   contextualReplies?: ContextualReplies
   /** The home folder, for folders shown from ~. */
   home: string

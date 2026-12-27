@@ -9,6 +9,16 @@ type Schema = { properties: Record<string, Schema>; required: string[]; addition
 const itemsOf = (schema: Schema, key: string) => schema.properties[key]!.items!
 const EM_DASH = String.fromCharCode(0x2014)
 
+it('keeps parent request classification tool-free, strict and private on failure', () => {
+  expect(usesConnectors('parent_request')).toBe(false)
+  expect(TASKS.parent_request.prompt('sample')).toContain('use no tools')
+  expect(validate('parent_request', { direct: true, project: null })).toBe(true)
+  expect(validate('parent_request', { direct: false, project: 'Field Notes' })).toBe(true)
+  for (const bad of [{ direct: 'false', project: null }, { direct: true }, { direct: true, project: null, extra: true }])
+    expect(validate('parent_request', bad)).toBe(false)
+  expect(() => parseOutput('parent_request', 'private input')).toThrow(/omitted/)
+})
+
 describe('group_tasks', () => {
   const schema = TASKS.group_tasks.schema as unknown as Schema
 

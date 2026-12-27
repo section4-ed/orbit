@@ -186,6 +186,19 @@ describe('CodexHousekeeper', () => {
     await expect(hk.run('title', 'x')).rejects.toThrow(/housekeeping title: codex turn failed: model overloaded/)
   })
 
+  it('stops only the cancelled handoff check and releases its child', async () => {
+    const { hk, spawned } = setup(() => new FakeCodexServer({ hang: true }))
+    const controller = new AbortController()
+    const result = hk.run('parent_request', 'sample', () => {
+      queueMicrotask(() => controller.abort(new Error('Cancelled')))
+      return 'sample'
+    }, controller.signal)
+    await expect(result).rejects.toThrow('Cancelled')
+    expect(spawned[0]!.child.signals).toEqual(['SIGTERM'])
+    await expect(hk.run('parent_request', 'sample', undefined, controller.signal)).rejects.toThrow('Cancelled')
+    expect(spawned).toHaveLength(1)
+  })
+
   it('timeout after 60s rejects and kills the child', async () => {
     vi.useFakeTimers()
     const { hk, spawned } = setup(() => new FakeCodexServer({ hang: true }))

@@ -187,13 +187,14 @@ export class ClaudeHousekeeper implements Housekeeper {
 
   constructor(private deps: ClaudeHousekeeperDeps = {}) {}
 
-  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string, signal?: AbortSignal): Promise<HousekeepingResult<T>> {
     const started = Date.now()
     let bin = ''
     let args: string[] = []
     let servers: string[] = []
     // The timeout covers the server listing too; a listing that ends after it spawns nothing.
     const value = await runCall(this.calls, task, this.deps.timeoutMs ?? HOUSEKEEPING_TIMEOUT_MS, {
+      signal,
       prepare: async () => {
         bin = await this.bin.get()
         servers = usesConnectors(task) ? await this.connectorServers(bin) : []

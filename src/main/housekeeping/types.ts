@@ -7,7 +7,7 @@ import { GEMINI_FASTEST } from '../../shared/models'
 import type { TicketState } from '../../shared/tickets'
 import type { ScreenVerdict } from '../../shared/types'
 import type { ChildLike } from '../providers/common'
-import { withDeadline } from '../timeout'
+import { unlessAborted, withDeadline } from '../timeout'
 
 export type HousekeepingTask =
   | 'title'
@@ -21,6 +21,7 @@ export type HousekeepingTask =
   | 'test_plan'
   | 'organize_plan'
   | 'screen_slack'
+  | 'parent_request'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export const PLAN_PASSAGE_SECTIONS = [
@@ -55,7 +56,7 @@ export interface Housekeeper {
   /** The model a proposed task would use, so Orbit can disclose it before sending any text. */
   modelFor?(task: HousekeepingTask): string
   /** Recheck a conditional input after setup, immediately before writing to the provider. */
-  run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>>
+  run<T>(task: HousekeepingTask, input: string, atSend?: () => string, signal?: AbortSignal): Promise<HousekeepingResult<T>>
   /**
    * Stops every call in flight (its child and temp folder) and refuses later calls. For quit. A backend with cleanup
    * left after its calls (Gemini's saved conversations) resolves once it is done.
@@ -197,6 +198,7 @@ export class LiveCalls {
 
 /** What a backend supplies for one call; runCall owns everything else. */
 export interface CallSteps {
+  signal?: AbortSignal
   /** Setup before the child starts (binary path, server listing), inside the timeout. */
   prepare?(): Promise<void>
   /** Starts the child for a call whose scratch folder is `cwd`. */
@@ -217,6 +219,7 @@ export interface CallSteps {
  * then the backend's cleanup runs for it.
  */
 export async function runCall(calls: LiveCalls, task: HousekeepingTask, timeoutMs: number, steps: CallSteps): Promise<unknown> {
+  steps.signal?.throwIfAborted()
   let stopped = false
   let stopChild: (() => void) | undefined
   const stop = () => {
@@ -242,7 +245,7 @@ export async function runCall(calls: LiveCalls, task: HousekeepingTask, timeoutM
     return steps.parse(child, folder.path)
   })()
   try {
-    return await withDeadline(work, timeoutMs, `housekeeping ${task}: timed out after ${Math.round(timeoutMs / 1000)}s`, stop)
+    return await withDeadline(unlessAborted(work, steps.signal, stop), timeoutMs, `housekeeping ${task}: timed out after ${Math.round(timeoutMs / 1000)}s`, stop)
   } finally {
     close()
     stopChild?.()

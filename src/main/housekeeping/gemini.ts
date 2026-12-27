@@ -174,13 +174,14 @@ export class GeminiHousekeeper implements Housekeeper {
     this.pending = deps.pending ?? new PendingConversations()
   }
 
-  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string, signal?: AbortSignal): Promise<HousekeepingResult<T>> {
     if (usesConnectors(task)) throw new Error(`housekeeping ${task}: the Gemini backend has no connectors; ${task} runs on Claude`)
     const started = Date.now()
     let bin = ''
     let conversationId: string | null = null
     let exited: Promise<void> = Promise.resolve()
     const call = runCall(this.calls, task, this.deps.timeoutMs ?? HOUSEKEEPING_TIMEOUT_MS, {
+      signal,
       prepare: async () => {
         bin = await this.bin.get()
       },

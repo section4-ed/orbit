@@ -11,7 +11,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { retiredTrackerTool } from '../tickets/trackerWrite'
 import { connectorRestriction, REFUSAL, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { assertEffort, choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
+import { assertEffort, choiceForModel, findModel, geminiEffort, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -340,7 +340,7 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
 
 /** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
 async function startParentSession(
-  deps: SessionsDeps, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>, signal?: AbortSignal,
+  deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>, signal?: AbortSignal,
 ): Promise<string> {
   const { db } = deps
   if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
@@ -350,7 +350,9 @@ async function startParentSession(
     throw new Error('A parent session takes only prompt, model, provider, effort and folder.')
   }
   const args = parseStartArgs(raw)
-  const choice = childChoice(db, caller, args, words)
+  // Older Antigravity sessions stored Max on the model ID.
+  const source = caller.provider === 'gemini' ? { ...caller, effort: geminiEffort(caller.model, caller.effort) } : caller
+  const choice = childChoice(db, source, args, words)
   if (raw.effort !== undefined) {
     if (typeof raw.effort !== 'string') throw new Error('effort must be a reasoning level')
     assertEffort(choice.model, raw.effort, choice.provider)
@@ -360,9 +362,10 @@ async function startParentSession(
   // Even a full-access session must use a real project for a new independent card.
   const { folder, sameFolder } = await childFolder(caller, choice.provider, requested, deps.home, 'parent')
   assertFolder(folder)
-  const directed = await directedStart(db, caller, choice, words, {
+  const directed = await directedStart(db, source, choice, words, {
     folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
-    topLevel: true, sameFolder,
+    topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits,
+    currentFolder: async () => (await childFolder(caller, choice.provider, undefined, deps.home, 'parent')).folder,
     checkAccess: words.fromHome ? () => {
       if (deps.providerShown?.(choice.provider) === false ||
           (choice.provider === 'copilot' && (!words.homeCopilotGrant || deps.homeCopilotGrant?.() !== words.homeCopilotGrant))) {
@@ -370,10 +373,11 @@ async function startParentSession(
       }
     } : undefined,
   }, signal)
-  await checkWorktree(folder)
+  if (directed.folder !== folder) await checkWorktree(folder)
+  await checkWorktree(directed.folder)
   directed.guard()
   const run = await oneDiscoveryPerAction(() => startSession(deps, {
-    ...choice, folder, permissionProfile: caller.permissionProfile, text: args.prompt, images: [],
+    ...choice, folder: directed.folder, permissionProfile: caller.permissionProfile, text: args.prompt, images: [],
   }, undefined, directed.claim, signal, directed.guard)).catch((error: unknown) => {
     directed.releaseBeforeCreate()
     throw error
@@ -1051,7 +1055,7 @@ export function sessionToolHandlers(
       if (startingParents.has(key)) throw new Error('A parent session start is already pending for this session.')
       startingParents.add(key)
       try {
-        return await startParentSession(deps, caller, words, args, signal)
+        return await startParentSession(deps, waits, caller, words, args, signal)
       } finally {
         startingParents.delete(key)
       }

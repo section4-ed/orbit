@@ -12,7 +12,7 @@ import { macOSBlocks } from '../../../src/main/folderGrant'
 import { retireScratch } from '../../../src/main/sessionTools/scratch'
 import { dbPath, scratchRoot } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
-import { RECENT_FOLDERS, recentFolders, type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
+import { newScratchFolder, RECENT_FOLDERS, recentFolders, type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, outcomeText, sessionToolHandlers } from '../../../src/main/sessionTools/tools'
 import { waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { namesTitle, OUT_OF_SCOPE, TRANSCRIPT_CHARS, transcriptPage } from '../../../src/main/sessionTools/read'
@@ -63,7 +63,9 @@ beforeEach(() => {
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
   waits = TurnWaits.forSupervisor(db, () => sup)
   // As app.ts wires it: every run change checks the waits, and a turn's end ends its own.
-  sup = new RunSupervisor(db, adapters, (id) => waits.changed(id), { onTurnEnded: (run) => waits.turnEnded(run) }, { heldChanged: (id) => waits.changed(id) })
+  sup = new RunSupervisor(db, adapters, (id) => waits.changed(id), { onTurnEnded: (run) => waits.turnEnded(run) }, {
+    heldChanged: (id) => waits.changed(id), steered: (id) => waits.endParentCheck(id),
+  })
   const source = (provider: 'claude' | 'codex' | 'gemini') =>
     fakeSource(provider, {
       recordPath: async (ref) => (records.has(ref) ? `/records/${ref}` : null),
@@ -1689,6 +1691,211 @@ describe('automatic model delegation', () => {
       return (pattern: RegExp) => calls.mock.contexts.map(statement => (statement as StatementSync).sourceSQL).filter(sql => pattern.test(sql))
     }
 
+    function classifier() {
+      const run = vi.fn().mockResolvedValue({ value: { direct: true, project: null } })
+      const hk = { run }
+      deps.handoffJobs = { housekeeper: () => hk, limited: fn => fn() }
+      return run
+    }
+
+    it.each(['Mac', 'iPhone'] as const)('recognizes a direct %s handoff by meaning and consumes it once', async device => {
+      const run = classifier()
+      const caller = await session()
+      const message = 'Give that other defect its own conversation to investigate and fix.'
+      await askForParent(caller, message, device)
+      const queries = lookups()
+      await expect(handoff(caller)).resolves.toContain('Started parent session')
+      expect(startProposals(db, caller.id)).toEqual([])
+      expect(queries(/AS historical|FROM mobile_starts/)).toHaveLength(0)
+      await expect(handoff(caller)).rejects.toThrow('already started')
+      expect(run).toHaveBeenCalledExactlyOnceWith('parent_request', JSON.stringify({ message }), expect.any(Function), expect.any(AbortSignal))
+      await askForParent(caller, 'Start a new session.', device)
+      await expect(handoff(caller)).resolves.toContain('Started parent session')
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([false, true])('keeps an independent handoff in Scratch without a second approval (guessed folder %s)', async guessed => {
+      const run = classifier()
+      const project = join(root, 'example-editor')
+      mkdirSync(project)
+      const folder = realpathSync(newScratchFolder())
+      const caller = await composerSession('Send that other issue to a new session to diagnose and fix.', { folder })
+      if (guessed) await say(caller, 'Give the issue its own conversation to inspect /tmp/example.log.')
+      await expect(handoff(caller, guessed ? { folder: project } : {})).resolves.toContain(folder)
+      expect(newestRun()).toMatchObject({ folder, permissionProfile: caller.permissionProfile })
+      expect(startProposals(db, caller.id)).toEqual([])
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a direct request in the verified source project when the agent guesses another', async () => {
+      const run = classifier()
+      const guessed = join(root, 'different-project')
+      mkdirSync(guessed)
+      const caller = await composerSession('Give this defect its own conversation.')
+      await expect(handoff(caller, { folder: guessed })).resolves.toContain(realpathSync(folder))
+      expect(newestRun().folder).toBe(realpathSync(folder))
+      expect(startProposals(db, caller.id)).toEqual([])
+      expect(run).toHaveBeenCalledTimes(1)
+      const protectedFolder = join(folder, '.github', 'workflows')
+      mkdirSync(protectedFolder, { recursive: true })
+      const restricted = await composerSession('Give this defect its own conversation.', { folder: protectedFolder })
+      await expect(handoff(restricted, { folder: guessed })).rejects.toThrow('protected location')
+    })
+
+    it('honors a local effort request without housekeeping and still rejects broken worktree arguments', async () => {
+      const guessed = join(root, 'guessed-checkout')
+      mkdirSync(guessed)
+      const caller = await composerSession('Start a new session with high reasoning to review the project.')
+      const args = { folder: guessed, effort: 'high' }
+      await expect(handoff(caller, args)).resolves.toContain('Started parent session')
+      expect(newestRun()).toMatchObject({ folder: realpathSync(folder), effort: 'high' })
+      await say(caller, 'Start a new session with high reasoning.')
+      writeFileSync(join(guessed, '.git'), 'gitdir: ' + join(root, 'fixture.git', 'worktrees', 'missing') + '\n')
+      await expect(handoff(caller, args)).rejects.toThrow('Git metadata is missing or invalid')
+      expect(startProposals(db, caller.id)).toEqual([])
+    })
+
+    it('keeps known constraints and changed settings out of classification', async () => {
+      const run = classifier()
+      const caller = await composerSession('Give this its own thread after the build.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Give this its own thread, pending my approval.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Start a new session. Give it the prompt "Do this".')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Give this its own thread.')
+      await declined(caller.id, handoff(caller, { effort: 'low' }))
+      await declined(caller.id, handoff(caller, { model: 'astra' }))
+      expect(run).not.toHaveBeenCalled()
+    })
+
+    it('checks named projects independently and never accepts an invented destination', async () => {
+      const run = classifier()
+      const other = join(root, 'field-notes')
+      mkdirSync(other)
+      await session({ folder: other })
+      const caller = await composerSession('Have a fresh thread take this one.')
+      run.mockResolvedValue({ value: { direct: true, project: 'Field Notes' } })
+      await declined(caller.id, handoff(caller, { folder: other }))
+      await say(caller, 'Give this its own conversation in Field Notes Archive.')
+      await declined(caller.id, handoff(caller, { folder: other }))
+      await say(caller, 'Give this its own conversation in field notes archive.')
+      run.mockResolvedValueOnce({ value: { direct: true, project: 'field notes' } })
+      await declined(caller.id, handoff(caller, { folder: other }))
+      const longer = join(root, 'field-notes-archive')
+      mkdirSync(longer)
+      await session({ folder: longer })
+      await say(caller, 'Have a fresh thread in Field Notes take this one.')
+      await declined(caller.id, handoff(caller))
+      await declined(caller.id, handoff(caller, { folder: other }))
+      await say(caller, 'Give the Field Notes Archive issue its own conversation in Field Notes.')
+      await declined(caller.id, handoff(caller))
+      const second = await composerSession('Give this defect its own conversation.')
+      run.mockResolvedValueOnce({ value: { direct: true, project: null } })
+      await expect(handoff(second)).resolves.toContain('Started parent session')
+      await expect(handoff(caller, { folder: other })).resolves.toContain(realpathSync(other))
+      expect(run).toHaveBeenCalledTimes(6)
+      await say(caller, 'Have a fresh thread in "Field Notes" take this one.')
+      await expect(handoff(caller, { folder: other })).resolves.toContain(realpathSync(other))
+    })
+
+    it('preserves a quoted destination when the task also mentions the shorter name', async () => {
+      const run = classifier()
+      const target = join(root, 'field-notes')
+      mkdirSync(target)
+      await session({ folder: target })
+      run.mockResolvedValue({ value: { direct: true, project: 'Field Notes' } })
+      const caller = await composerSession('Give this its own conversation in ‘Field Notes Archive’ to compare with Field Notes.')
+      await declined(caller.id, handoff(caller, { folder: target }))
+      await say(caller, 'Give this its own conversation in Old Field Notes.')
+      await declined(caller.id, handoff(caller, { folder: target }))
+      await say(caller, 'Give this its own conversation in Field Notes, then return its link.')
+      await declined(caller.id, handoff(caller, { folder: target }))
+      await say(caller, 'Give this its own conversation in ‘Field Notes’ to update the Field Notes export.')
+      await expect(handoff(caller, { folder: target })).resolves.toContain(realpathSync(target))
+    })
+
+    it('rechecks a project name that became ambiguous during interpretation', async () => {
+      const run = classifier()
+      const target = join(root, 'reports')
+      mkdirSync(target)
+      await session({ folder: target })
+      const caller = await composerSession('Give this issue a dedicated conversation in Reports.')
+      run.mockImplementationOnce(async () => {
+        const other = join(root, 'other', 'reports')
+        mkdirSync(other, { recursive: true })
+        await session({ folder: other })
+        return { value: { direct: true, project: 'Reports' } }
+      })
+      await declined(caller.id, handoff(caller, { folder: 'Reports' }))
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('distinguishes provider names, timing and negation in task details from launch constraints', async () => {
+      const run = classifier()
+      const caller = await composerSession('Give the Codex issue its own conversation to check why it never finishes after login.')
+      await expect(handoff(caller)).resolves.toContain(realpathSync(folder))
+      await say(caller, 'Give this issue its own conversation to investigate why the export does not load.')
+      await expect(handoff(caller)).resolves.toContain(realpathSync(folder))
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves file paths and durations in the task while a deferred start stays under review', async () => {
+      const run = classifier()
+      const caller = await composerSession('Give this defect its own thread to check why /tmp/example.log takes 30 seconds.')
+      await expect(handoff(caller)).resolves.toContain(realpathSync(folder))
+      await say(caller, 'Give this defect its own thread in 30 seconds.')
+      run.mockResolvedValueOnce({ value: { direct: false, project: null } })
+      await declined(caller.id, handoff(caller))
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('requires a live human request and falls back to review if classification fails or is uncertain', async () => {
+      const run = classifier()
+      const caller = await session()
+      adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+      await expect(handoff(caller)).rejects.toThrow('direct request')
+      await say(caller, '> Give this problem its own conversation')
+      await declined(caller.id, handoff(caller))
+      expect(run).not.toHaveBeenCalled()
+      await say(caller, 'Is a separate conversation possible?')
+      run.mockResolvedValueOnce({ value: { direct: false, project: null } })
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Have a fresh thread take this one.')
+      run.mockRejectedValueOnce(new Error('Unavailable'))
+      await declined(caller.id, handoff(caller))
+      expect(run).toHaveBeenCalledTimes(2)
+      expect(newestRun().id).toBe(caller.id)
+    })
+
+    it('stops the pending interpretation when the user steers the same turn', async () => {
+      const run = classifier()
+      const caller = await composerSession('Give this a fresh conversation.')
+      const started = deferred()
+      const done = deferred()
+      run.mockImplementationOnce(() => { started.resolve(); return done.promise })
+      const attempt = expect(handoff(caller)).rejects.toThrow('user request changed')
+      await started.promise
+      await sup.continueRun(caller.id, { text: 'Never mind.', images: [], composerRequest: 'Never mind.' })
+      expect(run.mock.calls[0]![3].aborted).toBe(true)
+      done.resolve()
+      await attempt
+      expect(startProposals(db, caller.id)).toEqual([])
+    })
+
+    it('discards a decision when another turn supersedes the request', async () => {
+      const run = classifier()
+      const caller = await composerSession('Have a fresh thread take this one.')
+      run.mockImplementationOnce(async () => {
+        await say(caller, 'Never mind.')
+        return { value: { direct: true, project: null } }
+      })
+      await expect(handoff(caller)).rejects.toThrow('user request changed')
+      expect(run.mock.calls[0]![3].aborted).toBe(true)
+      expect(startProposals(db, caller.id)).toEqual([])
+      expect(newestRun().id).toBe(caller.id)
+    })
+
     it('starts a linked composer handoff directly and cannot duplicate it on retry', async () => {
       const caller = await composerSession(linkedRequest)
       const queries = lookups()
@@ -1897,7 +2104,7 @@ describe('automatic model delegation', () => {
     await declined(source.id, handoff(source))
   })
 
-  it('requires review for conditional requests, a different effort or an unnamed subproject', async () => {
+  it('requires review for conditions or changed effort and never switches to an unnamed subproject', async () => {
     const caller = await composerSession('Start a new parent session after the tests pass.')
     await declined(caller.id, handoff(caller))
     await say(caller, 'Start a new parent session.')
@@ -1921,7 +2128,9 @@ describe('automatic model delegation', () => {
     const reads = vi.spyOn(StatementSync.prototype, 'all')
     try {
       await say(caller, 'Create a new parent session.')
-      await declined(caller.id, handoff(caller, { folder: nested }))
+      await expect(handoff(caller, { folder: nested })).resolves.toContain('Started parent session')
+      expect(newestRun().folder).toBe(realpathSync(folder))
+      expect(startProposals(db, caller.id)).toEqual([])
       await say(caller, `Start a new parent session in "${nested}" to compare it with "${folder}".`)
       await declined(caller.id, handoff(caller))
       await say(caller, `Hand this off to a new parent session in ${nested}.`)

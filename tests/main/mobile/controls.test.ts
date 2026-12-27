@@ -410,7 +410,8 @@ it('rechecks the turn and authorization in the strict native steer and reserves 
     expect(current()).toBe(true)
     throw new Error('No provider receipt')
   })
-  h.deps.steer = { current: (_id, _ref, turn) => turn === 'turn-a', send }
+  const recorded = vi.fn()
+  h.deps.steer = { current: (_id, _ref, turn) => turn === 'turn-a', send, recorded }
   expect(await h.send({ ...input, images: [queuedFile] })).toEqual({ status: 'invalid' })
   expect(await h.send(input)).toEqual({ status: 'unknown' })
   expect(await h.send(input)).toEqual({ status: 'unknown' })
@@ -419,6 +420,7 @@ it('rechecks the turn and authorization in the strict native steer and reserves 
   const accepted = { ...input, id: 'accepted' }
   expect(await h.send(accepted)).toEqual({ status: 'accepted' })
   expect(await h.send(accepted)).toEqual({ status: 'accepted' })
+  expect(recorded).toHaveBeenCalledExactlyOnceWith(h.run.id)
   expect(await h.send({ action: 'read' })).toMatchObject({ messages: ['Check the totals', input.text] })
   send.mockImplementationOnce(async (_id, params, current) => {
     h.revoke()

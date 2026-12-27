@@ -45,11 +45,12 @@ export class CodexHousekeeper implements Housekeeper {
     this.calls.dispose()
   }
 
-  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string, signal?: AbortSignal): Promise<HousekeepingResult<T>> {
     if (usesConnectors(task)) throw new Error(`housekeeping ${task}: the Codex backend has no connectors; ${task} runs on Claude`)
     const started = Date.now()
     const bin = this.deps.binPath ?? codexBinPath()
     const value = await runCall(this.calls, task, this.deps.timeoutMs ?? HOUSEKEEPING_TIMEOUT_MS, {
+      signal,
       spawn: () => (this.deps.spawn ? this.deps.spawn(bin, ['app-server']) : defaultSpawn(bin)),
       parse: (child, cwd) => this.turn(task, atSend ?? (() => input), cwd, child),
     })
@@ -83,7 +84,7 @@ export class CodexHousekeeper implements Housekeeper {
     const { thread } = (await rpc.request('thread/start', threadParams)) as ThreadStartResponse
     const turnParams: TurnStartParams = {
       threadId: thread.id,
-      ...(task === 'screen_slack' && { effort: 'low' as const }),
+      ...((task === 'screen_slack' || task === 'parent_request') && { effort: 'low' as const }),
       input: [{ type: 'text', text: TASKS[task].prompt(input()), text_elements: [] }],
       outputSchema: TASKS[task].schema as TurnStartParams['outputSchema'],
     }

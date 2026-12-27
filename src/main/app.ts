@@ -1030,6 +1030,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         menuBar?.changed(event)
       },
       onDeliveryIdle: runId => wakeFollowUps(db, [runId]),
+      steered: (runId) => turnWaits.endParentCheck(runId),
       heldChanged: (runId) => {
         wakeFollowUps(db, [runId])
         quitGuard.turnEnded()
@@ -1320,7 +1321,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   }
   const sessions = createSessionDeps(db, supervisor, {
     ready, broadcast, sources, folderChecks, dot: dotStatus, routerAvailable,
-    contextualReplies: jobs.replies, held: heldReplies, providerShown: isProviderShown,
+    handoffJobs: housekeeperJobs, contextualReplies: jobs.replies, held: heldReplies, providerShown: isProviderShown,
     homeCopilotGrant: () => mobile?.copilotGrant(),
     approvals, shells: shellRuns, grantFolder: (root) => folderGrants.grant(root), ...replies,
   })
@@ -1562,6 +1563,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             mobileOutputSeen: runId => broadcast({ kind: 'sessions', runIds: [runId] }),
             reminderRevision: () => reminderRevision,
             steer: {
+              recorded: runId => turnWaits.endParentCheck(runId),
               current: (runId, threadId, turnId) => codexAdapter.canSteer(runId, threadId, turnId),
               send: async (runId, params, current) => {
                 const ack = await codexAdapter.steerCurrentTurn(runId, params, current)

@@ -355,6 +355,8 @@ export interface SupervisorOptions {
   onDeliveryIdle?: (runId: string) => void
   /** The outbox changed. Recheck pending quits and side-session waits. */
   heldChanged?: (runId: string) => void
+  /** A new user message superseded the live turn's authority to start a session. */
+  steered?: (runId: string) => void
   /**
    * Whether the provider can take what the last Orbit held for its runs, at launch: not hidden, and not missing. Absent:
    * every provider can.
@@ -1759,6 +1761,7 @@ export class RunSupervisor {
       // Continuing reopens a failed or interrupted run.
       assertSteerCurrent()
       this.transition(run, 'running', { error: null, allowTerminal: true })
+      if (steer) this.opts.steered?.(runId)
       this.broadcast(runId)
       const beforeResume = await this.enterFolder(run, 'resume', signal, beforeDelivery?.beforeResume)
       touched = true

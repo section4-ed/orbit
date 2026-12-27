@@ -529,7 +529,7 @@ const TOOLS = [
     title: 'Start a parent session',
     description: 'Only on a direct user request or an explicit retry of the preceding request, hand work to a new independent top-level session on its own Orbit card. ' +
       'Available from a child or delegated worker. It inherits your permission profile, uses normal delegation settings and knows only the prompt. ' +
-      'Pass the model, effort and project the user named. A matching composer request on Mac or iPhone is approval. Return its orbit:// link. ' +
+      'A direct request on Mac or iPhone is approval. Use the model, effort and project the user names. Omit other choices, including folder in Scratch. Return its orbit:// link. ' +
       'This does not start a worker or give you follow-up access.',
     inputSchema: {
       type: 'object',

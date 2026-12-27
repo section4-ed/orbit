@@ -74,6 +74,7 @@ export interface MobileDeps extends SessionsDeps {
   }
   /** Codex's strict steer, on Orbit's owning connection. Recheck current immediately before the native RPC write. */
   steer?: {
+    recorded?(runId: string): void
     current(runId: string, nativeRef: string, turnId: string): boolean
     send(runId: string, params: TurnSteerParams, current: () => boolean): Promise<TurnSteerResponse | undefined>
   }
@@ -409,8 +410,9 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         }
       } catch { /* A provider may have received the write. Keep the receipt reserved. */ }
       finally { release?.() }
+      const steered = action === 'steer' && status === 'accepted' && message && getRun(db, run.id)?.nativeRef === target.nativeRef
       transaction(db, () => {
-        if (action === 'steer' && status === 'accepted' && message && getRun(db, run.id)?.nativeRef === target.nativeRef) {
+        if (steered) {
           clearDraft()
           appendEvent(db, run.id, { type: 'message', role: 'user', text: message.text, final: true, steer: true })
         }
@@ -418,6 +420,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
           stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ? AND hash = ?').run(status, id, hash)
         }
       })
+      if (steered) deps.steer?.recorded?.(run.id)
       return active() ? { status } : denied
     }
     const message = action === 'reply' ? mobileMessage(text, raw.images, limit) : undefined

@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { maskCredentials } from '../../shared/contextualReply'
 import { sessionRefKey } from '../../shared/board'
 import { type ModelMention, modelMentions } from '../../shared/modelNames'
 import { agentLabel, choiceForModel, type ModelInfo, modelKey, modelLabel } from '../../shared/models'
@@ -9,10 +10,13 @@ import { FENCED_BLOCK, readLink } from '../../shared/parseMarkdown'
 import { expandHome, isOrbitDriven } from '../../shared/outside'
 import type { AgentChoice, CliProvider, Provider, Run } from '../../shared/types'
 import { mayTouchInBackground } from '../backgroundAccess'
+import type { Housekeeper } from '../housekeeping'
+import type { TurnWaits } from './waits'
 import { proposeStart } from '../managedRequests'
 import { directoryIdentity, isInside, orbitHome, realOrSelf } from '../paths'
 import type { DeliveryGuard } from '../providers/types'
-import { recentFolders } from '../sessions'
+import { recentFolders, type SessionsDeps } from '../sessions'
+import { unlessAborted } from '../timeout'
 import { stmt } from '../store/db'
 import { inShift } from '../store/shifts'
 import { getRun, USER_EVENTS, USER_MESSAGE } from '../store/runs'
@@ -242,8 +246,16 @@ const DEFERRED_START = /\b(?:at \d+|in \d+(?:\.\d+)?\s*[smh]|seconds?|minutes?|h
 const REQUEST_PREFIX = /^(?:(?:yes|agree|agreed|ok(?:ay)?)[,!]\s*)?(?:(?:can|could|would|will) you |let['’]s |i (?:want|need) you to |i['’]d like you to )?(?:please )?/iu
 const NEW_SESSION = /^(?:(?:start|create|launch|spin up) (?:an? )?(?:new |another )?|open (?:an? )?new |(?:hand|send|pass|transfer) (?:this|it) (?:off )?to (?:an? )?new )(?:(?:parent|top[ -]level|independent|standalone|root|separate) )?session\b/iu
 
-function parentRequest(text: string, prompt: string) {
-  if (/\b(?:not|never|don['’]t|unless|if|cancel|ignore|disregard|hold off|scratch that|never mind|nevermind|after|when|once|until|later|tomorrow|wait|tonight|scheduled?)\b/iu.test(text)) return
+const WITHDRAWN_OR_DEFERRED = /\b(?:not|never|don['’]t|unless|if|cancel|ignore|disregard|hold off|scratch that|never mind|nevermind|after|when|once|until|later|tomorrow|wait|tonight|scheduled?)\b/iu
+
+interface ParentRequest {
+  model?: string
+  effort?: string
+  project?: string
+}
+
+function parentRequest(text: string, prompt: string): ParentRequest | undefined {
+  if (WITHDRAWN_OR_DEFERRED.test(text)) return
   const sentences = text.trim().split(/[\r\n\u2028\u2029]|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
   const first = sentences.shift()?.replace(REQUEST_PREFIX, '')
   if (!first || !NEW_SESSION.test(first)) return
@@ -261,6 +273,58 @@ function parentRequest(text: string, prompt: string) {
       DEFERRED_START.test(task) || modelMentions(task).length)) return
   const effort = level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
   return { model, effort, project: project?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
+}
+
+// Reuse only the interpretation for this live composer turn, never the launch grant.
+const interpretations = new WeakMap<AbortSignal, { hk: Housekeeper; request?: ParentRequest }>()
+
+// Keep a quoted destination intact even if the task mentions another project. As in a
+// local command, an unquoted project consumes the full suffix, including any task prose.
+function completeProject(text: string, project: string) {
+  const destinations = [...text.matchAll(/\bin\s+(?:"([^"]+)"|“([^”]+)”|'([^']+)'|‘([^’]+)’|`([^`]+)`|([^"“'‘`].*?)$)(?=\s|[.,;:!?]|$)/giu)]
+  if (destinations.length !== 1) return false
+  const [, straight, curly, single, smart, code, bare] = destinations[0]!
+  return (straight ?? curly ?? single ?? smart ?? code ?? bare?.replace(/[.!?]$/u, '')) === project
+}
+
+// Only the composer instruction goes to the tool-free model. A proposed folder, task or agent
+// message never reaches it. Keep half the available review time for a proposal on short calls.
+async function classifyParentRequest(
+  jobs: NonNullable<SessionsDeps['handoffJobs']>, turn: AbortSignal, text: string, check: () => void,
+  lifetimeMs: number, signal?: AbortSignal,
+): Promise<ParentRequest | undefined> {
+  if (!text || text.length > 4096 || maskCredentials(text) !== text || /-----BEGIN .*PRIVATE KEY-----/u.test(text)) return
+  // Keep a launch condition distinct from a description of the work that follows it.
+  const instruction = text.split(/\s+to\s+/iu, 1)[0]!
+  if (WITHDRAWN_OR_DEFERRED.test(instruction) || awaitsApproval(text) ||
+      /\b(?:give it the prompt|ask me|check with me|confirm before)\b/iu.test(text)) return
+  const hk = jobs.housekeeper()
+  if (!hk) return
+  turn.throwIfAborted()
+  const cached = interpretations.get(turn)
+  if (cached?.hk === hk) return cached.request
+  const input = JSON.stringify({ message: text })
+  const timeout = AbortSignal.timeout(Math.max(0, Math.floor((lifetimeMs - LAUNCH_ALLOWANCE_MS) / 2)))
+  const stop = AbortSignal.any(signal ? [signal, turn, timeout] : [turn, timeout])
+  const current = () => {
+    stop.throwIfAborted()
+    if (jobs.housekeeper() !== hk) throw new Error('Housekeeping changed during the handoff.')
+    check()
+    return input
+  }
+  try {
+    const { value } = await unlessAborted(jobs.limited(() =>
+      hk.run<{ direct: boolean; project: string | null }>('parent_request', current(), current, stop)), stop)
+    current()
+    const valid = value.project === null || completeProject(text, value.project)
+    const request = value.direct === true && valid ? { project: value.project ?? undefined } : undefined
+    interpretations.set(turn, { hk, request })
+    return request
+  } catch {
+    signal?.throwIfAborted()
+    if (turn.aborted) throw new Error('The user request changed before the parent session started.')
+    return undefined
+  }
 }
 
 function matchesParentProject(db: DatabaseSync, project: string, folder: string, given: string | undefined, home: string) {
@@ -281,7 +345,11 @@ export async function directedStart(
   parent: Run & { nativeRef: string },
   choice: AgentChoice,
   words: UserWords | undefined,
-  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number; topLevel: boolean; sameFolder?: boolean; checkAccess?: () => void },
+  start: {
+    folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number
+    topLevel: boolean; sameFolder?: boolean; handoffJobs?: SessionsDeps['handoffJobs']; waits?: TurnWaits
+    checkAccess?: () => void; currentFolder?: () => Promise<string>
+  },
   signal?: AbortSignal,
 ) {
   const { folder, given, home, topLevel } = start
@@ -304,33 +372,50 @@ export async function directedStart(
     throw new Error('The original project folder could not be verified. Start a new session in the intended project.')
   }
   const grant = { folder, identity }
-  const requested = () => {
-    if (!words) return false
-    if (topLevel) {
-      const text = words.texts[0]!
-      const request = parentRequest(text, start.prompt)
-      if (!request) return false
-      const effort = request.effort ?? choiceForModel(choice.model, parent.fast, parent, choice.provider).effort
-      if (choice.effort !== effort) return false
-      if (request.model) {
-        if (!userNamedModel({ ...words, mentions: [modelMentions(request.model)] }, choice)) return false
-      } else if (choice.provider !== parent.provider || choice.model !== parent.model || words.mentions[0]!.length) return false
-      if (request.project) return matchesParentProject(db, request.project, folder, given, home)
-      return start.sameFolder && !text.match(PATHS)
+  const requested = async (): Promise<ProjectGrant | undefined> => {
+    if (!words) return
+    if (!topLevel) return userNamedProject(db, words, folder, given, home) ? grant : undefined
+    const text = words.texts[0]!
+    const request = parentRequest(text, start.prompt)
+    const effort = request?.effort ?? choiceForModel(choice.model, parent.fast, parent, choice.provider).effort
+    if (choice.effort !== effort) return
+    if (request?.model) {
+      if (!userNamedModel({ ...words, mentions: [modelMentions(request.model)] }, choice)) return
+    } else if (choice.provider !== parent.provider || modelKey(choice.model, choice.provider) !== modelKey(parent.model, parent.provider)) return
+    if (request?.project) return matchesParentProject(db, request.project, folder, given, home) ? grant : undefined
+    const checkDestination = !request?.model && !request?.effort &&
+      /\b(?:project|folder|repo)\b/iu.test(text) && start.handoffJobs?.housekeeper()
+    if (!request || (!request.model && words.mentions[0]!.length) || text.match(PATHS) || checkDestination) {
+      if (!start.handoffJobs || !start.waits || request?.model || request?.effort) return
+      const intent = await classifyParentRequest(start.handoffJobs, start.waits.parentCheck(parent.id, words.turnSeq),
+        text, checkLive, start.lifetimeMs, signal)
+      if (!intent) return
+      // A project name may have become ambiguous while the model was running.
+      if (intent.project) return matchesParentProject(db, intent.project, folder, undefined, home) ? grant : undefined
     }
-    return userNamedProject(db, words, folder, given, home)
+    if (start.sameFolder) return grant
+    // The agent guessed a destination. Use the verified source with the same checks as an omitted folder.
+    if (!start.currentFolder) return
+    const source = await start.currentFolder()
+    if (isInside(realOrSelf(orbitHome()), source) && !isScratchWorkspace(source)) return
+    const original = launchDirectory(db, parent.id)
+    if (original && original === projectIdentity(source)) return { folder: source, identity: original }
   }
   const sameRequest = (live: Run) => {
     start.checkAccess?.()
     const current = currentComposerRequest(db, live, topLevel ? 'parent' : 'mac')
     if (!words || current?.turnSeq !== words.turnSeq || current.seq !== (words.retrySeq ?? words.seq)) throw new Error(`The user request changed before the ${kind} session started.`)
   }
-  if (words && requested()) return launchGrant(db, parent, grant, words.seq, sameRequest, topLevel, signal)
-  if (topLevel) {
+  const checkLive = () => {
     const live = getRun(db, parent.id)
     if (!live) throw new Error('The session requesting a handoff is gone.')
     sameRequest(live)
   }
+  const began = Date.now()
+  const approved = await requested()
+  if (words && approved) return launchGrant(db, parent, approved, words.seq, sameRequest, topLevel, signal)
+  signal?.throwIfAborted()
+  if (topLevel) checkLive()
   const label = topLevel ? agentLabel(choice.model, choice.fast, choice.effort, choice.provider) : modelLabel(choice.model, choice.provider)
   // Only a session the user works in from Orbit's composer shows a proposal; a shift runs with no one to approve it.
   if (!topLevel && (parent.origin !== 'orbit' || inShift(db, parent.id))) {
@@ -340,7 +425,7 @@ export async function directedStart(
   const outcome = await proposeStart(db, parent.id, {
     provider: choice.provider as CliProvider, model: label, folder, task: start.prompt.trim(),
     ...(topLevel && { topLevel }),
-  }, Math.min(PROPOSAL_LIFETIME_MS, Math.max(0, start.lifetimeMs - LAUNCH_ALLOWANCE_MS)), signal)
+  }, Math.min(PROPOSAL_LIFETIME_MS, Math.max(0, start.lifetimeMs - (Date.now() - began) - LAUNCH_ALLOWANCE_MS)), signal)
   signal?.throwIfAborted()
   if (outcome !== 'accepted') {
     throw new Error(outcome === 'dismissed'
@@ -383,6 +468,7 @@ function launchGrant(
     onNativeCreate: () => { creation = 'creating' },
   })
   return {
+    folder: grant.folder,
     guard,
     claim(child: Run) {
       if (topLevel) {

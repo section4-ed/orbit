@@ -50,6 +50,24 @@ interface Wait {
 /** The waits under way, checked again when either run changes (changed) and ended with their caller's turn (turnEnded). */
 export class TurnWaits {
   private readonly waits = new Set<Wait>()
+  private readonly parentChecks = new Map<string, { turn: number; controller: AbortController }>()
+
+  /** A proposed launch can change during a turn. Only the original instruction is reusable. */
+  parentCheck(caller: string, turn: number): AbortSignal {
+    const active = this.parentChecks.get(caller)
+    if (active?.turn === turn) return active.controller.signal
+    active?.controller.abort()
+    if (this.closed) return AbortSignal.abort()
+    const controller = new AbortController()
+    this.parentChecks.set(caller, { turn, controller })
+    return controller.signal
+  }
+
+  endParentCheck(caller: string): void {
+    this.parentChecks.get(caller)?.controller.abort()
+    this.parentChecks.delete(caller)
+  }
+
   private closed = false
 
   // One explicitly requested handoff per composer turn. Keep the message number so a later
@@ -220,6 +238,7 @@ export class TurnWaits {
    * supervisor broadcasts (changed) before it says a turn ended.
    */
   turnEnded(run: Pick<Run, 'id'>): void {
+    this.endParentCheck(run.id)
     this.handoffs.delete(run.id)
     for (const wait of [...this.waits]) if (wait.caller === run.id) wait.done({ kind: 'caller-ended' })
   }
@@ -227,6 +246,8 @@ export class TurnWaits {
   /** Orbit is quitting: every wait ends now, and none starts after. */
   close(): void {
     this.closed = true
+    for (const { controller } of this.parentChecks.values()) controller.abort()
+    this.parentChecks.clear()
     this.handoffs.clear()
     for (const wait of [...this.waits]) wait.done({ kind: 'closed' })
   }

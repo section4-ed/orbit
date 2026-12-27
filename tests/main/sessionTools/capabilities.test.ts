@@ -38,7 +38,7 @@ describe('capability registry', () => {
 
   it.each([
     ['live MCP progress', 'live-mcp-progress'], ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
-    ['copy markdown', 'response-actions'], ['find bookmarks', 'saved-replies'], ['previous prompt', 'thread-navigation'],
+    ['send a response to a new session', 'response-actions'], ['copy markdown', 'response-actions'], ['find bookmarks', 'saved-replies'], ['previous prompt', 'thread-navigation'],
     ['sync reply drafts', 'reply-drafts'],
     ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
@@ -46,7 +46,8 @@ describe('capability registry', () => {
     ['automatically mark successful runs as done', 'managed-auto-done'],
     ['inline link previews', 'linked-work'],
     ['failed agent run', 'managed-failure'], ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
-    ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
+    ['new parent session', 'start_parent_session'], ['separate conversation', 'start_parent_session'],
+    ['send that issue to a new session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
     ['link a session to a Linear issue', 'linear-projects'], ['tracker operations', 'connectors'],
     ['create a Linear project', 'connectors'], ['update Linear projects', 'connectors'],
     ['browse Linear projects', 'linear-projects'], ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
@@ -165,7 +166,12 @@ describe('capability registry', () => {
         expect(matches(lead.id, true)).toHaveLength(1)
       }
       const handoff = () => JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, exposed, {})).matches[0]
-      expect(handoff()).toMatchObject({ exposure: 'listed', approval: 'scope', access: 'unverified' })
+      expect(handoff()).toMatchObject({
+        exposure: 'listed', approval: 'scope', access: 'unverified',
+        limitation: expect.stringContaining('one immediate start without special wording'),
+      })
+      expect(JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, [], {})).matches[0])
+        .toMatchObject({ exposure: 'absent', access: 'setup' })
       db.prepare('INSERT INTO shift_items(id, task, folder, position, run_id) VALUES (?, ?, ?, ?, ?)')
         .run('sample-shift', 'Check the export', opts.folder, 0, lead.id)
       expect(handoff()).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Shift') })

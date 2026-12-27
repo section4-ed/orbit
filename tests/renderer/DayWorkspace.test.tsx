@@ -313,9 +313,26 @@ describe('Plan day workspace', () => {
     click('Previous day')
     view.rerender(<DayWorkspace {...props} now={at('18:00')} />)
     expect(morning()).toHaveAttribute('aria-pressed', 'true')
-    click('Back to today')
-    expect(screen.getByRole('button', { name: /Wrap-up/ })).toHaveAttribute('aria-current', 'time')
+    const back = screen.getByRole('button', { name: 'Back to today' })
+    back.focus()
+    fireEvent.click(back, { detail: 0 })
+    const wrap = screen.getByRole('button', { name: /Wrap-up/ })
+    expect(wrap).toHaveAttribute('aria-current', 'time')
+    expect(wrap).toHaveFocus()
     expect(props.onFollowUp).not.toHaveBeenCalled()
+  })
+
+  it('keeps keyboard focus in the day rail when returning to a day off', () => {
+    const source = { ...JSON.parse(snapshot()), workingHours: [] }
+    source.account.provider = 'Google Calendar'
+    render(<DayWorkspace {...defaultProps()} sourceText={JSON.stringify(source)} />)
+    click('Confirm and save snapshot')
+    click('Next day')
+    const back = screen.getByRole('button', { name: 'Back to today' })
+    back.focus()
+    fireEvent.click(back, { detail: 0 })
+    expect(screen.getByRole('heading', { level: 1, name: 'Day off' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Previous day' })).toHaveFocus()
   })
 
   it('keeps the date of a local meeting draft and the selected side of midnight', () => {

@@ -83,6 +83,8 @@ function DayWorkspaceBody({
   const scheduleRef = useRef<HTMLElement>(null)
   const middleRef = useRef<HTMLDivElement>(null)
   const activeEntry = useRef<HTMLButtonElement>(null)
+  const previousDayButton = useRef<HTMLButtonElement>(null)
+  const focusAfterReturn = useRef(false)
   const restored = useRef(false)
   const preview = useRef<HTMLDivElement>(null)
 
@@ -148,13 +150,17 @@ function DayWorkspaceBody({
   const missingSelection = !!wantedId && !selected
   const onBreak = !selected && rail.find(item => item.kind === 'morning')?.breaks?.some(item => item.start <= now && now < item.end)
   useLayoutEffect(() => {
-    if (!scheduleReady) return
-    if (!restored.current || incoming !== undefined) {
+    if (scheduleReady && (!restored.current || incoming !== undefined)) {
       activeEntry.current?.scrollIntoView?.({
         block: selection && incoming === undefined ? 'nearest' : 'center', inline: 'nearest', container: 'nearest',
       } as ScrollIntoViewOptions)
     }
-    restored.current = false
+    if (scheduleReady) restored.current = false
+    if (focusAfterReturn.current) {
+      focusAfterReturn.current = false
+      const target = activeEntry.current ?? previousDayButton.current
+      target?.focus({ preventScroll: true })
+    }
   }, [scheduleReady, selected?.id, incoming, selection])
 
   const selectedMeeting = selected?.meeting?.kind === 'protected' ? undefined : selected?.meeting
@@ -291,14 +297,17 @@ function DayWorkspaceBody({
         <div className={styles.railHeader}>
           <div className={styles.dateRow}>
             <h2><time dateTime={day}>{dateLabel}</time></h2>
-            <Button size="xs" hierarchy="ghost" iconOnly startIcon={<ChevronLeft />} aria-label="Previous day" onClick={() => stepDay(-1)} />
+            <Button ref={previousDayButton} size="xs" hierarchy="ghost" iconOnly startIcon={<ChevronLeft />} aria-label="Previous day" onClick={() => stepDay(-1)} />
             <Button size="xs" hierarchy="ghost" iconOnly startIcon={<ChevronRight />} aria-label="Next day" onClick={() => stepDay(1)} />
           </div>
           <div className={styles.clock}>
             {day === today
               ? <time dateTime={new Date(now).toISOString()} title={zone}>{clock.format(now)}</time>
               : <span title={zone}>{zoneLabel}</span>}
-            {selection && (!current || selected?.id !== current.id) && <button type="button" onClick={() => choose(null)}>
+            {selection && (!current || selected?.id !== current.id) && <button type="button" onClick={event => {
+              focusAfterReturn.current = event.detail === 0
+              choose(null)
+            }}>
               <Crosshair size={13} aria-hidden />{day === today ? 'Back to now' : 'Back to today'}
             </button>}
           </div>

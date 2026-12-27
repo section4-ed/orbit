@@ -406,6 +406,67 @@ it('reads indexed session neighbors and returns only safe, live previews', async
   expect(await h.read('resolve', `orbit://reminder/${reminder}`)).toEqual({ status: 'unavailable' })
 })
 
+it('resolves only eligible Home sessions without reading linked work or expanding access', async () => {
+  const h = await setup()
+  const ensureGroups = vi.fn(async () => {})
+  const home = mobileHome({ ...h.deps, work: { ...h.deps.work, ensureGroups } }, 'phone', h.current)
+  const resolve = (workTarget: string, extra = {}) =>
+    home('phone', { action: 'work', workSection: 'resolve', workTarget, includeCopilot: true, ...extra })
+  const unavailable = { status: 'unavailable' }
+  const codex = createRun(h.db, { provider: 'codex', nativeRef: 'parent-ref', folder: h.root, instruction: 'Second session',
+    permissionProfile: 'auto', model: 'fixture', effort: null, status: 'idle' })
+  h.controls(false)
+  h.extend(false)
+  const held = vi.spyOn(h.deps.supervisor, 'terminalHolds')
+  expect(unpack(await resolve(runLink(codex)!))).toEqual({ item: { kind: 'session', session: sessionCard(codex), title: codex.title } })
+  expect(held).toHaveBeenCalledTimes(1)
+  held.mockReturnValueOnce(true)
+  expect(await resolve(runLink(codex)!)).toEqual(unavailable)
+  held.mockRestore()
+  for (const kind of ['task', 'meeting', 'site', 'reminder', 'shift', 'agent', 'group']) {
+    expect(await resolve(`orbit://${kind}/design-review`)).toEqual(unavailable)
+  }
+  expect(await resolve(h.url, { offset: 0 })).toEqual({ status: 'invalid' })
+  expect(await resolve(h.url, { text: 'extra' })).toEqual({ status: 'invalid' })
+  expect(await resolve(h.url + '/extra')).toEqual(unavailable)
+  expect(await resolve('orbit://project/reserved')).toEqual(unavailable)
+  expect(await resolve('orbit://session/codex/missing')).toEqual(unavailable)
+  h.hidden.add('codex')
+  expect(await resolve(runLink(codex)!)).toEqual(unavailable)
+  setRunDone(h.db, h.run.id, true)
+  expect(await resolve(h.url)).toEqual(unavailable)
+  h.controls(true)
+  h.extend(true)
+  h.hidden.clear()
+  expect(unpack(await resolve(runLink(codex)!))).toMatchObject({ item: { session: sessionCard(codex) } })
+  expect(ensureGroups).not.toHaveBeenCalled()
+  expect(h.plan).not.toHaveBeenCalled()
+  expect(h.mobileDraft).not.toHaveBeenCalled()
+  expect(h.pinReads).not.toHaveBeenCalled()
+  expect(unpack(await resolve(meeting))).toMatchObject({ item: { kind: 'meeting', title: 'Design review' } })
+  h.revoke()
+  expect(await resolve(h.url)).toEqual({ status: 'denied' })
+})
+
+it('rechecks linked work access after loading groups for a preview or its neighbors', async () => {
+  const h = await setup()
+  const id = randomUUID()
+  const workTarget = objectUrl(h.db, 'group', 'agent:' + id)
+  const agentGroups = vi.fn(() => [{ id, label: 'Reviews' }])
+  const ensureGroups = vi.fn(async () => {})
+  const home = mobileHome({ ...h.deps, work: { ...h.deps.work, ensureGroups, agentGroups } }, 'phone', h.current)
+  const read = (workSection: string) => home('phone', { action: 'work', workSection, workTarget })
+  expect(unpack(await read('resolve'))).toMatchObject({ item: { kind: 'group', title: 'Reviews' } })
+  for (const section of ['resolve', 'links']) {
+    const pending = read(section)
+    h.extend(false)
+    h.extend(true)
+    expect(await pending).toEqual({ status: 'unavailable' })
+  }
+  expect(ensureGroups).toHaveBeenCalledTimes(3)
+  expect(agentGroups).toHaveBeenCalledTimes(1)
+})
+
 it('checks current card identity, ownership, permission, Done support and literal Orbit addresses', async () => {
   const h = await setup()
   const oldMac = h.connect({ ...h.deps, work: { ...h.deps.work, day: undefined } })

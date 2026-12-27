@@ -8,11 +8,9 @@ import { CLOSED_LIST_MS } from '../../shared/todos'
 import type { Run } from '../../shared/types'
 import { httpUrl } from '../../shared/urls'
 import { isDismissedSessionLink } from '../deepLink'
-import { heldOnBoard } from '../sessions'
 import type { SitesHub } from '../sites/index'
 import { linkedSiteTitle, siteRelations } from '../sites/siteRelations'
 import { afterCommit, stmt, transaction } from '../store/db'
-import { externalSessionOfRun } from '../store/external'
 import { linkedWork, linkWork, objectKey } from '../store/linkedWork'
 import { getRun, newestRunOf } from '../store/runs'
 import { getSetting } from '../store/settings'
@@ -106,6 +104,11 @@ interface Preview {
   state?: string
 }
 
+// A preview requests a URL. The separate Linked tab requests a card ID and keeps its access instructions.
+export function isLinkPreview(raw: Record<string, unknown>) {
+  return raw.action === 'work' && (raw.workSection === 'resolve' || (raw.workSection === 'links' && !!address(raw.workTarget)))
+}
+
 export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
   const { db, work } = deps
   const sources = work?.day
@@ -132,7 +135,7 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
     const target = run && targetOf(run, true, deps.copilotHome?.() === true)
     if (!run || !target || !selected(deps, target, run, true, !!deps.saveSessionDone)) return
     const link = runAddress(run)
-    if (!link || isDismissedSessionLink(db, link) || heldOnBoard(deps, run, externalSessionOfRun(db, run.id))) return
+    if (!link || isDismissedSessionLink(db, link)) return
     return run
   }
 
@@ -339,14 +342,22 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
   }
 
   async function read(raw: Record<string, unknown>, active: () => boolean = () => true) {
-    if (!sources) return status('unsupported')
-    const grant = revision()
-    const current = () => live(active) && revision() === grant
-    if (!current()) return status('locked')
     const { action, workSection, workTarget, offset = 0 } = raw
     if (action !== 'work' || Object.keys(raw).some(key => !['action', 'workSection', 'workTarget', 'offset'].includes(key)) ||
         typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > offsetLimit) return status('invalid')
+    const target = workSection === 'resolve' ? address(workTarget) : null
+    if (workSection === 'resolve' && (!target || Object.hasOwn(raw, 'offset'))) return status('invalid')
+    // Resolving a session uses the same eligibility checks as opening it. Listing its neighbors still needs linked work.
+    const session = target?.kind === 'session'
+    const grant = revision()
+    const current = () => (session ? active() : live(active)) && revision() === grant
+    if (!current()) return status('locked')
+    if (!session && !sources) return status('unsupported')
     try {
+      if (work?.ensureGroups && (workSection === 'links' || target?.kind === 'group')) {
+        await work.ensureGroups()
+        if (!current()) return status('locked')
+      }
       if (workSection === 'today' && workTarget === undefined) return await today(offset, current)
       if (workSection === 'reminders') {
         if (Object.hasOwn(raw, 'offset') || (workTarget !== undefined &&
@@ -361,9 +372,8 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
       if (workSection === 'links' && (address(workTarget) || (typeof workTarget === 'string' && cardPattern.test(workTarget)))) {
         return await links(workTarget, offset, current)
       }
-      if (workSection === 'resolve' && raw.offset === undefined) {
-        const target = address(workTarget)
-        const url = target && orbitUrl(target)
+      if (target) {
+        const url = orbitUrl(target)
         if (!url) return status('invalid')
         const local = target.kind === 'meeting' ? await plan() : undefined
         if (!current()) return status('locked')

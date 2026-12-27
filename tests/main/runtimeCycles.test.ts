@@ -4,6 +4,7 @@ import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
 import { transformWithEsbuild } from 'vite'
 import { describe, expect, it } from 'vitest'
+import { mapLimited } from '../../src/main/skills/common'
 
 const root = join(__dirname, '..', '..')
 const src = join(root, 'src')
@@ -81,17 +82,16 @@ describe('static runtime imports', () => {
     const { options } = ts.parseJsonConfigFileContent(config, ts.sys, root, undefined, configPath)
     const resolutionCache = ts.createModuleResolutionCache(root, (file) => file, options)
     const sources = new Set(files)
-    const graph = new Map<string, string[]>()
-
-    for (const file of files) {
+    // Overlap esbuild round trips while keeping the graph in sorted file order.
+    const graph = new Map(await mapLimited(files, 4, async file => {
       const specifiers = await staticSpecifiers(file, readFileSync(file, 'utf8'))
       const dependencies: string[] = []
       for (const specifier of specifiers) {
         const resolved = ts.resolveModuleName(specifier, file, options, ts.sys, resolutionCache).resolvedModule
         if (resolved && sources.has(resolved.resolvedFileName)) dependencies.push(resolved.resolvedFileName)
       }
-      graph.set(file, dependencies)
-    }
+      return [file, dependencies] as const
+    }))
 
     expect(findCycles(graph)).toEqual([])
   })

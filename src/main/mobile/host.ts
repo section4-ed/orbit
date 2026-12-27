@@ -9,6 +9,7 @@ import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { stmt, transaction } from '../store/db'
 import { mobileAlerts } from './alerts'
 import { dropWaitingFollowUps } from './controls'
+import { isLinkPreview } from './day'
 import { cancelMobileSearch } from './explore'
 import { enrollment } from './enrollment'
 import { mobileDisplay, mobileHome } from './home'
@@ -348,7 +349,7 @@ export class MobileHost {
             }
           }
         } else if (peer === grant.peer && grant.target === 'home' && isRecord(request) &&
-                   typeof request.action === 'string' && request.action.startsWith('work') && !this.workEnabled) {
+                   typeof request.action === 'string' && request.action.startsWith('work') && !this.workEnabled && !isLinkPreview(request)) {
           // Existing sealed grants predate access to tasks, shifts and saved agents.
           result = { status: 'locked' }
         } else {

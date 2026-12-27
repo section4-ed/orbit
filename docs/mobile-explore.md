@@ -11,7 +11,9 @@ Open **Session details** from the conversation toolbar.
 
 ## Scope and access
 
-Full search, History, Activity and Files require controls for the paired Home connection. Linked work and Orbit link previews also require the expanded grant on a compatible Mac. In **Settings → Mobile**, choose **Enable controls** or the upgrade button shown for your pairing. The Mac checks current access and eligibility on each read, including pages and previews. Protected calendar time has no phone detail view. The phone uses bounded previews for linked records, and the Mac remains the place to see full briefs and project files.
+A session link in a conversation works with standard Home access if the phone can open that session. Tap the link, then **Open session**. If the Mac can’t show a preview, the link appears unavailable.
+
+Full search, History, Activity and Files require controls for the paired Home connection. Linked work and previews of other Orbit records require the expanded grant on a compatible Mac. In **Settings → Mobile**, choose **Enable controls** or the upgrade button shown for your pairing. The Mac checks current access and eligibility on each read, including pages and previews. Protected calendar time has no phone detail view. The phone uses bounded previews for linked records, and the Mac remains the place to see full briefs and project files.
 
 History and search cover user and assistant messages in Orbit’s event recording. Provider-only history, unrecorded tool output, and attachments stored as paths are outside the scope. Files is a view of recorded content and references. It never opens a local file, follows a symlink, loads a URL, or runs a Git command. It omits references outside the session’s project. Recorded prose is presented with common local path forms removed. Code and diff previews show up to 8,000 UTF-16 units with a shortened-preview label. Embedded images are bounded in bytes and decoded dimensions. Preview discovery scans the first 160,000 UTF-16 units of each recorded assistant message and keeps up to 16 previews or references per event.
 

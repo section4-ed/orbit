@@ -467,14 +467,18 @@ describe('NotificationBell in the navigation', () => {
   })
 
   it('over Settings, Escape closes the open list first, and the next Escape goes Back', async () => {
-    await renderBellIn()
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    // The Escape handlers need the real shell and menu, not the sample board's sessions.
+    const { settings, agents, notifications, update } = sampleSeed()
+    render(<App bridge={createFixtureBridge({ settings, agents, notifications, update })} />)
+    const gear = await screen.findByRole('button', { name: 'Settings' })
+    const trigger = await screen.findByRole('button', { name: 'Notifications, 3 unread' })
+    fireEvent.click(gear)
     await screen.findByRole('heading', { name: 'Settings' })
-    fireEvent.click(bell())
+    fireEvent.click(trigger)
     fireEvent.keyDown(within(panel()!).getByRole('button', { name: 'All release notes' }), { key: 'Escape' })
     expect(panel()).toBeNull()
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
-    fireEvent.keyDown(bell(), { key: 'Escape' })
+    fireEvent.keyDown(trigger, { key: 'Escape' })
     expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull()
   })
 

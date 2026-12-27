@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { StatementSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { sessionLink } from '../../../src/shared/orbitLinks'
 import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { MobileHost } from '../../../src/main/mobile/host'
@@ -423,6 +424,31 @@ async function statusHost(...helpers: ReturnType<typeof pipe>[]) {
 }
 
 const response = async (p: ReturnType<typeof pipe>) => JSON.parse(await p.receive())
+
+it('opens the same session as Home through a link with an older Work grant or controls off', async () => {
+  const h = await statusHost()
+  const send = async (request: object, peer = 'peer') => {
+    h.foreground.request(request, peer)
+    return response(h.foreground)
+  }
+  const resolve = { action: 'work', workSection: 'resolve', workTarget: sessionLink('claude', h.target.nativeRef), includeCopilot: true }
+  expect(h.host.extended).toBe(false)
+  for (const controls of [true, false]) {
+    if (!controls) await h.host.setControls(false)
+    expect(h.host.interactive).toBe(controls)
+    expect(await send(resolve, 'other')).toEqual({ status: 'denied' })
+    const result = await send(resolve)
+    expect(result.status).toBe('ok')
+    const { item } = JSON.parse(result.explore)
+    expect(item).toMatchObject({ kind: 'session', session: h.card })
+    expect(await send({ action: 'read', session: item.session, includeDone: true })).toMatchObject({ status: 'ok', session: h.card })
+    expect(await send({ ...resolve, workTarget: 'orbit://meeting/example' })).toEqual({ status: 'unavailable' })
+    expect(await send({ ...resolve, workSection: 'links' })).toEqual({ status: 'unavailable' })
+  }
+  expect(await send({ action: 'work', workSection: 'links', workTarget: h.card })).toEqual({ status: 'locked' })
+  expect(await send({ action: 'work', workSection: 'tasks' })).toEqual({ status: 'locked' })
+  expect(await send({ ...resolve, action: 'workTaskAdd' })).toEqual({ status: 'locked' })
+})
 
 it('gives only authenticated Home summaries their own status helper and restricts its requests', async () => {
   const status = pipe()

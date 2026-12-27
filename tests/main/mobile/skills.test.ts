@@ -94,6 +94,10 @@ it.each([true, false])('shares one catalog, repository walk and injection for co
 
 it('rediscovers Gemini skills after a refused start without starting another child', async () => {
   const h = await setup('gemini', false)
+  // Keep both starts on the final-response path while real skill files load.
+  // The pending receipt transition is exercised separately in reconnect.test.ts.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
   const { projects, models, revision } = h.board
   const request = { action: 'start', project: projects[0]!.id, model: models[0]!.id, effort: models[0]!.effort,
     revision, text: 'Fixture request', pendingReceipt: true }

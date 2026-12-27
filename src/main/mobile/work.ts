@@ -14,7 +14,7 @@ import { objectUrl } from '../store/linkedWork'
 import { getRun, lastEventSeq } from '../store/runs'
 import { recentShiftRuns } from '../store/shifts'
 import { closeTodo, createTodo, openTodoPage } from '../store/todos'
-import { mobileDay } from './day'
+import { isLinkPreview, mobileDay } from './day'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { selected, targetOf, type MobileDeps } from './run'
 
@@ -182,18 +182,25 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, value)
 
   return async (raw: Record<string, unknown>) => {
-    if (!work) return status('unsupported')
-    if (!permitted()) return status('locked')
     const { action, id, text, offset, workSection, workTarget, generation, confirmed } = raw
     const only = (...fields: string[]) => Object.keys(raw).every(key => key === 'action' || fields.includes(key))
+    if (isLinkPreview(raw)) {
+      const result = await day.read(raw, active)
+      // Installed phones interpret invalid as an older Mac, even for a broken URL in a valid preview request.
+      const brokenLink = result.status === 'invalid' && workSection === 'resolve' &&
+        typeof workTarget === 'string' && only('workSection', 'workTarget')
+      return result.status === 'locked' || brokenLink ? status('unavailable') : result
+    }
+    if (!work) return status('unsupported')
+    if (!permitted()) return status('locked')
     try {
       if (action === 'work') {
-        if (work.ensureGroups && deps.extended?.() && (workSection === 'agents' || workSection === 'links' || workSection === 'resolve')) {
+        if (work.ensureGroups && deps.extended?.() && workSection === 'agents') {
           const grant = deps.controlRevision?.()
           await work.ensureGroups()
           if (!permitted() || !deps.extended() || deps.controlRevision?.() !== grant) return status('locked')
         }
-        if (workSection === 'today' || workSection === 'reminders' || workSection === 'links' || workSection === 'resolve') {
+        if (workSection === 'today' || workSection === 'reminders' || workSection === 'links') {
           return deps.extended?.() === false ? status('locked') : day.read(raw, active)
         }
         const start = offset ?? 0

@@ -339,7 +339,10 @@ describe('App', () => {
   })
 
   it('keeps the right sidebar closed across families and restart, then reopens it across families', async () => {
-    const bridge = homeBridge()
+    // Mount only the two families and the subagent session visited on each trip through Home.
+    const { agents, outside } = sampleSeed()
+    const seed = { agents, outside: outside?.filter(row => ['o9', 'o13', 'o16'].includes(row.parentId ?? row.id)) }
+    const bridge = createFixtureBridge({ ...seed, settings: SETTLED })
     const read = vi.spyOn(bridge.settings, 'get')
     const write = vi.spyOn(bridge.settings, 'set')
     const first = 'Harbor: review gate'
@@ -369,7 +372,7 @@ describe('App', () => {
     expect(saved).toBe('off')
     unmount()
     const restarted = createFixtureBridge({
-      ...sampleSeed(),
+      ...seed,
       settings: { ...SETTLED, 'ui.selected': 'session:outside:o13', 'ui.sessionSidebar': saved ?? '' },
     })
     const startup = deferred()

@@ -7,6 +7,7 @@ import { slackScreen } from '../managedSlack'
 import { PortableAgents } from '../portableAgents'
 import { ManagedAgentConversation } from '../sessionTools/managedAgents'
 import type { SessionsDeps } from '../sessions'
+import { recoverPlanHandoffs } from './instructionUpgrade'
 import { upgradeManagedPlans } from './planUpgrade'
 
 interface ManagedOptions {
@@ -44,7 +45,17 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
   const conversation = new ManagedAgentConversation(sessions.db, portable, runs, sessions.home, composerChanged)
   onComposerRequests(sessions.db, composerChanged)
 
+  const upgrade = (retry?: Revision) => upgradeManagedPlans({
+    db: sessions.db, agents: portable, stopped: () => disposed || quitting(),
+    providerShown: sessions.providerShown, changed: broadcast, retry,
+    organizer: options.planOrganizer && { provider: options.planOrganizer, jobs: options.jobs },
+  })
+
   return {
+    retryPlan(ref: Revision) {
+      if (!ref?.id || !Number.isInteger(ref.revision)) throw new Error('Choose an agent revision.')
+      return upgrade(ref)
+    },
     portable,
     runs,
     conversation,
@@ -56,13 +67,11 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
     },
     start() {
       if (removeWake || disposed || quitting()) return
+      recoverPlanHandoffs(sessions.db, portable)
       runs.start()
       removeWake = options.onResume(() => void runs.tick())
       broadcast({ kind: 'managed' })
-      void upgradeManagedPlans({ db: sessions.db, agents: portable, stopped: () => disposed || quitting(),
-        providerShown: sessions.providerShown, changed: broadcast,
-        organizer: options.planOrganizer && { provider: options.planOrganizer, jobs: options.jobs },
-      }).catch(() => (sessions.log ?? console.warn)('[orbit] could not finish the local managed plan upgrade'))
+      void upgrade().catch(() => (sessions.log ?? console.warn)('[orbit] could not finish the local managed plan upgrade'))
     },
     dispose() {
       if (disposed) return

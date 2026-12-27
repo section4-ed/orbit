@@ -24,6 +24,7 @@ export interface PortableBridge {
   /** Omit ids to discover drafts. A run update reads only its known agents. */
   list(ids?: string[], mode?: 'status'): Promise<DraftList>
   save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
+  retryPlan?(draft: Revision): Promise<void>
   reviewPlan?(draft: Revision): Promise<PlanReview>
   answerPlan?(draft: Revision, review: PlanReview, accept: boolean): Promise<void>
   history(id: string): Promise<AgentDraft[]>

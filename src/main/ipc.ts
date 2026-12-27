@@ -7,7 +7,7 @@ import type { McpProgress } from './providers/mcpProgress'
 import { editableTrackerPolicy, parseTrackerScope, saveEditedPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
-import { answerPlan, planReviews, reviewPlan } from './agents/instructionUpgrade'
+import { answerPlan, planUpgradeStatus, reviewPlan } from './agents/instructionUpgrade'
 import { managedEditorUpdates, type ManagedEditorScope } from './agents/editorUpdates'
 import type { ManagedRuntime } from './agents/runtime'
 import { removeSessionNotices, type sessionCompletion } from './sessionCompletion'
@@ -354,7 +354,8 @@ export interface IpcOptions {
   managed: {
     runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'revise' | 'setAutoDone' | 'schedule' | 'state'>
     conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState'>
-    portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list'>
+    portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list' | 'rollbackRevision'>
+    retryPlan: ManagedRuntime['retryPlan']
     saveAgent: ManagedRuntime['saveAgent']
   }
   completion: ReturnType<typeof sessionCompletion>
@@ -457,7 +458,7 @@ export function registerIpc(
     ready: launch,
     scanOutside,
     sessions,
-    managed: { runs: managed, conversation: managedConversation, portable, saveAgent },
+    managed: { runs: managed, conversation: managedConversation, portable, retryPlan, saveAgent },
     completion,
     forYou = () => undefined,
     standing = () => undefined,
@@ -1115,10 +1116,11 @@ export function registerIpc(
     for (const draft of list.drafts) {
       if (!draft.imported && draft.definition.schemaVersion === 2) draft.definition = asStructured(draft.definition)
     }
-    const reviews = !ids && mode !== 'status' && planReviews(db, list.drafts)
-    return { ...list, ...(reviews && { planReviews: reviews }), model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
+    const upgrade = !ids && mode !== 'status' && planUpgradeStatus(db, list.drafts)
+    return { ...list, ...upgrade, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
   })
   handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
+  handle('orbit:portable:retryPlan', (_e, ref: Revision) => retryPlan(ref))
   handle('orbit:portable:reviewPlan', (_e, ref: Revision) => reviewPlan(db, portable, ref))
   handle('orbit:portable:answerPlan', (_e, ref: Revision, review: unknown, accept: unknown) => {
     answerPlan(db, portable, managed, ref, review, accept)

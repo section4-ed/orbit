@@ -28,6 +28,7 @@ export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt:
 export type TestResult = { actual: string; reason: string }
 export type PlanReview = { plan: StructuredPlan; token: string }
 export type DraftList = {
+  planRetryIssues?: Record<string, string>
   planReviews?: Record<string, true>
   drafts: AgentDraft[]
   /** Unbound template proposals and the subset covered by the approved Plan schedule. */
@@ -88,6 +89,7 @@ export const REVIEWER: AgentDefinition = {
   ],
 }
 
+export class PlanLengthError extends Error {}
 export const MAX_DEFINITION_BYTES = 65536
 const token = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_|sk-|xox[baprs]-)[\w-]{12,}|\bBearer\s+[\w.-]{12,})/i
 export function rejectCredentials(text: string) {
@@ -125,7 +127,7 @@ function parseStructuredPlan(raw: Record<string, unknown>): StructuredPlan {
     },
   }
   const prompt = compilePlan(definition)
-  if (prompt.length > 12000) throw new Error('Shorten the plan to 12,000 generated characters or fewer.')
+  if (prompt.length > 12000) throw new PlanLengthError('Shorten the plan to 12,000 generated characters or fewer.')
   rejectCredentials(definition.name)
   rejectCredentials(prompt)
   if (new TextEncoder().encode(JSON.stringify(planContent(definition), null, 2)).length > MAX_DEFINITION_BYTES)

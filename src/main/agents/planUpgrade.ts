@@ -1,5 +1,6 @@
 import { setImmediate as yieldToApp } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Revision } from '../../shared/portableAgents'
 import { sessionKey } from '../../shared/thread'
 import { CLI_PROVIDERS, type ChangeEvent, type Provider, type Run } from '../../shared/types'
 import type { PortableAgents } from '../portableAgents'
@@ -15,6 +16,7 @@ interface Options {
   db: DatabaseSync
   agents: PortableAgents
   organizer?: Organizer
+  retry?: Revision
   stopped(): boolean
   providerShown?: (provider: Provider) => boolean
   changed(event: ChangeEvent): void
@@ -23,15 +25,18 @@ interface Options {
 export function upgradeManagedPlans(options: Options): Promise<void> {
   const { db } = options
   const current = active.get(db)
+  if (current && options.retry) return Promise.reject(new Error('An upgrade is in progress. Try again when it finishes.'))
   if (current) return current
   const upgrade = runUpgrade(options).finally(() => active.delete(db))
   active.set(db, upgrade)
   return upgrade
 }
 
-async function runUpgrade({ db, agents, stopped, providerShown, changed, organizer }: Options) {
+async function runUpgrade({ db, agents, stopped, providerShown, changed, organizer, retry }: Options) {
   await yieldToApp()
   if (stopped()) return
+  if (retry && (!organizer || !hasTable(db, 'managed_instruction_upgrade')))
+    throw new Error('No plan is available to retry.')
   // Snapshot UUID folders once. Keep each pending revision durably across the filesystem/SQLite commit boundary.
   if (!hasTable(db, 'managed_plan_upgrade')) transaction(db, () => {
     db.exec(`CREATE TABLE managed_plan_upgrade (
@@ -45,11 +50,13 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed, organiz
     scanned: number; complete: number; run_id: string | null; report: string | null
   }
   // Version 1 only wrapped the old text. It deleted its inventory on success.
-  if (migration.complete >= (organizer ? 2 : 1)) return
+  // Version 2 used verbatim matching. Version 3 revisits only unresolved rows.
+  const version = organizer ? 3 : 1
+  if (!retry && migration.complete >= version) return
 
   let folderFailed = false
   let inventory: string[] | undefined
-  if (!migration.scanned) {
+  if (!retry && !migration.scanned) {
     try {
       inventory = agents.planUpgradeCandidates()
       if (!inventory) {
@@ -68,7 +75,11 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed, organiz
     })
   }
 
-  const candidates = stmt(db, "SELECT id, revision, issue FROM managed_plan_upgrade_drafts WHERE state IN ('pending', 'failed')").all() as {
+  if (organizer && !retry && !inventory && !migration.complete && migration.scanned && !hasTable(db, 'managed_instruction_upgrade')) {
+    // Interrupted between the two inventories. Use the initial snapshot only.
+    inventory = stmt(db, 'SELECT id FROM managed_plan_upgrade_drafts').all().map(row => String(row.id))
+  }
+  const candidates = retry ? [] : stmt(db, "SELECT id, revision, issue FROM managed_plan_upgrade_drafts WHERE state IN ('pending', 'failed')").all() as {
     id: string; revision: number | null; issue: string | null
   }[]
   const failures = new Set<string>()
@@ -100,7 +111,7 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed, organiz
 
   const { upgraded, failed } = stmt(db, `SELECT count(*) FILTER (WHERE state = 'upgraded') AS upgraded,
     count(*) FILTER (WHERE state = 'failed') AS failed FROM managed_plan_upgrade_drafts`).get() as { upgraded: number; failed: number }
-  const organized = organizer && !folderFailed ? await organizeExistingPlans(db, agents, stopped, organizer, inventory) : undefined
+  const organized = organizer && !folderFailed ? await organizeExistingPlans(db, agents, stopped, organizer, inventory, retry) : undefined
   if (stopped()) return
   if (organized?.changed) changed({ kind: 'portable' })
   if (organized?.issuesChanged) issuesChanged = true
@@ -121,11 +132,11 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed, organiz
     : [localReport, organized?.report].filter(Boolean).join('\n\n')
   const runId = transaction(db, () => {
     if (!folderFailed && !failed && (!organized || organized.complete)) {
-      stmt(db, 'UPDATE managed_plan_upgrade SET complete = ? WHERE id = 1').run(organized ? 2 : 1)
+      stmt(db, 'UPDATE managed_plan_upgrade SET complete = ? WHERE id = 1').run(version)
       if (organized) stmt(db, "DELETE FROM managed_instruction_upgrade WHERE state = 'saved'").run()
       stmt(db, 'DELETE FROM managed_plan_upgrade_drafts').run()
     } else if (migration.complete) stmt(db, 'UPDATE managed_plan_upgrade SET complete = 0 WHERE id = 1').run()
-    if (report === migration.report || !(upgraded || hasIssues || organized?.report || (!migration.complete && migration.run_id))) return
+    if (report === migration.report || !(upgraded || hasIssues || organized?.report || (migration.run_id && migration.complete < version))) return
 
     // A provider is only card metadata. The report is entirely local and has no provider session to resume.
     const id = migration.run_id ?? createRun(db, {

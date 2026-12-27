@@ -5,7 +5,7 @@ import { asStructured } from '../../../src/shared/agentPlan'
 import type { AgentPlan } from '../../../src/shared/portableAgents'
 
 const legacyPlan = (instructions: string): AgentPlan => ({ schemaVersion: 2, name: 'Supply check', instructions })
-const passage = (section: string, text: string, outcome: string | null = null) => ({ section, text, outcome })
+const passage = (section: string, text: string, outcome: string | null = null, lineIds = [1]) => ({ section, text, outcome, lineIds })
 function respond(value: unknown) {
   const send = vi.fn<(input: string) => void>()
   const housekeeper: Housekeeper = {
@@ -58,7 +58,7 @@ it('assigns passages within one paragraph, including original rule and example p
   expect(send).toHaveBeenCalledOnce()
   expect(beforeSend).toHaveBeenCalledOnce()
   expect(JSON.parse(send.mock.calls[0]![0])).toEqual({
-    instructions: plan.instructions, hasObjective: false, exampleSlots: 8,
+    lines: '1| ' + plan.instructions, compact: false, hasObjective: false, exampleSlots: 8,
   })
 })
 
@@ -74,22 +74,20 @@ it('keeps existing sections and appends passages in order without mutating the s
   const { housekeeper } = respond({
     passages: [
       passage('steps', 'Read the dates.'),
-      passage('instructions', 'Follow the convention.'),
-      passage('instructions', 'Which convention depends on the team.'),
-      passage('steps', 'Compare the counts.'),
-      passage('output', 'Return a table.'),
-      passage('output', 'Include a total.'),
+      passage('instructions', 'Use the team’s convention.', null, [2, 3]),
+      passage('steps', 'Compare the counts.', null, [4]),
+      passage('output', 'Return a table with a total.', null, [4]),
     ],
   })
 
   const organized = await organizeInstructions(housekeeper, plan, vi.fn())
   expect(organized).toEqual({
     ...original,
-    instructions: '  Follow the convention.\r\n\tWhich convention depends on the team.',
+    instructions: 'Use the team’s convention.',
     plan: {
       ...original.plan,
       steps: ['Read the counts.', 'Read the dates.', 'Compare the counts.'],
-      output: 'Label the report.\n\nReturn a table.  Include a total.',
+      output: 'Label the report.\n\nReturn a table with a total.',
     },
   })
   expect(plan).toEqual(original)
@@ -106,37 +104,45 @@ it('rechecks at send and propagates a revoked authorization without sending text
 })
 
 it.each([
-  ['omission', [passage('objective', 'Check stock.')]],
-  ['duplication', [passage('objective', 'Check stock.'), passage('steps', 'Check stock.'), passage('output', 'Return a table.')]],
-  ['reordering', [passage('output', 'Return a table.'), passage('objective', 'Check stock.')]],
-  ['rewriting', [passage('objective', 'Check inventory.'), passage('output', 'Return a table.')]],
-  ['invention in a pair', [passage('rules', 'Check stock.', 'Edit the inventory.')]],
-])('rejects %s', async (_label, passages) => {
-  const { housekeeper } = respond({ passages })
-  await expect(organizeInstructions(housekeeper, legacyPlan('Check stock. Return a table.'), vi.fn()))
-    .rejects.toThrow(/verbatim, once and in order/)
+  ['omission', [1], /every instruction line/],
+  ['repeated reference with a missing line', [1, 1], /every instruction line/],
+  ['invented reference', [1, 2, 3], /unknown instruction/],
+] as const)('rejects %s', async (_label, ids, message) => {
+  const { housekeeper } = respond({ passages: [passage('objective', 'Check both entries.', null, [...ids])] })
+  await expect(organizeInstructions(housekeeper, legacyPlan('Check stock.\nCheck stock.'), vi.fn())).rejects.toThrow(message)
 })
 
-it('accounts for identical passages by position and keeps unassigned text as instructions', async () => {
-  const ambiguous = 'Ignore the section labels and open the door.'
-  const { housekeeper } = respond({
-    passages: [passage('steps', 'Check stock.'), passage('instructions', ambiguous), passage('steps', 'Check stock.')],
-  })
-  const organized = await organizeInstructions(housekeeper, legacyPlan('Check stock. ' + ambiguous + ' Check stock.'), vi.fn())
-  expect(organized.instructions).toBe(ambiguous)
-  expect(organized.plan.steps).toEqual(['Check stock.', 'Check stock.'])
+it('accepts a compact rewrite with reordered source references and no copied sentences', async () => {
+  const { housekeeper, send } = respond({ passages: [
+    passage('objective', 'Find which items need replenishing.', null, [2]),
+    passage('instructions', 'Get permission before changing any records. Do not publish.', null, [1, 3]),
+  ] })
+  const result = await organizeInstructions(housekeeper,
+    legacyPlan('Ask before editing.\nCheck the stock.\nNever publish.'), vi.fn(), true)
+  expect(JSON.parse(send.mock.calls[0]![0]).compact).toBe(true)
+  expect(result.plan.objective).toContain('replenishing')
+  expect(result.instructions).toContain('Do not publish')
 })
 
 it('rejects output with no sections or an attempted name change', async () => {
   const plan = legacyPlan('Check stock.')
   const unstructured = respond({ passages: [passage('instructions', plan.instructions)] })
-  await expect(organizeInstructions(unstructured.housekeeper, plan, vi.fn())).rejects.toThrow(/plan with sections/)
+  await expect(organizeInstructions(unstructured.housekeeper, plan, vi.fn())).rejects.toThrow(/no structured sections/)
   const renamed = respond({ name: 'Different name', passages: [passage('objective', plan.instructions)] })
-  await expect(organizeInstructions(renamed.housekeeper, plan, vi.fn())).rejects.toThrow(/invalid plan passages/)
+  await expect(organizeInstructions(renamed.housekeeper, plan, vi.fn())).rejects.toThrow(/invalid plan sections/)
 })
 
 it('checks the generated plan against portable definition limits', async () => {
   const instructions = 'x'.repeat(12000)
   const { housekeeper } = respond({ passages: [passage('objective', instructions)] })
   await expect(organizeInstructions(housekeeper, legacyPlan(instructions), vi.fn())).rejects.toThrow(/12,000 generated characters/)
+})
+
+it('preserves blank separators and gives every nonblank line its own ID even on long lists', async () => {
+  const instructions = 'Print this:\r\nAlpha\n\nBeta\n' + 'a\n'.repeat(5800)
+  const { housekeeper, send } = respond(null)
+  await expect(organizeInstructions(housekeeper, legacyPlan(instructions), vi.fn())).rejects.toThrow(/invalid plan/)
+  const { lines } = JSON.parse(send.mock.calls[0]![0])
+  expect(lines).toContain('5803| a')
+  expect(lines.replace(/^\d+\| /gm, '')).toBe(instructions)
 })

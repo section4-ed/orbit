@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { asStructured } from '../shared/agentPlan'
-import { isRecord, isUuid } from '../shared/guards'
+import { canonicalJson, isRecord, isUuid } from '../shared/guards'
 import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
 import { privateDirRefusal, writeFileAtomicSync, writePrivateJson } from './fsAtomic'
 import { isMissing } from './fsErrors'
@@ -197,6 +197,15 @@ export class PortableAgents {
     }
     writePrivateJson(join(dir, 'definition.json'), draft)
     return draft
+  }
+
+  /** Restore the previous record if committing a revision's run settings failed. */
+  rollbackRevision(saved: AgentDraft, matches?: (prior: AgentDraft) => boolean) {
+    const current = this.current(saved)
+    if (canonicalJson(current) !== canonicalJson(saved)) throw new Error('The saved agent changed during rollback.')
+    const prior = this.read(saved.id, saved.revision - 1)
+    if (matches && !matches(prior)) throw new Error('The prior revision changed.')
+    writePrivateJson(join(this.folder(saved.id), 'definition.json'), prior)
   }
 
   history(id: string) {

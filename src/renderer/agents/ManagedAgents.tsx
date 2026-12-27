@@ -272,6 +272,7 @@ export function useManagedAgents(
           </Text>
         )}
         <DraftEditor calendar={bridge?.calendarAgent} api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
+          retryIssue={current && latest?.revision === current.revision ? list.planRetryIssues?.[current.id] : undefined}
           hasReview={current && latest?.revision === current.revision ? list.planReviews?.[current.id] : undefined}
           snapshot={current && list.portfolio?.[current.id]} investigation={investigation}
           exitRef={exitRef} blockedRef={blockedRef} installed={edit} close={() => setEditing(null)} />
@@ -281,7 +282,7 @@ export function useManagedAgents(
 }
 
 function DraftEditor({
-  hasReview,
+  hasReview, retryIssue,
   calendar,
   api,
   model,
@@ -296,6 +297,7 @@ function DraftEditor({
   close,
 }: {
   hasReview?: boolean
+  retryIssue?: string
   api: PortableBridge
   model: string | null
   editing: Editing
@@ -468,9 +470,15 @@ function DraftEditor({
                 <Input autoFocus={editing.imported || enableCalendar} value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
               </label>
             </>}
+            {retryIssue && previous && api.retryPlan && <div className={styles.actions}>
+              <span>{retryIssue} Retrying sends these instructions to your default provider.</span>
+              <Button hierarchy="secondary" disabled={unsaved || busy} onClick={() => void run(() => api.retryPlan!(previous))}>
+                Retry organization
+              </Button>
+            </div>}
             {hasReview && previous && api.reviewPlan && api.answerPlan && <div className={styles.actions}>
               <strong>Structured plan ready</strong>
-              <Button hierarchy="secondary" disabled={unsaved} onClick={() => void run(async () => {
+              <Button hierarchy="secondary" disabled={unsaved || busy} onClick={() => void run(async () => {
                 show({ review: await api.reviewPlan!(previous) })
               })}>Review plan</Button>
             </div>}
@@ -603,7 +611,7 @@ function DraftEditor({
             <strong>{d.name}</strong>
           </div>
           {review && (hasReview && previous && d.schemaVersion !== 1 && api.answerPlan ? <>
-            <p>Your default provider organized the existing instructions. Compare the sections before approving.
+            <p>Your default provider may have rephrased the instructions. Check the requirements, limits and approvals against the original.
               The new revision keeps the current run settings and schedule. If the draft still needs run approval, it will stay paused.</p>
             <PlanPresentation plan={review.plan} previous={d} />
             <div className={styles.actions}>

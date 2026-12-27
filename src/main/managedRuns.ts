@@ -650,13 +650,19 @@ export class ManagedRuns {
     if (this.preparing.has(ref.id)) throw new Error('Wait for the agent to finish starting.')
     const prior = this.draft(ref)
     const binding = this.read(ref.id)
-    const saved = this.agents.save(plan, ref)
-    if (binding && saved.definition.schemaVersion !== 1 && approved(binding, ref, prior)) {
-      this.write(ref.id, { ...binding, revision: saved.revision, digest: digest(saved.definition), token: randomUUID() })
-    } else {
-      this.draftSaved(ref.id)
-    }
-    this.changed({ kind: 'portable', savedId: ref.id })
+    // Transfer the one existing schedule to the reviewed revision. Rotating
+    // its token invalidates stale requests without resetting the next run.
+    const { db } = this.sessions
+    transaction(db, () => {
+      const saved = this.agents.save(plan, ref)
+      onRollback(db, () => this.agents.rollbackRevision(saved))
+      if (binding && saved.definition.schemaVersion !== 1 && approved(binding, ref, prior)) {
+        this.write(ref.id, { ...binding, revision: saved.revision, digest: digest(saved.definition), token: randomUUID() })
+      } else {
+        this.draftSaved(ref.id)
+      }
+      afterCommit(db, () => this.changed({ kind: 'portable', savedId: ref.id }))
+    })
   }
 
   private deleteSchedule(id: string) {

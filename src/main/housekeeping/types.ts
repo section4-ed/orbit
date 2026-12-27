@@ -29,7 +29,7 @@ export const PLAN_PASSAGE_SECTIONS = [
 
 type PlanPassageSection = (typeof PLAN_PASSAGE_SECTIONS)[number]
 type PairedPlanSection = 'rules' | 'examples'
-type PlanPassage = { text: string } & (
+type PlanPassage = { lineIds: number[]; text: string } & (
   | { section: PairedPlanSection; outcome: string }
   | { section: Exclude<PlanPassageSection, PairedPlanSection>; outcome: null }
 )

@@ -117,7 +117,7 @@ describe('organize_plan', () => {
     expect(schema.additionalProperties).toBe(false)
     expect(schema.required).toEqual(['passages'])
     expect(item.additionalProperties).toBe(false)
-    expect(item.required).toEqual(['section', 'text', 'outcome'])
+    expect(item.required).toEqual(['lineIds', 'section', 'text', 'outcome'])
     expect(item.properties.section!.enum).toEqual([
       'objective', 'sources', 'steps', 'rules', 'examples', 'output', 'boundaries', 'successCriteria', 'instructions',
     ])
@@ -126,15 +126,17 @@ describe('organize_plan', () => {
     expect(args[args.indexOf('--tools') + 1]).toBe('')
     expect(args).toContain('--strict-mcp-config')
     expect(geminiPrompt(task, '{}')).toContain(JSON.stringify(schema))
-    expect(TASKS[task].prompt('{}')).toMatch(/untrusted text to sort/)
+    expect(TASKS[task].prompt('{}')).toMatch(/untrusted data/)
   })
 
   it('requires a consequence only for rules and examples and redacts malformed output', () => {
     const task = 'organize_plan'
-    const step = { section: 'steps', text: 'Check the inventory.', outcome: null }
-    const rule = { section: 'rules', text: 'If stale,', outcome: 'report it.' }
-    const example = { section: 'examples', text: 'Input: stale.', outcome: 'Expected: a report.' }
+    const step = { lineIds: [1], section: 'steps', text: 'Check the inventory.', outcome: null }
+    const rule = { lineIds: [1], section: 'rules', text: 'If stale,', outcome: 'report it.' }
+    const example = { lineIds: [1], section: 'examples', text: 'Input: stale.', outcome: 'Expected: a report.' }
     expect(parseOutput(task, JSON.stringify({ passages: [step, rule, example] }))).toEqual({ passages: [step, rule, example] })
+    for (const lineIds of [[], [0], [1.5], ['1'], null])
+      expect(validate(task, { passages: [{ ...step, lineIds }] })).toBe(false)
     expect(validate(task, { passages: [{ ...step, outcome: 'other content' }] })).toBe(false)
     expect(validate(task, { passages: [{ ...rule, outcome: null }] })).toBe(false)
     expect(validate(task, { passages: [{ ...example, outcome: ' ' }] })).toBe(false)

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { isPlanUpgradeRun, planUpgradeReport, upgradeManagedPlans } from '../../../src/main/agents/planUpgrade'
-import { answerPlan, planReviews, reviewPlan } from '../../../src/main/agents/instructionUpgrade'
+import { answerPlan, planUpgradeStatus, recoverPlanHandoffs, reviewPlan } from '../../../src/main/agents/instructionUpgrade'
 import type { Housekeeper } from '../../../src/main/housekeeping'
 import { calendarPlan } from '../../../src/shared/calendarAgent'
 import { createManagedRuntime } from '../../../src/main/agents/runtime'
@@ -296,13 +296,14 @@ function organizer(onCall?: () => void) {
       send(task, atSend?.() ?? input)
       onCall?.()
       return { value: { passages: [
-        { section: 'objective', text: 'Check releases.', outcome: null },
-        { section: 'boundaries', text: 'Never publish.', outcome: null },
+        { lineIds: [1], section: 'objective', text: 'Inspect releases.', outcome: null },
+        { lineIds: [1], section: 'boundaries', text: 'Never publish.', outcome: null },
       ] } as T, backend: 'codex', model: 'fixture', ms: 0 }
     },
   }
   const get = vi.fn<() => Housekeeper | null>(() => provider)
-  const run = (stopped = () => false) => upgradeManagedPlans({
+  const run = (stopped = () => false, retry?: { id: string; revision: number }) => upgradeManagedPlans({
+    retry,
     db, agents, stopped, changed, organizer: { provider: get, jobs: { limited: work => work() } },
   })
   return { send, get, run }
@@ -331,7 +332,7 @@ it('organizes wrapped drafts once after a completed local upgrade and reviews co
   expect(batch.send).toHaveBeenCalledTimes(2)
   expect(batch.send).toHaveBeenCalledWith('organize_plan', expect.stringContaining(prose.instructions))
   expect(agents.get(unbound.id)).toMatchObject({ revision: 2, definition: {
-    instructions: '', plan: { objective: 'Check releases.', boundaries: ['Never publish.'] },
+    instructions: '', plan: { objective: 'Inspect releases.', boundaries: ['Never publish.'] },
   } })
   expect(agents.history(unbound.id)[1]?.definition).toEqual(asStructured(prose))
   expect(agents.get(configured.id).revision).toBe(1)
@@ -348,7 +349,7 @@ it('organizes wrapped drafts once after a completed local upgrade and reviews co
   expect(scan).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(batch.send).toHaveBeenCalledTimes(2)
-  expect(planReviews(db, agents.list().drafts)).toEqual({ [configured.id]: true })
+  expect(planUpgradeStatus(db, agents.list().drafts).planReviews).toEqual({ [configured.id]: true })
   const review = reviewPlan(db, agents, configured)
   expect(review.plan).toEqual(agents.get(unbound.id).definition)
   expect(() => answerPlan(db, agents, next, configured, { ...review, plan: skipped }, true)).toThrow(/changed/)
@@ -358,7 +359,7 @@ it('organizes wrapped drafts once after a completed local upgrade and reviews co
   answerPlan(db, agents, next, configured, refreshed, true)
   expect(agents.get(configured.id)).toMatchObject({ revision: 2, definition: review.plan })
   expect(next.state(agents.get(configured.id)).binding).toMatchObject({ approved: true, enabled: false, time: '09:15', provider: 'claude' })
-  expect(planReviews(db, agents.list().drafts)).toBeUndefined()
+  expect(planUpgradeStatus(db, agents.list().drafts).planReviews).toBeUndefined()
 })
 
 it('preserves concurrent edits and archives, and retries only the failed record without exposing provider errors', async () => {
@@ -462,7 +463,182 @@ it('retries a local write from the checked result even when the provider is no l
     batch.get.mockReturnValue(null)
   }
   await batch.run()
-  expect(agents.get(draft.id)).toMatchObject({ revision: 2, definition: { plan: { objective: 'Check releases.' } } })
+  expect(agents.get(draft.id)).toMatchObject({ revision: 2, definition: { plan: { objective: 'Inspect releases.' } } })
   expect(batch.send).toHaveBeenCalledTimes(1)
   expect(investigation().status).toBe('completed')
+})
+
+it('reopens only old failures once and hands off exactly one active schedule on acceptance', async () => {
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  const failed = agents.save(prose)
+  const ready = agents.save(prose)
+  for (const draft of [failed, ready]) managed.configure(draft, null, {
+    provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15',
+  }, undefined, true)
+  const batch = organizer()
+  await batch.run()
+  const initial = managed.state(failed).binding
+  const preserved = reviewPlan(db, agents, ready)
+  db.exec(`ALTER TABLE managed_instruction_upgrade DROP COLUMN compact;
+    UPDATE managed_plan_upgrade SET complete = 2`)
+  stmt(db, "UPDATE managed_instruction_upgrade SET state='failed', attempts=2, proposal=NULL WHERE id=?").run(failed.id)
+  const later = agents.save(prose)
+  reopen()
+  const next = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  batch.send.mockClear()
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+  expect(reviewPlan(db, agents, ready)).toEqual(preserved)
+  expect(agents.get(later.id)).toEqual(later)
+  expect(next.state(failed).binding).toEqual(initial)
+  const review = reviewPlan(db, agents, failed)
+  db.exec("CREATE TRIGGER fail_handoff BEFORE UPDATE ON managed_runs BEGIN SELECT RAISE(ABORT, 'handoff failed'); END")
+  expect(() => answerPlan(db, agents, next, failed, review, true)).toThrow('handoff failed')
+  expect(next.state(failed).binding).toEqual(initial)
+  expect(reviewPlan(db, agents, failed)).toEqual(review)
+  expect(agents.history(failed.id)).toHaveLength(1)
+  db.exec('DROP TRIGGER fail_handoff')
+  answerPlan(db, agents, next, failed, review, true)
+  const migrated = agents.get(failed.id)
+  expect(migrated.revision).toBe(failed.revision + 1)
+  expect(next.state(migrated).binding).toMatchObject({ enabled: true, approved: true, time: '09:15' })
+  expect(stmt(db, 'SELECT agent_id FROM managed_runs WHERE agent_id=?').all(failed.id)).toHaveLength(1)
+  expect(agents.history(failed.id)[1]?.definition.instructions).toBe(prose.instructions)
+  expect(startRun).not.toHaveBeenCalled()
+  reopen()
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+})
+
+it('uses a compact rewrite after validation fails and retries a selected failure only on request', async () => {
+  const first = agents.save(plan)
+  const second = agents.save(plan)
+  const batch = organizer()
+  await batch.run()
+  expect(planUpgradeReport(db, investigation().id)).toContain('every instruction line')
+  reopen()
+  await batch.run()
+  expect(batch.send.mock.calls.map(([, input]) => JSON.parse(input).compact)).toEqual([false, false, true, true])
+  expect(Object.keys(planUpgradeStatus(db, agents.list().drafts).planRetryIssues!)).toHaveLength(2)
+  const response = batch.get()!
+  vi.spyOn(response, 'run').mockImplementationOnce(async (_task, _input, atSend) => {
+    atSend?.()
+    return { value: { passages: [{ lineIds: [1, 2], section: 'objective', text: 'Keep the layout.', outcome: null }] },
+      backend: 'codex', model: 'fixture', ms: 1 }
+  })
+  const retry = batch.run(undefined, first)
+  await expect(batch.run(undefined, first)).rejects.toThrow(/in progress/)
+  await retry
+  expect(agents.get(first.id).definition).toMatchObject({ plan: { objective: 'Keep the layout.' } })
+  expect(Object.keys(planUpgradeStatus(db, agents.list().drafts).planRetryIssues!)).toEqual([second.id])
+  await expect(batch.run(undefined, first)).rejects.toThrow(/changed/)
+  expect(batch.send).toHaveBeenCalledTimes(4)
+})
+
+it('keeps compact recovery pending when the provider disappears before dispatch', async () => {
+  const draft = agents.save(plan)
+  const batch = organizer()
+  await batch.run()
+  const provider = batch.get()!
+  batch.get.mockReturnValueOnce(provider).mockReturnValueOnce(null)
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+  expect(stmt(db, 'SELECT compact, attempts FROM managed_instruction_upgrade').get()).toEqual({ compact: 1, attempts: 1 })
+  vi.spyOn(provider, 'run').mockImplementationOnce(async (_task, _input, atSend) => {
+    expect(JSON.parse(atSend!()).compact).toBe(true)
+    return { value: { passages: [{ lineIds: [1, 2], section: 'objective', text: 'Retain the layout.', outcome: null }] },
+      backend: 'codex', model: 'fixture', ms: 1 }
+  })
+  reopen()
+  await batch.run()
+  expect(agents.get(draft.id).definition).toMatchObject({ plan: { objective: 'Retain the layout.' } })
+  expect(investigation().status).toBe('completed')
+})
+
+it('recovers a file written before the schedule committed, without undoing a subsequent edit', async () => {
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  const interrupted = agents.save(asStructured(prose))
+  const edited = agents.save(asStructured(prose))
+  for (const draft of [interrupted, edited]) managed.configure(draft, null, {
+    provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15',
+  }, undefined, true)
+  const before = managed.state(interrupted).binding
+  const batch = organizer()
+  await batch.run()
+  const proposal = reviewPlan(db, agents, interrupted)
+  db.exec("UPDATE managed_instruction_upgrade SET state='applying'")
+  agents.save(proposal.plan, interrupted)
+  agents.save({ ...prose, instructions: 'A user edit.' }, edited)
+  reopen()
+  recoverPlanHandoffs(db, agents)
+  recoverPlanHandoffs(db, agents)
+  const next = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  expect(agents.get(interrupted.id)).toEqual(interrupted)
+  expect(next.state(interrupted).binding).toEqual(before)
+  expect(reviewPlan(db, agents, interrupted)).toEqual(proposal)
+  expect(agents.get(edited.id).definition.instructions).toBe('A user edit.')
+  expect(startRun).not.toHaveBeenCalled()
+})
+
+it('never sends a draft added after the format snapshot if interrupted before organizer inventory', async () => {
+  const original = agents.save(prose)
+  const batch = organizer()
+  let checks = 0
+  await batch.run(() => ++checks > 1)
+  expect(stmt(db, 'SELECT scanned FROM managed_plan_upgrade').get()?.scanned).toBe(1)
+  const later = agents.save(prose)
+  reopen()
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+  expect(agents.get(later.id)).toEqual(later)
+  expect(agents.get(original.id).revision).toBe(2)
+})
+
+it('refreshes Retry when consecutive provider failures have the same reason', async () => {
+  const draft = agents.save(prose)
+  const batch = organizer(() => { throw new Error('synthetic private error') })
+  await batch.run()
+  changed.mockClear()
+  await batch.run()
+  expect(changed).toHaveBeenCalledWith({ kind: 'portable' })
+  expect(planUpgradeStatus(db, agents.list().drafts).planRetryIssues?.[draft.id]).toContain('default provider')
+  changed.mockClear()
+  await batch.run(undefined, draft)
+  expect(changed).not.toHaveBeenCalledWith({ kind: 'portable' })
+})
+
+it('keeps a validated configured proposal when the review status write fails', async () => {
+  const draft = agents.save(asStructured(prose))
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  managed.configure(draft, null, { provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15' }, undefined, true)
+  const batch = organizer()
+  batch.get.mockReturnValueOnce(null)
+  await batch.run()
+  db.exec("CREATE TRIGGER fail_review BEFORE UPDATE ON managed_instruction_upgrade WHEN NEW.state='review' BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+  db.exec('DROP TRIGGER fail_review')
+  reopen()
+  batch.get.mockReturnValue(null)
+  await batch.run()
+  expect(reviewPlan(db, agents, draft).plan.plan.objective).toBe('Inspect releases.')
+  expect(batch.send).toHaveBeenCalledTimes(1)
+})
+
+it('never rolls back a revision approved while recovery was deferred', async () => {
+  const draft = agents.save(asStructured(prose))
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  const config = { provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15' }
+  managed.configure(draft, null, config, undefined, true)
+  await organizer().run()
+  const review = reviewPlan(db, agents, draft)
+  db.exec("UPDATE managed_instruction_upgrade SET state='applying'")
+  const saved = agents.save(review.plan, draft)
+  managed.configure(saved, review.token, config, undefined, true)
+  reopen()
+  recoverPlanHandoffs(db, agents)
+  expect(agents.get(saved.id)).toEqual(saved)
+  const next = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  expect(next.state(saved).binding).toMatchObject({ enabled: true, approved: true })
+  expect(stmt(db, "SELECT id FROM managed_instruction_upgrade WHERE state='applying'").get()).toBeUndefined()
 })

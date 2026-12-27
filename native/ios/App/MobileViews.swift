@@ -842,31 +842,22 @@ struct HomeNavigation: View {
     var pinFilter: Binding<Bool>?
 
     var body: some View {
-        HStack(spacing: 8) {
-            tabGroup {
-                if let pinFilter, pinFilter.wrappedValue {
-                    navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
-                        pinFilter.wrappedValue = false
-                    }.accessibilityHint("Show all sessions")
-                } else {
-                    tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
-                        .contextMenu {
-                            if let pinFilter {
-                                Button("Show pinned sessions", systemImage: "pin") { pinFilter.wrappedValue = true }
-                            }
+        HStack(spacing: 0) {
+            if let pinFilter, pinFilter.wrappedValue {
+                navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
+                    pinFilter.wrappedValue = false
+                }.accessibilityHint("Show all sessions")
+            } else {
+                tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
+                    .contextMenu {
+                        if let pinFilter {
+                            Button("Show pinned sessions", systemImage: "pin") { pinFilter.wrappedValue = true }
                         }
-                }
+                    }
             }
-            Button(action: search) {
-                Image(systemName: "magnifyingglass").font(.title3.weight(.semibold))
-                    .foregroundStyle(theme.footerLabel(selected: true))
-                    .frame(width: 56, height: 56)
-                    .contentShape(Circle())
-            }.buttonStyle(.plain).accessibilityLabel("Search").accessibilityIdentifier("home.nav.search")
-            tabGroup {
-                tabButton(.plan, symbol: "calendar")
-                tabButton(.agents, symbol: "cpu")
-            }
+            tabButton(.plan, symbol: "calendar")
+            tabButton(.agents, symbol: "cpu")
+            navigationButton("Search", symbol: "magnifyingglass", id: "home.nav.search", action: search)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .frame(maxWidth: type.isAccessibilitySize ? .infinity : 400)
@@ -876,16 +867,20 @@ struct HomeNavigation: View {
         .background(theme.footer, ignoresSafeAreaEdges: [.horizontal, .bottom])
     }
 
-    // Equal widths keep Search at the screen center even when Home switches to Pinned.
-    private func tabGroup(@ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 2, content: content)
-            .frame(minWidth: 0, maxWidth: .infinity)
-            .padding(4)
-    }
-
     private func tabButton(_ item: HomeTab, symbol: String) -> some View {
         navigationButton(item.rawValue, symbol: symbol, id: "home.nav.\(item.rawValue.lowercased())",
                          selected: tab == item) { select(item) }
+    }
+
+    // Measure inside the bar's Dynamic Type limit so all labels stay level.
+    private struct NavigationIcon: View {
+        let symbol: String
+        @ScaledMetric(relativeTo: .body) private var height = 22.0
+
+        var body: some View {
+            Image(systemName: symbol).font(.body.weight(.semibold))
+                .frame(height: height).accessibilityHidden(true)
+        }
     }
 
     private func navigationButton(_ title: String, symbol: String, id: String, selected: Bool = false,
@@ -893,13 +888,12 @@ struct HomeNavigation: View {
         Button(action: action) {
             let label = theme.footerLabel(selected: selected)
             VStack(spacing: 2) {
-                Image(systemName: symbol).font(.body.weight(.semibold))
-                    .accessibilityHidden(true)
+                NavigationIcon(symbol: symbol)
                 Text(title).font(.caption).fontWeight(selected ? .bold : .regular)
                     .lineLimit(1).minimumScaleFactor(0.6)
                     .padding(.horizontal, 5)
             }.foregroundStyle(label)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 56)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1847,15 +1841,23 @@ private struct ChildRow: View {
                     .lineLimit(type.isAccessibilitySize ? nil : 2)
                 let labels = [showSideSessionLabel ? "Side session" : "", card.unseen == true ? "New output" : compact ? "" : card.section,
                               card.detail, status?.rawValue ?? ""]
-                    .filter { !$0.isEmpty }
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                let folder = card.folderLabel(relativeTo: parentFolder)
                 HStack(spacing: 4) {
                     SessionMark(card: card).foregroundStyle(theme.secondary)
-                    Text(verbatim: labels.joined(separator: " · "))
+                    if compact, let folder {
+                        Text(verbatim: folder).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(theme.secondary)
+                    } else {
+                        Text(verbatim: labels)
+                    }
                     if let since = card.workingSince, card.section == "Working" {
                         Text(Date(timeIntervalSince1970: since / 1000), style: .timer).monospacedDigit()
                     }
                 }.font(.caption).foregroundStyle(statusColor)
-                if let folder = card.folderLabel(relativeTo: parentFolder) {
+                if compact, folder != nil, !labels.isEmpty {
+                    Text(verbatim: labels).foregroundStyle(statusColor)
+                } else if !compact, let folder {
                     Text(verbatim: folder).font(.caption).foregroundStyle(theme.secondary)
                 }
                 if let group = compact ? card.group : card.pin?.group {

@@ -478,7 +478,7 @@
 
 /* A single transcript and reading measure across styles. Only the turns and tool lines change.
    Leave the message DOM intact so a switch keeps selections, expanded tools and local media. */
-:is([data-transcript='shell'], [data-transcript='trace'], :root:is([data-conversation='shell'], [data-conversation='trace']) [data-conversation-preview]) {
+:is([data-transcript='shell'], :root[data-conversation='shell'] [data-conversation-preview]) {
   .items {
     gap: var(--padding-lg);
   }
@@ -551,19 +551,6 @@
   }
 }
 
-/* Trace adds compact, ruled turns to Shell. */
-:is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) {
-  .items {
-    gap: var(--padding-md);
-  }
-
-  .items > :is(.user, .assistant, .command) {
-    --turn-inset: var(--padding-md);
-    border-top: var(--border-width-thin) solid var(--border-primary);
-    padding-top: var(--turn-inset);
-  }
-}
-
 .scroll[data-time-margin] {
   --clock-offset: calc(-100% - var(--padding-md));
   --clock-line: 0px;
@@ -572,12 +559,12 @@
 /* Only recorded turns have a clock. Without a margin, including in the preview, use a line above. */
 :is([data-transcript][data-timestamps='on'], :root[data-timestamps='on'] [data-conversation-preview]) .items > [data-clock] {
   position: relative;
-  padding-top: calc(var(--turn-inset, 0px) + var(--clock-line, var(--type-body-md-line-height)));
+  padding-top: var(--clock-line, var(--type-body-md-line-height));
 
   &::after {
     content: attr(data-clock);
     position: absolute;
-    top: var(--turn-inset, 0px);
+    top: 0;
     left: 0;
     translate: var(--clock-offset, 0px);
     font: 400 13px/var(--type-body-md-line-height) var(--font-mono);
@@ -596,7 +583,7 @@
 
 .bookmark {
   position: absolute;
-  top: calc(var(--turn-inset, 0px) + 4px);
+  top: 4px;
   left: -15px;
   color: var(--fg-accent-blue);
 }

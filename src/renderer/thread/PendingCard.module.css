@@ -130,7 +130,7 @@
 /* A request with a reason and a single detail can keep its two actions beside the input. Additional scopes,
    decision notes, long forms and narrow panes keep the full-width layout. */
 @container transcript (width >= 660px) {
-  :is([data-transcript='shell'], [data-transcript='trace']) .box[data-compact] {
+  [data-transcript='shell'] .box[data-compact] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--gap-sm) var(--padding-lg);

@@ -33,6 +33,7 @@ export function parseAppearance(raw: string | null): Partial<Appearance> {
   if (raw === null) return {}
   const parsed: unknown = JSON.parse(raw)
   if (!isRecord(parsed)) throw new Error('Appearance is not an object')
+  if (parsed.conversation === 'trace') parsed.conversation = 'shell'
   return Object.fromEntries(Object.entries(parsed).filter(([level, id]) => isLevel(level) && typeof id === 'string' && id))
 }
 

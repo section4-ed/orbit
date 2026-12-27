@@ -16,7 +16,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 - Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
-Choose **Appearance** to change colors, text and conversation style. Switch between **Chat**, **Shell** and **Trace**, or turn off message timestamps.
+Choose **Appearance** to change colors, text and conversation style. Switch between **Chat** and **Shell**, or turn off message timestamps.
 
 Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag session pins to reorder them or right-click for session pin actions. To add a site shortcut here, use the pin beside a site in **Sites**. It also appears under **Sites → Pinned**. Right-click the site in Pins to unpin it.
 

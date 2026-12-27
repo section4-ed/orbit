@@ -51,9 +51,9 @@ describe('theme core', () => {
     const unsubscribe = (['conversation', 'color', 'text', 'icon'] as const).map(level =>
       themeCore.onThemeChange(level, () => seen(level)))
     try {
-      applyAppearance({ conversation: 'trace' }, true)
+      applyAppearance({ conversation: 'shell' }, true)
       expect(seen.mock.calls).toEqual([['conversation']])
-      applyAppearance({ color: 'slate', conversation: 'trace' }, true)
+      applyAppearance({ color: 'slate', conversation: 'shell' }, true)
       expect(seen.mock.calls).toEqual([['conversation'], ['color']])
     } finally {
       unsubscribe.forEach(stop => stop())

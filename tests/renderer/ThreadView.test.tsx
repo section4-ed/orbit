@@ -1734,14 +1734,23 @@ describe('ThreadView', () => {
       try {
         view.rerender(tree(true))
         act(() => applyAppearance({ conversation: 'shell' }))
-        act(() => applyAppearance({ conversation: 'trace', timestamps: 'off' }))
+        act(() => applyAppearance({ conversation: 'shell', timestamps: 'off' }))
         expect(changes.takeRecords()).toHaveLength(0)
         expect(transcript.dataset.transcript).toBe('chat')
         expect(transcript.dataset.timestamps).toBe('on')
         view.rerender(tree(false))
         expect(changes.takeRecords()).toHaveLength(2)
         expect(transcript.dataset.timestamps).toBe('off')
-        expect(transcript.dataset.transcript).toBe('trace')
+        expect(transcript.dataset.transcript).toBe('shell')
+
+        view.rerender(tree(true))
+        act(() => applyAppearance({ conversation: 'chat' }))
+        act(() => applyAppearance({ conversation: 'shell' }))
+        expect(changes.takeRecords()).toHaveLength(0)
+        view.rerender(tree(false))
+        expect(changes.takeRecords().map(change => change.attributeName)).toEqual(['data-timestamps'])
+        expect(transcript.dataset.transcript).toBe('shell')
+        expect(transcript.dataset.timestamps).toBe('on')
       } finally {
         changes.disconnect()
         act(() => applyAppearance({}))
@@ -1773,13 +1782,13 @@ describe('ThreadView', () => {
       expect(requests).toHaveLength(2)
       requests.forEach((request, i) => {
         request.getBoundingClientRect = () => {
-          const start = scroller.dataset.transcript === 'trace' ? 1500 : 1200
+          const start = scroller.dataset.transcript === 'shell' ? 1500 : 1200
           return new DOMRect(0, start + i * 300 - size.scrollTop, 400, 280)
         }
       })
       try {
         scrollTo(1510)
-        act(() => applyAppearance({ conversation: 'trace' }))
+        act(() => applyAppearance({ conversation: 'shell' }))
         expect(size.scrollTop).toBe(1810)
       } finally {
         act(() => applyAppearance({}))
@@ -1796,37 +1805,38 @@ describe('ThreadView', () => {
         const row = this.dataset.threadMessage
         const el = this.closest<HTMLElement>('[data-transcript]')
         if (!row || !el) return new DOMRect()
-        const text = el.dataset.transcript === 'shell' ? 30 : el.dataset.transcript === 'trace' ? 40 : 50
+        const text = el.dataset.transcript === 'shell' ? 30 : 50
         const above = el.dataset.timestamps === 'on' && !el.hasAttribute('data-time-margin')
         const height = text + (above ? clockLine : 0)
         return new DOMRect(0, Number(row.slice(2)) * height - el.scrollTop, 500, height)
       })
       try {
-        act(() => applyAppearance({}))
+        act(() => applyAppearance({ conversation: 'shell' }))
         const view = open()
         const first = layout(view)
         await screen.findByText('Reply 59')
         const reads = fake.sessions.thread.mock.calls.length
-        first.scrollTo(1007)
-        act(() => applyAppearance({ conversation: 'shell' }))
-        expect(first.size.scrollTop).toBe(607)
-        expect(fake.sessions.thread).toHaveBeenCalledTimes(reads)
         first.scrollTo(607)
+        act(() => applyAppearance({ conversation: 'chat' }))
+        expect(first.size.scrollTop).toBe(1007)
+        expect(fake.sessions.thread).toHaveBeenCalledTimes(reads)
+        first.scrollTo(1007)
         view.unmount()
         expect(visit.readingPosition).toEqual({ id: 'id20', offset: -7 })
-        act(() => applyAppearance({ conversation: 'trace' }))
+        act(() => applyAppearance({ conversation: 'shell' }))
         const returned = open()
         const second = layout(returned)
         await screen.findByText('Reply 59')
-        expect(second.size.scrollTop).toBe(807)
-        second.scrollTo(807)
+        expect(second.scroller.dataset.transcript).toBe('shell')
+        expect(second.size.scrollTop).toBe(607)
+        second.scrollTo(607)
         returned.unmount()
         // The same style in a narrow pane now has a separate line for each timestamp.
         clockLine = 24
         const narrow = layout(open())
         await screen.findByText('Reply 59')
-        expect(narrow.size.scrollTop).toBe(1287)
-        narrow.scrollTo(1287)
+        expect(narrow.size.scrollTop).toBe(1087)
+        narrow.scrollTo(1087)
         const beforeToggle = fake.sessions.thread.mock.calls.length
         const content = narrow.scroller.firstElementChild as HTMLElement
         const margin = vi.spyOn(content, 'offsetLeft', 'get').mockReturnValue(120)
@@ -1837,12 +1847,12 @@ describe('ThreadView', () => {
         expect(margin).not.toHaveBeenCalled()
         resize(narrow.scroller)
         expect(margin).toHaveBeenCalledTimes(1)
-        expect(narrow.size.scrollTop).toBe(807)
+        expect(narrow.size.scrollTop).toBe(607)
         margin.mockReturnValue(0)
         resize(narrow.scroller)
-        expect(narrow.size.scrollTop).toBe(1287)
-        act(() => applyAppearance({ conversation: 'trace', timestamps: 'off' }))
-        expect(narrow.size.scrollTop).toBe(807)
+        expect(narrow.size.scrollTop).toBe(1087)
+        act(() => applyAppearance({ conversation: 'shell', timestamps: 'off' }))
+        expect(narrow.size.scrollTop).toBe(607)
         expect(fake.sessions.thread).toHaveBeenCalledTimes(beforeToggle)
       } finally {
         rect.mockRestore()
@@ -4856,7 +4866,7 @@ it('switches the transcript style without a history read, losing draft text or c
     expect(screen.queryByRole('combobox', { name: 'Conversation style' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
     const picker = screen.getByRole('combobox', { name: 'Conversation style' })
-    for (const conversation of ['trace', 'shell', 'chat']) {
+    for (const conversation of ['shell', 'chat']) {
       fireEvent.change(picker, { target: { value: conversation } })
       await waitFor(() => expect(document.documentElement.dataset.conversation).toBe(conversation))
       expect(picker).toHaveValue(conversation)

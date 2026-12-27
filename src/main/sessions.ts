@@ -105,6 +105,8 @@ export interface SessionsDeps {
   waitingFor?: (runId: string) => HeldReply[]
   /** Whether a provider can take a held reply now (not hidden, not missing); without it, every one can. */
   providerShown?: (provider: Provider) => boolean
+  /** Identity of the current Home connection with expanded Copilot access, if any. */
+  homeCopilotGrant?: () => string | undefined
   routerAvailable?: () => boolean
   /** The ChatGPT dot while it is ready: its room and name. Without it, or null, a session with the dot is refused. */
   dot?: () => { roomId: string; name: string } | null

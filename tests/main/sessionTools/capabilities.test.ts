@@ -154,7 +154,7 @@ describe('capability registry', () => {
         expect(matches(lead.id, true)).toHaveLength(1)
       }
       const handoff = () => JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, exposed, {})).matches[0]
-      expect(handoff()).toMatchObject({ exposure: 'listed', approval: 'review', access: 'unverified' })
+      expect(handoff()).toMatchObject({ exposure: 'listed', approval: 'scope', access: 'unverified' })
       db.prepare('INSERT INTO shift_items(id, task, folder, position, run_id) VALUES (?, ?, ?, ?, ?)')
         .run('sample-shift', 'Check the export', opts.folder, 0, lead.id)
       expect(handoff()).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Shift') })

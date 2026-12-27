@@ -1346,7 +1346,7 @@ export class RunSupervisor {
       ...(opts.forkFrom ? { forkedFrom: opts.forkFrom.nativeRef } : {}),
       ...withCommand(message),
       ...composerRequestField(message),
-      ...(message.homeComposer && { homeComposer: true as const }),
+      ...(message.homeComposer && { homeComposer: true as const, homeCopilotGrant: message.homeCopilotGrant }),
       ...requestIdField(firstMessage),
     })
     this.expectFirstOutput(run.id, seq)
@@ -1735,7 +1735,7 @@ export class RunSupervisor {
         ...(steer ? { steer: true as const } : {}),
         ...withCommand(message),
         ...composerRequestField(message),
-        ...(message.homeComposer && { homeComposer: true as const }),
+        ...(message.homeComposer && { homeComposer: true as const, homeCopilotGrant: message.homeCopilotGrant }),
         ...requestIdField(posted),
       })
       if (entry) this.outbox.recorded(entry)

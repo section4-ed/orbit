@@ -67,6 +67,7 @@ export interface UserMessage {
   composerRequest?: string
   /** Direct iPhone Home text, eligible for a parent handoff only. */
   homeComposer?: true
+  homeCopilotGrant?: string
   /** Set only by the shift runner for its one check repair. Never inferred from prompt text. */
   shiftRepair?: true
   text: string

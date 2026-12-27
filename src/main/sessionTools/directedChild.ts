@@ -4,7 +4,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { type ModelMention, modelMentions } from '../../shared/modelNames'
 import { agentLabel, choiceForModel, type ModelInfo, modelKey, modelLabel } from '../../shared/models'
-import { FENCED_BLOCK } from '../../shared/parseMarkdown'
+import { parseOrbitUrl } from '../../shared/orbitLinks'
+import { FENCED_BLOCK, readLink } from '../../shared/parseMarkdown'
 import { expandHome, isOrbitDriven } from '../../shared/outside'
 import type { AgentChoice, CliProvider, Provider, Run } from '../../shared/types'
 import { mayTouchInBackground } from '../backgroundAccess'
@@ -14,7 +15,7 @@ import type { DeliveryGuard } from '../providers/types'
 import { recentFolders } from '../sessions'
 import { stmt } from '../store/db'
 import { inShift } from '../store/shifts'
-import { getRun } from '../store/runs'
+import { getRun, USER_EVENTS, USER_MESSAGE } from '../store/runs'
 import { launchDirectory } from '../tickets/policy'
 import { isScratchWorkspace } from './scratch'
 import { assertNotWorker } from './delegation'
@@ -40,19 +41,19 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
 export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
   const events = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
-      json_extract(payload, '$.homeComposer') AS fromHome,
       CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
+      json_extract(payload, '$.homeCopilotGrant') AS homeCopilotGrant,
       json_extract(payload, '$.steer') AS steer, json_extract(payload, '$.replayed') AS replayed FROM events
     WHERE run_id = ? AND (type IN ('turn.started', 'turn.completed', 'run.failed', 'delivery.uncertain')
       OR (type = 'message' AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL))
     ORDER BY seq DESC LIMIT 2`).all(run.id) as {
-      seq: number; type: string; request: string | null; fromHome: number | null; homeText: string | null
+      seq: number; type: string; request: string | null; homeText: string | null; homeCopilotGrant: string | null
       steer: number | null; replayed: number | null
     }[]
   const [start, message] = events
-  const text = message?.request ?? (scope === 'parent' && message?.fromHome ? message.homeText : null)
+  const text = message?.request ?? (scope === 'parent' ? message?.homeText : null)
   if (start?.type === 'turn.started' && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
-    return { seq: message.seq, turnSeq: start.seq, text, fromHome: !!message.fromHome }
+    return { seq: message.seq, turnSeq: start.seq, text, fromHome: message.homeText !== null, homeCopilotGrant: message.homeCopilotGrant }
   }
 }
 
@@ -83,7 +84,11 @@ function checkProject(grant: ProjectGrant) {
  * fenced code and quoted lines are left out: they mark someone else's words.
  */
 export interface UserWords {
+  /** The source matters only for provider access, never for whether the user asked to start. */
   fromHome?: boolean
+  homeCopilotGrant?: string | null
+  /** A parent retry consumes the original request once, but the retry must still be the live message. */
+  retrySeq?: number
   seq: number
   turnSeq: number
   texts: string[]
@@ -97,12 +102,44 @@ const reaffirms = (sent: string) => sent.trim().split(/\s+/).length <= REAFFIRMS
 const CARRIED = [FENCED_BLOCK, /^[ \t]*>.*$/gmu]
 export const ownWords = (text: string) => CARRIED.reduce((left, pattern) => left.replace(pattern, ' '), text)
 
+// Only an explicit retry can carry a parent start. A short question or cancellation cannot.
+const PARENT_RETRY = /^(?:(?:this|it|that) (?:should be|is) fixed[.,!]?\s+)?(?:please )?(?:now try(?: again)?|try now|(?:try again|retry)(?: now)?)[.!]?$/iu
+
+function previousParentRequest(db: DatabaseSync, runId: string, before: number) {
+  const last = stmt(db, `SELECT seq, json_extract(payload, '$.composerRequest') AS request,
+      json_extract(payload, '$.homeComposer') AS home, json_extract(payload, '$.steer') AS steer,
+      json_extract(payload, '$.historical') AS historical,
+      CASE WHEN json_extract(payload, '$.homeComposer') OR seq = 1 THEN json_extract(payload, '$.text') END AS text
+    FROM ${USER_EVENTS} WHERE run_id = ? AND seq < ? AND ${USER_MESSAGE}
+    ORDER BY seq DESC LIMIT 1`).get(runId, before)
+  if (!last || last.steer || last.historical !== null) return
+  if (typeof last.request === 'string') return { seq: Number(last.seq), text: last.request }
+  if (typeof last.text !== 'string') return
+  // Before Home marked composer messages, only a successful phone start can attest to the opening instruction.
+  if (!last.home && !stmt(db, `SELECT 1 FROM mobile_starts m JOIN runs r ON r.id = m.run_id
+    WHERE m.run_id = ? AND m.status IN ('accepted', 'linked') AND r.instruction = ?`).get(runId, last.text)) return
+  return { seq: Number(last.seq), text: last.text }
+}
+
+// A source link supplies context. Its title cannot choose the model, effort or destination.
+function parentInstruction(sent: string) {
+  const text = ownWords(sent).trim()
+  const end = text.indexOf('\n')
+  if (end < 0) return text
+  const line = text.slice(0, end).trim().replace(/^using\s+/iu, '')
+  const link = line.startsWith('[') ? readLink(line, 0) : null
+  const url = link?.end === line.length ? link.href : line.replace(/^<([^>]+)>$|^`([^`]+)`$/u, '$1$2')
+  return parseOrbitUrl(url) ? text.slice(end + 1).trimStart() : text
+}
+
 export function userWords(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac'): UserWords | undefined {
   const current = currentComposerRequest(db, run, scope)
   if (!current) return
   if (scope === 'parent') {
-    const text = ownWords(current.text)
-    return { seq: current.seq, turnSeq: current.turnSeq, fromHome: current.fromHome, texts: [text], mentions: [modelMentions(text)] }
+    const prior = PARENT_RETRY.test(current.text.trim()) ? previousParentRequest(db, run.id, current.seq) : undefined
+    const text = parentInstruction((prior ?? current).text)
+    return { seq: prior?.seq ?? current.seq, retrySeq: prior && current.seq, turnSeq: current.turnSeq,
+      fromHome: current.fromHome, homeCopilotGrant: current.homeCopilotGrant, texts: [text], mentions: [modelMentions(text)] }
   }
   // The message that began the turn and the user's message before it. One the composer did not send (another
   // session's, a slash command) has no request: a reaffirmation reaches no further back than it.
@@ -177,31 +214,64 @@ const PROPOSAL_LIFETIME_MS = 30 * 60_000
 /** What a proposal leaves of its call's time limit for the launch after the user approves (process starts can queue). */
 const LAUNCH_ALLOWANCE_MS = 60_000
 
-// Match the whole start instruction. Other phrasing goes to the composer for review.
-// Task details after the first sentence cannot authorize a provider or project.
+// A task can describe the work, but cannot change launch settings, defer the start or specify an exact prompt.
+const TASK_OVERRIDE = /\b(?:instead|effort|reasoning|prompt|actually|switch (?:to|projects?)|in (?:another|a different) (?:project|folder|repo))\b/iu
+const START_CONDITION = /\b(?:but|before|only|ask me|check with me|confirm|go[ -]?ahead|start(?:ing)?|launch(?:ing)?|hold|delay|defer)\b/iu
+// A separate condition qualifies the launch. Inside the task, "pending invoices" and
+// "invoices subject to sales tax" describe the work and do not ask us to wait.
+const TRAILING_CONDITION = /(?:[,;:—–]|\s-)\s*(?:pending|subject to|contingent on|awaiting)\b/iu
+const APPROVAL_TERM = /\b(?:approval|permission|sign[ -]?off|consent|clearance|authori[sz]ation)\b/iu
+
+function awaitsApproval(task: string) {
+  if (TRAILING_CONDITION.test(task)) return true
+  if (!APPROVAL_TERM.test(task)) return false
+  return task.split(/[,;:—–]|\band\b/iu).some(clause => {
+    const approval = APPROVAL_TERM.exec(clause)
+    if (!approval) return false
+    const before = clause.slice(0, approval.index).trim()
+    const after = clause.slice(approval.index + approval[0].length).trimStart()
+    return /\b(?:pending|subject to|contingent on|awaiting|requires?)\b/iu.test(before) ||
+      /^with\b/iu.test(before) || /\b(?:with|my|your)$/iu.test(before) ||
+      /^(?:is )?(?:required|needed|first)\b/iu.test(after)
+  })
+}
+
+const DEFERRED_START = /\b(?:at \d+|in \d+(?:\.\d+)?\s*[smh]|seconds?|minutes?|hours?|days?|weeks?|next month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|morning|evening|noon|midnight|\d+\s*(?:am|pm))\b/iu
+
+// The agent selects the parent tool. A user asking for a new session need not know Orbit calls it a parent.
+const REQUEST_PREFIX = /^(?:(?:yes|agree|agreed|ok(?:ay)?)[,!]\s*)?(?:(?:can|could|would|will) you |let['’]s |i (?:want|need) you to |i['’]d like you to )?(?:please )?/iu
+const NEW_SESSION = /^(?:(?:start|create|launch|spin up) (?:an? )?(?:new |another )?|open (?:an? )?new |(?:hand|send|pass|transfer) (?:this|it) (?:off )?to (?:an? )?new )(?:(?:parent|top[ -]level|independent|standalone|root|separate) )?session\b/iu
+
 function parentRequest(text: string, prompt: string) {
   if (/\b(?:not|never|don['’]t|unless|if|cancel|ignore|disregard|hold off|scratch that|never mind|nevermind|after|when|once|until|later|tomorrow|wait|tonight|scheduled?)\b/iu.test(text)) return
-  const sentences = text.trim().split(/\n|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
-  const first = sentences.shift()?.replace(/^(?:(?:can|could|would|will) you )?(?:please )?/iu, '')
-  if (!first) return
+  const sentences = text.trim().split(/[\r\n\u2028\u2029]|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
+  const first = sentences.shift()?.replace(REQUEST_PREFIX, '')
+  if (!first || !NEW_SESSION.test(first)) return
   for (const line of sentences) {
     if (/^(?:return its (?:Orbit )?link|do nothing else)$/iu.test(line)) continue
     const task = /^give it the prompt "([^"]+)"$/iu.exec(line)
     if (!task || task[1] !== prompt.trim() || modelMentions(line).length) return
   }
-  const start = /^(?:(?:start|create|launch|spin up) (?:an? )?(?:new )?|open (?:an? )?new |(?:hand|send|pass|transfer) (?:this|it) (?:off )?to (?:an? )?new )(?:parent|top[ -]level|independent|standalone|root) session\b/iu
-  if (!start.test(first)) return
-  const settings = /^(?: (?:on|using) ([\w.-]+(?: \d+(?:\.\d+)?)?))?(?: with ((?:very|extra)[ -]high|xhigh|low|medium|high|max|ultra)(?: reasoning| effort)?)?(?: in (.+))?$/iu
-  const match = settings.exec(first.replace(start, ''))
+  // An unquoted project consumes the whole suffix. "Road to Launch" cannot authorize work in "Road".
+  const settings = /^(?: (?:on|using) ([\w.-]+(?: \d+(?:\.\d+)?)?))?(?: (?:with )?((?:very|extra)[ -]high|xhigh|low|medium|high|max|ultra)(?: reasoning| effort)?)?(?: in ("[^"]+"|“[^”]+”|'[^']+'|‘[^’]+’|`[^`]+`|[^"“'‘`].*))?(?: to (.+))?$/iu
+  const match = settings.exec(first.replace(NEW_SESSION, ''))
   if (!match) return
-  const effort = match[2]?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
-  return { model: match[1], effort, project: match[3]?.replace(/^["“'`]|["”'`]$/gu, '') }
+  const [, model, level, project, task] = match
+  if (task && (TASK_OVERRIDE.test(task) || START_CONDITION.test(task) || awaitsApproval(task) ||
+      DEFERRED_START.test(task) || modelMentions(task).length)) return
+  const effort = level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
+  return { model, effort, project: project?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
 }
 
-function matchesParentProject(project: string, folder: string, given: string | undefined, home: string) {
+function matchesParentProject(db: DatabaseSync, project: string, folder: string, given: string | undefined, home: string) {
   if (/^[~/]/.test(project)) return matchesProjectPath(project, folder, home)
-  // A bare folder name was resolved uniquely from history by resolveChildProject.
-  return !!given && !/^[~/]/.test(given) && projectKey(project) === projectKey(given)
+  // Reuse the tool's unique name lookup. For an absolute path, check the user's name independently.
+  if (given && !/^[~/]/.test(given)) return projectKey(project) === projectKey(given)
+  try {
+    return resolveChildProject(db, project, home) === folder
+  } catch {
+    return false
+  }
 }
 
 /** A parent handoff or a side session outside the caller's fence. Pin the project through dispatch.
@@ -211,10 +281,11 @@ export async function directedStart(
   parent: Run & { nativeRef: string },
   choice: AgentChoice,
   words: UserWords | undefined,
-  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number; topLevel: boolean; sameFolder?: boolean; reviewRequired?: boolean },
+  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number; topLevel: boolean; sameFolder?: boolean; checkAccess?: () => void },
   signal?: AbortSignal,
 ) {
   const { folder, given, home, topLevel } = start
+  start.checkAccess?.()
   const kind = topLevel ? 'parent' : 'side'
   if (start.worker) throw new Error(`Automatic workers work only in this session's folder (${parent.folder}) or inside it: do this part yourself.`)
   if (topLevel && (!words || inShift(db, parent.id))) {
@@ -227,14 +298,14 @@ export async function directedStart(
   const identity = projectIdentity(folder)
   if (!identity) throw new Error(`${folder} cannot be read as a project folder.`)
   // A live provider can still be in the original directory after its path has been replaced.
-  // Sessions predating directory tracking have no row. They can still be reviewed on the Mac.
-  const original = words?.fromHome && start.sameFolder ? launchDirectory(db, parent.id) : identity
+  // A missing row predates directory tracking. Pin the current directory for this launch on either device.
+  const original = topLevel && start.sameFolder ? launchDirectory(db, parent.id) : undefined
   if (original !== undefined && original !== identity) {
     throw new Error('The original project folder could not be verified. Start a new session in the intended project.')
   }
   const grant = { folder, identity }
   const requested = () => {
-    if (!words || start.reviewRequired || original === undefined) return false
+    if (!words) return false
     if (topLevel) {
       const text = words.texts[0]!
       const request = parentRequest(text, start.prompt)
@@ -244,14 +315,15 @@ export async function directedStart(
       if (request.model) {
         if (!userNamedModel({ ...words, mentions: [modelMentions(request.model)] }, choice)) return false
       } else if (choice.provider !== parent.provider || choice.model !== parent.model || words.mentions[0]!.length) return false
-      if (request.project) return matchesParentProject(request.project, folder, given, home)
-      return start.sameFolder && !/\b(?:in|inside|folder|directory|project|repo)\b/iu.test(text) && !text.match(PATHS)
+      if (request.project) return matchesParentProject(db, request.project, folder, given, home)
+      return start.sameFolder && !text.match(PATHS)
     }
     return userNamedProject(db, words, folder, given, home)
   }
   const sameRequest = (live: Run) => {
+    start.checkAccess?.()
     const current = currentComposerRequest(db, live, topLevel ? 'parent' : 'mac')
-    if (!words || current?.turnSeq !== words.turnSeq || current.seq !== words.seq) throw new Error(`The user request changed before the ${kind} session started.`)
+    if (!words || current?.turnSeq !== words.turnSeq || current.seq !== (words.retrySeq ?? words.seq)) throw new Error(`The user request changed before the ${kind} session started.`)
   }
   if (words && requested()) return launchGrant(db, parent, grant, words.seq, sameRequest, topLevel, signal)
   if (topLevel) {

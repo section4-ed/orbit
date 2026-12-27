@@ -1252,14 +1252,15 @@ describe('transcriptPage', () => {
   })
 })
 
+const newerAstra = () => setDiscovered({ codex: [
+  { id: 'gpt-6.3-astra', provider: 'codex', label: 'GPT-6.3 Astra' },
+  { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', current: false },
+  { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol' },
+] })
+
 describe('user-directed cross-provider projects', () => {
   const task = { provider: 'codex', model: 'astra', folder: 'Field Notes', prompt: 'Review the export tests.' }
   const request = 'Have an Astra child review the export tests in the Field Notes repo.'
-  const newerAstra = () => setDiscovered({ codex: [
-    { id: 'gpt-6.3-astra', provider: 'codex', label: 'GPT-6.3 Astra' },
-    { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', current: false },
-    { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol' },
-  ] })
 
   /** A Claude parent whose live turn its first composer message began. */
   async function composerSession(text = request, over: Record<string, unknown> = {}) {
@@ -1676,6 +1677,118 @@ describe('automatic model delegation', () => {
   const handoff = (caller: Run, args: Record<string, unknown> = {}) =>
     tools.start(caller.id, { prompt: 'Own the export work', ...args }, undefined, 'parent')
 
+  describe('direct parent requests', () => {
+    beforeEach(newerAstra)
+    afterEach(() => vi.restoreAllMocks())
+    const linkedRequest = 'Using [Export notes [Q3]](orbit://session/codex/export-notes)\n\n' +
+      'Start a new parent session on Astra 6.3 High to research, scope and implement the export using our findings.'
+    const astraHigh = { model: 'gpt-6.3-astra', effort: 'high' }
+
+    function lookups() {
+      const calls = vi.spyOn(StatementSync.prototype, 'get')
+      return (pattern: RegExp) => calls.mock.contexts.map(statement => (statement as StatementSync).sourceSQL).filter(sql => pattern.test(sql))
+    }
+
+    it('starts a linked composer handoff directly and cannot duplicate it on retry', async () => {
+      const caller = await composerSession(linkedRequest)
+      const queries = lookups()
+      await expect(handoff(caller, astraHigh)).resolves.toContain('Started parent session')
+      expect(queries(/AS historical|FROM mobile_starts/)).toHaveLength(0)
+      expect(newestRun()).toMatchObject(astraHigh)
+      await say(caller, 'Try again')
+      await expect(handoff(caller, astraHigh)).rejects.toThrow('already started')
+      expect(startProposals(db, caller.id)).toEqual([])
+    })
+
+    it.each(['Mac', 'Home', 'legacy Home'])('retries the immediately preceding %s request in a fresh composer turn', async source => {
+      const caller = source === 'Mac' ? await composerSession(linkedRequest) : await session({ text: source === 'Home' ? 'Hello' : linkedRequest })
+      if (source === 'Home') {
+        finish(caller, 'Ready')
+        await sup.continueRun(caller.id, { text: linkedRequest, homeComposer: true, images: [] })
+      } else if (source === 'legacy Home') {
+        db.prepare("INSERT INTO mobile_starts(id, hash, run_id, status) VALUES ('phone', 'test', ?, 'accepted')").run(caller.id)
+      }
+      if (source !== 'Mac') adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+      if (source === 'legacy Home') {
+        await expect(handoff(caller, astraHigh)).rejects.toThrow('direct request')
+      } else {
+        adapters.codex.startError = new Error('Provider unavailable')
+        await expect(handoff(caller, astraHigh)).rejects.toThrow('Provider unavailable')
+        adapters.codex.startError = undefined
+      }
+      await say(caller, 'This should be fixed. Now try')
+      const queries = lookups()
+      await expect(handoff(caller, astraHigh)).resolves.toContain('Started parent session')
+      const previous = queries(/AS historical/)
+      expect(previous).toHaveLength(1)
+      expect(db.prepare('EXPLAIN QUERY PLAN ' + previous[0]).get(caller.id, 10)?.detail).toContain('SEARCH events USING INDEX idx_events_user')
+      expect(queries(/FROM mobile_starts/)).toHaveLength(source === 'legacy Home' ? 1 : 0)
+      expect(adapters.codex.sessionsCreated).toBe(1)
+      expect(startProposals(db, caller.id)).toEqual([])
+      await expect(handoff(caller, astraHigh)).rejects.toThrow('already started')
+    })
+
+    it('separates the project from source links and task details', async () => {
+      const caller = await composerSession('<orbit://session/codex/notes>\nStart a new parent session to summarize project status in English in 5 bullets.')
+      await expect(handoff(caller)).resolves.toContain('Started parent session')
+      const project = join(root, 'field-notes')
+      mkdirSync(project)
+      await session({ folder: project })
+      await say(caller, 'Start a new parent session in Field Notes to review the export.')
+      await declined(caller.id, handoff(caller))
+      await declined(caller.id, handoff(caller, { folder: 'Field Notes' }))
+      await say(caller, 'Start a new parent session in "Field Notes" to review the export.')
+      await expect(handoff(caller, { folder: 'Field Notes' })).resolves.toContain(realpathSync(project))
+    })
+
+    it('never shortens a project name at the task separator', async () => {
+      for (const name of ['road', 'road-to-launch']) {
+        const project = join(root, name)
+        mkdirSync(project)
+        await session({ folder: project })
+      }
+      const caller = await composerSession('Start a new parent session in Road to Launch.')
+      await declined(caller.id, handoff(caller, { folder: 'Road' }))
+      await expect(handoff(caller, { folder: 'Road to Launch' })).resolves.toContain('road-to-launch')
+      await say(caller, "Start a new parent session in 'Road to Launch' to review the export.")
+      await declined(caller.id, handoff(caller, { folder: 'Road' }))
+      await expect(handoff(caller, { folder: 'Road to Launch' })).resolves.toContain('road-to-launch')
+    })
+
+    it('keeps changed choices, ambiguous follow-ups and unverified earlier messages under review', async () => {
+      const caller = await session({ text: linkedRequest })
+      adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+      await say(caller, 'Try now')
+      await declined(caller.id, handoff(caller, astraHigh))
+      await say(caller, linkedRequest)
+      await declined(caller.id, handoff(caller, { model: 'astra', effort: 'low' }))
+      await say(caller, 'Now try')
+      await declined(caller.id, handoff(caller, { model: 'sol', effort: 'high' }))
+      await say(caller, 'Try again')
+      await declined(caller.id, handoff(caller, astraHigh))
+      await say(caller, linkedRequest)
+      await say(caller, 'Do not try again')
+      await declined(caller.id, handoff(caller, astraHigh))
+      await say(caller, 'Start a new parent session to review the export after the build.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Start a new parent session to review the export in 15 minutes.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Start a new parent session to review the export in 1.5 hours.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Start a new parent session to review the export in two hours.')
+      await declined(caller.id, handoff(caller))
+      await say(caller, 'Start a new parent session to review the export, but ask me before starting.')
+      await declined(caller.id, handoff(caller))
+      for (const condition of ['pending my sign-off', 'pending legal approval', 'contingent on approval', 'advance approval required',
+        'pending my manager’s sign-off', 'subject to clearance from Legal', 'subject to written authorization']) {
+        await say(caller, 'Start a new session to review the export, ' + condition + '.')
+        await declined(caller.id, handoff(caller))
+      }
+      await say(caller, 'Start a new parent session to review the export on Astra instead.')
+      await declined(caller.id, handoff(caller, { model: 'astra' }))
+    })
+  })
+
   it('lets a user continue a delegated worker and hand work to a new independent lead', async () => {
     configure()
     const original = await session()
@@ -1820,39 +1933,94 @@ describe('automatic model delegation', () => {
     }
   })
 
-  it('requires Mac review when an iPhone handoff names another project', async () => {
+  async function askForParent(caller: Run, text: string, device: 'Mac' | 'iPhone') {
+    if (device === 'Mac') return say(caller, text)
+    finish(caller, 'Ready')
+    await sup.continueRun(caller.id, { text, homeComposer: true, homeCopilotGrant: deps.homeCopilotGrant?.(), images: [] })
+    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+  }
+
+  it.each(['Mac', 'iPhone'] as const)('starts directly in a project named on %s, including a retry from the other device', async device => {
     const other = join(root, 'secondary')
     mkdirSync(other)
-    const text = `Start a new parent session in ${other}.`
     const caller = await session()
-    finish(caller, 'Ready')
-    await sup.continueRun(caller.id, { text, homeComposer: true, images: [] })
-    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+    await askForParent(caller, `Start a new parent session in ${other}.`, device)
+    adapters.claude.startError = new Error('Offline')
+    await expect(handoff(caller, { folder: other })).rejects.toThrow('Offline')
+    adapters.claude.startError = undefined
+    await askForParent(caller, 'Try now', device === 'Mac' ? 'iPhone' : 'Mac')
+    await expect(handoff(caller, { folder: other })).resolves.toContain(realpathSync(other))
+    expect(newestRun()).toMatchObject({ folder: realpathSync(other), permissionProfile: 'auto' })
+    await expect(handoff(caller, { folder: other })).rejects.toThrow('already started')
+    await askForParent(caller, 'Please start a session on Astra High in secondary.', device)
+    await expect(handoff(caller, { folder: 'secondary', model: 'astra', effort: 'high' })).resolves.toContain(realpathSync(other))
+    await askForParent(caller, 'Start a new session in Secondary.', device)
+    await expect(handoff(caller, { folder: other })).resolves.toContain(realpathSync(other))
+    await askForParent(caller, 'Agree, let’s start a new session to research and implement the export.', device)
+    await expect(handoff(caller)).resolves.toContain('Started parent session')
+    for (const task of ['review pending invoices subject to sales tax', 'summarize pending invoices and their approval status',
+      'list invoices with missing manager approval']) {
+      await askForParent(caller, 'Start a session to ' + task + '.', device)
+      await expect(handoff(caller)).resolves.toContain('Started parent session')
+    }
+    expect(startProposals(db, caller.id)).toEqual([])
+  })
+
+  it('does not treat a matching basename as a unique named project', async () => {
+    const other = join(root, 'secondary')
+    for (const path of [other, join(root, 'another', 'secondary')]) {
+      mkdirSync(path, { recursive: true })
+      await session({ folder: path })
+    }
+    const caller = await composerSession('Start a new session in Secondary.')
     await declined(caller.id, handoff(caller, { folder: other }))
   })
 
-  it('offers Mac review for an iPhone reply in a session predating directory tracking', async () => {
+  it('checks Home provider access without turning it into a start proposal', async () => {
     const caller = await session()
-    finish(caller, 'Ready')
-    db.prepare('DELETE FROM tracker_run_folders WHERE run_id = ?').run(caller.id)
-    await sup.continueRun(caller.id, { text: 'Start a new parent session.', homeComposer: true, images: [] })
-    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
-    await declined(caller.id, handoff(caller))
+    const text = 'Start a new session on Copilot.'
+    const start = () => handoff(caller, { model: 'copilot-default' })
+    await askForParent(caller, text, 'iPhone')
+    let grant: string | undefined
+    deps.homeCopilotGrant = () => grant
+    await expect(start()).rejects.toThrow('unavailable to the paired iPhone')
+    await say(caller, 'Try again')
+    await expect(start()).resolves.toContain('Started parent session')
+    grant = 'original'
+    await askForParent(caller, text, 'iPhone')
+    adapters.copilot.checkModel = async () => { grant = 'replacement' }
+    await expect(start()).rejects.toThrow('unavailable to the paired iPhone')
+    expect(adapters.copilot.sessionsCreated).toBe(1)
+    adapters.copilot.checkModel = undefined
+    await expect(start()).rejects.toThrow('unavailable to the paired iPhone')
+    await askForParent(caller, 'Try again', 'iPhone')
+    await expect(start()).resolves.toContain('Started parent session')
+    grant = undefined
+    await say(caller, text)
+    await expect(start()).resolves.toContain('Started parent session')
+    expect(startProposals(db, caller.id)).toEqual([])
   })
 
-  it.each(['before', 'after'])('rejects a project replaced %s an iPhone reply', async when => {
+  it.each(['Mac', 'iPhone'] as const)('pins the current folder on %s for sessions predating directory tracking', async device => {
     const caller = await session()
-    finish(caller, 'Ready')
+    db.prepare('DELETE FROM tracker_run_folders WHERE run_id = ?').run(caller.id)
+    await askForParent(caller, 'Start a new parent session.', device)
+    await expect(handoff(caller)).resolves.toContain(realpathSync(folder))
+    expect(startProposals(db, caller.id)).toEqual([])
+  })
+
+  it.each([['before', 'Mac'], ['after', 'Mac'], ['before', 'iPhone'], ['after', 'iPhone']] as const)('rejects a project replaced %s a %s reply', async (when, device) => {
+    const caller = await session()
     const replace = () => {
       renameSync(folder, join(root, 'moved'))
       mkdirSync(folder)
     }
     if (when === 'before') replace()
-    await sup.continueRun(caller.id, { text: 'Start a new parent session.', homeComposer: true, images: [] })
-    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+    await askForParent(caller, 'Start a new parent session.', device)
     if (when === 'after') replace()
     await expect(handoff(caller)).rejects.toThrow('original project folder could not be verified')
     expect(newestRun().id).toBe(caller.id)
+    expect(startProposals(db, caller.id)).toEqual([])
   })
 
   it('keeps a Shift worker inside its assignment even on a composer turn', async () => {

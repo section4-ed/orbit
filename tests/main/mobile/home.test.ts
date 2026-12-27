@@ -78,6 +78,7 @@ async function setup(provider: CliProvider = 'claude') {
   const hidden = new Set<string>()
   const model = listedModels(provider, {}).find(m => !m.route)!
   const deps = { ...h.deps, claude: { currentRequest: () => undefined }, providerShown: (p: string) => !hidden.has(p),
+    homeCopilotGrant: () => extended ? 'fixture-' + controlRevision : undefined,
     startingChoice: () => choiceForModel(model.id, false, undefined, provider),
     interactive: () => interactive, extended: () => extended, controlRevision: () => controlRevision, boardChanged, mobileOutputSeen }
   const connect = () => mobileHome(deps, 'phone', () => active)
@@ -635,6 +636,9 @@ it('offers Copilot only to opted-in interactive Home clients and starts in an el
   if (!('session' in result) || typeof result.session !== 'string') throw new Error('Missing Copilot card')
   expect(getRun(db, result.session.split(':')[0]!)).toMatchObject({ provider: 'copilot', folder,
     permissionProfile: 'auto', extraFolders: [] })
+  expect(db.prepare(`SELECT json_extract(payload, '$.homeCopilotGrant') AS access
+    FROM events WHERE run_id = ? AND type = 'message' ORDER BY seq LIMIT 1`).get(result.session.split(':')[0]!))
+    .toEqual({ access: h.deps.homeCopilotGrant() })
   expect((await board()).cards).toContainEqual(expect.objectContaining({ session: result.session, provider: 'copilot' }))
   const reconnect = h.connect()
   expect(await reconnect('phone', { action: 'receipt', id: start.id })).toEqual(result)

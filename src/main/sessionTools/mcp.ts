@@ -527,9 +527,9 @@ const TOOLS = [
   sessionTool('start', {
     name: PARENT_TOOL,
     title: 'Start a parent session',
-    description: 'Only when the user asks this turn, hand work to a new independent top-level session on its own Orbit card. ' +
+    description: 'Only on a direct user request or an explicit retry of the preceding request, hand work to a new independent top-level session on its own Orbit card. ' +
       'Available from a child or delegated worker. It inherits your permission profile, uses normal delegation settings and knows only the prompt. ' +
-      'Pass the model and project the user named. Orbit may wait for approval in the composer. Return its orbit:// link. ' +
+      'Pass the model, effort and project the user named. A matching composer request on Mac or iPhone is approval. Return its orbit:// link. ' +
       'This does not start a worker or give you follow-up access.',
     inputSchema: {
       type: 'object',

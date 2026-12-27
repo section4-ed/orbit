@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -125,6 +126,12 @@ export class MobileHost {
   // Earlier consent covered Tasks and Shifts but not calendar details, sites or Copilot.
   get extended() {
     return this.workEnabled && this.grant?.extended === true
+  }
+
+  // A revision can repeat after a restart. This local identifier never contains pairing credentials.
+  private readonly instance = randomUUID()
+  get copilotGrant() {
+    return this.extended ? this.instance + ':' + this.revision : undefined
   }
 
   // Earlier controls grants never covered unsent text.
@@ -302,6 +309,7 @@ export class MobileHost {
         ...this.deps,
         replyDrafts: () => active() && this.replyDrafts,
         extended: () => active() && this.extended,
+        homeCopilotGrant: () => active() ? this.copilotGrant : undefined,
         interactive: () => active() && this.interactive, controlRevision: () => this.revision,
         get saveSessionDone() { return completion() },
       }

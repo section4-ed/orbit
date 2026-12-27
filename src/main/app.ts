@@ -1321,6 +1321,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const sessions = createSessionDeps(db, supervisor, {
     ready, broadcast, sources, folderChecks, dot: dotStatus, routerAvailable,
     contextualReplies: jobs.replies, held: heldReplies, providerShown: isProviderShown,
+    homeCopilotGrant: () => mobile?.copilotGrant(),
     approvals, shells: shellRuns, grantFolder: (root) => folderGrants.grant(root), ...replies,
   })
   const completion = sessionCompletion(db, broadcast, terminals)

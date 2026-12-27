@@ -600,7 +600,7 @@ function closing(s: string, from: number, mark: string): number {
 }
 
 /** A `[label](href)` link at i: its label, href and the index after it; null when the text there is not one. */
-function readLink(s: string, i: number): { label: string; href: string; end: number } | null {
+export function readLink(s: string, i: number): { label: string; href: string; end: number } | null {
   let depth = 0
   let j = i
   for (; j < s.length; j++) {

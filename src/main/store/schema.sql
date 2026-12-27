@@ -1089,6 +1089,7 @@ CREATE TABLE IF NOT EXISTS mobile_starts (
   card TEXT,
   status TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_mobile_starts_run ON mobile_starts(run_id);
 CREATE TABLE IF NOT EXISTS mobile_receipts (
   id TEXT PRIMARY KEY,
   hash TEXT NOT NULL,

@@ -363,10 +363,12 @@ async function startParentSession(
   const directed = await directedStart(db, caller, choice, words, {
     folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
     topLevel: true, sameFolder,
-    // Home access covers the current project. A named path alone cannot expand a phone's grant.
-    reviewRequired: words.fromHome && (!sameFolder || caller.permissionProfile !== 'auto' || !!caller.extraFolders.length ||
-      !!caller.extraFoldersError || (choice.provider === 'copilot' && caller.provider !== 'copilot') ||
-      deps.providerShown?.(choice.provider) === false),
+    checkAccess: words.fromHome ? () => {
+      if (deps.providerShown?.(choice.provider) === false ||
+          (choice.provider === 'copilot' && (!words.homeCopilotGrant || deps.homeCopilotGrant?.() !== words.homeCopilotGrant))) {
+        throw new Error('This provider is unavailable to the paired iPhone.')
+      }
+    } : undefined,
   }, signal)
   await checkWorktree(folder)
   directed.guard()

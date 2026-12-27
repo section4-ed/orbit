@@ -258,6 +258,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   read the verified completed turn. Count rows, listings and returned items in `tests/main/outside/watcher.test.ts`,
   `tests/main/providers/rollout.test.ts` and `tests/main/providers/history.test.ts`.
   A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
+  Only an explicit parent retry checks the preceding message. Only an unmarked opening message needs a phone receipt lookup.
   `tests/main/sessionTools/handoffs.test.ts`.
   Live Codex Linear results update only the affected ticket owners. Count notifications and provider calls
   in `tests/main/providers/codex.test.ts`.

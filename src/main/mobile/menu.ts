@@ -120,6 +120,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   }
   return {
     status, act,
+    copilotGrant: () => host.copilotGrant,
     item: (): MenuItemConstructorOptions => ({ label: 'Orbit for iPhone', submenu: submenu() }),
     stop: () => {
       powerMonitor.off('resume', wake)

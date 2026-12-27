@@ -99,7 +99,7 @@ export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessa
   const child = worker(db, run.id)
   if (child) return withPolicy(message, [
     `You are the ${child.role === 'review' ? 'independent reviewer (inspect and report findings, do not change files)' : 'executor'} for a bounded assignment. Do the work yourself. Never delegate or message the lead. End with concise evidence, paths, checks and remaining gaps. The lead receives your answer.`,
-    ...(message.composerRequest || message.homeComposer ? [`If the user directly asks you to start a new parent or independent session, use ${PARENT_TOOL} and return its link. This is a user handoff, separate from delegation.`] : []),
+    ...(message.composerRequest || message.homeComposer ? [`When the user asks to start a new independent session or retries that request, use ${PARENT_TOOL} directly and return its link. Their request authorizes this handoff.`] : []),
   ])
   const active = turn(db, run.id)
   const plan = policy(db, run, availability)

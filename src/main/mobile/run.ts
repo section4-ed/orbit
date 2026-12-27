@@ -195,6 +195,11 @@ export function mobileHomeReceipt(db: DatabaseSync, card: string, operation: unk
   return { status: operationStatus(db, match[1]!, card + ':' + operation) }
 }
 
+export function homeComposerFields(deps: MobileDeps) {
+  const grant = deps.copilotHome?.() && deps.homeCopilotGrant?.()
+  return { homeComposer: true as const, ...(grant && { homeCopilotGrant: grant }) }
+}
+
 async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNullable<ReturnType<typeof mobileMessage>>,
   homeCard: string | undefined, guard: DeliveryGuard, restoreCancelled = false, resumeSignal?: AbortSignal) {
   const images = await saveAttachments(message.images).catch(() => undefined)
@@ -206,7 +211,7 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
     return false
   }
   // A pairing limited to one conversation cannot authorize a new independent session.
-  const stored = { text: message.text, images, ...(homeCard && { homeComposer: true as const }) }
+  const stored = { text: message.text, images, ...(homeCard && homeComposerFields(deps)) }
   let dispatched = false
   const check: DeliveryGuard = dispatch => {
     if (dispatch && dispatched) throw new DeliveryCancelledError('Mobile delivery was already attempted')

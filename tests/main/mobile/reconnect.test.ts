@@ -110,11 +110,17 @@ it('retains earlier Work access without implicitly expanding the saved grant', a
   await t.connect()
   expect(t.host.workEnabled).toBe(true)
   expect(t.host.extended).toBe(false)
+  expect(t.host.copilotGrant).toBeUndefined()
   await t.host.setControls(true)
   expect(t.host.extended).toBe(true)
+  const original = t.host.copilotGrant
+  expect(original).toEqual(expect.any(String))
   await t.host.setControls(false)
   expect(t.host.extended).toBe(false)
   expect(t.host.interactive).toBe(false)
+  expect(t.host.copilotGrant).toBeUndefined()
+  await t.host.setControls(true)
+  expect(t.host.copilotGrant).not.toBe(original)
 })
 
 it('keeps unsent replies private on an older extended grant until approved', async () => {

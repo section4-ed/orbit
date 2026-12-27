@@ -1,6 +1,6 @@
 # Mobile search and session details
 
-Tap Search at the bottom right of Home, Plan or Agents to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. With controls off or a Mac that predates full search, the phone filters the Home board.
+Tap Search at the bottom center of Home, Plan or Agents to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. With controls off or a Mac that predates full search, the phone filters the Home board.
 
 Open **Session details** from the conversation toolbar.
 

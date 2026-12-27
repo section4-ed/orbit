@@ -841,9 +841,12 @@ struct HomeNavigation: View {
     let search: () -> Void
     var pinFilter: Binding<Bool>?
 
+    // Leave room for larger labels near the outside corners.
+    private var groupRadius: CGFloat { type >= .xxLarge ? 16 : 28 }
+
     var body: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 2) {
+        HStack(spacing: 8) {
+            tabGroup {
                 if let pinFilter, pinFilter.wrappedValue {
                     navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
                         pinFilter.wrappedValue = false
@@ -856,12 +859,7 @@ struct HomeNavigation: View {
                             }
                         }
                 }
-                tabButton(.plan, symbol: "calendar")
-                tabButton(.agents, symbol: "cpu")
             }
-            .padding(4)
-            .background(theme.footer, in: Capsule())
-            .overlay { Capsule().strokeBorder(theme.border) }
             Button(action: search) {
                 Image(systemName: "magnifyingglass").font(.title3.weight(.semibold))
                     .foregroundStyle(theme.footerLabel(selected: true))
@@ -870,10 +868,26 @@ struct HomeNavigation: View {
                     .overlay { Circle().strokeBorder(theme.border) }
                     .contentShape(Circle())
             }.buttonStyle(.plain).accessibilityLabel("Search").accessibilityIdentifier("home.nav.search")
-        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 400)
-            .padding(.horizontal, 16).padding(.vertical, 6)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity)
+            tabGroup {
+                tabButton(.plan, symbol: "calendar")
+                tabButton(.agents, symbol: "cpu")
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .frame(maxWidth: type.isAccessibilitySize ? .infinity : 400)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+    }
+
+    // Equal widths keep Search at the screen center even when Home switches to Pinned.
+    private func tabGroup(@ViewBuilder content: () -> some View) -> some View {
+        let shape = RoundedRectangle(cornerRadius: groupRadius)
+        return HStack(spacing: 2, content: content)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .padding(4)
+            .background(theme.footer, in: shape)
+            .overlay { shape.strokeBorder(theme.border) }
     }
 
     private func tabButton(_ item: HomeTab, symbol: String) -> some View {
@@ -888,11 +902,11 @@ struct HomeNavigation: View {
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.body.weight(.semibold))
                     .accessibilityHidden(true)
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.6)
+                    .padding(.horizontal, 5)
             }.foregroundStyle(label)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(selected ? theme.surface : .clear, in: Capsule())
+                .background(selected ? theme.surface : .clear, in: RoundedRectangle(cornerRadius: groupRadius - 4))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
             .accessibilityAddTraits(selected ? .isSelected : [])

@@ -1,4 +1,4 @@
-import { ELLIPSIS } from './untrusted'
+import { clippedPrefix, ELLIPSIS } from './untrusted'
 
 /** `n` with the word for one or many: "1 file", "3 files". */
 export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
@@ -37,10 +37,10 @@ export const TOOL_SUMMARY_MAX = 200
 /** Text as one line (whitespace collapsed), cut to `max` characters (code points) with an ellipsis; empty when none. */
 export function oneLine(text: string | null, max = TOOL_SUMMARY_MAX): string {
   const flat = (text ?? '').replace(/\s+/g, ' ').trim()
-  if (flat.length <= max) return flat
-  // A code point takes at most two UTF-16 units. One more unit tells us even an all-emoji line overflows.
-  const chars = Array.from(flat.slice(0, 2 * max + 1))
-  return chars.length <= max ? flat : chars.slice(0, max - 1).join('').trimEnd() + ELLIPSIS
+  const prefix = clippedPrefix(flat, max)
+  if (!prefix) return flat
+  prefix.pop()
+  return prefix.join('').trimEnd() + ELLIPSIS
 }
 
 /** A short line of text (a job's name, a step's text) is at most this many characters. */

@@ -13,7 +13,6 @@ const REAL_PROCESSES = [
   'tests/fixtures/nodeLauncher.test.ts',
   'tests/main/approvals/server.test.ts',
   'tests/main/dataRootMove.test.ts',
-  'tests/main/detached.test.ts',
   'tests/main/files.test.ts',
   'tests/main/git/**/*.test.ts',
   'tests/main/hooks/claudeSettings.test.ts',
@@ -38,6 +37,13 @@ const REAL_PROCESSES = [
   'tests/main/unixSocket.test.ts',
   'tests/main/usage/fetch.test.ts',
   'tests/scripts/**/*.test.ts',
+]
+// These fixtures depend on prompt process-table reads during idle detection and teardown.
+// Run them one at a time outside the stage that repeatedly spawns git, shells and keepers.
+const PROCESS_TABLE = [
+  'tests/main/detached.test.ts',
+  'tests/main/terminal/ptyHost.process.test.ts',
+  'tests/scripts/worktreeStrays.test.ts',
 ]
 // This suite compiles and launches a native stand-in, then replaces it repeatedly. Keep the first
 // macOS scan of each new executable out of the queue of concurrent git and keeper process starts.
@@ -109,10 +115,11 @@ export default defineConfig({
           maxWorkers: 1, isolate: false, env: { ORBIT_SHARED_TEST_FORK: '1' },
         },
       },
-      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES] } },
-      { extends: true, test: { name: 'processes', include: REAL_PROCESSES, sequence: { groupOrder: 3 }, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...PROCESS_TABLE, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES] } },
+      { extends: true, test: { name: 'processes', include: REAL_PROCESSES, exclude: [...EXCLUDE, ...PROCESS_TABLE], sequence: { groupOrder: 3 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 4 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'registry-watch', include: REGISTRY_WATCH, sequence: { groupOrder: 5 }, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'process-table', include: PROCESS_TABLE, sequence: { groupOrder: 6 }, maxWorkers: 1, ...PROCESS_TIMEOUTS } },
     ],
   },
 })

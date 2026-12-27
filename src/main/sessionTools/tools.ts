@@ -18,8 +18,9 @@ import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isActive, openKinds, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { type CliProvider, isCliProvider, type Provider, type Run } from '../../shared/types'
-import { type OrbitLink, runLink, sessionLink } from '../../shared/orbitLinks'
+import { type OrbitLink, orbitUrl, runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
+import { clippedPrefix } from '../../shared/untrusted'
 import { errorMessage } from '../../shared/errors'
 import { hasManagedReview } from '../managedRequests'
 import { isInside, realOrSelf } from '../paths'
@@ -36,8 +37,8 @@ import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, l
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
-import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
-import { folderHolds, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
+import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, REPLY_CHARS, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
+import { folderHolds, parseReadArgs, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
@@ -56,8 +57,8 @@ import type { Updater } from '../updater'
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
 export const MAX_LIVE_SIDE_SESSIONS = 8
 
-/** The most of a side session's latest reply the list shows; the rest is one open of its link away. */
-export const REPLY_CHARS = 2000
+export { REPLY_CHARS }
+const PREVIEW_CHARS = 240
 
 const CONNECTOR_REQUIREMENT = /^connector\.[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/
 
@@ -850,37 +851,58 @@ export function outcomeText(end: WaitEnd, child: Run): string {
  * The side sessions under run `runId` (it started them, or Chad did from its thread view), oldest first, as
  * list_side_sessions says them; first, the session that started it, when Orbit runs that one, since it may send there too.
  */
-export function listSideSessions(db: DatabaseSync, runId: string, approvals?: SessionsDeps['approvals'], results?: Map<string, ScratchResult>): string {
+export function listSideSessions(db: DatabaseSync, runId: string, approvals?: SessionsDeps['approvals'], results?: Map<string, ScratchResult>, longReplies = false): string {
   const now = Date.now()
   const caller = callingRun(db, runId)
   const starter = starterOf(db, caller)
-  const startedBy = starter
-    ? `This session was started by "${runDisplayTitle(starter)}" (${starter.provider}): ${sessionLink(starter.provider, starter.nativeRef)}. ${SEND_TOOL} and ${WAIT_TOOL} take its link too.\n\n`
-    : ''
+  let startedBy = ''
+  if (starter) {
+    const link = orbitUrl({ kind: 'session', provider: starter.provider, ref: starter.nativeRef })
+    const where = link ? `: ${link}. ${SEND_TOOL} and ${WAIT_TOOL} take its link too` : ''
+    startedBy = `This session was started by "${runDisplayTitle(starter)}" (${starter.provider})${where}.\n\n`
+  }
   const runs = listChildRuns(db, sessionRefKey(caller.provider, caller.nativeRef))
   if (!runs.length) return `${startedBy}This session has no side sessions.`
   const ids = runs.map((r) => r.id)
-  const [open, replies] = [openPendingKinds(db, ids), finalAnswers(db, ids)]
+  const open = openPendingKinds(db, ids)
+  // A collected file-only turn must never inherit a previous reply or count it toward the preview threshold.
+  const collected = new Map<string, ScratchResult>()
+  if (results?.size) {
+    for (const run of runs) {
+      const result = results.get(run.id)
+      if (result && !isActive(run.status) && result.seq === lastMessageSeq(db, run.id)) collected.set(run.id, result)
+    }
+  }
+  const replies = finalAnswers(db, collected.size ? ids.filter(id => !collected.has(id)) : ids)
+  for (const [id, result] of collected) {
+    const reply = finalAnswerSince(db, id, result.seq)
+    if (reply) replies.set(id, reply)
+  }
+  for (const [id, text] of replies) {
+    const trimmed = text.trim()
+    if (!trimmed) replies.delete(id)
+    else if (trimmed !== text) replies.set(id, trimmed)
+  }
+  const compact = !longReplies && replies.size >= 3
   return startedBy + runs
     .map((run, i) => {
       const held = run.nativeRef ? (approvals?.forSession(run.provider, run.nativeRef).length ?? 0) : 0
       const status = standing(run, openKinds(open.get(run.id) ?? [], held), now, hasManagedReview(db, run.id))
       const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${status}`]
-      if (run.nativeRef) lines.push(`   Link: ${sessionLink(run.provider, run.nativeRef)}`)
-      const result = results?.get(run.id)
-      const collected = result && !isActive(run.status) && result.seq === lastMessageSeq(db, run.id)
-      if (collected) lines.push(result.text)
-      const reply = (collected ? finalAnswerSince(db, run.id, result.seq) : replies.get(run.id))?.trim()
-      if (reply) lines.push(`   Latest reply:\n${cutReply(reply).replace(/^/gm, '   > ')}`)
+      const link = run.nativeRef && orbitUrl({ kind: 'session', provider: run.provider, ref: run.nativeRef })
+      if (link) lines.push(`   Link: ${link}`)
+      const result = collected.get(run.id)
+      if (result) lines.push(result.text)
+      const reply = replies.get(run.id)
+      if (reply) {
+        const prefix = clippedPrefix(reply, compact && link ? PREVIEW_CHARS : REPLY_CHARS)
+        const more = link ? 'open the link' : 'open the session in Orbit'
+        const preview = prefix ? `${prefix.join('')}… (cut; ${more} for the rest)` : reply
+        lines.push(`   Latest reply:\n${preview.replace(/^/gm, '   > ')}`)
+      }
       return lines.join('\n')
     })
     .join('\n\n')
-}
-
-/** A reply as the list shows it: whole, or its first REPLY_CHARS characters (code points, so an emoji is never split). */
-function cutReply(reply: string): string {
-  const chars = Array.from(reply)
-  return chars.length > REPLY_CHARS ? `${chars.slice(0, REPLY_CHARS).join('')}… (cut; open the link for the rest)` : reply
 }
 
 /**
@@ -1040,16 +1062,17 @@ export function sessionToolHandlers(
     read: async (runId, args) => {
       const run = getRun(deps.db, runId)
       if (!run) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
-      return readSessionText(deps, readScope(deps.db, deps.home, run), args)
+      const request = parseReadArgs(args)
+      return readSessionText(deps, readScope(deps.db, deps.home, run), request)
     },
-    list: async (runId) => {
+    list: async (runId, longReplies) => {
       const caller = callingRun(deps.db, runId)
       const results = new Map<string, ScratchResult>()
       for (const child of listChildRuns(deps.db, sessionRefKey(caller.provider, caller.nativeRef))) {
         const result = await scratchResult(deps.db, caller, child)
         if (result) results.set(child.id, result)
       }
-      return listSideSessions(deps.db, runId, deps.approvals, results)
+      return listSideSessions(deps.db, runId, deps.approvals, results, longReplies)
     },
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
     reminder: reminders && (async (runId, args) => reminders.call(callingRun(deps.db, runId, NOTIFY_REFUSALS), args)),

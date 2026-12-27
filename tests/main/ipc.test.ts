@@ -473,9 +473,9 @@ describe('registerIpc before the launch check finishes', () => {
   describe('session tools answer only a run whose agent runs under Orbit now', () => {
     const OPTIONS = { provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto', text: 'Tidy the changelog.' }
     /** One list_side_sessions call from `runId`, through the MCP layer the relay reaches. */
-    const listFrom = async (bound: import('../../src/main/sessionTools/mcp').SessionToolHandlers, runId: string) => {
+    const listFrom = async (bound: import('../../src/main/sessionTools/mcp').SessionToolHandlers, runId: string, args = {}) => {
       const { answerMcp, LIST_TOOL } = await import('../../src/main/sessionTools/mcp')
-      return answerMcp(runId, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: LIST_TOOL, arguments: {} } }, bound, '9.9.9')
+      return answerMcp(runId, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: LIST_TOOL, arguments: args } }, bound, '9.9.9')
     }
     const refused = async () => {
       const { NOT_LIVE } = await import('../../src/main/sessionTools/mcp')
@@ -490,6 +490,30 @@ describe('registerIpc before the launch check finishes', () => {
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ...(ready && { ready }), sessionTools: { waits, server: { bind: (tools) => { bound = tools } } } })
       return { bound, list: (runId: string) => listFrom(bound, runId), close: () => waits.close() }
     }
+
+    it('forwards the longer preview request through the desktop binding', async () => {
+      const { createRun, appendEvent } = await import('../../src/main/store/runs')
+      const { sessionRefKey } = await import('../../src/shared/board')
+      const sup = supervisor(new FakeAdapter('claude'))
+      const tools = await bindTools(sup)
+      try {
+        const parent = await sup.startRun('claude', { text: 'Check previews', images: [] }, { folder: root })
+        const parentRef = sessionRefKey(parent.provider, parent.nativeRef!)
+        for (let i = 0; i < 3; i++) {
+          const child = createRun(db, {
+            provider: 'claude', nativeRef: `preview-${i}`, parentRef, instruction: 'Review sample',
+            folder: root, model: 'sample', permissionProfile: 'auto', effort: null,
+          })
+          appendEvent(db, child.id, { type: 'message', role: 'assistant', text: 'x'.repeat(400) + 'Final finding', final: true })
+        }
+        expect(await tools.list(parent.id)).toMatchObject({ result: { content: [{ text: expect.stringContaining('… (cut;') }] } })
+        expect(await listFrom(tools.bound, parent.id, { longReplies: true })).toMatchObject({
+          result: { content: [{ text: expect.stringContaining('Final finding') }] },
+        })
+      } finally {
+        tools.close()
+      }
+    })
 
     it('preserves the parent handoff guard through the desktop binding for a run without a composer request', async () => {
       const { answerMcp, PARENT_TOOL } = await import('../../src/main/sessionTools/mcp')

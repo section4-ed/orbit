@@ -12,6 +12,7 @@
 import { resolve } from 'node:path'
 import { sessionRefKey } from '../../shared/board'
 import { type OrbitLink, parseOrbitUrl, runLink, sessionLinksIn } from '../../shared/orbitLinks'
+import { READ_TOOL } from '../../shared/sessionToolNames'
 import { plural } from '../../shared/text'
 import type { SessionRef, ThreadItem } from '../../shared/thread'
 import type { SessionHit } from '../../shared/types'
@@ -27,6 +28,8 @@ import { standing } from './standing'
 
 /** The most of a transcript one read returns, in characters; `before` pages back through the rest. */
 export const TRANSCRIPT_CHARS = 60_000
+/** Allow for the message number and separators, preserving existing page boundaries. */
+const MESSAGE_OVERHEAD = 10
 /** The most sessions a search lists when it matches more than one. */
 export const SEARCH_HITS = 10
 
@@ -35,17 +38,21 @@ interface ReadArgs {
   query?: string
   part: 'answer' | 'transcript'
   before?: number
+  limit?: number
 }
 
-function parseReadArgs(args: Record<string, unknown>): ReadArgs {
-  const { session, query, part = 'answer', before } = args
+export function parseReadArgs(args: Record<string, unknown>): ReadArgs {
+  const { session, query, part = 'answer', before, limit, ...extra } = args
+  if (Object.keys(extra).length) throw new Error('Expected only session or query, part, before and limit')
   if (session !== undefined && (typeof session !== 'string' || !session.trim())) throw new Error('session must be an orbit:// link')
   if (query !== undefined && (typeof query !== 'string' || !query.trim())) throw new Error('query must be words to search session titles, first messages and folders for')
   if (typeof query === 'string' && query.length > MAX_QUERY) throw new Error(`query is longer than ${MAX_QUERY} characters: search with a few words`)
   if ((session === undefined) === (query === undefined)) throw new Error('Give either session (an orbit:// link) or query (words to search for), not both')
   if (part !== 'answer' && part !== 'transcript') throw new Error('part must be answer or transcript')
-  if (before !== undefined && (!Number.isInteger(before) || (before as number) < 1)) throw new Error('before must be a message number of 1 or more')
-  return { ...(session ? { session: session.trim() } : {}), ...(query ? { query: query.trim() } : {}), part, ...(before !== undefined ? { before: before as number } : {}) }
+  if (before !== undefined && (typeof before !== 'number' || !Number.isInteger(before) || before < 1)) throw new Error('before must be a message number of 1 or more')
+  if (limit !== undefined && (part !== 'transcript' || typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1))
+    throw new Error('limit must be a positive integer for a transcript')
+  return { session: session?.trim(), query: query?.trim(), part, before, limit }
 }
 
 /** The session an orbit:// link names, rejecting with why for text that is no orbit:// session link (a web URL, another app's link). */
@@ -145,8 +152,7 @@ function mayRead(db: SessionsDeps['db'], scope: ReadScope, ref: SessionRef): boo
 }
 
 /** read_session: the answer or transcript of the session named by link, or the one a search finds, within `scope`. */
-export async function readSessionText(deps: SessionsDeps, scope: ReadScope, raw: Record<string, unknown>): Promise<string> {
-  const args = parseReadArgs(raw)
+export async function readSessionText(deps: SessionsDeps, scope: ReadScope, args: ReadArgs): Promise<string> {
   let ref: SessionRef
   if (args.session) {
     ref = sessionOfLink(deps, args.session)
@@ -193,20 +199,31 @@ export async function readSessionText(deps: SessionsDeps, scope: ReadScope, raw:
       : working ? ' It is still working, so this is its latest message so far, not a final answer.' : ''
     return answer ? `${head}${still}\n\nIts latest answer (${THEIR_WORDS}):\n\n${answer.text}` : `${head}\n\nIt has no answer yet.`
   }
-  return `${head} Its transcript follows (${THEIR_WORDS}).\n\n${transcriptPage(items, args.before)}`
+  return `${head} Its transcript follows (${THEIR_WORDS}).\n\n${transcriptPage(items, args.before, args.limit)}`
 }
 
 /** One transcript item as text: who said it, then what; tool calls as one line each. */
-function itemText(item: ThreadItem): string | null {
+function itemText(item: ThreadItem, budget: number): string | null {
   switch (item.kind) {
     case 'user':
       return `User:\n${item.text}`
     case 'assistant':
       return `Agent:\n${item.text}`
-    case 'tools':
-      return `Tools: ${item.calls.map((c) => (c.summary ? `${c.name} ${c.summary}` : c.name)).join('; ')}`
+    case 'tools': {
+      const label = 'Tools: '
+      const parts = [label]
+      let size = label.length
+      for (const [index, { name, summary = '' }] of item.calls.entries()) {
+        const separator = index ? '; ' : ''
+        const space = summary ? ' ' : ''
+        size += separator.length + name.length + space.length + summary.length
+        if (size > budget) return null
+        parts.push(separator, name, space, summary)
+      }
+      return parts.join('')
+    }
     case 'shell':
-      return item.command ? `User ran: ${item.command}` : null
+      return `User ran: ${item.command}`
     case 'notice':
       return `Orbit: ${item.text}`
   }
@@ -217,24 +234,34 @@ function itemText(item: ThreadItem): string | null {
  * first, each numbered, and how to read the ones before them. One message longer than the whole page is still given
  * whole: a page never cuts one.
  */
-export function transcriptPage(items: readonly ThreadItem[], before?: number): string {
-  const all = items.flatMap((item) => {
-    const text = itemText(item)
-    return text ? [text] : []
-  })
-  if (!all.length) return 'Its transcript is empty.'
-  const end = Math.min(before === undefined ? all.length : before - 1, all.length)
-  if (end < 1) return `Its transcript has ${plural(all.length, 'message', 'messages')}; there are none before message ${before}.`
-  let start = end
-  let size = 0
-  while (start > 0) {
-    const next = all[start - 1]!.length + 10
-    if (start < end && size + next > TRANSCRIPT_CHARS) break
-    size += next
-    start--
+export function transcriptPage(items: readonly ThreadItem[], before?: number, limit = Infinity): string {
+  // Count without copying the thread. A shell record without a command has no message number.
+  const visible = (item: ThreadItem) => item.kind !== 'shell' || !!item.command
+  let total = 0
+  let cursor = items.length
+  for (const [index, item] of items.entries()) {
+    if (!visible(item)) continue
+    total++
+    if (total === before) cursor = index
   }
-  const page = all.slice(start, end).map((text, i) => `[${start + i + 1}] ${text}`)
-  const span = `Messages ${start + 1} to ${end} of ${all.length}`
-  const earlier = start > 0 ? ` For earlier ones, call read_session again with part "transcript" and before ${start + 1}.` : ''
+  if (!total) return 'Its transcript is empty.'
+  const end = Math.min(before === undefined ? total : before - 1, total)
+  if (end < 1) return `Its transcript has ${plural(total, 'message', 'messages')}; there are none before message ${before}.`
+  let remaining = TRANSCRIPT_CHARS
+  const page: string[] = []
+  while (cursor > 0 && page.length < limit && remaining > MESSAGE_OVERHEAD) {
+    const item = items[--cursor]!
+    if (!visible(item)) continue
+    const budget = page.length ? remaining - MESSAGE_OVERHEAD : Infinity
+    const text = itemText(item, budget)
+    if (text === null || text.length > budget) break
+    remaining -= text.length + MESSAGE_OVERHEAD
+    page.push(`[${end - page.length}] ${text}`)
+  }
+  page.reverse()
+  const start = end - page.length
+  const span = `Messages ${start + 1} to ${end} of ${total}`
+  const count = Number.isFinite(limit) ? ` and limit ${limit}` : ''
+  const earlier = start > 0 ? ` For earlier ones, call ${READ_TOOL} again with part "transcript" and before ${start + 1}${count}.` : ''
   return `${span}.${earlier}\n\n${page.join('\n\n')}`
 }

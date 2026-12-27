@@ -13,8 +13,13 @@ const roots: string[] = []
 /** Processes a case left running on purpose, killed when it ends. */
 const strays: number[] = []
 afterEach(async () => {
-  await killAll(strays.splice(0))
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  // A late process-table read must never tear down the next case's checkout.
+  const owned = roots.splice(0)
+  try {
+    await killAll(strays.splice(0))
+  } finally {
+    for (const root of owned) rmSync(root, { recursive: true, force: true })
+  }
 })
 
 /** A repo on main with one commit and an identity of its own, the shape of the Orbit main checkout, and the folder it is in. */
@@ -59,7 +64,18 @@ const LEFT = `import { writeFileSync } from 'node:fs'\nwriteFileSync(process.arg
 /** The same for `node -e`, whose first argument is the file to write. */
 const LEFT_INLINE = `require('node:fs').writeFileSync(process.argv[1], ''); ${STAYS}`
 /** A script that starts a child of its own, writes the child's pid to the file named as its argument, and stays alive. */
-const PARENT = `import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nconst child = spawn(process.execPath, ['-e', ${JSON.stringify(STAYS)}], { stdio: 'ignore' })\nwriteFileSync(process.argv[2], String(child.pid))\n${STAYS}\n`
+const PARENT = `import { spawn } from 'node:child_process'
+import { renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+const file = process.argv[2]
+// A teardown before PID publication can only kill the parent. The child also exits when the test root goes away.
+// That root survives the removal of the simulated worktree, so the script still has to stop the child itself.
+const stay = "setInterval(() => { if (!require('node:fs').existsSync(process.argv[1])) process.exit() }, 250)"
+const child = spawn(process.execPath, ['-e', stay, dirname(file)], { stdio: 'ignore' })
+writeFileSync(file + '.tmp', String(child.pid))
+renameSync(file + '.tmp', file)
+${STAYS}
+`
 
 const written = (...files: string[]) => vi.waitFor(() => expect(files.filter((f) => !existsSync(f))).toEqual([]), { timeout: 30_000, interval: 100 })
 
@@ -92,7 +108,7 @@ echo "${worker} ${parent} ${kept}/worker"
     }
   })
 
-  it('stops the parentless processes a removed worktree left, each with what it started, and leaves every other one', async () => {
+  it('stops the parentless processes a removed worktree left, each with what it started, and leaves every other one', async ({ signal }) => {
     const { root, repo } = await checkout()
     const gone = join(repo, '.claude', 'worktrees', 'gone')
     const kept = join(repo, '.claude', 'worktrees', 'gone-bar')
@@ -120,13 +136,15 @@ echo "${worker} ${parent} ${kept}/worker"
     const anEditor = orphan('/', editor, join(gone, 'left.mjs'), up('editor'))
     // Each has loaded its script before the folder goes, or Node would fail to find it and exit by itself.
     await written(...['script', 'parent', 'app', 'folder', 'wanted', 'both', 'punctuated', 'editor'].map(up))
+    signal.throwIfAborted()
     const child = Number(readFileSync(up('parent'), 'utf8'))
+    expect(child).toBeGreaterThan(1)
     strays.push(child)
     rmSync(gone, { recursive: true, force: true })
 
     const r = await script(repo, 'clean')
 
-    expect(r.code).toBe(0)
+    expect(r.code, r.out).toBe(0)
     expect(r.out).toContain('stopped 4 processes left by removed worktrees (gone)')
     expect(r.out).not.toContain('could not stop')
     expect({ itsScript: alive(itsScript), parent: alive(parent), child: alive(child), itsApp: alive(itsApp) }).toEqual({
@@ -165,7 +183,7 @@ describe('worktree ship', () => {
 
     const r = await script(repo, 'ship', 'feat', 'a feature')
 
-    expect(r.code).toBe(0)
+    expect(r.code, r.out).toBe(0)
     expect(existsSync(path)).toBe(false)
     expect(r.out).toContain('stopped 1 process left by removed worktrees (feat)')
     expect(alive(left)).toBe(false)

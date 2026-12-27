@@ -56,8 +56,16 @@ const neutralize = (text: string): string => text.replace(/</g, '\u2039').replac
 /** What `cap` ends a text it cut with. */
 export const ELLIPSIS = '\u2026'
 
+/** The first `max` code points only if text overflows, otherwise null. */
+export function clippedPrefix(text: string, max: number): string[] | null {
+  if (text.length <= max) return null
+  // A code point takes at most two UTF-16 units. One more unit tells us even an all-emoji line overflows.
+  const chars = Array.from(text.slice(0, 2 * max + 1))
+  return chars.length <= max ? null : chars.slice(0, max)
+}
+
 /** `text` cut to `max` characters (code points), trailing spaces dropped, ending with an ellipsis when cut. */
 export function cap(text: string, max: number): string {
-  const chars = Array.from(text)
-  return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}${ELLIPSIS}` : text
+  const prefix = clippedPrefix(text, max)
+  return prefix ? prefix.join('').trimEnd() + ELLIPSIS : text
 }

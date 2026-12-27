@@ -56,7 +56,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
     wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
     read: (runId, args) => ready.then(() => tools.read(runId, args)),
-    list: (runId) => ready.then(() => tools.list(runId)),
+    list: (...args) => ready.then(() => tools.list(...args)),
     cost: (runId) => ready.then(() => tools.cost(runId)),
     preferences: request && ((id, args, signal) => ready.then(() => request(id, args, signal))),
     projectApproval: (runId, args, signal) => ready.then(() => approveProject(runId, args, signal)),

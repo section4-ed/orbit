@@ -117,7 +117,11 @@ describe('the orbit MCP server', () => {
     expect(wait!.annotations['readOnlyHint']).toBe(true)
     // read_session takes a link or a search, never both required; it only reads, and only on this Mac.
     expect(read!.inputSchema['required']).toBeUndefined()
-    expect(Object.keys(read!.inputSchema['properties'] as object)).toEqual(['session', 'query', 'part', 'before'])
+    expect(Object.keys(read!.inputSchema['properties'] as object)).toEqual(['session', 'query', 'part', 'before', 'limit'])
+    expect(read!.inputSchema['properties']).toMatchObject({ limit: { type: 'integer', minimum: 1 } })
+    expect(list!.inputSchema['properties']).toMatchObject({ longReplies: { type: 'boolean' } })
+    // Five handoff definitions including optional detail controls, previously 8,534 UTF-8 bytes.
+    expect(Buffer.byteLength(JSON.stringify([start, send, wait, read, list]))).toBeLessThan(7500)
     expect(read!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false })
     // It tells the agent its real reach: its card and folders, and only what the user names beyond them.
     expect(read!.description).toContain('On its own it reads the sessions on this session\'s card')
@@ -328,6 +332,18 @@ describe('the orbit MCP server', () => {
     }
     await ask({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'answer_managed_agent_action', arguments: args } }, tools)
     expect(tools.managed).toHaveBeenCalledTimes(5)
+  })
+
+  it('passes detail choices only to the calling run and rejects malformed list options', async () => {
+    const tools = handlers()
+    await ask(callTool(LIST_TOOL, { longReplies: true }), tools)
+    expect(tools.list).toHaveBeenCalledWith('run-1', true)
+    for (const invalid of [{ longReplies: 'yes' }, { longReply: true }, '{"longReplies":true}', null, []])
+      expect(await ask(callTool(LIST_TOOL, invalid), tools)).toMatchObject({ result: { isError: true } })
+    expect(tools.list).toHaveBeenCalledTimes(1)
+    const args = { query: 'fixture', part: 'transcript', before: 9, limit: 4 }
+    await ask(callTool(READ_TOOL, args), tools)
+    expect(tools.read).toHaveBeenCalledWith('run-1', args)
   })
 
   it('a tools/call goes to its tool for the calling run and answers its text', async () => {

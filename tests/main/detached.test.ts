@@ -16,8 +16,12 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-detached-')))
 })
 afterEach(async () => {
-  await killAll(pids.splice(0))
-  rmSync(dir, { recursive: true, force: true })
+  const owned = dir
+  try {
+    await killAll(pids.splice(0))
+  } finally {
+    rmSync(owned, { recursive: true, force: true })
+  }
 })
 
 /** A detached node process that prints its cwd, then waits, tagged so its command line can be matched. */

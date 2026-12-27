@@ -12,7 +12,7 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { LINKS_CHANGED } from '../../src/renderer/links/LinkedWork'
 import { usePendingReminders } from '../../src/renderer/links/usePendingReminders'
-import { broadcasts } from './helpers'
+import { broadcasts, outsideRow } from './helpers'
 
 afterEach(() => {
   cleanup()
@@ -28,7 +28,14 @@ const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
 const brief = () => within(screen.getByRole('region', { name: 'Day brief' }))
 
 it('recovers a private note, linked session and independent composer across Home and Plan', async () => {
-  const bridge = fixture()
+  // This test crosses Home twice. Keep its role queries independent of the size of the demo board.
+  const bridge = createFixtureBridge({
+    settings: { 'agent.preferred': 'claude' },
+    outside: [
+      outsideRow({ id: 'waiting', title: 'Review notes', needsYou: true, waitingReason: 'text' }),
+      outsideRow({ id: 'harbor', title: 'Harbor: review gate' }),
+    ],
+  })
   const list = vi.spyOn(bridge.links!, 'list')
   const alarms = vi.spyOn(bridge.links!, 'reminders')
   render(<App bridge={bridge} />)

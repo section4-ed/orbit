@@ -841,9 +841,6 @@ struct HomeNavigation: View {
     let search: () -> Void
     var pinFilter: Binding<Bool>?
 
-    // Leave room for larger labels near the outside corners.
-    private var groupRadius: CGFloat { type >= .xxLarge ? 16 : 28 }
-
     var body: some View {
         HStack(spacing: 8) {
             tabGroup {
@@ -864,8 +861,6 @@ struct HomeNavigation: View {
                 Image(systemName: "magnifyingglass").font(.title3.weight(.semibold))
                     .foregroundStyle(theme.footerLabel(selected: true))
                     .frame(width: 56, height: 56)
-                    .background(theme.footer, in: Circle())
-                    .overlay { Circle().strokeBorder(theme.border) }
                     .contentShape(Circle())
             }.buttonStyle(.plain).accessibilityLabel("Search").accessibilityIdentifier("home.nav.search")
             tabGroup {
@@ -878,16 +873,14 @@ struct HomeNavigation: View {
         .padding(.horizontal, 16).padding(.vertical, 6)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
+        .background(theme.footer, ignoresSafeAreaEdges: [.horizontal, .bottom])
     }
 
     // Equal widths keep Search at the screen center even when Home switches to Pinned.
     private func tabGroup(@ViewBuilder content: () -> some View) -> some View {
-        let shape = RoundedRectangle(cornerRadius: groupRadius)
-        return HStack(spacing: 2, content: content)
+        HStack(spacing: 2, content: content)
             .frame(minWidth: 0, maxWidth: .infinity)
             .padding(4)
-            .background(theme.footer, in: shape)
-            .overlay { shape.strokeBorder(theme.border) }
     }
 
     private func tabButton(_ item: HomeTab, symbol: String) -> some View {
@@ -902,11 +895,11 @@ struct HomeNavigation: View {
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.body.weight(.semibold))
                     .accessibilityHidden(true)
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.6)
+                Text(title).font(.caption).fontWeight(selected ? .bold : .regular)
+                    .lineLimit(1).minimumScaleFactor(0.6)
                     .padding(.horizontal, 5)
             }.foregroundStyle(label)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(selected ? theme.surface : .clear, in: RoundedRectangle(cornerRadius: groupRadius - 4))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
             .accessibilityAddTraits(selected ? .isSelected : [])

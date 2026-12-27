@@ -279,7 +279,7 @@ describe('NavTabs', () => {
   })
 
   it.each(['top', 'left'] as const)('returns from the editor to Overview via the %s Agents icon without losing edits', async (layout) => {
-    const seed = withAgentPreview(sampleSeed(), 'tickets')
+    const seed = withAgentPreview({ settings: { 'agent.preferred': 'claude' } }, 'tickets')
     const bridge = createFixtureBridge({ ...seed, settings: {
       ...seed.settings, 'ui.layout': layout, 'ui.topLabels': 'icons', 'ui.railLabels': 'icons',
     } })

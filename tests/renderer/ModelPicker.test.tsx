@@ -18,7 +18,7 @@ import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } fr
 import { availableDefault, choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, startingChoice, switchableModels } from '../../src/shared/models'
 import { SCRATCH, type ChildDefaults } from '../../src/shared/thread'
 import type { AgentChoice, OrbitBridge } from '../../src/shared/types'
-import { run } from './helpers'
+import { outsideRow, run } from './helpers'
 import { holdDetection, renderWithAgents } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
 
@@ -367,8 +367,12 @@ describe('an untouched composer follows the preferred agent; a picked model stay
   })
 
   it('a new Default model and effort in Settings show on the untouched board composer on Back, and a new session starts on them', async () => {
-    const seed = sampleSeed()
-    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'claude' }, agents: everyAgent('installed') })
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      settings: { 'agent.preferred': 'claude', 'ui.layout': 'top' },
+      models: sampleModels(),
+      outside: [outsideRow({ id: 'waiting', needsYou: true, waitingReason: 'text' })],
+    })
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
     expect(picker()).toHaveAccessibleName('Model: Opus 5.5')

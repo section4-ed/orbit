@@ -700,6 +700,8 @@ export type NormalizedEvent = (
       final: boolean
       /** Original Mac composer text captured by Orbit, before shell history or other context was added. */
       composerRequest?: string
+      /** Direct iPhone Home message. Only a parent handoff may use it. */
+      homeComposer?: true
       /** Images sent with a user message, as main saved them under Orbit's attachments folder. */
       images?: StoredAttachment[]
       /** Read from the provider's own record after a restart: the turn finished while Orbit was closed. */

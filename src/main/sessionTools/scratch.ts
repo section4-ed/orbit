@@ -41,12 +41,15 @@ function identity(folder: string): string {
   return id
 }
 
+export function isScratchWorkspace(folder: string): boolean {
+  return isScratchName(basename(folder)) && dirname(folder) === join(realpathSync(orbitHome()), basename(scratchRoot()))
+}
+
 export function verifyWorkspace(work: Workspace, run?: Run): void {
   if (run && (run.folder !== work.folder || run.extraFolders.length || run.extraFoldersError)) {
     throw new Error('The Scratch session’s folders changed. Ask the user to reply to it in Orbit.')
   }
-  if (dirname(work.folder) !== join(realpathSync(orbitHome()), basename(scratchRoot())) ||
-      !isScratchName(basename(work.folder)) || identity(work.folder) !== work.identity) {
+  if (!isScratchWorkspace(work.folder) || identity(work.folder) !== work.identity) {
     throw new Error('Scratch folder was replaced')
   }
 }

@@ -15,6 +15,8 @@ import { recentFolders } from '../sessions'
 import { stmt } from '../store/db'
 import { inShift } from '../store/shifts'
 import { getRun } from '../store/runs'
+import { launchDirectory } from '../tickets/policy'
+import { isScratchWorkspace } from './scratch'
 import { assertNotWorker } from './delegation'
 
 // Case and word separators let "Field Notes" name "field-notes". Folder contents and activity do not vote.
@@ -33,18 +35,24 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
     : `No project in session history is named "${folder}". Use the project’s absolute path.`)
 }
 
-/** Only a Mac composer message that began the current turn can authorize a start. A steer supersedes it without
+/** Only a composer message that began the current turn can authorize a start. A steer supersedes it without
  * granting a new start, since some providers may queue steers or continue on their own. */
-export function currentComposerRequest(db: DatabaseSync, run: Run) {
+export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
   const events = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
+      json_extract(payload, '$.homeComposer') AS fromHome,
+      CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
       json_extract(payload, '$.steer') AS steer, json_extract(payload, '$.replayed') AS replayed FROM events
     WHERE run_id = ? AND (type IN ('turn.started', 'turn.completed', 'run.failed', 'delivery.uncertain')
       OR (type = 'message' AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL))
-    ORDER BY seq DESC LIMIT 2`).all(run.id) as { seq: number; type: string; request: string | null; steer: number | null; replayed: number | null }[]
+    ORDER BY seq DESC LIMIT 2`).all(run.id) as {
+      seq: number; type: string; request: string | null; fromHome: number | null; homeText: string | null
+      steer: number | null; replayed: number | null
+    }[]
   const [start, message] = events
-  if (start?.type === 'turn.started' && !start.replayed && message?.type === 'message' && !message.steer && message.request?.trim()) {
-    return { seq: message.seq, turnSeq: start.seq, text: message.request }
+  const text = message?.request ?? (scope === 'parent' && message?.fromHome ? message.homeText : null)
+  if (start?.type === 'turn.started' && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
+    return { seq: message.seq, turnSeq: start.seq, text, fromHome: !!message.fromHome }
   }
 }
 
@@ -75,6 +83,7 @@ function checkProject(grant: ProjectGrant) {
  * fenced code and quoted lines are left out: they mark someone else's words.
  */
 export interface UserWords {
+  fromHome?: boolean
   seq: number
   turnSeq: number
   texts: string[]
@@ -88,12 +97,12 @@ const reaffirms = (sent: string) => sent.trim().split(/\s+/).length <= REAFFIRMS
 const CARRIED = [FENCED_BLOCK, /^[ \t]*>.*$/gmu]
 export const ownWords = (text: string) => CARRIED.reduce((left, pattern) => left.replace(pattern, ' '), text)
 
-export function userWords(db: DatabaseSync, run: Run, includePrevious = true): UserWords | undefined {
-  const current = currentComposerRequest(db, run)
+export function userWords(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac'): UserWords | undefined {
+  const current = currentComposerRequest(db, run, scope)
   if (!current) return
-  if (!includePrevious) {
+  if (scope === 'parent') {
     const text = ownWords(current.text)
-    return { seq: current.seq, turnSeq: current.turnSeq, texts: [text], mentions: [modelMentions(text)] }
+    return { seq: current.seq, turnSeq: current.turnSeq, fromHome: current.fromHome, texts: [text], mentions: [modelMentions(text)] }
   }
   // The message that began the turn and the user's message before it. One the composer did not send (another
   // session's, a slash command) has no request: a reaffirmation reaches no further back than it.
@@ -202,7 +211,7 @@ export async function directedStart(
   parent: Run & { nativeRef: string },
   choice: AgentChoice,
   words: UserWords | undefined,
-  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number; topLevel: boolean; sameFolder?: boolean },
+  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number; topLevel: boolean; sameFolder?: boolean; reviewRequired?: boolean },
   signal?: AbortSignal,
 ) {
   const { folder, given, home, topLevel } = start
@@ -211,12 +220,21 @@ export async function directedStart(
   if (topLevel && (!words || inShift(db, parent.id))) {
     throw new Error('Ask the user to request a new parent session in this session’s Orbit composer outside a Shift.')
   }
-  if (isInside(realOrSelf(orbitHome()), folder)) throw new Error(`${folder} is Orbit's own data, so a ${kind} session cannot work from it.`)
+  // An independent session may stay in the caller's own Scratch workspace, never another one.
+  if (isInside(realOrSelf(orbitHome()), folder) && !(topLevel && start.sameFolder && isScratchWorkspace(folder))) {
+    throw new Error(`${folder} is Orbit's own data, so a ${kind} session cannot work from it.`)
+  }
   const identity = projectIdentity(folder)
   if (!identity) throw new Error(`${folder} cannot be read as a project folder.`)
+  // A live provider can still be in the original directory after its path has been replaced.
+  // Sessions predating directory tracking have no row. They can still be reviewed on the Mac.
+  const original = words?.fromHome && start.sameFolder ? launchDirectory(db, parent.id) : identity
+  if (original !== undefined && original !== identity) {
+    throw new Error('The original project folder could not be verified. Start a new session in the intended project.')
+  }
   const grant = { folder, identity }
   const requested = () => {
-    if (!words) return false
+    if (!words || start.reviewRequired || original === undefined) return false
     if (topLevel) {
       const text = words.texts[0]!
       const request = parentRequest(text, start.prompt)
@@ -232,7 +250,7 @@ export async function directedStart(
     return userNamedProject(db, words, folder, given, home)
   }
   const sameRequest = (live: Run) => {
-    const current = currentComposerRequest(db, live)
+    const current = currentComposerRequest(db, live, topLevel ? 'parent' : 'mac')
     if (!words || current?.turnSeq !== words.turnSeq || current.seq !== words.seq) throw new Error(`The user request changed before the ${kind} session started.`)
   }
   if (words && requested()) return launchGrant(db, parent, grant, words.seq, sameRequest, topLevel, signal)

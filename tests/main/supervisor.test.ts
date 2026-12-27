@@ -1063,12 +1063,14 @@ describe('RunSupervisor', () => {
   it('checks for a completion using one index lookup and no payload reads on a long failed run', async () => {
     const run = await sup.startRun('claude', msg('Start'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
-    keeperStateStore(db).commit(run.id, () => {
-      for (let i = 0; i < 20_000; i++) appendEvent(db, run.id, {
-        type: 'message', role: 'assistant', text: 'x'.repeat(256), final: true,
-      })
-      return { gen: 'g', n: 1 }
-    })
+    // Seed the idle run's history directly. This test measures the completion lookup, not 20,000 search index writes.
+    const reply = JSON.stringify({ type: 'message', role: 'assistant', text: 'x'.repeat(256), final: true })
+    const seeded = db.prepare(`WITH RECURSIVE history(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 20000
+    ) INSERT INTO events(run_id, seq, type, payload, at)
+      SELECT ?1, (SELECT max(seq) FROM events WHERE run_id = ?1) + n, 'message', ?2, ?3 FROM history`)
+      .run(run.id, reply, Date.now())
+    expect(seeded.changes).toBe(20_000)
     claude.emit(run.id, { type: 'run.failed', message: 'Later failure' })
     claude.hasRecord = vi.fn(async () => { throw new Error('Do not check the provider') })
     const gets = vi.spyOn(StatementSync.prototype, 'get')

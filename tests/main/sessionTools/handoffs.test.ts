@@ -1709,6 +1709,41 @@ describe('automatic model delegation', () => {
     }
   })
 
+  it('requires Mac review when an iPhone handoff names another project', async () => {
+    const other = join(root, 'secondary')
+    mkdirSync(other)
+    const text = `Start a new parent session in ${other}.`
+    const caller = await session()
+    finish(caller, 'Ready')
+    await sup.continueRun(caller.id, { text, homeComposer: true, images: [] })
+    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+    await declined(caller.id, handoff(caller, { folder: other }))
+  })
+
+  it('offers Mac review for an iPhone reply in a session predating directory tracking', async () => {
+    const caller = await session()
+    finish(caller, 'Ready')
+    db.prepare('DELETE FROM tracker_run_folders WHERE run_id = ?').run(caller.id)
+    await sup.continueRun(caller.id, { text: 'Start a new parent session.', homeComposer: true, images: [] })
+    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+    await declined(caller.id, handoff(caller))
+  })
+
+  it.each(['before', 'after'])('rejects a project replaced %s an iPhone reply', async when => {
+    const caller = await session()
+    finish(caller, 'Ready')
+    const replace = () => {
+      renameSync(folder, join(root, 'moved'))
+      mkdirSync(folder)
+    }
+    if (when === 'before') replace()
+    await sup.continueRun(caller.id, { text: 'Start a new parent session.', homeComposer: true, images: [] })
+    adapterOf(caller).emit(caller.id, { type: 'turn.started' })
+    if (when === 'after') replace()
+    await expect(handoff(caller)).rejects.toThrow('original project folder could not be verified')
+    expect(newestRun().id).toBe(caller.id)
+  })
+
   it('keeps a Shift worker inside its assignment even on a composer turn', async () => {
     const lead = await session({ delegation: 'balanced' })
     await tools.start(lead.id, sol)

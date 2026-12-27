@@ -362,6 +362,10 @@ async function startParentSession(
   const directed = await directedStart(db, caller, choice, words, {
     folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
     topLevel: true, sameFolder,
+    // Home access covers the current project. A named path alone cannot expand a phone's grant.
+    reviewRequired: words.fromHome && (!sameFolder || caller.permissionProfile !== 'auto' || !!caller.extraFolders.length ||
+      !!caller.extraFoldersError || (choice.provider === 'copilot' && caller.provider !== 'copilot') ||
+      deps.providerShown?.(choice.provider) === false),
   }, signal)
   await checkWorktree(folder)
   directed.guard()
@@ -1017,7 +1021,7 @@ export function sessionToolHandlers(
     async start(runId, args, signal, kind) {
       if (kind !== 'parent') return startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal)
       const caller = callingRun(deps.db, runId)
-      const words = userWords(deps.db, caller, false)
+      const words = userWords(deps.db, caller, 'parent')
       if (!words) throw new Error('A new parent session requires a direct request this turn in the Orbit composer.')
       const key = runId + ':' + words.seq
       if (startingParents.has(key)) throw new Error('A parent session start is already pending for this session.')

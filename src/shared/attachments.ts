@@ -65,6 +65,8 @@ export const EMPTY_MESSAGE = 'Write a message or attach a file'
 export interface UserMessage {
   /** Original Mac composer text, marked in main before adding context. Never taken from provider transcripts. */
   composerRequest?: string
+  /** Direct iPhone Home text, eligible for a parent handoff only. */
+  homeComposer?: true
   /** Set only by the shift runner for its one check repair. Never inferred from prompt text. */
   shiftRepair?: true
   text: string

@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { StatementSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { MobileHost } from '../../../src/main/mobile/host'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
@@ -46,6 +47,14 @@ it('pins the native session and peer, rejects commands and deduplicates across h
   expect(h.agent.callsOf('send')).toHaveLength(1)
   setNativeRef(h.deps.db, h.session, 'replaced')
   expect((await h.send({ action: 'read' })).status).toBe('denied')
+})
+
+it('keeps a single-session pairing from authorizing a parent handoff', async () => {
+  const h = await fixture()
+  const text = 'Start a new parent session.'
+  expect(await h.send({ ...h.reply, text, homeComposer: true, composerRequest: text })).toEqual({ status: 'accepted' })
+  h.agent.emit(h.session, { type: 'turn.started' })
+  expect(currentComposerRequest(h.deps.db, getRun(h.deps.db, h.session)!, 'parent')).toBeUndefined()
 })
 
 it('rejects stale and unsupported approvals and never repeats a decision', async () => {

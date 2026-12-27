@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { StatementSync } from 'node:sqlite'
-import { mkdir, readFile, rename } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { mkdir, readFile, realpath, rename } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { deferred } from '../../deferred'
 import * as fileBoundary from '../../../src/shared/attachments'
@@ -30,6 +30,9 @@ import { arrangeBoard, boardFamilies, childPinKey, groupCardKey, sessionRefKey }
 import { PREVIOUS_MS, RECENT_MS } from '../../../src/shared/outside'
 import { pinnedTabs } from '../../../src/renderer/tabs/pinnedTabs'
 import type { CliProvider } from '../../../src/shared/types'
+import { sessionToolHandlers } from '../../../src/main/sessionTools/tools'
+import { TurnWaits } from '../../../src/main/sessionTools/waits'
+import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { pilot } from './host'
 
 type Board = {
@@ -1021,6 +1024,44 @@ it('removes a terminal-held card and its folder, even if a start was already bei
   expect(await h.board()).toMatchObject({ cards: [], projects: [{ label: 'Scratch' }] })
   expect(await h.send({ action: 'read', session: h.page.cards[0]!.session })).toEqual({ status: 'unavailable' })
   expect(listBoardRuns(h.deps.db)).toHaveLength(1)
+})
+
+it.each(['project', 'Scratch'])('allows one parent handoff per direct Home start or reply in %s', async place => {
+  const h = await setup()
+  // The fixture normally uses its project as Orbit's data directory, which cannot host handoffs.
+  process.env.ORBIT_HOME = join(h.root, 'data')
+  const { db, supervisor } = h.deps
+  const waits = TurnWaits.forSupervisor(db, () => supervisor)
+  onTestFinished(() => waits.close())
+  const tools = sessionToolHandlers({ ...h.deps, home: dirname(h.root) }, async () => {}, waits)
+  const text = 'Start a new parent session.'
+  const project = place === 'Scratch' ? h.page.projects.find(p => p.label === 'Scratch')!.id : h.start.project
+  const request = { ...h.start, project, text }
+  expect(await h.handle('stranger', request)).toEqual({ status: 'denied' })
+  const started = await h.send(request)
+  expect(started.status).toBe('accepted')
+  const id = h.agent.callsOf('start').at(-1)!.cfg.runId
+  const session = (await h.board()).cards.find(c => c.session.startsWith(id + ':'))!.session
+  const handoff = (caller = id) => tools.start(caller, { prompt: 'Review totals' }, undefined, 'parent')
+  for (const action of ['start', 'reply']) {
+    if (action === 'reply') {
+      h.agent.emit(id, { type: 'turn.completed' })
+      expect(await h.send({ action, session, id: 'reply', text })).toEqual({ status: 'accepted' })
+    }
+    h.agent.emit(id, { type: 'turn.started' })
+    expect(currentComposerRequest(db, getRun(db, id)!)).toBeUndefined()
+    if (place === 'Scratch' && action === 'start') {
+      const folder = sessions.newScratchFolder()
+      await expect(tools.start(id, { prompt: 'Review totals', folder }, undefined, 'parent')).rejects.toThrow('own data')
+    }
+    await expect(handoff()).resolves.toContain('Started parent session')
+    await expect(handoff()).rejects.toThrow('already started')
+    const lead = h.agent.callsOf('start').at(-1)!.cfg.runId
+    h.agent.emit(lead, { type: 'turn.started' })
+    expect(getRun(db, lead)!.folder).toBe(await realpath(getRun(db, id)!.folder))
+    await expect(handoff(lead)).rejects.toThrow('direct request')
+  }
+  expect(h.agent.callsOf('start')).toHaveLength(4)
 })
 
 it('rejects a start when the requested provider disappears during the check', async () => {

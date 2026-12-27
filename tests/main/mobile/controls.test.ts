@@ -16,6 +16,7 @@ import { mobileHome } from '../../../src/main/mobile/home'
 import { mobileRun, selected, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { approval as copilotApproval, form as copilotForm } from '../../../src/main/providers/copilot/requests'
 import { FakeAdapter } from '../../../src/main/providers/fake'
+import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
@@ -309,6 +310,10 @@ it('queues a single text follow-up behind the named turn and tracks final delive
   h.emit({ type: 'turn.completed' })
   await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'accepted' }))
   expect(h.agent.callsOf('send')).toEqual([{ method: 'send', runId: h.run.id, text: request.text }])
+  const requestNow = () => currentComposerRequest(h.deps.db, getRun(h.deps.db, h.run.id)!, 'parent')
+  expect(requestNow()).toBeUndefined()
+  h.emit({ type: 'turn.started', turnId: 'turn-b' })
+  expect(requestNow()?.text).toBe(request.text)
 })
 
 it('advertises queued attachments with controls and saves an attachment-only follow-up at dispatch', async () => {

@@ -721,7 +721,7 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
       const run = await oneDiscoveryPerAction(() => startSession(deps, {
         provider: option.provider, model: option.model, fast: option.fast, effort: effort && effort !== 'Default' ? effort : null,
         folder: place.folder, permissionProfile: 'auto', ...message,
-      }, undefined, run => {
+      }, async (_target, typed) => ({ ...typed, homeComposer: true }), run => {
         created = run
         guard()
         stmt(db, 'UPDATE mobile_starts SET run_id=? WHERE id=?').run(run.id, id)

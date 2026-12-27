@@ -36,6 +36,16 @@ function BoardOf({ outside = [], ...props }: BoardOfProps) {
   return <Board {...props} families={sessionFamilies(outside, props.now ?? Date.now(), pinnedOnBoard(props.layout ?? EMPTY_LAYOUT))} />
 }
 
+const cardTicket = {
+  id: 'SAMPLE-7548',
+  title: 'Make imports resumable',
+  description: null,
+  url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/move',
+  status: 'In Progress',
+  statusType: 'started' as const,
+  updatedAt: null,
+}
+
 function cardMenu(card: HTMLElement) {
   fireEvent.click(within(card).getByRole('button', { name: /^More actions for / }))
   return within(within(card).getByRole('menu'))
@@ -383,24 +393,31 @@ describe('Board tracks outside sessions', () => {
     expect(col('Working').getByRole('listitem', { name: 'Harbor development' }).querySelector('[data-worktree]')).toBeNull()
   })
 
-  it('a ticket chip sits before the title, and clicking it opens the ticket in Linear, not the thread', () => {
-    const ticket = {
-      id: 'SAMPLE-7548',
-      title: 'Make imports resumable',
-      description: null,
-      url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/move',
-      status: 'In Progress',
-      statusType: 'started' as const,
-      updatedAt: null,
-    }
+  it('shows the ticket after the project and before side counts, with its own link to Linear', () => {
     const onViewSession = vi.fn()
-    const { col } = setup({ onViewSession, outside: [...outside, session({ id: 'k', firstMessage: 'Ticket ask', tickets: [ticket] })] })
+    const { col } = setup({
+      onViewSession,
+      outside: [
+        ...outside,
+        session({ id: 'k', firstMessage: 'Ticket ask', tickets: [cardTicket] }),
+        session({ id: 'child', parentId: 'k', title: 'Check imports', tickets: [{ ...cardTicket, id: 'SAMPLE-7549', url: null }] }),
+      ],
+    })
     const card = col('Recent · Idle').getByRole('listitem', { name: 'Ticket ask' })
     const chip = within(card).getByRole('button', { name: 'Linear ticket SAMPLE-7548, In Progress' })
     const open = within(card).getByRole('button', { name: 'Open Ticket ask' })
-    // Beside the title's button, never inside it, and before it.
-    expect(open.contains(chip)).toBe(false)
-    expect(chip.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const toggle = within(card).getByRole('button', { name: '1 side session' })
+    expect(open.parentElement).not.toContainElement(chip)
+    expect(within(card).getByText('harbor')).toAppearBefore(chip)
+    expect(chip).toAppearBefore(toggle)
+    const ticketRow = chip.closest('[class*="ticketRow"]')
+    expect(ticketRow).toContainElement(toggle)
+    expect(ticketRow).not.toContainElement(within(card).getByText('harbor'))
+    fireEvent.click(toggle)
+    const side = within(card).getByRole('button', { name: 'Open Check imports' })
+    const sideChip = within(card).getByRole('button', { name: /Linear ticket SAMPLE-7549/ })
+    expect(side.parentElement).not.toContainElement(sideChip)
+    expect(side).toAppearBefore(sideChip)
     // One ticket: a click opens its page in Linear, with no menu between.
     const openExternal = vi.fn(async () => {})
     vi.stubGlobal('orbit', { ...window.orbit, openExternal })
@@ -674,6 +691,8 @@ describe('Board tracks outside sessions', () => {
     expect(screen.queryByRole('listitem', { name: 'Collapse previous' })).not.toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Working' })).toHaveTextContent(/Working\s*1/)
     const toggle = within(card).getByRole('button', { name: '2 side sessions' })
+    expect(toggle.closest('[class*="ticketRow"]')).toBeNull()
+    expect(toggle.closest('[class*="foot"]')).toContainElement(within(card).getByText('harbor'))
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(within(card).queryByRole('button', { name: 'Open Child sessions in Claude' })).not.toBeInTheDocument()
     fireEvent.click(toggle)
@@ -1751,6 +1770,23 @@ describe('Board card tools: pin and group', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     dragOnto(memberRow(screen.getByRole('listitem', { name: 'Alpha' })), screen.getByRole('button', { name: 'Viewed 1' }))
     await waitFor(() => expect(a.board.leave).toHaveBeenCalledWith('claude:a'))
+  })
+
+  it('keeps the ticket below the title and focused when a pinned result is read elsewhere', () => {
+    const pin = session('a', 'Saved', { tickets: [cardTicket] })
+    const layout = { ...EMPTY_LAYOUT, pinned: [pin.cardKey] }
+    const view = (row: OutsideRow) => <BoardOf now={NOW} outside={[row]} layout={layout} />
+    const { rerender } = render(view(pin))
+    const ticket = () => screen.getByRole('button', { name: /Linear ticket SAMPLE-7548/ })
+    ticket().focus()
+    rerender(view({ ...pin, seenAt: at(0) }))
+    const details = screen.getByRole('button', { name: 'Details for Saved' })
+    expect(details).toHaveAttribute('aria-expanded', 'false')
+    expect(ticket()).toHaveFocus()
+    expect(details.parentElement).not.toContainElement(ticket())
+    expect(details).toAppearBefore(ticket())
+    fireEvent.click(details)
+    expect(screen.getByText('harbor')).toAppearBefore(ticket())
   })
 
   it('keeps a closed pin quiet and folds its side list with the details', () => {

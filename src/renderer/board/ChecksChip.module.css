@@ -77,7 +77,7 @@
 .error {
   display: inline-block;
   vertical-align: bottom;
-  max-width: 32ch;
+  max-width: min(100%, 32ch);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

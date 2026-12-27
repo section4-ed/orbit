@@ -341,6 +341,7 @@ const CardView = memo(function CardView({
   if (!collapsed && filter && !visible?.length) setFilter(null)
   // The card's cost is its own and its side sessions' together.
   const costs = collapsed ? [] : costLines(row.cost, sideSessions.map((s) => s.row.cost))
+  const hasTickets = !!row.tickets?.length
   const host = row.route ?? row.provider
   const managed = row.startedByManagedAgent && `Started by Orbit Managed using ${PROVIDER_LABEL[row.provider]}`
 
@@ -355,10 +356,8 @@ const CardView = memo(function CardView({
       style={{ '--card-status': COLUMN_LOOK[column].color, '--unread-fill': fill } as CSSProperties}
     >
       <div className={styles.band}>
-        {/* The status icon and ticket chip sit outside the title's button: the chip is a button of its own. */}
         <CardIcon onBoard column={column} unseen={unseen} background={background} jobs={jobs} />
         {expandPin && <FoldToggle aria-label={`Details for ${line}`} open={!collapsed} onToggle={() => expandPin(collapsed)} />}
-        <TicketChip tickets={row.tickets} />
         {!edit.editing ? (
           <button
             type="button"
@@ -412,45 +411,50 @@ const CardView = memo(function CardView({
       {sessionExtensions?.labels(row)}
       <CardSignals rows={[row, ...sideSessions.map((c) => c.row)]} onView={onView} />
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
-      {!collapsed && (
+      {(!collapsed || hasTickets) && (
         <div className={styles.foot}>
-          {!waitingOn && <ReasonTag reason={reason} row={row} onApprove={onApprove} />}
-          <div className={styles.details}>
-            <span className={styles.host}>
-              {row.worktree && <WorktreeBadge worktree={row.worktree} />}
-              <HoverTooltip
-                content={[...(managed ? [managed] : []), `Hosted by ${HOST[host]}`, ...costs].map((text) => (
-                  <div key={text}>{text}</div>
-                ))}
-                focusable={false}
-                data-host={host}
-              >
-                {managed ? (
-                  <>
-                    <OrbitManagedMark />
-                    <VisuallyHidden>{`${managed}, ${HOST[host]}`}</VisuallyHidden>
-                  </>
-                ) : <HostBadge provider={host} />}
-                {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
-              </HoverTooltip>
-            </span>
-            {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
-            <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
-              <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
-              {dotted([
-                folders && <span title={folders.title}>{folders.label}</span>,
-                row.git && <GitChip git={row.git} density="card" />,
-                row.checks?.length ? <CardChecks checks={row.checks} /> : null,
-                status,
-                liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
-              ])}
-            </Text>
-          </div>
-          {sides && (
-            <div {...trackFocus} className={sideStyles.counts}>
-              <SideCounts sides={sides} filter={filter} onChange={setFilter} allButton={allButton} />
+          {!collapsed && !waitingOn && <ReasonTag reason={reason} row={row} onApprove={onApprove} />}
+          {!collapsed && (
+            <div className={styles.details}>
+              <span className={styles.host}>
+                {row.worktree && <WorktreeBadge worktree={row.worktree} />}
+                <HoverTooltip
+                  content={[...(managed ? [managed] : []), `Hosted by ${HOST[host]}`, ...costs].map((text) => (
+                    <div key={text}>{text}</div>
+                  ))}
+                  focusable={false}
+                  data-host={host}
+                >
+                  {managed ? (
+                    <>
+                      <OrbitManagedMark />
+                      <VisuallyHidden>{`${managed}, ${HOST[host]}`}</VisuallyHidden>
+                    </>
+                  ) : <HostBadge provider={host} />}
+                  {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
+                </HoverTooltip>
+              </span>
+              {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
+              <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
+                <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
+                {dotted([
+                  folders && <span title={folders.title}>{folders.label}</span>,
+                  row.git && <GitChip git={row.git} density="card" />,
+                  row.checks?.length ? <CardChecks checks={row.checks} /> : null,
+                  status,
+                  liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
+                ])}
+              </Text>
             </div>
           )}
+          <div className={hasTickets ? styles.ticketRow : styles.inlineCounts}>
+            <TicketChip tickets={row.tickets} />
+            {sides && (
+              <div {...trackFocus} className={sideStyles.counts}>
+                <SideCounts sides={sides} filter={filter} onChange={setFilter} allButton={allButton} />
+              </div>
+            )}
+          </div>
         </div>
       )}
       {waitingOn && <ReviewRow row={waitingOn} reason={reason} onOpen={onView} onApprove={onApprove} />}
@@ -693,7 +697,6 @@ export function SessionRow({
     <li aria-label={label}>
       <div {...rowProps} className={sideStyles.row}>
         <CardIcon column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
-        <TicketChip tickets={row.tickets} />
         <button
           ref={titleButton}
           type="button"
@@ -706,7 +709,7 @@ export function SessionRow({
           </Text>
         </button>
         {row.checks?.length ? <CardChecks compact checks={row.checks} /> : null}
-        {badge}
+        {!row.tickets?.length && badge}
         <DraftMark row={row} onOpen={onView} />
         <Text variant="body-xs" tone={lastVisited ? 'accent-blue' : 'tertiary'} as="span" className={sideStyles.age}>
           {lastVisited && <VisuallyHidden>Last visited side session, </VisuallyHidden>}
@@ -721,6 +724,10 @@ export function SessionRow({
         ) : (
           out
         )}
+      </div>
+      <div className={styles.ticketRow}>
+        <TicketChip tickets={row.tickets} />
+        {!!row.tickets?.length && badge}
       </div>
       {sessionExtensions?.labels(row)}
       {below}

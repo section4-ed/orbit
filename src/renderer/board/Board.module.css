@@ -297,7 +297,7 @@
   align-self: stretch;
 }
 
-/* A session's title takes the band up to its actions. Keep them on a second line if a ticket crowds it out. */
+/* A session's title takes the band up to its actions. Let the actions wrap in narrow columns. */
 .band:has(.iconActions) {
   flex-wrap: wrap;
 }
@@ -442,6 +442,7 @@
    foot (the icons drop below) instead of letting the words run under the icons. */
 .meta {
   display: block;
+  overflow-wrap: anywhere;
   flex: 1 1 0;
   min-width: 10ch;
 }
@@ -452,7 +453,7 @@
   align-items: center;
   gap: var(--gap-md);
   flex: 1 1 0;
-  min-width: min(100%, 17ch);
+  min-width: min(100%, 15ch);
 }
 
 .meta > svg {
@@ -483,6 +484,23 @@
   align-items: center;
   gap: var(--gap-sm) var(--gap-md);
   min-width: 0;
+}
+
+/* A ticket gets its own line with the counts opposite it. Without one, keep counts beside the status. */
+.ticketRow {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-md);
+}
+
+.ticketRow:empty {
+  display: none;
+}
+
+.inlineCounts {
+  display: contents;
 }
 
 .statusLabel {

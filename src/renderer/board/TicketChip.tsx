@@ -213,9 +213,9 @@ function TicketsMenuChip({ tickets }: { tickets: LinearTicket[] }) {
 }
 
 /**
- * The Linear tickets a session created, before its title: one ticket as its state mark and id, several as `4/9` done
+ * The Linear tickets a session created: one ticket as its state mark and id, several as `4/9` done
  * of total. Hover lists every ticket's state and description. A click on one ticket opens it in Linear; on several it
- * opens the menu. It is a button of its own, so it sits beside a title's button, never inside one. The two are
+ * opens the menu. It is a button of its own, kept separate from the title button. The two are
  * separate components, so a list that changes between one and several starts the other fresh (no menu left open).
  * No tickets, nothing.
  */

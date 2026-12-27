@@ -3463,7 +3463,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       // o13 stands for a session whose turn ended while a codex review it started runs in the background; its side
       // session o14 waits on a background test run too, so the card's hourglass names both jobs on hover. It runs in a
       // worktree on a branch with commits not yet on main, so its card shows the git chip.
-      // It also created the plan's Linear tickets, some finished, so its title leads with their progress chip.
+      // It also created the plan's Linear tickets, some finished, so its footer shows their progress.
       {
         ...o('o13', 'claude', harborTree.path, 'Review the import changes', 6),
         title: 'Harbor: review gate',

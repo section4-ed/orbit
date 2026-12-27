@@ -1,5 +1,3 @@
-/* A ticket prefix before a session's title: its mark and id in the ticket's state color, no fill or border, so it
-   reads as part of the title line. */
 .chip {
   display: inline-flex;
   align-items: center;

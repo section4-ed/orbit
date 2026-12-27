@@ -267,7 +267,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `explore.test.ts`, `alerts.test.ts` and `work.test.ts`. Queued follow-ups wake on changes and share one
   expiry alarm (`controls.test.ts`). Check saved view reads, linked writes and pinned-site lookups in `day.test.ts`,
   closed-window storage reads in `pageStorage.test.ts`, agent group reuse in `work.test.ts` and visible tool reads in `real.test.ts`. On the phone, count visible reads, prefix visits, recovery attempts,
-  surviving message rows, receipt writes and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
+  surviving message rows, receipt writes, reads behind the camera and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
   `SmartAlertsTests.swift` and `ControlsTests.swift`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.

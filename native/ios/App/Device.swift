@@ -221,6 +221,16 @@ struct StartSubmission {
     let session = Session()
     var credential: Credential?
     var scanID: UUID?
+    var cameraDraft: MobileDraft? {
+        didSet {
+            if cameraDraft != nil {
+                poll?.cancel()
+            } else if oldValue != nil {
+                wakeRequested = true
+                refreshDelay?.cancel()
+            }
+        }
+    }
     var loadingFailed = false
     private(set) var pendingPairing: Credential?
     var connecting = false
@@ -337,6 +347,7 @@ struct StartSubmission {
         #endif
         guard phase == .background else { return }
         foreground = UUID()
+        cameraDraft = nil
         #if os(iOS)
         authentication?.invalidate()
         if mode.isLive {
@@ -400,6 +411,36 @@ struct StartSubmission {
             loadingFailed = true
             self.error = "Unlock your iPhone and try again."
         }
+    }
+
+    func takePhoto(for draft: MobileDraft) async {
+        guard online, phase == .active, cameraDraft == nil else { return }
+        guard draft.remainingBytes > 0 else {
+            draft.problem = "Remove an attachment to make room for a photo."
+            return
+        }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            draft.problem = "Camera unavailable. Choose a photo or file instead."
+            return
+        }
+        // Permission alerts can temporarily unmount the composer. Backgrounding ends the attempt.
+        let attempt = foreground
+        let destination = submissionDestination
+        let allowed = await AVCaptureDevice.requestAccess(for: .video)
+        guard foreground == attempt, submissionDestination == destination, online, !session.busy, !recovering else { return }
+        if showsHome && mode == .home {
+            guard let startDraft, draft === startDraft.message, startDraft.choices.attachments else { return }
+        } else {
+            guard draft === session.composer, let page = session.page, page.attachments == true,
+                  page.controls == nil || page.queueAttachments == true else { return }
+        }
+        guard allowed else {
+            draft.problem = AVCaptureDevice.authorizationStatus(for: .video) == .denied
+                ? "Allow camera access in Settings to take a photo."
+                : "Camera unavailable. Choose a photo or file instead."
+            return
+        }
+        cameraDraft = draft
     }
 
     func scan() async {
@@ -564,6 +605,7 @@ struct StartSubmission {
     }
 
     private func detachPhone() {
+        cameraDraft = nil
         session.resetTranscript()
         if session.page?.fastQueue == true { session.page?.fastQueue = nil }
         if let phone = session.phone {
@@ -908,6 +950,7 @@ struct StartSubmission {
     }
 
     func selectThread(_ id: String?, fromWork: Bool = false, homeRefreshed: Bool = false) {
+        cameraDraft = nil
         submissionDestination = UUID()
         #if os(iOS)
         threadOpenedFromWork = id != nil && fromWork
@@ -985,7 +1028,7 @@ struct StartSubmission {
 
     private func checkQueueReceipt(via phone: any MobileConnection) async throws {
         guard mode == .home, let queued = session.thread.queued, let id = queued.request.id else { return }
-        if session.page?.fastQueue == true, UUID(uuidString: id) != nil { return }
+        if cameraDraft == nil, session.page?.fastQueue == true, UUID(uuidString: id) != nil { return }
         let request = Request(action: "receipt", id: id, session: queued.request.session)
         let receipt = try await send(request, via: phone)
         applyActiveQueueReceipt(receipt.status, id: id)
@@ -1131,6 +1174,9 @@ struct StartSubmission {
               session.pending == nil || session.thread.replySending, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
         if mode == .home && !showsHome && threadID == nil && parkedQueues.isEmpty { return }
+        let covered = cameraDraft != nil
+        if covered && startDelivery != .sending && !session.thread.replySending &&
+            session.thread.queued == nil && parkedQueues.isEmpty { return }
         // Track the read separately from writes so polling keeps the board controls usable.
         await performRead {
             do {
@@ -1143,9 +1189,13 @@ struct StartSubmission {
                     if self.session.thread.replySending { return }
                 }
                 try await self.checkQueueReceipt(via: phone)
-                self.pollingHome = self.mode == .home && self.showsHome
-                try await self.refresh(phone)
-                self.pollingHome = false
+                // Receipt checks continue while the camera covers Home or the conversation.
+                try Task.checkCancellation()
+                if !covered {
+                    self.pollingHome = self.mode == .home && self.showsHome
+                    try await self.refresh(phone)
+                    self.pollingHome = false
+                }
                 if !self.session.busy { try await self.checkParkedQueueReceipt(via: phone) }
             } catch {
                 self.pollingHome = false
@@ -1202,7 +1252,7 @@ struct StartSubmission {
 
     func loadMoreHome(at offset: Int, retry: Bool = false) async {
         while let poll, !Task.isCancelled { await poll.value }
-        guard !Task.isCancelled, mode == .home, online, !navigating, showsHome,
+        guard !Task.isCancelled, mode == .home, online, !navigating, showsHome, cameraDraft == nil,
               pendingStart == nil, session.pending == nil, !session.refreshNeeded, retry || !homeLoadFailed,
               let home, home.nextOffset == offset, let phone = session.phone, permits(phone) else { return }
         let scope = homeScope
@@ -1961,6 +2011,14 @@ struct DeviceView: View {
         .environment(\.orbitTheme, theme)
         .preferredColorScheme(theme.scheme)
         .onChange(of: phase, initial: true) { _, phase in device.sceneChanged(phase) }
+        // Keep the system photo review alive while a brief interruption hides MobileRoot.
+        .fullScreenCover(item: $device.cameraDraft) { draft in
+            CameraPicker(draft: draft, active: $device.cameraDraft)
+                .ignoresSafeArea()
+                .overlay {
+                    if phase != .active { Color.black.ignoresSafeArea() }
+                }
+        }
         .sheet(isPresented: Binding(get: { device.scanID != nil }, set: { if !$0 { device.scanID = nil } })) {
             if phase == .active, let id = device.scanID {
                 Scanner { payload in

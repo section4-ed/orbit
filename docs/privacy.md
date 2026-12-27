@@ -54,7 +54,7 @@ When you approve expanded controls in **Settings → Mobile** on the Mac, the iP
 
 The Mac can send messages, attachments and project context to Anthropic, OpenAI, Google, GitHub Copilot and its model providers, or OpenRouter and its model providers. A meeting follow-up includes the editable draft you choose to send. Delegation can involve multiple providers. Turn off **Allow sharing with AI services** on the phone to prevent future sends from that device. Existing schedules and earlier sends remain in place. Manage provider copies through each provider’s own controls.
 
-The camera scans the pairing code. Local network access helps reach the Mac, and device authentication unlocks access. Dictation uses the microphone and on-device speech recognition. Manage permissions in iOS Settings.
+Orbit uses the camera to scan the pairing code and take photos you choose to attach to messages. Local network access helps reach the Mac, and device authentication unlocks access. Dictation uses the microphone and on-device speech recognition. Manage permissions in iOS Settings.
 
 The phone keeps pairing credentials in Keychain and stores drafts, preferences and alert history locally. With Mac controls enabled, optional notifications and Live Activities can check status in the background. The background connection receives counts, states, timestamps and opaque identifiers. Lock Screen updates use generic text and counts. iOS schedules background refresh. Disable both under **Notifications & Live Activity** to stop background checks. [iPhone updates and background access](mobile-updates.md#background-refresh-and-privacy)
 

@@ -22,6 +22,7 @@ import SwiftUI
         approval.command = "npm test"
         approval.generation = "generation"
         let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("contents".utf8))
+        try checkPhotoAttachment()
         checkDraftValidation(file)
         let draft = MobileDraft(text: "Check this", items: [.init(file: file)])
         session.thread.composer = draft
@@ -56,6 +57,7 @@ import SwiftUI
         try checkHomeStacks()
         try await checkHomeLoading()
         try await checkRefreshDestinations()
+        try await checkCameraReads()
         try await checkThreadCompletion()
         try await navigateDuringRecovery()
         try checkTranscriptReuse()
@@ -165,6 +167,21 @@ import SwiftUI
         page.controls = TurnControls(generation: generation, queue: true, steer: true, stop: true, queued: false)
         page.fastQueue = fast
         return page
+    }
+
+    private static func checkPhotoAttachment() throws {
+        let context = CGContext(data: nil, width: 24, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let pixels = context.makeImage()!
+        let file = try MobileAttachment.jpeg(pixels, limit: MobileAttachment.totalLimit)
+        precondition(file.mediaType == "image/jpeg" && file.isInlineImage)
+        let preview = NSBitmapImageRep(data: file.data)
+        precondition(preview?.pixelsWide == 24 && preview?.pixelsHigh == 36)
+        _ = try MobileAttachment.jpeg(pixels, limit: file.data.count)
+        do {
+            _ = try MobileAttachment.jpeg(pixels, limit: file.data.count - 1)
+            preconditionFailure("A photo must fit in the remaining draft budget")
+        } catch AttachmentReadError.oversized {}
     }
 
     @MainActor private static func checkDraftValidation(_ file: MobileAttachment) {
@@ -496,6 +513,52 @@ import SwiftUI
             } else {
                 precondition(device.online && device.session.pending == nil && !device.session.notice.isEmpty)
             }
+        }
+    }
+
+    @MainActor private static func checkCameraReads() async throws {
+        for page in [nil, workingPage()] {
+            let phone = FakePhone()
+            let device = try composerDevice(phone, page: page)
+            let draft = page == nil ? device.startDraft!.message : device.session.composer
+            let held = HeldRead()
+            phone.handler = { _ in await held.read() }
+            let first = Task { await device.update() }
+            await waitFor { held.waiting }
+            device.cameraDraft = draft
+            held.release(ResultPage(status: "unavailable"))
+            await first.value
+            await device.update()
+            precondition(phone.requests.count == 1 && device.online && device.threadID == page?.session)
+
+            // A receipt started under Camera may finish after dismissal. Only the wake reads the view.
+            let clock = Clock()
+            if let page {
+                let request = Request(action: "queue", id: UUID().uuidString, session: page.session, text: "Later")
+                device.session.thread.queued = PendingWrite(request: request, target: WriteTarget(page))
+            }
+            let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
+            if page != nil {
+                await waitFor { held.waiting }
+                precondition(phone.requests.last?.action == "receipt")
+            } else {
+                await waitFor { clock.durations.count == 1 }
+            }
+            let ticks = clock.durations.count
+            phone.handler = { _ in page ?? startPage() }
+            device.cameraDraft = nil
+            if page != nil { held.release(ResultPage(status: "accepted")) }
+            await waitFor { clock.durations.count > ticks }
+            precondition(phone.requests.filter { $0.action == "read" }.count == 2)
+            loop.cancel()
+            await loop.value
+
+            device.cameraDraft = draft
+            device.sceneChanged(.inactive)
+            device.sceneChanged(.active)
+            precondition(device.cameraDraft === draft)
+            device.sceneChanged(.background)
+            precondition(device.cameraDraft == nil)
         }
     }
 

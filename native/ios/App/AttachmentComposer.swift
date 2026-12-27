@@ -1,7 +1,9 @@
 import CoreGraphics
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
-@MainActor @Observable final class MobileDraft {
+@MainActor @Observable final class MobileDraft: Identifiable {
     struct Version {
         let draft: MobileDraft
         fileprivate let revision: Int
@@ -68,6 +70,7 @@ import SwiftUI
     var canSend: Bool { readyToSend && textWarning == nil }
     fileprivate var readyToSend: Bool { hasContent && !loading && !isDictating }
     var version: Version { Version(draft: self, revision: revision) }
+    var remainingBytes: Int { MobileAttachment.totalLimit - items.reduce(0) { $0 + $1.file.data.count } }
     var images: [MobileAttachment]? { items.isEmpty ? nil : items.map(\.file) }
 
     func restoreIfEmpty(_ request: Request) {
@@ -94,8 +97,7 @@ import SwiftUI
                 break
             }
             do {
-                let remaining = MobileAttachment.totalLimit - items.reduce(0) { $0 + $1.file.data.count }
-                let file = try await source.read(remaining)
+                let file = try await source.read(remainingBytes)
                 let item = Item(file: file)
                 guard !file.isInlineImage || item.preview != nil else { throw AttachmentReadError.unreadable }
                 items.append(item)
@@ -127,14 +129,27 @@ enum PromptLayout {
     }
 }
 
+enum AttachmentReadError: Error { case unreadable, oversized }
+
+extension MobileAttachment {
+    static let photoMaxPixels = 2400
+
+    static func jpeg(_ image: CGImage, limit: Int) throws -> Self {
+        let jpeg = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw AttachmentReadError.unreadable
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw AttachmentReadError.unreadable }
+        guard jpeg.length <= min(limit, imageLimit) else { throw AttachmentReadError.oversized }
+        return Self(mediaType: "image/jpeg", name: "Photo", data: jpeg as Data)
+    }
+}
+
 #if os(iOS)
 import CoreTransferable
-import ImageIO
 import PhotosUI
-import UniformTypeIdentifiers
 import UIKit
-
-private enum AttachmentReadError: Error { case unreadable, oversized }
 
 struct AttachmentSource {
     let read: (Int) async throws -> MobileAttachment
@@ -175,6 +190,27 @@ struct AttachmentSource {
             }
             guard photo.file.data.count <= limit else { throw AttachmentReadError.oversized }
             return photo.file
+        }
+    }
+
+    static func captured(_ image: UIImage) -> Self {
+        Self { limit in
+            try await Task.detached {
+                guard limit > 0 else { throw AttachmentReadError.oversized }
+                // Draw upright at the attachment size, without carrying over camera metadata.
+                let size = image.size
+                let scale = min(image.scale, CGFloat(MobileAttachment.photoMaxPixels) / max(size.width, size.height))
+                let target = CGSize(width: size.width * scale, height: size.height * scale)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                format.preferredRange = .standard
+                let photo = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: target))
+                }
+                guard let pixels = photo.cgImage else { throw AttachmentReadError.unreadable }
+                return try MobileAttachment.jpeg(pixels, limit: limit)
+            }.value
         }
     }
 
@@ -219,16 +255,8 @@ private struct PickedPhoto: Transferable {
             }
             // HEIC and large photos become a bounded JPEG. ImageIO downsamples before making a bitmap.
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = thumbnail(from: source, maxPixels: 2400) else { throw AttachmentReadError.unreadable }
-            let jpeg = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw AttachmentReadError.unreadable
-            }
-            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-            guard CGImageDestinationFinalize(destination), jpeg.length <= MobileAttachment.imageLimit else {
-                throw AttachmentReadError.oversized
-            }
-            return PickedPhoto(file: MobileAttachment(mediaType: "image/jpeg", name: "Photo", data: jpeg as Data))
+                  let image = thumbnail(from: source, maxPixels: MobileAttachment.photoMaxPixels) else { throw AttachmentReadError.unreadable }
+            return PickedPhoto(file: try MobileAttachment.jpeg(image, limit: MobileAttachment.imageLimit))
         }
     }
 }
@@ -244,6 +272,44 @@ private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceThumbnailMaxPixelSize: maxPixels,
     ] as CFDictionary)
+}
+
+struct CameraPicker: UIViewControllerRepresentable {
+    let draft: MobileDraft
+    @Binding var active: MobileDraft?
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let camera: CameraPicker
+
+        init(_ camera: CameraPicker) { self.camera = camera }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            if camera.active === camera.draft { camera.active = nil }
+        }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            let draft = camera.draft
+            guard camera.active === draft else { return }
+            camera.active = nil
+            guard let image = info[.originalImage] as? UIImage else {
+                draft.problem = "Couldn’t read the photo. Try again."
+                return
+            }
+            Task { await draft.add([.captured(image)]) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
 }
 
 private struct PromptEditor: UIViewRepresentable {
@@ -329,7 +395,7 @@ private struct PromptRim: Shape {
 
 struct MessageComposer: View {
     @Environment(\.orbitTheme) private var theme
-    private enum Picker { case photos, files }
+    private enum Picker { case camera, photos, files }
 
     let draft: MobileDraft
     let prompt: String
@@ -351,6 +417,7 @@ struct MessageComposer: View {
     @State private var dictation = MobileDictation(source: OnDeviceSpeech())
     @State private var showingOptions = false
     @State private var nextPicker: Picker?
+    @Environment(Device.self) private var device
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -630,6 +697,8 @@ struct MessageComposer: View {
     private var options: some View {
         NavigationStack {
             List {
+                Button("Camera", systemImage: "camera") { choose(.camera) }
+                    .listRowBackground(theme.surface)
                 Button("Photos", systemImage: "photo.on.rectangle") { choose(.photos) }
                     .listRowBackground(theme.surface)
                 Button("Files", systemImage: "folder") { choose(.files) }
@@ -662,6 +731,7 @@ struct MessageComposer: View {
         defer { nextPicker = nil }
         guard supportsAttachments, canAdd else { return }
         switch nextPicker {
+        case .camera: Task { await device.takePhoto(for: draft) }
         case .photos: pickingPhotos = true
         case .files: pickingFiles = true
         case nil: break

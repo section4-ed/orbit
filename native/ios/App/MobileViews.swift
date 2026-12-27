@@ -108,6 +108,7 @@ struct MobileRoot: View {
             device.resultDisplayUncovered = visible
         }
         .onDisappear { device.resultDisplayUncovered = false }
+        .environment(device)
         .disabled(showingSettings || explore != nil || alerts.unavailable)
         .alert("Allow sharing with AI services?", isPresented: $device.showingAIConsent) {
             Button("Allow") { device.allowsAISharing = true }
@@ -184,7 +185,7 @@ struct MobileRoot: View {
     }
 
     private var resultDisplayUncovered: Bool {
-        phase == .active && !showingSettings && explore == nil && !alerts.unavailable && !device.showingAIConsent
+        phase == .active && device.cameraDraft == nil && !showingSettings && explore == nil && !alerts.unavailable && !device.showingAIConsent
     }
 
     private var resultDisplayEnabled: Bool { resultDisplayUncovered && device.mode == .home && device.threadID != nil }

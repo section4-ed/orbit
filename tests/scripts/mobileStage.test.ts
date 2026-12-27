@@ -50,6 +50,7 @@ it('stages the iPhone app metadata and production Swift files in their Xcode tar
   expect(stage.status, stage.stderr).toBe(0)
 
   const config = readFileSync(join(app, 'Config/App.xcconfig'), 'utf8')
+  expect(config).toMatch(/^INFOPLIST_KEY_NSCameraUsageDescription\s*=.*pairing.*photo.*message/im)
   const plist = config.match(/^INFOPLIST_FILE\s*=\s*(\S+)/m)![1]
   expect(await readPlist(join(app, plist))).toMatchObject({ ITSAppUsesNonExemptEncryption: false })
 

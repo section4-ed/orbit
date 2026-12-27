@@ -328,7 +328,7 @@ describe('website', () => {
       for (const fact of ['copilot --resume=', '~/.copilot/session-state/', 'COPILOT_HOME']) expect(text).toContain(fact)
     }
     expect(features).toContain('AI credits or premium requests')
-    expect(features).toContain('Linked work')
+    expect(features).toContain('Related work')
     expect(features).toContain('directly in the folder')
     expect(read('README.md')).toContain('docs/privacy.md')
     expect(read('docs/using-orbit.md')).toContain('provider-support.md')

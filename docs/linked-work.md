@@ -1,4 +1,10 @@
-# Linked work
+# Related work
+
+On a session card, choose **⋮ → Related work**. Search by name or paste an Orbit link, then
+select **+** beside a result. For example, connect a task to the session where you discussed it.
+You can now open the task from the session or return to the conversation from the task.
+
+## How connections work
 
 The local store keeps one relationship between two canonical Orbit addresses. Either endpoint can list the
 other. Both directions share the source recorded when the relationship was added. Unlinking dismisses the
@@ -47,7 +53,7 @@ This store adds no agent tool, connector or provider permission. Any future expo
 
 ## Native links and relationships
 
-Open **Linked work** from a session header or an item. The panel groups results by type. Follow a
+Open **Related work** from a session header or an item. The panel groups results by type. Follow a
 result to open it in its own view. Use **Copy Orbit Link** for the local address. A Site's separate
 **Copy link** action still copies its web address.
 

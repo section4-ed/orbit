@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUpRight, Copy, Link2Off, Plus, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import { sessionCardKey } from '../../shared/board'
 import { sessionMenuId } from '../board/boardCards'
 import { desktopTarget, objectLabels, orbitUrl, parseOrbitUrl } from '../../shared/orbitLinks'
@@ -48,6 +48,7 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const version = useRef(0)
+  const search = useRef<HTMLInputElement>(null)
   const opener = useRef<{ button: HTMLElement; parentMenu?: string; replacementMenu?: string } | null>(null)
   const close = () => { version.current++; setPanel(undefined); setError(''); setBusy(false) }
 
@@ -148,7 +149,12 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   return <Dialog.Root open onOpenChange={v => { if (!v) close() }}>
     <DialogPortal>
       <Dialog.Overlay className={styles.overlay} />
-      <Dialog.Content className={styles.panel} aria-describedby={undefined}
+      <Dialog.Content className={styles.panel}
+        onOpenAutoFocus={event => {
+          if (!search.current) return
+          event.preventDefault()
+          search.current.focus()
+        }}
         onCloseAutoFocus={() => {
           const origin = opener.current
           opener.current = null
@@ -168,23 +174,25 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
         }}
       >
         <div className={styles.bar}>
-          <Dialog.Title>Linked work</Dialog.Title>
-          <Dialog.Close aria-label="Close linked work"><X size={16}/></Dialog.Close>
+          <Dialog.Title>Related work</Dialog.Title>
+          <Dialog.Close aria-label="Close related work"><X size={16}/></Dialog.Close>
         </div>
-        {error && <p role="alert">{error}</p>}
-        {panel && <Picker load={() => directory(latest.current.data)} key={panel.url} panel={panel} busy={busy} change={change} open={open} />}
+        {error && (panel ? <p role="alert">{error}</p> : <Dialog.Description role="alert">{error}</Dialog.Description>)}
+        {panel && <Picker search={search} load={() => directory(latest.current.data)} key={panel.url} panel={panel} busy={busy} change={change} open={open} />}
       </Dialog.Content>
     </DialogPortal>
   </Dialog.Root>
 }
 
-function Picker({ panel, busy, change, open, load }: {
+function Picker({ panel, busy, change, open, load, search }: {
+  search: Ref<HTMLInputElement>
   load(): Promise<Map<string, Choice>>
   panel: Snapshot; busy: boolean
   change(address: Address, action: 'link' | 'unlink'): void
   open(url: string): void
 }) {
   const { item, entries, url } = panel
+  const session = 'url' in item.address
   const [choices, setChoices] = useState<Map<string, Choice>>()
   const [searchError, setSearchError] = useState(false)
   const loading = useRef(false)
@@ -194,7 +202,7 @@ function Picker({ panel, busy, change, open, load }: {
   const target = desktopTarget(q)
   const pasted = target && orbitUrl(target)
   const existing = new Set(entries.flatMap(e => e.edges.length && e.item ? [keyOf(e.item.address)] : []))
-  if (item) existing.add(keyOf(item.address))
+  existing.add(keyOf(item.address))
   const matches: Choice[] = []
   if (choices && q && !/^orbit:/i.test(q)) for (const [key, row] of choices) {
     if (!existing.has(key) && (kindOf(row.address) + ' ' + row.name).toLowerCase().includes(q.toLowerCase())) matches.push(row)
@@ -202,12 +210,14 @@ function Picker({ panel, busy, change, open, load }: {
   }
   const add = (address: Address) => { change(address, 'link'); setQuery('') }
   return <>
-    <div className={styles.bar}>
-      <strong>{item?.name ?? 'Session'}</strong>
-      <button onClick={copy}><Copy size={14}/>{copied === 'yes' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy Orbit Link'}</button>
-    </div>
-    {item?.detail && <p>{item.detail}</p>}
-    <input aria-label="Find work" placeholder="Search by name or paste an Orbit link" value={query}
+    <strong>{item.name}</strong>
+    {item.detail && <p>{item.detail}</p>}
+    <Dialog.Description className={styles.description}>
+      {session
+        ? 'Connect this session to other sessions, tasks, meetings, or sites so you can jump between them.'
+        : 'Connect related sessions, tasks, meetings, or sites so you can jump between them.'}
+    </Dialog.Description>
+    <input ref={search} aria-label="Find work" placeholder="Search for related work or paste an Orbit link" value={query}
       onChange={e => {
         const value = e.currentTarget.value
         setQuery(value)
@@ -217,16 +227,16 @@ function Picker({ panel, busy, change, open, load }: {
         void load().then(setChoices, () => setSearchError(true)).finally(() => { loading.current = false })
       }}
       onKeyDown={e => {
-        if (e.key !== 'Enter' || busy || !item) return
+        if (e.key !== 'Enter' || busy) return
         if (pasted && pasted !== url) add({ url: pasted })
         else if (matches.length === 1) add(matches[0].address)
       }}/>
-    {pasted ? <button disabled={busy || !item || pasted === url || entries.some(e => e.edges.length && e.url === pasted)}
+    {pasted ? <button disabled={busy || pasted === url || entries.some(e => e.edges.length && e.url === pasted)}
       onClick={() => add({ url: pasted })}><Plus size={14}/> Link {target!.kind}</button> :
       q && searchError ? <p>Couldn’t read the work list.</p> :
       q && !choices && !/^orbit:/i.test(q) ? <p>Searching…</p> :
       q && !matches.length ? <p>No matching work</p> : matches.map(m =>
-      <button key={keyOf(m.address)} className={styles.result} disabled={busy || !item} onClick={() => add(m.address)}>
+      <button key={keyOf(m.address)} className={styles.result} disabled={busy} onClick={() => add(m.address)}>
         <Plus size={14}/><small>{kindOf(m.address)}</small>{m.name}
       </button>)}
     {!q && panel.suggestions.length > 0 && <>
@@ -234,7 +244,12 @@ function Picker({ panel, busy, change, open, load }: {
       {panel.suggestions.map(m => <button key={keyOf(m.address)} className={styles.result} disabled={busy}
         onClick={() => add(m.address)}><Plus size={14}/> Link {kindOf(m.address)} · {m.name}</button>)}
     </>}
-    {!entries.length && <p>Link an item to find this work from either side.</p>}
+    {!q && !entries.length && !panel.suggestions.length && <>
+      <h3>Nothing connected yet</h3>
+      <p className={styles.hint}>{session
+        ? 'Try connecting the session where you first discussed this idea.'
+        : 'Try connecting a session with notes or decisions you’ll want to revisit.'}</p>
+    </>}
     {Array.from(groupEntries(entries), ([label, rows]) => <section key={label}>
       <h3>{label} · {rows.length}</h3>
       {rows.map(e => <div className={styles.bar} key={e.url}>
@@ -246,6 +261,9 @@ function Picker({ panel, busy, change, open, load }: {
           onClick={() => change({ url: e.url }, 'unlink')}><Link2Off size={14}/></button>}
       </div>)}
     </section>)}
+    <div className={styles.footer}>
+      <button onClick={copy}><Copy size={14}/>{copied === 'yes' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy Orbit Link'}</button>
+    </div>
   </>
 }
 

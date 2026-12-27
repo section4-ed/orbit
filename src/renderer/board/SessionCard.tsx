@@ -799,7 +799,7 @@ function SessionMenu({ title, titleButton, row, link, sessionExtensions, disable
     if (onRename) items.push({ label: 'Rename', disabled, onSelect: onRename })
     if (link) {
       items.push({ label: 'Copy session link', onSelect: copy })
-      items.push({ label: 'Linked work', onSelect: () => showLinks({ url: link }) })
+      items.push({ label: 'Related work', onSelect: () => showLinks({ url: link }) })
     }
     if (sessionExtensions) items.push(...sessionExtensions.items(row, disabled))
   }

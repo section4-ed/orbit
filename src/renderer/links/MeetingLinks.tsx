@@ -105,7 +105,7 @@ export function MeetingLinks({ data, meeting: { id, aliases } }: { data: Directo
     }
   }, [id, aliases, api, covered, data.bridge])
   if (!api) return null
-  if (failed) return <p role="status">Couldn’t load linked work.</p>
+  if (failed) return <p role="status">Couldn’t load related work.</p>
   return <div className={styles.related}>{items.map(item => (
     <button type="button" key={item.url} disabled={!item.label} onClick={() => requestOpenLink(item.url)}>
       <ArrowUpRight size={13} />{item.label || 'Unavailable item'}

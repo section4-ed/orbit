@@ -130,7 +130,7 @@ it('shares the session menu, durable links and updated callbacks without offerin
   expect(screen.queryByRole('button', { name: /Use latest reply/ })).toBeNull()
   expect(row('Starting work').queryByRole('button', { name: /More actions/ })).toBeNull()
   fireEvent.click(row('Finished reply').getByRole('button', { name: /More actions/ }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Linked work' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Related work' }))
   expect(show).toHaveReturnedWith({ url: 'orbit://session/codex/outcome' })
   rerender(view([final, starting], current))
   fireEvent.click(row('Finished reply').getByRole('button', { name: 'Open Finished reply' }))

@@ -18,7 +18,7 @@ export const showLinks = (address: Address, title?: string, candidates?: string[
 
 /** Rows carry only their existing key. Resolve it on demand, never on render. */
 export function LinkActions(props: Address) {
-  return <button type="button" className={styles.trigger} title="Linked work · Copy Orbit Link" aria-label="Linked work"
+  return <button type="button" className={styles.trigger} title="Related work" aria-label="Related work"
     onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); showLinks(props) }}>
     <Link2 size={15} aria-hidden="true" />
   </button>

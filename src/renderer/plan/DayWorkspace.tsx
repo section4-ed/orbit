@@ -554,7 +554,7 @@ function MomentWork({ id, children, onCreateTask, adding, onEdit }: Pick<DayWork
     }
   }}>
     <div className={styles.linkedHeader}>
-      <h2>Linked work</h2>
+      <h2>Related work</h2>
       <LinkActions kind="meeting" objectKey={id} />
       {onCreateTask && <Button ref={toggle} size="xs" hierarchy="ghost" startIcon={<Plus />}
         aria-expanded={adding} onClick={() => onEdit(!adding)}>Add task</Button>}

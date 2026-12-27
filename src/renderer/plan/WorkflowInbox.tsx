@@ -368,7 +368,7 @@ function ReplyMeetingLink({ api, meeting, session, sessions }: {
     <Button size="xs" disabled={status === 'saving'} onClick={() => void link()}>Link reply session to {meeting.title}</Button>
     {status === 'saved' && <>
       <span role="status" className={styles.muted}>Reply session linked.</span>
-      <Button size="xs" onClick={() => showLinks({ url: session })}>View linked work</Button>
+      <Button size="xs" onClick={() => showLinks({ url: session })}>View related work</Button>
     </>}
     {status === 'failed' && <p role="alert" className={styles.warning}>Couldn’t link the reply session. Try again.</p>}
     {status === 'unavailable' && <p role="alert" className={styles.warning}>The reply session is unavailable.</p>}

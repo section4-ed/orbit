@@ -890,7 +890,7 @@ describe('the Agents tab in the app', () => {
       expect(list).toHaveBeenLastCalledWith(['1'])
       expect(coverage).not.toHaveBeenCalled()
     } finally { coverage.mockRestore() }
-    expect(within(draft).getByRole('button', { name: 'Linked work' })).toBeInTheDocument()
+    expect(within(draft).getByRole('button', { name: 'Related work' })).toBeInTheDocument()
     fireEvent.click(within(draft).getByRole('button', { name: /Review draft/ }))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved changes' } })
     bell()

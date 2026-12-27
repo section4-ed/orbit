@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { deferred } from '../deferred'
-import { broadcasts } from './helpers'
+import { broadcasts, mockClipboard } from './helpers'
 import { linkCreatedWork } from '../../src/renderer/links/changeLink'
 import { MeetingLinks } from '../../src/renderer/links/MeetingLinks'
 import { LinkHost, LINKS_CHANGED } from '../../src/renderer/links/LinkedWork'
@@ -25,6 +25,38 @@ async function setup() {
   render(<LinkHost data={data} navigate={navigate} />)
   return { emit, data, api, task, name: todos[0].text, navigate }
 }
+
+it('explains the first connection, then yields to search and connected work', async () => {
+  const { task, name } = await setup()
+  const { writeText } = mockClipboard()
+  act(() => { showLinks({ url }) })
+  const panel = await screen.findByRole('dialog', { name: 'Related work' })
+  expect(panel).toHaveAccessibleDescription(/Connect this session to other sessions, tasks, meetings, or sites/)
+  const dialog = within(panel)
+  const input = dialog.getByPlaceholderText('Search for related work or paste an Orbit link')
+  expect(input).toHaveFocus()
+  expect(dialog.getByText('Nothing connected yet')).toBeVisible()
+  expect(dialog.getByText(/where you first discussed/)).toBeVisible()
+  fireEvent.change(input, { target: { value: task } })
+  expect(dialog.queryByText('Nothing connected yet')).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Link task' }))
+  const unlink = await dialog.findByRole('button', { name: 'Unlink ' + name })
+  expect(dialog.queryByText('Nothing connected yet')).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Copy Orbit Link' }))
+  await dialog.findByText('Copied')
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(url)
+  fireEvent.click(unlink)
+  await dialog.findByText('Nothing connected yet')
+})
+
+it('describes Plan blocks without calling them meetings', async () => {
+  await setup()
+  const start = Date.parse('2026-04-01T13:00Z')
+  act(() => { showLinks({ kind: 'meeting', objectKey: 'plan-focus-' + start }) })
+  const panel = await screen.findByRole('dialog', { name: 'Related work' })
+  expect(panel).toHaveAccessibleDescription(/Connect related sessions/)
+  expect(within(panel).getByText(/notes or decisions/)).toBeVisible()
+})
 
 it('presents one result per object and keeps recorded facts after unlinking an explicit pair', async () => {
   const { api, task, name, navigate } = await setup()
@@ -177,9 +209,10 @@ it('reviews only exact links from a finished reply on demand and persists only t
   const message = { kind: 'assistant' as const, text: 'See [proposal](' + task + ') ' + task, id: 'a', at: null }
   render(<SessionCopyActions data={{ ...current, working: false, answerComplete: true, sessionLink: url, thread: { items: [message] } }} />)
   expect(list).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Linked work' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Related work' }))
   const dialog = within(await screen.findByRole('dialog'))
   expect(change).not.toHaveBeenCalled()
+  expect(dialog.queryByText('Nothing connected yet')).toBeNull()
   expect(list).toHaveBeenCalledExactlyOnceWith(url)
   fireEvent.click(dialog.getByRole('button', { name: 'Link task · ' + name }))
   await dialog.findByRole('button', { name: 'Unlink ' + name })

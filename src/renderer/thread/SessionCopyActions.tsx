@@ -17,7 +17,7 @@ export function SessionCopyActions({ data }: { data: SessionThread }) {
         <>
           <CopyAction label="Copy session ID" hint="Copy session ID as an Orbit link" icon={Copy}
             value={sessionLink} />
-          <Button hierarchy="ghost" size="xs" iconOnly aria-label="Linked work" title="Linked work" startIcon={<Link2 />}
+          <Button hierarchy="ghost" size="xs" iconOnly aria-label="Related work" title="Related work" startIcon={<Link2 />}
             onClick={() => {
               const last = !data.working && data.answerComplete !== false
                 ? data.thread?.items.findLast(item => item.kind === 'assistant' || item.kind === 'user') : undefined

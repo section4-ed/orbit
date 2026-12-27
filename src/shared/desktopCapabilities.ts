@@ -11,7 +11,7 @@ export const desktopCapabilities = [
     'Choose a default provider that supports managed agents. Enable hourly sync in Plan with calendar read access.',
     'Runs locally while Orbit is available. Check failed reads in Agents.', 'review', ['day-plan', 'managed-schedule'], 3),
   feature('linked-work', 'Orbit', 'Link related work', 'orbit links backlinks copy attach session group task agent meeting reminder shift site inline link previews', 'plan',
-    'Follow related work in both directions. Preview Orbit links in drafts and open them in conversations.', 'Open Linked work in a session or on an item. Review related work, search or paste an Orbit link.',
+    'Follow related work in both directions. Preview Orbit links in drafts and open them in conversations.', 'Open Related work from a session or item. Search by name or paste an Orbit link.',
     'Local links grant no access. Relationships from history are read-only.', 'none', ['day-plan', 'sites'], 3),
   feature('site-pins', 'Orbit', 'Pin published sites', 'pins pinned websites favorites bookmarks shortcuts', 'sites',
     'Keep frequently used sites at the top of Sites and open them from Pins.', 'Click the pin beside a site. Open Pins with ⌘P from any view.',

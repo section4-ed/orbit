@@ -522,7 +522,7 @@ describe('Board tracks outside sessions', () => {
     await waitFor(() => expect(vi.mocked(onOpenOutside).mock.calls).toEqual([['app'], ['cx']]))
     expect(onViewSession).toHaveBeenCalledTimes(2)
     const terminal = cardMenu(screen.getByRole('listitem', { name: 'In a terminal' }))
-    expect(terminal.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy session link', 'Linked work'])
+    expect(terminal.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy session link', 'Related work'])
     // No app, session ID or rename handler means no empty menu.
     expect(within(screen.getByRole('listitem', { name: 'Starting' })).queryByRole('button', { name: /More actions/ })).toBeNull()
     for (const b of screen.getAllByRole('button')) expect(b.querySelector('button')).toBeNull()
@@ -819,7 +819,7 @@ describe('Board tracks outside sessions', () => {
     expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Project notes')
   })
 
-  it('copies the native link straight from a text-only menu and keeps Linked work on the same session', async () => {
+  it('copies the native link straight from a text-only menu and keeps Related work on the same session', async () => {
     const { writeText } = mockClipboard()
     const inspect = vi.fn()
     window.addEventListener(SHOW_LINKS, inspect)
@@ -828,16 +828,16 @@ describe('Board tracks outside sessions', () => {
     const card = screen.getByRole('listitem', { name: 'Notes' })
     const trigger = within(card).getByRole('button', { name: 'More actions for Notes' })
     expect(trigger.querySelector('.lucide-ellipsis-vertical')).not.toBeNull()
-    expect(within(card).queryByRole('button', { name: 'Linked work' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Related work' })).toBeNull()
     const menu = cardMenu(card)
-    expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Open in Codex', 'Rename', 'Copy session link', 'Linked work'])
+    expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Open in Codex', 'Rename', 'Copy session link', 'Related work'])
     expect(screen.getByRole('menu').querySelector('svg')).toBeNull()
     fireEvent.click(menu.getByRole('menuitem', { name: 'Copy session link' }))
     expect(writeText).toHaveBeenCalledExactlyOnceWith('orbit://session/codex/native-id')
     expect(inspect).not.toHaveBeenCalled()
     expect(await within(card).findByText('Link copied')).toBeVisible()
     expect(trigger).toHaveFocus()
-    fireEvent.click(cardMenu(card).getByRole('menuitem', { name: 'Linked work' }))
+    fireEvent.click(cardMenu(card).getByRole('menuitem', { name: 'Related work' }))
     expect(within(card).queryByText('Link copied')).toBeNull()
     expect(inspect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { address: { url: 'orbit://session/codex/native-id' } } }))
   })

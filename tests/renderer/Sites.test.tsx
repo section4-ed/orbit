@@ -176,7 +176,7 @@ describe('Sites', () => {
     fireEvent.click(within(outline).getByRole('button', { name: 'from Outline the board deck' }))
     expect(props.onGoTo).toHaveBeenLastCalledWith(fromRun)
     const orphan = within(region('Claude artifacts')).getByRole('listitem', { name: 'Orphan' })
-    expect(within(orphan).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Pin Orphan', 'Copy link to Orphan', 'Open Orphan', 'Linked work'])
+    expect(within(orphan).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Pin Orphan', 'Copy link to Orphan', 'Open Orphan', 'Related work'])
   })
 
   it('the host filter narrows the page to that provider’s sources', () => {

@@ -139,7 +139,7 @@ describe('Plan day workspace', () => {
     expect(localStorage.getItem(dayStorageKey)).not.toContain('Sensitive sample event')
     click(/Protected time/)
     expect(props.onMeeting).toHaveBeenLastCalledWith(null)
-    expect(screen.queryByRole('button', { name: 'Linked work' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Related work' })).toBeNull()
     click(/Studio briefing/)
     expect(screen.getByRole('heading', { level: 1, name: 'Studio briefing' })).toBeInTheDocument()
     const id = vi.mocked(props.onMeeting).mock.lastCall?.[0]?.id
@@ -149,7 +149,7 @@ describe('Plan day workspace', () => {
     expect(JSON.parse(localStorage.getItem(dayNotesKey) ?? '{}')[id!]).toBe('My local-only thought')
     const link = vi.fn()
     window.addEventListener(SHOW_LINKS, link, { once: true })
-    click('Linked work')
+    click('Related work')
     expect(link.mock.calls[0][0].detail.address).toEqual({ kind: 'meeting', objectKey: id })
 
     view.rerender(<DayWorkspace {...props} now={at('14:10')} />)
@@ -251,7 +251,7 @@ describe('Plan day workspace', () => {
     expect(screen.getByText('Other work')).toBeInTheDocument()
     click(/Studio briefing/)
     const id = vi.mocked(props.onMeeting).mock.lastCall?.[0]?.id
-    const heading = screen.getByRole('heading', { name: 'Linked work' })
+    const heading = screen.getByRole('heading', { name: 'Related work' })
     const related = screen.getByText('Linked sample session')
     expect(heading.parentElement?.nextElementSibling).toBe(related)
 

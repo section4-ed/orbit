@@ -218,8 +218,8 @@ describe('Board sessions on the fixture bridge', () => {
     render(<App bridge={bridge} />)
     const trigger = () => screen.getByRole('button', { name: 'More actions for Review notes' })
     fireEvent.click(await screen.findByRole('button', { name: 'More actions for Review notes' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Linked work' }))
-    await screen.findByRole('dialog', { name: 'Linked work' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Related work' }))
+    await screen.findByRole('dialog', { name: 'Related work' })
     const patch = async () => {
       row.cardKey = 'codex:replacement'
       await fire({ kind: 'outside', outsideIds: [row.id] })
@@ -232,7 +232,7 @@ describe('Board sessions on the fixture bridge', () => {
     await waitFor(() => expect(boardFirst ? trigger() : screen.getByRole('main')).toHaveFocus())
   })
 
-  it.each(['card', 'side', 'grouped side'])('restores focus when a %s session moves columns during Linked work', async kind => {
+  it.each(['card', 'side', 'grouped side'])('restores focus when a %s session moves columns during Related work', async kind => {
     const side = kind !== 'card'
     const grouped = kind === 'grouped side'
     const parent = outsideRow({ id: 'parent', title: 'Review' })
@@ -248,8 +248,8 @@ describe('Board sessions on the fixture bridge', () => {
     const name = 'More actions for Review notes'
     const trigger = await screen.findByRole('button', { name })
     fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Linked work' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Linked work' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Related work' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Related work' })
     row.lastTurn = 'completed'
     await fire({ kind: 'outside', outsideIds: [row.id] })
     expect(trigger).not.toBeInTheDocument()

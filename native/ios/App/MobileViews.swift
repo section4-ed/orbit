@@ -16,8 +16,8 @@ private struct PrimaryAction: ButtonStyle {
 }
 
 struct HomeBrowsing {
-    var search = ""
-    var workSection: WorkSection = .tasks
+    var planSection: WorkSection = .today
+    var agentSection: WorkSection = .agents
     var agentFilter: WorkAgent.Activity?
     var expandedAgents = Set<String>()
     var position: (id: Data, anchor: UnitPoint)?
@@ -67,28 +67,30 @@ struct MobileRoot: View {
                     settingsButton
                 }.padding(.horizontal, 14)
                 pairing
-            } else if device.mode == .home, device.threadID == nil, device.destination == .work || device.destination == .agents {
-                MobileWorkView(device: device, section: device.destination == .agents ? .constant(.agents) : $browsing.workSection,
-                               filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
-                               select: selectTab, showSettings: { showingSettings = true })
-                    .id(device.destination)
-            } else if device.mode == .home, let home = device.home, device.destination == .home {
-                // Keep the actual scroll view (including its lazy row measurements) on the stack.
+            } else if device.mode == .home {
+                // Keep the originating scroll view mounted behind Search and its conversations.
                 NavigationStack {
-                    board(home)
-                        .background(theme.canvas.ignoresSafeArea())
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(isPresented: Binding(
-                            get: { device.threadID != nil },
-                            set: { if !$0 && device.threadID != nil { device.backToHome() } }
-                        )) {
-                            thread
-                                .background(theme.canvas.ignoresSafeArea())
-                                .toolbar(.hidden, for: .navigationBar)
+                    ZStack {
+                        destination
+                            .disabled(device.searchID != nil || device.threadID != nil)
+                            .accessibilityHidden(device.searchID != nil)
+                            .ignoresSafeArea(device.searchID == nil ? [] : .keyboard)
+                        if let id = device.searchID {
+                            GlobalSearch(device: device, id: id) { explore = $0 }
+                                .id(id)
                         }
+                    }
+                    .background(theme.canvas.ignoresSafeArea())
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(isPresented: Binding(
+                        get: { device.threadID != nil },
+                        set: { if !$0 && device.threadID != nil { device.backToHome() } }
+                    )) {
+                        thread
+                            .background(theme.canvas.ignoresSafeArea())
+                            .toolbar(.hidden, for: .navigationBar)
+                    }
                 }
-            } else if device.mode == .home, device.threadID == nil, let home = device.home {
-                board(home)
             } else {
                 thread
             }
@@ -132,12 +134,28 @@ struct MobileRoot: View {
         }
     }
 
-    private func board(_ home: HomePage) -> some View {
-        Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
-              collapsed: $browsing.collapsed, viewedRecentExpanded: $browsing.viewedRecentExpanded,
-              sideFilters: $browsing.sideFilters,
-              showHistory: { explore = $0 }, tab: device.destination, select: selectTab) {
-            showingSettings = true
+    @ViewBuilder private var destination: some View {
+        switch device.destination {
+        case .home:
+            if let home = device.home {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(home.pinnedOnly ? "Pinned" : "Home").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        settingsButton
+                    }.padding(.horizontal, 18)
+                    Board(device: device, page: home, theme: theme, position: $browsing.position,
+                          collapsed: $browsing.collapsed, viewedRecentExpanded: $browsing.viewedRecentExpanded,
+                          sideFilters: $browsing.sideFilters, select: selectTab)
+                }
+            } else {
+                ProgressView("Loading Home…")
+            }
+        case .plan, .agents:
+            MobileWorkView(device: device, section: device.destination == .agents ? $browsing.agentSection : $browsing.planSection,
+                           filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
+                           select: selectTab, settings: settingsButton)
+                .id(device.destination)
         }
     }
 
@@ -148,7 +166,7 @@ struct MobileRoot: View {
                     Button {
                         device.backToHome()
                     } label: {
-                        Label(device.destination.rawValue, systemImage: "chevron.left")
+                        Label(device.searchID == nil ? device.destination.rawValue : "Search", systemImage: "chevron.left")
                             .lineLimit(1).frame(minHeight: 44)
                     }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
                 } else {
@@ -194,16 +212,7 @@ struct MobileRoot: View {
     private func selectTab(_ tab: HomeTab) {
         guard !device.session.busy else { return }
         if device.work.pending == nil { device.work.notice = "" }
-        if tab != .search { browsing.search = "" }
-        if tab == .search, device.home?.pinnedOnly == true {
-            Task {
-                guard await device.showPinned(false) else { device.showDestination(.home); return }
-                browsing.position = nil
-                device.showDestination(.search)
-            }
-        } else {
-            device.showDestination(tab)
-        }
+        device.showDestination(tab)
     }
 
     private var settingsButton: some View {
@@ -424,6 +433,126 @@ private struct MobileSettings: View {
     }
 }
 
+private struct GlobalSearch: View {
+    let device: Device
+    let id: UUID
+    let showHistory: (ExploreRoute) -> Void
+    @Environment(\.orbitTheme) private var theme
+    @State private var search = ""
+    @State private var fallbackPage: HomePage?
+    @FocusState private var searching: Bool
+    private var query: String { search.trimmingCharacters(in: .javaScriptWhitespace) }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            searchField
+            if !device.homeNotice.isEmpty {
+                Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
+            }
+            if query.isEmpty {
+                ContentUnavailableView("Search Orbit", systemImage: "magnifyingglass",
+                                       description: Text("Find sessions, projects and messages."))
+            } else {
+                ExploreSearch(device: device, query: query, open: openSearchResult) {
+                    SearchCards(device: device, id: id, query: query, open: openSearchResult, page: $fallbackPage)
+                }.id(Data(query.utf8))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(theme.canvas.ignoresSafeArea())
+    }
+
+    private func openSearchResult(_ id: String, anchor: String?, current: @escaping () -> Bool) {
+        let submitted = Data(query.utf8)
+        Task {
+            let valid = { device.searchID == self.id && !Task.isCancelled && Data(query.utf8) == submitted && current() }
+            guard valid() else { return }
+            await device.openThread(id, fromSearch: true, current: valid)
+            if valid(), let anchor, device.threadID.map({ Data($0.utf8) }) == Data(id.utf8), device.session.page != nil {
+                showHistory(ExploreRoute(session: id, anchor: anchor))
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary).accessibilityHidden(true)
+            TextField("Search sessions", text: $search)
+                .accessibilityLabel("Search sessions, projects and messages")
+                .foregroundStyle(theme.primary)
+                .focused($searching).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .submitLabel(.search).onSubmit { searching = false }
+                .onAppear { if search.isEmpty { searching = true } }
+                .accessibilityIdentifier("home.searchField")
+            Button(action: closeSearch) {
+                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }.disabled(device.session.busy).accessibilityLabel("Close search").accessibilityIdentifier("home.closeSearch")
+        }.padding(.leading, 12).frame(minHeight: 44)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+            .buttonStyle(.plain).padding(.horizontal, 14)
+    }
+
+    private func closeSearch() {
+        searching = false
+        device.showDestination(device.destination)
+    }
+}
+
+// Macs without history search can still filter the complete Home board.
+private struct SearchCards: View {
+    let device: Device
+    let id: UUID
+    let query: String
+    let open: (String, String?, @escaping () -> Bool) -> Void
+    @Environment(\.orbitTheme) private var theme
+    @Binding var page: HomePage?
+    private enum Load { case loading, ready, failed }
+    @State private var load = Load.loading
+    @State private var retry = 0
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 9) {
+                let stacks = page?.stacks(query: query, draftStatus: device.draftStatus(for:)) ?? []
+                ForEach(stacks, id: \.location) { stack in
+                    HomeDraftBadges(device: device, stack: stack) { badges in
+                        HomeFamilyCard(stack: stack, theme: theme, selection: .constant(.all), showToggle: false,
+                                       openDisabled: device.boardBusy || device.pendingStart != nil,
+                                       draftStatus: { badges[$0.id] }, open: { card in open(card.session, nil, { true }) })
+                    }
+                }
+                if load == .failed {
+                    Button("Retry loading sessions") { retry += 1 }
+                } else if load == .loading {
+                    ProgressView("Searching sessions…")
+                } else if stacks.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                }
+            }.padding(.horizontal, 18)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { page = nil; retry += 1 }
+        .task(id: retry) {
+            load = .loading
+            do {
+                // A new query rechecks the loaded prefix once, then continues at its boundary.
+                var refresh = true
+                repeat {
+                    try Task.checkCancellation()
+                    let next = try await device.searchPage(id, after: page, refresh: refresh)
+                    try Task.checkCancellation()
+                    page = next
+                    refresh = false
+                } while page?.nextOffset != nil
+                load = .ready
+            } catch {
+                if !Task.isCancelled { load = .failed }
+            }
+        }
+    }
+}
+
 private struct Lane {
     let title: String
     let stacks: [HomeStack]
@@ -438,33 +567,26 @@ private struct Board: View {
     let device: Device
     let page: HomePage
     let theme: MobileTheme
-    @Binding var search: String
     @Binding var position: (id: Data, anchor: UnitPoint)?
     @Binding var collapsed: Set<String>
     @Binding var viewedRecentExpanded: Bool
     @Binding var sideFilters: [Data: SideFilter]
-    let showHistory: (ExploreRoute) -> Void
-    let tab: HomeTab
     let select: (HomeTab) -> Void
-    let showSettings: () -> Void
-    @FocusState private var searching: Bool
     @FocusState private var editingStart: Bool
     @State private var nearbyOffset: Int?
     @State private var restoredPosition = false
 
-    private var showingSearch: Bool { tab == .search }
-    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canLoadMore: Bool {
-        !device.boardBusy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
+        device.searchID == nil && !device.boardBusy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
     }
     private var needsMoreButton: Bool {
-        guard query.isEmpty, !page.pinnedOnly, !viewedRecentExpanded, let last = page.cards.last else { return false }
+        guard !page.pinnedOnly, !viewedRecentExpanded, let last = page.cards.last else { return false }
         // A collapsed tail does not push the footer offscreen as each page loads.
         return last.section == "Recent · Idle" && last.unseen != true && !last.pinned
     }
 
     private var lanes: [Lane] {
-        let stacks = page.stacks(query: query, draftStatus: device.draftStatus(for:))
+        let stacks = page.stacks(draftStatus: device.draftStatus(for:))
         var groups = Dictionary(grouping: stacks, by: \.section)
         return stacks.compactMap { stack in
             groups.removeValue(forKey: stack.section).map { Lane(title: stack.section, stacks: $0) }
@@ -473,38 +595,26 @@ private struct Board: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showingSearch {
-                searchField
-            }
             if !device.homeNotice.isEmpty {
                 Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
                     .padding(.horizontal, 18).padding(.vertical, 6)
                     .accessibilityIdentifier("home.notice")
             }
             ScrollViewReader { proxy in
-                if query.isEmpty {
-                    cards.onAppear {
-                        // A pop reappears with its exact offset. Only a new board needs the fallback.
-                        guard showingSearch || !restoredPosition else { return }
-                        restoredPosition = true
-                        if let position { proxy.scrollTo(position.id, anchor: position.anchor) }
-                    }
-                } else {
-                    ExploreSearch(device: device, query: query, open: openSearchResult) { cards }
-                        .id(Data(query.utf8))
+                cards.onAppear {
+                    guard !restoredPosition else { return }
+                    restoredPosition = true
+                    if let position { proxy.scrollTo(position.id, anchor: position.anchor) }
                 }
             }.id(page.pinnedOnly)
-            if !searching, let draft = device.startDraft {
+            if let draft = device.startDraft {
                 StartComposer(device: device, draft: draft, editing: $editingStart)
                     .id(ObjectIdentifier(draft))
                     .layoutPriority(1)
             }
-            if !searching && !editingStart {
-                HomeNavigation(tab: tab, select: { next in
-                    if next == .search && showingSearch { searching = true }
-                    else { select(next) }
-                }, showSettings: showSettings, pinFilter: pinFilter)
-                .disabled(device.boardBusy)
+            if !editingStart {
+                HomeNavigation(tab: .home, select: select, search: device.openSearch, pinFilter: pinFilter)
+                    .disabled(device.boardBusy)
             }
         }
         .onChange(of: page, initial: true) { _, page in
@@ -520,22 +630,21 @@ private struct Board: View {
 
     private var cards: some View {
         let offset = page.nextOffset
-        let canCollapse = query.isEmpty && !page.pinnedOnly
-        let autoLoad = canLoadMore && !device.homeLoadFailed && !needsMoreButton && (!query.isEmpty || nearbyOffset == offset)
+        let canCollapse = !page.pinnedOnly
+        let autoLoad = canLoadMore && !device.homeLoadFailed && !needsMoreButton && nearbyOffset == offset
             ? offset : nil
         return ScrollView {
             LazyVStack(spacing: 9) {
                 let groups = lanes
                 if groups.isEmpty && offset == nil {
                     ContentUnavailableView {
-                        Label(page.pinnedOnly ? "No pinned sessions" : query.isEmpty ? "No open sessions" : "No matches",
-                              systemImage: page.pinnedOnly ? "pin" : query.isEmpty ? "rectangle.stack" : "magnifyingglass")
+                        Label(page.pinnedOnly ? "No pinned sessions" : "No open sessions",
+                              systemImage: page.pinnedOnly ? "pin" : "rectangle.stack")
                     } description: {
                         if page.pinnedOnly {
                             Text("Pin a session on your Mac, or enable interactive controls to pin from Home.")
                         } else {
-                            Text(query.isEmpty ? "Start a session here or open a single-folder Auto session on your Mac." :
-                                 "Try another name or project.")
+                            Text("Start a session here or open a single-folder Auto session on your Mac.")
                         }
                     }
                 }
@@ -560,7 +669,7 @@ private struct Board: View {
                         header
                     }
                     if !hidden {
-                        if lane.title == "Recent · Idle" && query.isEmpty {
+                        if lane.title == "Recent · Idle" {
                             recentRows(lane.stacks)
                         } else {
                             familyRows(lane.stacks)
@@ -648,8 +757,6 @@ private struct Board: View {
                     Task { await device.loadMoreHome(at: offset, retry: true) }
                 }.frame(minHeight: 44).disabled(!canLoadMore || device.loadingMoreHome)
                     .accessibilityIdentifier("home.retryLoading")
-            } else if canLoadMore && !query.isEmpty {
-                ProgressView("Searching sessions…").accessibilityIdentifier("home.loadingMore")
             } else if device.loadingMoreHome {
                 ProgressView("Loading sessions…").accessibilityIdentifier("home.loadingMore")
             } else if needsMoreButton {
@@ -670,7 +777,7 @@ private struct Board: View {
     }
 
     private func familyCard(_ stack: HomeStack, compact: Bool) -> some View {
-        let interactive = stack.primary != nil && query.isEmpty && !page.pinnedOnly
+        let interactive = stack.primary != nil && !page.pinnedOnly
         let selected = interactive ? $sideFilters[stack.id] : .constant(.all)
         return HomeDraftBadges(device: device, stack: stack) { badges in
             HomeFamilyCard(stack: stack, theme: theme, selection: selected, showToggle: interactive,
@@ -682,48 +789,12 @@ private struct Board: View {
                 Task { await device.setPin(card) }
             }, setCompletion: { card, completion, choice in
                 Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
-            }, compact: compact, swipeToDone: tab == .home)
+            }, compact: compact, swipeToDone: true)
         }
-    }
-
-    private func openSearchResult(_ id: String, anchor: String?, current: @escaping () -> Bool) {
-        let submitted = Data(query.utf8)
-        Task {
-            let valid = { !Task.isCancelled && Data(query.utf8) == submitted && current() }
-            guard valid() else { return }
-            await device.openThread(id, fromSearch: true, current: valid)
-            if valid(), let anchor, device.threadID.map({ Data($0.utf8) }) == Data(id.utf8), device.session.page != nil {
-                showHistory(ExploreRoute(session: id, anchor: anchor))
-            }
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary).accessibilityHidden(true)
-            TextField("Search sessions, projects, messages", text: $search)
-                .foregroundStyle(theme.primary)
-                .focused($searching).autocorrectionDisabled().textInputAutocapitalization(.never)
-                .submitLabel(.search).onSubmit { searching = false }
-                .onAppear { if search.isEmpty { searching = true } }
-                .accessibilityIdentifier("home.searchField")
-            Button(action: closeSearch) {
-                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }.accessibilityLabel("Close search").accessibilityIdentifier("home.closeSearch")
-        }.padding(.leading, 12).frame(minHeight: 44)
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .buttonStyle(.plain).padding(.horizontal, 14)
-    }
-
-    private func closeSearch() {
-        searching = false
-        search = ""
-        select(.home)
     }
 
     private var pinFilter: Binding<Bool>? {
-        guard !showingSearch, page.pinFilter != nil else { return nil }
+        guard page.pinFilter != nil else { return nil }
         return Binding(get: { page.pinnedOnly }, set: selectPins)
     }
 
@@ -767,32 +838,42 @@ struct HomeNavigation: View {
     @Environment(\.dynamicTypeSize) private var type
     let tab: HomeTab
     let select: (HomeTab) -> Void
-    let showSettings: () -> Void
+    let search: () -> Void
     var pinFilter: Binding<Bool>?
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let pinFilter, pinFilter.wrappedValue {
-                navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
-                    pinFilter.wrappedValue = false
-                }.accessibilityHint("Show all sessions")
-            } else {
-                tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
-                    .contextMenu {
-                        if let pinFilter {
-                            Button("Show pinned sessions", systemImage: "pin") { pinFilter.wrappedValue = true }
+        HStack(spacing: 12) {
+            HStack(spacing: 2) {
+                if let pinFilter, pinFilter.wrappedValue {
+                    navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
+                        pinFilter.wrappedValue = false
+                    }.accessibilityHint("Show all sessions")
+                } else {
+                    tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
+                        .contextMenu {
+                            if let pinFilter {
+                                Button("Show pinned sessions", systemImage: "pin") { pinFilter.wrappedValue = true }
+                            }
                         }
-                    }
+                }
+                tabButton(.plan, symbol: "calendar")
+                tabButton(.agents, symbol: "cpu")
             }
-            tabButton(.agents, symbol: "cpu")
-            tabButton(.search, symbol: "magnifyingglass")
-            tabButton(.work, symbol: tab == .work ? "tray.fill" : "tray")
-            navigationButton("Settings", symbol: "gearshape", id: "mobile.settings", action: showSettings)
-        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 330)
-            .padding(.horizontal, 14).padding(.bottom, 4)
+            .padding(4)
+            .background(theme.footer, in: Capsule())
+            .overlay { Capsule().strokeBorder(theme.border) }
+            Button(action: search) {
+                Image(systemName: "magnifyingglass").font(.title3.weight(.semibold))
+                    .foregroundStyle(theme.footerLabel(selected: true))
+                    .frame(width: 56, height: 56)
+                    .background(theme.footer, in: Circle())
+                    .overlay { Circle().strokeBorder(theme.border) }
+                    .contentShape(Circle())
+            }.buttonStyle(.plain).accessibilityLabel("Search").accessibilityIdentifier("home.nav.search")
+        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 400)
+            .padding(.horizontal, 16).padding(.vertical, 6)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
-            .background(theme.footer)
     }
 
     private func tabButton(_ item: HomeTab, symbol: String) -> some View {
@@ -806,15 +887,13 @@ struct HomeNavigation: View {
             let label = theme.footerLabel(selected: selected)
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? theme.primary : label)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(selected ? theme.surface : .clear, in: Capsule())
-                    .overlay { if selected { Capsule().strokeBorder(theme.border) } }
                     .accessibilityHidden(true)
                 Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }.foregroundStyle(label)
-                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(selected ? theme.surface : .clear, in: Capsule())
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }

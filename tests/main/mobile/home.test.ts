@@ -562,6 +562,21 @@ it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s car
   expect(await h.send(read)).toEqual({ status: 'unavailable' })
 })
 
+it('negotiates eligible Copilot search directly after reconnect without a Home read', async () => {
+  const h = await setup()
+  const run = createRun(h.deps.db, { provider: 'copilot', folder: h.root, nativeRef: 'sample-report', instruction: 'Sample report',
+    model: 'copilot-default', effort: null, status: 'idle', permissionProfile: 'auto' })
+  const search = { action: 'search', text: 'Sample report', includeCopilot: true, includeDone: true }
+  const send = () => h.connect()('phone', search)
+  expect(await send()).toEqual({ status: 'locked' })
+  h.controls(true, false)
+  expect(JSON.stringify(await send())).not.toContain(run.id)
+  h.controls(true)
+  expect(await send()).toMatchObject({ status: 'ok', explore: expect.stringContaining(run.id) })
+  h.hidden.add('copilot')
+  expect(JSON.stringify(await send())).not.toContain(run.id)
+})
+
 it('offers Copilot only to opted-in interactive Home clients and starts in an eligible Copilot project', async () => {
   const h = await setup()
   const { db, supervisor } = h.deps

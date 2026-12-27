@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto'
+import { StatementSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { mobileSnapshots } from '../../../src/main/mobile/snapshots'
@@ -74,6 +75,10 @@ interface Agenda {
   sites: { id: string; title: string; url: string }[]
   more: boolean
 }
+interface Reminders {
+  reminders: { id: string; title: string; dueAt: number; session: string }[]
+  next?: string
+}
 
 async function setup() {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -128,8 +133,12 @@ async function setup() {
     localSites.push({ key, title, url, source: 'claude-artifacts', provider: 'claude', session: null, updatedAt: null })
     setSitePinned(deps.db, key, true)
   }
+  function remind(id: string, link = url, dueAt = at('15:00'), title = id) {
+    stmt(deps.db, 'INSERT INTO reminders(id,link,session,message,due_at,time_zone) VALUES(?,?,?,?,?,?)')
+      .run(id, link, 'Saved desktop session title', title, dueAt, zone)
+  }
   return { ...h, deps, api, connect, connection, current, dispatch, read, today, mutate, run, card, url, state, plan, sites, pin, pinReads, refresh,
-    linksChanged, todosChanged, portable, mobileDraft, hidden, controls(value: boolean) { controls = value; revision++ },
+    linksChanged, todosChanged, portable, mobileDraft, remind, hidden, controls(value: boolean) { controls = value; revision++ },
     extend(value: boolean) { extended = value; revision++ },
     revoke() { active = false }, db: deps.db,
   }
@@ -225,6 +234,134 @@ it('omits excluded meeting details and keeps the pin list useful when Plan is un
   h.pin('known-site', 'https://example.test/')
   h.plan.mockRejectedValueOnce(new Error('storage unavailable'))
   expect(await h.today()).toMatchObject({ coverage: 'unavailable', meetings: [], sites: [{ url: 'https://example.test/' }] })
+})
+
+it('lists only upcoming reminders for sessions the phone can open', async () => {
+  const h = await setup()
+  const run = (provider: Run['provider'], nativeRef: string) => createRun(h.db, { provider, nativeRef, folder: h.root,
+    instruction: nativeRef, permissionProfile: 'auto', model: 'fixture', effort: null, status: 'idle' })
+  const hidden = run('codex', 'hidden-fixture')
+  h.hidden.add(hidden.provider)
+  const dismissed = run('claude', 'dismissed-fixture')
+  const outside = upsertExternalSession(h.db, { provider: dismissed.provider, nativeRef: dismissed.nativeRef!, title: dismissed.title,
+    folder: h.root, firstMessage: '', lastActivityAt: Date.now() })
+  expect(markDismissed(h.db, outside.id)).toBe(true)
+  const stopping = run('claude', 'stopping-fixture')
+  setRunStopping(h.db, stopping.id, true)
+  const copilot = run('copilot', 'copilot-fixture')
+  h.remind('copilot', runLink(copilot)!, at('11:00'))
+  h.remind('hidden', runLink(hidden)!, at('12:00'))
+  h.remind('dismissed', runLink(dismissed)!, at('12:10'))
+  h.remind('stopping', runLink(stopping)!, at('12:20'))
+  h.remind('missing', 'orbit://session/claude/missing-fixture', at('12:30'))
+  h.remind('meeting', meeting, at('12:40'))
+  h.remind('due-now', h.url, Date.now())
+  h.remind('expired', h.url, Date.now() - 1)
+  h.remind('check-chart', h.url, at('15:00'), 'Check /private/fixture/chart\u202e')
+  const expected = { id: 'check-chart', title: 'Check [local path]', dueAt: at('15:00'), session: h.card }
+
+  const home = mobileHome(h.deps, 'phone', h.current)
+  const request = { action: 'work', workSection: 'reminders' }
+  const read = async (includeCopilot = false) => unpack<Reminders>(await home('phone', {
+    ...request, ...(includeCopilot && { includeCopilot }),
+  }) as Envelope)
+  expect(await read()).toEqual({ reminders: [expected] })
+  expect(await read(true)).toEqual({ reminders: [
+    { id: 'copilot', title: 'copilot', dueAt: at('11:00'), session: sessionCard(copilot) }, expected,
+  ] })
+  h.hidden.add('copilot')
+  expect(await read(true)).toEqual({ reminders: [expected] })
+  h.hidden.add('claude')
+  expect(await read()).toEqual({ reminders: [] })
+  expect(h.plan).not.toHaveBeenCalled()
+  expect(h.pinReads).not.toHaveBeenCalled()
+})
+
+it('requires the Today grants and validates reminder read fields before querying', async () => {
+  const h = await setup()
+  const request = { action: 'work', workSection: 'reminders' }
+  const iterate = vi.spyOn(StatementSync.prototype, 'iterate')
+  onTestFinished(() => iterate.mockRestore())
+  for (const fields of [{ offset: 0 }, { offset: 16 }, { workTarget: h.url }, { workTarget: 42 }, { text: 'extra' }]) {
+    expect(await h.dispatch({ ...request, ...fields })).toEqual({ status: 'invalid' })
+  }
+  h.extend(false)
+  expect(await h.dispatch(request)).toEqual({ status: 'locked' })
+  h.extend(true)
+  h.controls(false)
+  expect(await h.dispatch(request)).toEqual({ status: 'locked' })
+  h.controls(true)
+  h.revoke()
+  expect(await h.dispatch(request)).toEqual({ status: 'locked' })
+  expect(iterate).not.toHaveBeenCalled()
+})
+
+it('seeks past the prior reminder page and stops at eligible lookahead', async () => {
+  const h = await setup()
+  const missing = 'orbit://session/claude/missing-fixture'
+  h.remind('hidden-one', missing, at('14:00'))
+  h.remind('hidden-two', missing, at('14:00'))
+  for (let index = 0; index < 34; index++) {
+    const dueAt = at(index < 9 ? '14:00' : index < 26 ? '15:00' : '16:00')
+    h.remind(`example-${index}`, h.url, dueAt)
+  }
+  h.remind('due-now', h.url, Date.now())
+
+  let visited = 0
+  const original = StatementSync.prototype.iterate
+  const iterate = vi.spyOn(StatementSync.prototype, 'iterate').mockImplementation(function* (this: StatementSync, ...args) {
+    for (const row of original.call(this, ...args)) {
+      if (this.sourceSQL.includes('FROM reminders')) visited++
+      yield row
+    }
+    return undefined
+  })
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => { iterate.mockRestore(); get.mockRestore() })
+  const reads = (sql: string) => get.mock.contexts.filter(s => (s as StatementSync).sourceSQL.includes(sql)).length
+  const changes = () => stmt(h.db, 'SELECT total_changes() AS count').get()?.count
+  const before = changes()
+  const page = async (workTarget?: string) => unpack<Reminders>(await h.dispatch({ action: 'work', workSection: 'reminders', workTarget }))
+  const first = await page()
+  expect(first.reminders.map(({ id }) => id)).toEqual(Array.from({ length: 16 }, (_, index) => `example-${index}`))
+  expect(first.next).toEqual(expect.any(String))
+  expect(first).not.toHaveProperty('more')
+  expect(visited).toBe(19) // Two ineligible rows, 16 displayed and one eligible lookahead.
+  expect(reads('SELECT message FROM reminders')).toBe(16)
+  expect(reads('r.native_ref = ? ORDER BY')).toBe(2)
+
+  const second = await page(first.next)
+  expect(second.reminders.map(({ id }) => id)).toEqual(Array.from({ length: 16 }, (_, index) => `example-${index + 16}`))
+  expect(second.next).toEqual(expect.any(String))
+  expect(visited).toBe(19 + 17) // Only the second page and its lookahead, including ties from page one.
+  expect(reads('SELECT message FROM reminders')).toBe(32)
+  expect(reads('r.native_ref = ? ORDER BY')).toBe(3)
+
+  const last = await page(second.next)
+  expect(last.reminders.map(({ id }) => id)).toEqual(['example-32', 'example-33'])
+  expect(last).not.toHaveProperty('next')
+  expect(visited).toBe(19 + 17 + 2)
+  expect(reads('SELECT message FROM reminders')).toBe(34)
+  expect(changes()).toBe(before)
+})
+
+it('rejects reminder cursors after tampering, grant changes, reconnect or expiry', async () => {
+  const h = await setup()
+  for (let index = 0; index < 17; index++) h.remind(`example-${index}`)
+  const request = { action: 'work', workSection: 'reminders' }
+  const first = async () => unpack<Reminders>(await h.dispatch(request)).next!
+  const workTarget = await first()
+  const tampered = workTarget.replace(/.$/, workTarget.endsWith('a') ? 'b' : 'a')
+  expect(await h.dispatch({ ...request, workTarget: tampered })).toEqual({ status: 'stale' })
+  expect(await h.connection()({ ...request, workTarget })).toEqual({ status: 'stale' })
+  h.extend(false)
+  h.extend(true)
+  expect(await h.dispatch({ ...request, workTarget })).toEqual({ status: 'stale' })
+
+  const fresh = await first()
+  vi.setSystemTime(at('15:00'))
+  expect(await h.dispatch({ ...request, workTarget: fresh })).toEqual({ status: 'stale' })
+  expect(unpack<Reminders>(await h.dispatch(request))).toEqual({ reminders: [] })
 })
 
 it('reads indexed session neighbors and returns only safe, live previews', async () => {

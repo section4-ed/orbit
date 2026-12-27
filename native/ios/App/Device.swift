@@ -10,9 +10,7 @@ import AppKit
 #endif
 
 enum HomeTab: String {
-    case home = "Home", agents = "Agents", search = "Search", work = "Work"
-
-    var showsBoard: Bool { self == .home || self == .search }
+    case home = "Home", plan = "Plan", agents = "Agents"
 }
 
 enum SessionMode: Int, Codable {
@@ -236,7 +234,9 @@ struct StartSubmission {
     var connecting = false
     var code = ""
     var error = ""
-    var online = false
+    var online = false {
+        didSet { if !online { searchID = nil } }
+    }
     private var poll: Task<Void, Never>?
     var checking: Bool { poll != nil }
     private var recovery: Task<Void, Never>?
@@ -268,7 +268,10 @@ struct StartSubmission {
     private var refreshDelay: Task<Void, Error>?
     private var refreshLoop = UUID()
     private var pollingHome = false
-    private var showsHome: Bool { threadID == nil && destination.showsBoard }
+    private(set) var searchID: UUID?
+    private enum SearchSupport { case current, legacy, boardOnly }
+    @ObservationIgnored private var searchSupport = SearchSupport.current
+    private var showsHome: Bool { threadID == nil && destination == .home && searchID == nil }
 
     private(set) var home: HomePage?
     private var interruptedHomeCount: Int?
@@ -623,6 +626,7 @@ struct StartSubmission {
     }
 
     private func detachPhone() {
+        searchSupport = .current
         cancelReplyDraftTimer()
         replyDraftConnection = UUID()
         session.composer.supportsSharedReply = false
@@ -664,16 +668,45 @@ struct StartSubmission {
     }
 
     func showDestination(_ tab: HomeTab) {
-        guard destination != tab else { return }
+        guard destination != tab || searchID != nil else { return }
         let wasVisible = showsHome
         destination = tab
+        searchID = nil
         if threadID == nil { submissionDestination = UUID() }
         homeVisibilityChanged(wasVisible: wasVisible)
     }
 
+    func openSearch() {
+        guard mode == .home, online, threadID == nil, !session.busy, searchID == nil else { return }
+        let wasVisible = showsHome
+        searchID = UUID()
+        submissionDestination = UUID()
+        homeVisibilityChanged(wasVisible: wasVisible)
+    }
+
+    // Only legacy search needs cards. Keep its unfiltered pages separate from
+    // Home so searching from Pinned never changes the board or its scroll anchor.
+    func searchPage(_ id: UUID, after page: HomePage?, refresh: Bool = false) async throws -> HomePage {
+        guard searchID == id, threadID == nil, online, let phone = session.phone else { throw PilotError.inactive }
+        let scope = homeScope
+        let previous = page ?? (home?.pinnedOnly == false ? home : nil)
+        func batch(_ offset: Int) async throws -> HomePage {
+            try await readHomeBatch(at: offset, via: phone, pinnedOnly: false, previous: previous, scope: scope)
+        }
+        do {
+            // Macs without digests cannot validate a prefix. Reuse that snapshot until
+            // the user refreshes or reopens Search instead of refetching every page per edit.
+            if let page, !refresh || !page.canVerifyChanges { return try await page.loadingMore(read: batch) }
+            let first = try await batch(0)
+            return try await first.restoring(previous, read: batch)
+        } catch {
+            if scope == homeScope && Phone.isRecoverableReadFailure(error) { readFailed(error, via: phone) }
+            throw error
+        }
+    }
+
     private func homeVisibilityChanged(wasVisible: Bool, refreshed: Bool = false) {
-        // Home and Search share the board. Work and Agents have distinct
-        // probes, so switching between them must retire the previous read.
+        // Retire in-flight reads when the selected screen is covered or replaced.
         if wasVisible && showsHome { return }
         homeScope = UUID()
         if showsHome {
@@ -783,9 +816,9 @@ struct StartSubmission {
         }
         if showsHome && !homeAlreadyRead {
             try await readHome(via: phone)
-        } else if !showsHome && probeHidden {
+        } else if !showsHome && probeHidden && searchID == nil {
             #if os(iOS)
-            if destination == .work && work.showingToday { return }
+            if work.showingDay && destination == .plan { return }
             #endif
             // Establish that the selected destination is reachable without loading Home.
             let scope = homeScope
@@ -855,16 +888,44 @@ struct StartSubmission {
            home?.cards.first?.completion != nil || session.page?.completion != nil {
             request.includeDone = true
         }
+        // A global search may precede Home on this connection. Advertise
+        // supported providers directly. Older Macs reject unknown fields.
+        if request.action == "search" {
+            // Invalid input is not evidence of a board-only Mac. Match mobileSearch before probing.
+            guard searchSupport != .boardOnly, let text = request.text, text.utf16.count <= 256,
+                  !text.utf8.contains(0), request.project != nil || !text.trimmingCharacters(in: .javaScriptWhitespace).isEmpty
+            else { return ResultPage(status: "denied") }
+        }
+        let search = request.action == "search" && searchSupport == .current
+        var offered = request
+        if search {
+            offered.includeCopilot = true
+            offered.includeDone = true
+        }
         do {
-            let result = try await phone.send(request) { [weak self] in
-                guard let self else { return false }
-                return current() && self.mode == .home && self.online && self.permits(phone)
+            func read(_ value: Request) async throws -> ResultPage {
+                let result = try await phone.send(value) { [weak self] in
+                    guard let self else { return false }
+                    return current() && self.mode == .home && self.online && self.permits(phone)
+                }
+                try Task.checkCancellation()
+                guard current(), mode == .home, online, permits(phone) else { throw PilotError.inactive }
+                return result
             }
-            try Task.checkCancellation()
-            guard current(), mode == .home, online, permits(phone) else { throw PilotError.inactive }
+            let result = try await read(offered)
+            if search && result.status == "denied" {
+                let compatible = try await read(request)
+                if compatible.status == "ok" || compatible.status == "locked" {
+                    searchSupport = .legacy
+                } else if compatible.status == "denied", request.project == nil, request.generation == nil {
+                    // Only a valid first page can establish that this Mac predates history search.
+                    searchSupport = .boardOnly
+                }
+                return compatible
+            }
             return result
         } catch {
-            if request.action == "work" && current() && Phone.isRecoverableReadFailure(error) {
+            if (request.action == "work" || request.action == "search") && current() && Phone.isRecoverableReadFailure(error) {
                 readFailed(error, via: phone)
             }
             throw error
@@ -1374,7 +1435,7 @@ struct StartSubmission {
         guard online, !navigating, pendingStart == nil || startDelivery == .sending,
               session.pending == nil || session.thread.replySending, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
-        if mode == .home && !showsHome && threadID == nil && parkedQueues.isEmpty { return }
+        if mode == .home && !showsHome && threadID == nil && parkedQueues.isEmpty && startDelivery != .sending { return }
         let covered = cameraDraft != nil
         if covered && startDelivery != .sending && !session.thread.replySending &&
             session.thread.queued == nil && parkedQueues.isEmpty { return }
@@ -1417,7 +1478,7 @@ struct StartSubmission {
 
     func openLinkedSession(_ id: String, from origin: String?) async {
         guard origin != id else { return }
-        await openThread(id, fromSearch: true, fromWork: destination == .work || destination == .agents, replacing: origin)
+        await openThread(id, fromSearch: true, fromWork: searchID == nil && destination != .home, replacing: origin)
     }
 
     func openThread(_ id: String, fromSearch: Bool = false, fromWork: Bool = false, replacing: String? = nil, current: () -> Bool = { true }) async {

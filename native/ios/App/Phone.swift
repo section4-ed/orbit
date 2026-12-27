@@ -351,6 +351,7 @@ struct HomePage: Equatable {
     private var more: Bool
 
     var nextOffset: Int? { more ? readCount : nil }
+    var canVerifyChanges: Bool { boardDigest != nil || prefixDigest != nil }
 
     enum ReadError: Error { case boardChanged }
 
@@ -496,6 +497,37 @@ struct HomePage: Equatable {
 struct MobileToolProgress: Codable, Sendable {
     let name: String
     let summary: String?
+}
+
+struct MobileReminderPage: Decodable {
+    struct Reminder: Decodable, Identifiable {
+        let id, title, session: String
+        let dueAt: Double
+        var date: Date { Date(timeIntervalSince1970: dueAt / 1000) }
+    }
+    struct Cursor {
+        let token: String
+        let expires: Date
+    }
+    let reminders: [Reminder]
+    let next: String?
+
+    var nextCursor: Cursor? {
+        guard let next, let last = reminders.last else { return nil }
+        return Cursor(token: next, expires: last.date)
+    }
+
+    func upcoming(after now: Date) -> ArraySlice<Reminder> {
+        reminders.drop(while: { $0.date <= now })
+    }
+
+    // The Mac orders the page by due time. Equal deadlines need only one redraw.
+    func deadlines(after now: Date, visible: Bool) -> [Date] {
+        guard visible else { return [] }
+        return upcoming(after: now).reduce(into: [Date]()) { dates, reminder in
+            if reminder.date != dates.last { dates.append(reminder.date) }
+        }
+    }
 }
 
 struct WorkAgentGroup: Codable, Identifiable, Sendable {

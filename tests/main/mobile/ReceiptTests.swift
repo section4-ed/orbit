@@ -58,6 +58,11 @@ import SwiftUI
         try checkHomeStacks()
         try await checkHomeLoading()
         try await checkRefreshDestinations()
+        try await checkGlobalSearch()
+        try await checkStartDuringSearch()
+        checkReminderDeadlines()
+        try await checkSearchRecovery()
+        try await checkSearchCompatibility()
         try await checkCameraReads()
         try await checkThreadCompletion()
         try await navigateDuringRecovery()
@@ -885,6 +890,144 @@ import SwiftUI
         }
     }
 
+    @MainActor private static func checkGlobalSearch() async throws {
+        let phone = FakePhone()
+        let device = Device()
+        device.credential = try credential()
+        device.session.phone = phone
+        device.online = true
+        var pins = homeResult("pinned")
+        pins.pinnedOnly = true
+        try device.applyHome(HomePage(pins))
+        let draft = device.startDraft!
+        draft.message.text = "Keep this"
+        phone.handler = { request in
+            if request.session == "withdrawn" { return ResultPage(status: "unavailable") }
+            if let session = request.session { return threadResult(session) }
+            precondition(request.pinnedOnly == nil)
+            return request.prefixDigest == "initial" ? homeResult("renamed") : homeResult("all", prefix: "initial")
+        }
+        for tab in [HomeTab.home, .plan, .agents] {
+            device.showDestination(tab)
+            let before = phone.homeReads.count
+            device.openSearch()
+            let id = device.searchID!
+            await device.update()
+            precondition(device.destination == tab && phone.homeReads.count == before)
+            let results = try await device.searchPage(id, after: nil)
+            precondition(results.cards.first?.session == "all" && phone.homeReads.count == before + 1)
+            let refreshed = try await device.searchPage(id, after: results, refresh: true)
+            precondition(phone.homeReads.last?.prefixLength == 1 && refreshed.cards.first?.session == "renamed")
+            let snapshot = try await device.searchPage(id, after: refreshed, refresh: true)
+            precondition(snapshot == refreshed && phone.homeReads.count == before + 2)
+            await device.openThread("renamed", fromSearch: true)
+            precondition(device.threadID == "renamed")
+            device.backToHome()
+            precondition(device.searchID == id && device.destination == tab)
+            await device.openThread("renamed", fromSearch: true)
+            await device.openLinkedSession("withdrawn", from: "renamed")
+            precondition(device.threadID == nil && device.homeNotice == "This session is unavailable.")
+            precondition(device.searchID == id && device.destination == tab)
+            device.showDestination(tab)
+            precondition(device.searchID == nil && device.destination == tab && device.home?.pinnedOnly == true)
+            precondition(device.startDraft === draft && draft.message.text == "Keep this")
+            do {
+                _ = try await device.searchPage(id, after: nil)
+                preconditionFailure("A dismissed search must not read Home")
+            } catch PilotError.inactive {}
+            precondition(phone.homeReads.count == before + 2)
+        }
+    }
+
+    private static func checkReminderDeadlines() {
+        let page = MobileReminderPage(reminders: [1, 2, 2, 3].enumerated().map { index, seconds in
+            .init(id: String(index), title: "Review", session: "sample", dueAt: Double(seconds * 1000))
+        }, next: "next-page")
+        let now = Date(timeIntervalSince1970: 1)
+        precondition(page.nextCursor?.expires == now.addingTimeInterval(2) && page.nextCursor?.token == "next-page")
+        precondition(page.upcoming(after: now).count == 3)
+        precondition(page.upcoming(after: now.addingTimeInterval(2)).isEmpty)
+        precondition(page.deadlines(after: now, visible: false).isEmpty)
+        precondition(page.deadlines(after: now, visible: true) == [now.addingTimeInterval(1), now.addingTimeInterval(2)])
+        precondition(page.deadlines(after: now.addingTimeInterval(2), visible: true).isEmpty)
+    }
+
+    @MainActor private static func checkStartDuringSearch() async throws {
+        let phone = FakePhone()
+        let device = try composerDevice(phone)
+        phone.handler = { request in
+            switch request.action {
+            case "start": return ResultPage(status: "sending")
+            case "receipt": return ResultPage(status: "accepted", session: "started")
+            case "read": return threadResult("started")
+            default: preconditionFailure("Unexpected request")
+            }
+        }
+        device.startDraft!.message.text = "Start while searching"
+        await device.startSession(device.startDraft!, revision: "choices", retryID: nil)
+        device.openSearch()
+        await device.update()
+        precondition(device.pendingStart == nil && device.threadID == "started" && device.searchID != nil)
+        precondition(phone.requests.map(\.action) == ["start", "receipt", "read"] && phone.homeReads.isEmpty)
+    }
+
+    @MainActor private static func checkSearchCompatibility() async throws {
+        for status in ["ok", "locked", "denied"] {
+            let phone = FakePhone()
+            let device = Device()
+            device.credential = try credential()
+            device.session.phone = phone
+            device.online = true
+            device.showDestination(.agents)
+            device.openSearch()
+            phone.handler = { request in
+                precondition(request.action == "search")
+                return ResultPage(status: request.includeCopilot == true ? "denied" : status)
+            }
+            for text in [String(repeating: "a", count: 257), "a\0b", "  ", "\u{FEFF}"] {
+                let result = try await device.mobileRead(Request(action: "search", text: text))
+                precondition(result.status == "denied" && phone.requests.isEmpty)
+            }
+            for text in ["first", "second"] {
+                let result = try await device.mobileRead(Request(action: "search", text: text))
+                precondition(result.status == status)
+            }
+            let expected: [Bool?] = status == "denied" ? [true, nil] : [true, nil, nil]
+            precondition(phone.requests.map(\.includeCopilot) == expected)
+            precondition(phone.requests.map(\.includeDone) == expected)
+            precondition(phone.homeReads.isEmpty)
+        }
+    }
+
+    @MainActor private static func checkSearchRecovery() async throws {
+        for fallback in [false, true] {
+            let first = FakePhone()
+            let replacement = FakePhone()
+            let device = Device(connectPhone: { _ in replacement }, recoverySleep: { _ in })
+            device.credential = try credential()
+            device.session.phone = first
+            device.online = true
+            first.handler = { _ in throw TailcatError.closed }
+            replacement.handler = { _ in homeResult("recovered") }
+            device.showDestination(.agents)
+            device.openSearch()
+            let id = device.searchID!
+            func read() async throws {
+                if fallback { _ = try await device.searchPage(id, after: nil) }
+                else { _ = try await device.mobileRead(Request(action: "search", text: "sample")) }
+            }
+            do {
+                try await read()
+                preconditionFailure("The closed connection must fail the current request")
+            } catch TailcatError.closed {}
+            await waitFor { !device.recovering }
+            precondition(device.online && device.session.phone === replacement && device.searchID == id)
+            precondition(replacement.requests.isEmpty && device.destination == .agents)
+            try await read()
+            precondition(replacement.requests.map(\.action) == [fallback ? "read" : "search"])
+        }
+    }
+
     @MainActor private static func checkRefreshDestinations() async throws {
         let phone = FakePhone()
         let clock = Clock()
@@ -914,7 +1057,7 @@ import SwiftUI
         let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
         await waitFor { held != nil }
         precondition(phone.homeReads[0].prefixLength == 1 && phone.homeReads[0].prefixDigest == "prior-prefix")
-        device.showDestination(.work)
+        device.showDestination(.plan)
         held?.resume(returning: homeResult("stale"))
         held = nil
         await waitFor { clock.durations.count == 1 }
@@ -924,10 +1067,10 @@ import SwiftUI
         device.selectThread("parked")
         device.session.thread.queued = parked
         device.selectThread(nil)
-        for section in [HomeTab.work, .agents] {
+        for section in [HomeTab.plan, .agents] {
             device.showDestination(section)
             let before = clock.durations.count
-            let raw = section == .work ? "tasks" : "agents"
+            let raw = section == .plan ? "tasks" : "agents"
             for second in 1...60 {
                 if second.isMultiple(of: 3) {
                     let current = try await device.mobileRead(Request(action: "work", workSection: raw))
@@ -1070,10 +1213,10 @@ import SwiftUI
         held?.resume(returning: homeResult("obsolete"))
         held = nil
         await waitFor { held != nil }
-        device.showDestination(.work)
+        device.showDestination(.plan)
         held?.resume(returning: ResultPage(status: "failed"))
         await waitFor { !device.recovering }
-        precondition(device.online && device.session.phone === next && device.home == nil && device.destination == .work)
+        precondition(device.online && device.session.phone === next && device.home == nil && device.destination == .plan)
         precondition(next.requests.map(\.action) == ["read", "work", "work"])
     }
 
@@ -1142,7 +1285,7 @@ import SwiftUI
             await restored.reconnect()
             precondition(restored.online && restored.destination == .home && restored.home?.cards.first?.session == "legacy")
             precondition(older.requests.map(\.action) == ["work", "read"])
-            restored.showDestination(.work)
+            restored.showDestination(.plan)
             older.handler = { _ in ResultPage(status: "denied") }
             await restored.reconnect()
             precondition(!restored.online)

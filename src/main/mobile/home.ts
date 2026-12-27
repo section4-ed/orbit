@@ -913,6 +913,10 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       if (!active()) return denied
       let response
       let scope: MobileSearchScope | undefined
+      // Search can be the first read after reconnecting on Plan or Agents.
+      if (action === 'search' && raw.includeCopilot === true && copilotAvailable()) {
+        copilotOffer = { revision: deps.controlRevision?.() }
+      }
       const includeCopilot = copilotHome()
       if (action === 'search') {
         const { runs } = display(!!completion, includeCopilot)

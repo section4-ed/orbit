@@ -1,13 +1,13 @@
-# Mobile Home search and session details
+# Mobile search and session details
 
-Search from Home to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. With controls off or a Mac that predates full search, the phone filters the Home board.
+Tap Search at the bottom right of Home, Plan or Agents to find a session title, project name, or text from an eligible session’s recorded messages. Project results open the project’s eligible sessions. Message results open the session and show the matching message in History. The phone follows empty search batches automatically and shows no matches only after the Mac finishes searching. With controls off or a Mac that predates full search, the phone filters the Home board.
 
 Open **Session details** from the conversation toolbar.
 
 - History opens on the latest page, or on a message selected from search. **Earlier** and **Later** move through the recording. Long messages span pages. **Latest messages** returns to the end.
 - Activity shows the session’s current state and recent recorded turn events, tools, progress headlines, and project-relative file changes. It refreshes every five seconds while the tab is visible and also supports manual refresh.
 - Files shows recorded references, fenced code and diff blocks, and small embedded PNG or JPEG images. Open a preview to read the recorded content. A file-change reference shows its name when the recording has no preview bytes.
-- **Linked** shows available work related to the session, such as tasks, meetings, reminders, sites or agents. Tap an eligible session to open it. Other available items open a short preview and may have links of their own. Supported Orbit links in a conversation also open through the paired Mac. [Today and linked work](../tests/main/mobile/README.md#agents-and-work)
+- **Linked** shows available work related to the session, such as tasks, meetings, reminders, sites or agents. Tap an eligible session to open it. Other available items open a short preview and may have links of their own. Supported Orbit links in a conversation also open through the paired Mac. [Today and linked work](../tests/main/mobile/README.md#plan-and-agents)
 
 ## Scope and access
 

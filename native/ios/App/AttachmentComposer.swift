@@ -3,6 +3,13 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension CharacterSet {
+    // Match the Mac's JavaScript trim().
+    static let javaScriptWhitespace = CharacterSet(
+        charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
+    ).union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
+}
+
 @MainActor @Observable final class MobileDraft: Identifiable {
     struct Version {
         let draft: MobileDraft
@@ -27,11 +34,6 @@ import UniformTypeIdentifiers
 
         init(file: MobileAttachment) { self.file = file }
     }
-
-    // Match the Mac's JavaScript trim() when checking whether a task has text.
-    private static let taskWhitespace = CharacterSet(
-        charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
-    ).union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
 
     fileprivate let isTask: Bool
     @ObservationIgnored private var revision = 0
@@ -58,7 +60,7 @@ import UniformTypeIdentifiers
     }
 
     var hasContent: Bool {
-        let whitespace = isTask ? Self.taskWhitespace : .whitespacesAndNewlines
+        let whitespace: CharacterSet = isTask ? .javaScriptWhitespace : .whitespacesAndNewlines
         return !text.trimmingCharacters(in: whitespace).isEmpty || (!isTask && !items.isEmpty)
     }
 
@@ -78,7 +80,7 @@ import UniformTypeIdentifiers
             }
             return invalid ? "Remove unsupported characters from your task." : nil
         }
-        let trimmed = text.trimmingCharacters(in: supportsSharedReply ? Self.taskWhitespace : .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: supportsSharedReply ? .javaScriptWhitespace : .whitespacesAndNewlines)
         if trimmed.hasPrefix("/") || trimmed.hasPrefix("!") { return "Use your Mac for commands starting with / or !." }
         if text.contains("\0") { return "Remove unsupported characters from your message." }
         return nil

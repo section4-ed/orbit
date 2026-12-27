@@ -3,7 +3,16 @@ import Foundation
 import Observation
 
 enum WorkSection: String {
-    case today, tasks, shifts, agents
+    case today, tasks, reminders, shifts, agents
+
+    var tab: HomeTab {
+        switch self {
+        case .today, .tasks, .reminders: .plan
+        case .agents, .shifts: .agents
+        }
+    }
+
+    var readsDay: Bool { self == .today || self == .reminders }
 }
 
 @MainActor @Observable final class MobileWorkState {
@@ -14,7 +23,7 @@ enum WorkSection: String {
     var revision = 0
     var outcomeUnknown = false
     var meetingTask = ""
-    var showingToday = false
+    var showingDay = false
     var agentGroupFilter: String?
 
     func sent(_ result: ResultPage, request: Request, checking: Bool) {
@@ -54,7 +63,7 @@ enum WorkSection: String {
         draft.text = ""
         meetingTask = ""
         notice = ""
-        showingToday = false
+        showingDay = false
         agentGroupFilter = nil
         revision += 1
     }

@@ -193,7 +193,7 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
           await work.ensureGroups()
           if (!permitted() || !deps.extended() || deps.controlRevision?.() !== grant) return status('locked')
         }
-        if (workSection === 'today' || workSection === 'links' || workSection === 'resolve') {
+        if (workSection === 'today' || workSection === 'reminders' || workSection === 'links' || workSection === 'resolve') {
           return deps.extended?.() === false ? status('locked') : day.read(raw, active)
         }
         const start = offset ?? 0

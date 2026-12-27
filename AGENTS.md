@@ -264,6 +264,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
   only the affected cards (`tests/renderer/Agents.test.tsx`).
+  iPhone Search pauses the covered board and keeps Pinned separate from fallback search pages. Count Home reads and
+  visible reminder deadlines in `tests/main/mobile/ReceiptTests.swift`, and eligible reminder rows and titles in
+  `tests/main/mobile/day.test.ts`.
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,

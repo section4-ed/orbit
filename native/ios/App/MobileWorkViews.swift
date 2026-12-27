@@ -1,18 +1,19 @@
 #if os(iOS)
 import SwiftUI
 
-struct MobileWorkView: View {
+struct MobileWorkView<Settings: View>: View {
     let device: Device
     @Binding var section: WorkSection
     @Binding var filter: WorkAgent.Activity?
     @Binding var expanded: Set<String>
     let select: (HomeTab) -> Void
-    let showSettings: () -> Void
+    let settings: Settings
 
     @Environment(\.isEnabled) private var enabled
     @Environment(\.scenePhase) private var phase
     @Environment(\.orbitTheme) private var theme
     @State private var offset = 0
+    @State private var choseSection = false
     @State private var response: ResultPage?
     @State private var requestVersion = UUID()
     @State private var agentToRun: WorkAgent?
@@ -26,10 +27,10 @@ struct MobileWorkView: View {
     }
 
     private var page: Page { Page(section: section, offset: section == .tasks ? offset : 0, revision: device.work.revision) }
-    private var readPage: Page? { enabled && phase == .active && section != .today ? page : nil }
+    private var readPage: Page? { enabled && phase == .active && !section.readsDay ? page : nil }
     private var locked: Bool { device.session.busy || device.work.pending != nil }
 
-    private var tab: HomeTab { section == .agents ? .agents : .work }
+    private var tab: HomeTab { section.tab }
 
     var body: some View {
         @Bindable var work = device.work
@@ -61,30 +62,40 @@ struct MobileWorkView: View {
                         .accessibilityIdentifier("agents.filter")
                 }
                 Button {
-                    if section == .today { device.work.revision += 1 }
+                    if section.readsDay { device.work.revision += 1 }
                     else { Task { await read(page) } }
                 } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
                 }.accessibilityLabel("Refresh \(tab.rawValue)").accessibilityIdentifier("work.refresh")
+                settings
             }.font(.title3).padding(.horizontal, 18)
-            if tab == .work {
-                Picker("Work", selection: $section) {
+            Picker(tab.rawValue, selection: $section) {
+                if tab == .plan {
                     Text("Today").tag(WorkSection.today)
                     Text("Tasks").tag(WorkSection.tasks)
+                    Text("Reminders").tag(WorkSection.reminders)
+                } else {
+                    Text("Agents").tag(WorkSection.agents)
                     Text("Shifts").tag(WorkSection.shifts)
-                }.pickerStyle(.segmented).padding(.horizontal, 18)
-                    .accessibilityIdentifier("work.segments")
-                    .disabled(device.session.busy)
-                    .onChange(of: section) {
-                        editing = false
-                        response = nil
-                        requestVersion = UUID()
-                        if device.work.pending == nil { device.work.notice = "" }
-                    }
-            }
+                }
+            }.pickerStyle(.segmented).padding(.horizontal, 18)
+                .accessibilityIdentifier("work.segments")
+                .disabled(device.session.busy)
+                .onChange(of: section) {
+                    choseSection = true
+                    editing = false
+                    response = nil
+                    requestVersion = UUID()
+                    if device.work.pending == nil { device.work.notice = "" }
+                }
             recovery
             if section == .today {
-                MobileDayView(device: device)
+                MobileDayView(device: device) {
+                    // An older Work pairing can already use Tasks. Respect explicit taps on Today.
+                    if !choseSection && section == .today { section = .tasks }
+                }
+            } else if section == .reminders {
+                MobileRemindersView(device: device)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -92,9 +103,9 @@ struct MobileWorkView: View {
                             switch response.status {
                             case "ok": content(response)
                             case "locked":
-                                empty(tab == .agents ? "Agents are locked" : "Work is locked", MobileWorkState.controlsInstructions, icon: "lock")
+                                empty("\(section.rawValue.capitalized) access is limited", MobileWorkState.controlsInstructions, icon: "lock")
                             case "denied", "unsupported":
-                                empty(tab == .agents ? "Agents are unavailable" : "Work is unavailable", "Use a version of Orbit on your Mac that supports Work.", icon: "laptopcomputer")
+                                empty("\(section.rawValue.capitalized) unavailable", "Update Orbit on your Mac.", icon: "laptopcomputer")
                             default:
                                 empty("Couldn’t load \(tab.rawValue)", "Check your Mac connection and refresh.", icon: "exclamationmark.circle")
                             }
@@ -114,13 +125,13 @@ struct MobileWorkView: View {
                     }.padding(.horizontal, PromptLayout.margin)
                 }
                 if !editing {
-                    HomeNavigation(tab: tab, select: select, showSettings: showSettings)
+                    HomeNavigation(tab: tab, select: select, search: device.openSearch)
                         .disabled(device.session.busy)
                 }
             }
         }
         .onChange(of: section, initial: true) { _, next in
-            if next != .agents { device.work.showingToday = next == .today }
+            device.work.showingDay = next.readsDay
         }
         .task(id: readPage) {
             guard let shown = readPage else { return }
@@ -191,7 +202,7 @@ struct MobileWorkView: View {
 
     @ViewBuilder private func content(_ response: ResultPage) -> some View {
         switch section {
-        case .today:
+        case .today, .reminders:
             EmptyView()
         case .tasks:
             let tasks = response.tasks ?? []

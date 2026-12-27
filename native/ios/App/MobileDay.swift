@@ -57,10 +57,14 @@ private struct Agenda: Decodable {
     let device: Device
     let section: String
     var target: String?
+    var targetExpiresAt: Date?
+    var startOver: (() -> Void)?
+    var onLocked: (() -> Void)?
     @ViewBuilder var content: (Value, Binding<Int>) -> Content
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
     @State private var response = ExploreRead<Value>()
+    @State private var displayed: Scope?
     @State private var offset = 0
     @State private var reload = UUID()
 
@@ -77,47 +81,124 @@ private struct Agenda: Decodable {
     }
 
     var body: some View {
-        ExploreContent(state: response.state, retry: { reload = UUID() }) { page in
+        ExploreContent(state: response.state, retry: {
+            if case .stale = response.state { startOver?() }
+            reload = UUID()
+        }) { page in
             content(page, $offset)
+                .disabled(displayed != scope)
         } legacy: {
             ContentUnavailableView("Update Orbit on your Mac", systemImage: "laptopcomputer",
                                    description: Text("This version of Orbit on your Mac doesn’t support this view."))
         }
         .task(id: scope) {
-            response.invalidate()
             guard let shown = scope else { return }
+            if let targetExpiresAt, targetExpiresAt <= .now, let startOver {
+                startOver()
+                return
+            }
+            // Keep the scroll view when Search uncovers the same page, never across page changes.
+            if displayed != shown { response.invalidate() }
+            displayed = shown
             let request = Request(action: "work", offset: shown.offset == 0 ? nil : shown.offset,
                                   workSection: section, workTarget: target, includeCopilot: true)
             await response.load(current: { scope == shown }) {
                 try await device.mobileRead(request, current: { scope == shown })
             }
+            if !Task.isCancelled, scope == shown, case .locked = response.state { onLocked?() }
         }
     }
 }
 
 private struct WorkPaging: View {
-    @Binding var offset: Int
-    let more: Bool
+    let previous: (() -> Void)?
+    let next: (() -> Void)?
 
     var body: some View {
-        if more || offset > 0 {
+        if previous != nil || next != nil {
             HStack {
-                Button("Previous") { offset = max(0, offset - 16) }.disabled(offset == 0)
+                Button("Previous") { previous?() }.disabled(previous == nil)
                 Spacer()
-                Button("More") { offset += 16 }.disabled(!more)
+                Button("More") { next?() }.disabled(next == nil)
             }.frame(minHeight: 44)
         }
     }
 }
 
+private extension WorkPaging {
+    init(offset: Binding<Int>, more: Bool) {
+        previous = offset.wrappedValue > 0 ? { offset.wrappedValue = max(0, offset.wrappedValue - 16) } : nil
+        next = more ? { offset.wrappedValue += 16 } : nil
+    }
+}
+
+struct MobileRemindersView: View {
+    @Environment(\.isEnabled) private var enabled
+    let device: Device
+    @Environment(\.orbitTheme) private var theme
+    @State private var cursors: [MobileReminderPage.Cursor] = []
+
+    var body: some View {
+        WorkRead(device: device, section: "reminders", target: cursors.last?.token,
+                 targetExpiresAt: cursors.last?.expires, startOver: { cursors = [] }) { (page: MobileReminderPage, _: Binding<Int>) in
+            TimelineView(.explicit(page.deadlines(after: .now, visible: enabled))) { _ in
+                reminderList(page)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func reminderList(_ page: MobileReminderPage) -> some View {
+        let upcoming = page.upcoming(after: .now)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if upcoming.isEmpty {
+                    if page.nextCursor != nil || !cursors.isEmpty {
+                        Button("Refresh reminders", action: refresh).frame(minHeight: 44)
+                    } else {
+                        ContentUnavailableView("No upcoming reminders", systemImage: "bell")
+                    }
+                }
+                ForEach(upcoming) { reminder in
+                    Button {
+                        Task { await device.openThread(reminder.session, fromWork: true) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "bell").foregroundStyle(theme.accent)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(reminder.date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.subheadline).foregroundStyle(theme.secondary)
+                                Text(verbatim: reminder.title).font(.headline)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(theme.secondary)
+                        }.padding(14).background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.plain).disabled(device.navigating || device.work.pending != nil)
+                        .accessibilityHint("Open session")
+                }
+                if !upcoming.isEmpty {
+                    WorkPaging(previous: cursors.isEmpty ? nil : { _ = cursors.popLast() },
+                               next: page.nextCursor.map { cursor in { cursors.append(cursor) } })
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 8)
+        }.refreshable { refresh() }
+    }
+
+    private func refresh() {
+        cursors = []
+        device.work.revision += 1
+    }
+}
+
 struct MobileDayView: View {
     let device: Device
+    let onLocked: () -> Void
     @Environment(\.orbitTheme) private var theme
     @State private var selected: WorkPreview?
     @State private var revision = UUID()
 
     var body: some View {
-        WorkRead(device: device, section: "today") { (agenda: Agenda, offset: Binding<Int>) in
+        WorkRead(device: device, section: "today", onLocked: onLocked) { (agenda: Agenda, offset: Binding<Int>) in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     HStack {

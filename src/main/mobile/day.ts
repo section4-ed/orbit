@@ -18,6 +18,7 @@ import { getRun, newestRunOf } from '../store/runs'
 import { getSetting } from '../store/settings'
 import { sitePinKeys } from '../store/siteGroups'
 import { workRelations } from '../store/workRelations'
+import { cursor, decodeCursor } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { mobileTitle, selected, targetOf, type MobileDeps } from './run'
 
@@ -31,6 +32,7 @@ const pageSize = 16
 const offsetLimit = 100_000
 const cardPattern = /^[^:\s]{1,80}:[A-Za-z0-9_-]{43}$/
 const generationPattern = /^[A-Za-z0-9_-]{43}$/
+const reminderCursorPattern = /^\d{1,16}\.\d{1,16}\.[A-Za-z0-9_-]{43}$/
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const status = (value: string) => ({ status: value })
 
@@ -141,6 +143,12 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
   }
 
   const byLink = (link: OrbitLink) => eligible(newestRunOf(db, link.provider, link.ref))
+
+  function reminderOwner(link: unknown) {
+    const target = address(link)
+    return target?.kind === 'session' ? byLink(target) : undefined
+  }
+
   const planZone = () => planTimeZone(planSchedule(getSetting(db, SCHEDULE_KEY))?.timeZone)
   const time = (meeting: DayMeeting) => ({
     start: meeting.start, end: meeting.end, allDay: meeting.allDay === true,
@@ -170,8 +178,7 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
       }
       case 'reminder': {
         const row = stmt(db, 'SELECT link, message, due_at FROM reminders WHERE id = ? AND due_at > ?').get(key, Date.now())
-        const owner = address(row?.link)
-        if (!row || !owner || owner.kind !== 'session' || !byLink(owner)) return
+        if (!row || !reminderOwner(row.link)) return
         return { ...base, title: safeText(String(row.message), 320), dueAt: Number(row.due_at) }
       }
       case 'site': {
@@ -228,6 +235,37 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
     })
     return wire({ day, zone, coverage, meetings,
       sites: sites.slice(offset, offset + pageSize), more: Math.max(agenda.length, sites.length) > offset + pageSize })
+  }
+
+  function* reminderCandidates(dueAt: number, rowid?: number) {
+    const select = 'SELECT id, link, due_at, rowid FROM reminders'
+    // Separate the index ranges so SQLite can seek past prior rows at the same due time.
+    if (rowid !== undefined) {
+      yield* stmt(db, `${select} WHERE due_at = ? AND rowid > ? ORDER BY rowid`).iterate(dueAt, rowid)
+    }
+    yield* stmt(db, `${select} WHERE due_at > ? ORDER BY due_at, rowid`).iterate(dueAt)
+  }
+
+  function remindersPage(scope: unknown, after: number, rowid?: number) {
+    const reminders: { id: string; title: string; dueAt: number; session: string }[] = []
+    const owners = new Map<string, string | undefined>()
+    const message = stmt(db, 'SELECT message FROM reminders WHERE id = ?')
+    let last: [dueAt: number, rowid: number] | undefined
+    for (const row of reminderCandidates(after, rowid)) {
+      const link = String(row.link)
+      if (!owners.has(link)) {
+        const run = reminderOwner(link)
+        owners.set(link, run && cardId(run))
+      }
+      const session = owners.get(link)
+      if (!session) continue
+      if (last) return { reminders, next: cursor(scope, ...last) }
+      const id = String(row.id)
+      const dueAt = Number(row.due_at)
+      reminders.push({ id, title: safeText(String(message.get(id)?.message ?? ''), 320), dueAt, session })
+      if (reminders.length === pageSize) last = [dueAt, Number(row.rowid)]
+    }
+    return { reminders }
   }
 
   function origin(value: unknown, local?: Plan) {
@@ -310,6 +348,16 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
         typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > offsetLimit) return status('invalid')
     try {
       if (workSection === 'today' && workTarget === undefined) return await today(offset, current)
+      if (workSection === 'reminders') {
+        if (Object.hasOwn(raw, 'offset') || (workTarget !== undefined &&
+            (typeof workTarget !== 'string' || !reminderCursorPattern.test(workTarget)))) return status('invalid')
+        const scope = [grant, epoch, 'reminders']
+        const now = Date.now()
+        const position = workTarget === undefined ? [now] : decodeCursor(scope, workTarget, 2)
+        if (!position || (workTarget !== undefined && position[0]! <= now)) return status('stale')
+        const page = remindersPage(scope, position[0]!, position[1])
+        return current() ? wire(page) : status('locked')
+      }
       if (workSection === 'links' && (address(workTarget) || (typeof workTarget === 'string' && cardPattern.test(workTarget)))) {
         return await links(workTarget, offset, current)
       }

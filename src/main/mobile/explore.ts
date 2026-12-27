@@ -18,7 +18,7 @@ const unavailable = { status: 'unavailable' }
 
 export function exploreRequest(raw: Record<string, unknown>) {
   return Object.entries(raw).every(([field, value]) =>
-    field === 'includeDone' ? value === true :
+    field === 'includeDone' || (raw.action === 'search' && field === 'includeCopilot') ? value === true :
     ['action', 'session', 'text', 'generation', 'project'].includes(field) &&
     typeof value === 'string' && value.length <= 1024) &&
     Buffer.byteLength(JSON.stringify(raw)) <= 8192
@@ -34,13 +34,13 @@ export interface SearchSession {
   state: MobileState
 }
 
-function cursor(scope: unknown, ...values: number[]) {
+export function cursor(scope: unknown, ...values: number[]) {
   const data = values.join('.')
   const mac = createHmac('sha256', key).update(JSON.stringify([scope, data])).digest('base64url')
   return data + '.' + mac
 }
 
-function decodeCursor(scope: unknown, token: unknown, count: number) {
+export function decodeCursor(scope: unknown, token: unknown, count: number) {
   if (typeof token !== 'string' || token.length > 150) return
   const values = token.split('.').slice(0, -1).map(Number)
   if (values.length !== count || values.some(n => !Number.isSafeInteger(n) || n < 0)) return

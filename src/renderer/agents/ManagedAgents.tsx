@@ -1,3 +1,4 @@
+import { OrbitManagedMark } from '../board/brands'
 import { calendarTemplate } from '../../shared/calendarAgent'
 import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
 import { objectSpans } from '../../shared/objectSpans'
@@ -244,6 +245,11 @@ export function useManagedAgents(
     await Promise.all([source.refresh(), refreshRun.current?.()])
   }
   const edit = useCallback((draft: AgentDraft) => setEditing({ definition: draft.definition, current: draft }), [])
+  const chooseTemplate = useCallback((template: AgentTemplate) => setEditing({
+    template,
+    definition: isLibraryTemplate(template) ? templatePlan(template, '', template.instructions, template.name)
+      : { schemaVersion: 2, name: template.name, instructions: template.instructions },
+  }), [])
   const model = list.model
   // The draft and its schedule may both contain unsaved edits. Keep the editor pinned to its base
   // revision and make a change in another window visible without silently replacing either form.
@@ -257,11 +263,7 @@ export function useManagedAgents(
       if (editing) throw new Error('Close the editor before importing another agent.')
       setEditing({ definition, imported: true })
     },
-    chooseTemplate: (template: AgentTemplate) => setEditing({
-      template,
-      definition: isLibraryTemplate(template) ? templatePlan(template, '', template.instructions, template.name)
-        : { schemaVersion: 2, name: template.name, instructions: template.instructions },
-    }),
+    chooseTemplate,
     editor: editing && api && onChange && (
       <section aria-label="Edit agent" className={styles.frame} key={current?.id}>
         {current && latest && latest.revision !== current.revision && (
@@ -455,15 +457,15 @@ function DraftEditor({
               {toolbar}
             </div> : <>
               <span className={styles.draftTitle}>
-                <FileText size={15} aria-hidden />
+                {template ? <OrbitManagedMark size={20} /> : <FileText size={15} aria-hidden />}
                 <span>
-                  {current ? 'Revision ' + current.revision + ' · ' : ''}{template ? 'Agent template' : imported ? 'Imported reference' : 'Local draft'}
+                  {current ? 'Revision ' + current.revision + ' · ' : ''}{template ? 'Orbit Managed agent template' : imported ? 'Imported reference' : 'Local draft'}
                   {d.schemaVersion === 1 && ' · Requests a private report and no external writes'}
                 </span>
               </span>
               <label>
                 Name
-                <Input autoFocus={editing.imported} value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
+                <Input autoFocus={editing.imported || enableCalendar} value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
               </label>
             </>}
             {hasReview && previous && api.reviewPlan && api.answerPlan && <div className={styles.actions}>
@@ -481,7 +483,7 @@ function DraftEditor({
             {template && (
               <label>
                 Sources and scope
-                <Input value={scope} required maxLength={1000} placeholder="For example, weekly notes in the project folder"
+                <Input autoFocus={!enableCalendar} value={scope} required maxLength={1000} placeholder="For example, weekly notes in the project folder"
                   onChange={e => { setScope(e.target.value); setDiscard(false) }} />
               </label>
             )}
@@ -572,14 +574,18 @@ function DraftEditor({
           </div>
           {template && (
             <aside className={styles.execution} aria-label="Template setup">
+              <strong>{template.name}</strong>
+              <span>{template === calendarTemplate && !enableCalendar ? calendarTemplate.draftSummary : template.summary}</span>
               {enableCalendar ? <>
                 <strong>Sync with Plan</strong>
                 <span>Start now and every hour using existing read access. Plan reuses its Calendar Agent. Editing this template creates a separate draft.</span>
               </> : <>
-                <strong>Required sources and scope</strong>
+                <strong>1. Define the scope</strong>
                 <span>{template.scope} Leave out credentials.</span>
-                <strong>After installation</strong>
-                <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
+                <strong>2. Install as draft</strong>
+                <span>Your copy stays independent of template updates. Installing it grants no access and starts no work.</span>
+                <strong>3. Review and approve</strong>
+                <span>Choose a folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. Run manually or set a schedule.</span>
               </>}
               <strong>Check your first report</strong>
               <span>{template.review}</span>

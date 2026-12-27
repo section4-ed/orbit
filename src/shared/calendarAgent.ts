@@ -6,6 +6,7 @@ export const calendarTemplate = {
   category: 'Productivity',
   name: 'Calendar Agent',
   summary: 'Sync today’s calendar and working hours with Plan every hour.',
+  draftSummary: 'Prepare a separate calendar report. This draft does not enable hourly sync with Plan.',
   scope: 'Enable Calendar Agent in Plan for automatic sync. For a separate draft, specify a calendar and time zone.',
   instructions: [
     'Refresh today’s schedule for automatic import into Orbit Plan. Use the current date and time on every run, even in a continuing conversation. Prefer the verified Google Calendar account and its selected calendars. Keep the same account and stable IDs across runs. Stop if the account changes or access fails. Never substitute an empty calendar for a failed read.',

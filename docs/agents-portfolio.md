@@ -38,7 +38,11 @@ project when verified or Scratch with the failure report. Review any proposed re
 
 ## Agent templates
 
-Open **Agents → Templates** to browse Product, Sales, Executive and Productivity examples. Try **Decisions waiting on me** for an executive review or **Overnight inbox** to prepare replies in [Plan](plan.md). Select a template to inspect its full instructions, suggested sources and an example of what to verify in the first report. Edit the name and instructions and enter the sources and scope. Describe where to look without pasting credentials or confidential records. The Product, Sales and Executive templates include editable steps, sample inputs and expected outcomes. **Install as draft** saves a separate copy with your scope and opens the new Orbit Managed agent.
+Open **Agents → Templates** to browse Orbit Managed agent templates, including any saved Plan copies. Search by name, outcome or suggested source and choose a category to narrow the results. The counts update as you type. Search covers every page. Use the arrows beside the result range to browse 24 templates at a time. From setup, choose **Templates** in the breadcrumb to return to your results or **Agents** to go to Overview.
+
+For hourly calendar sync, open **Calendar Agent** and choose **Enable Calendar Agent**. This reuses Plan’s agent and starts the sync. Editing the template instead lets you install a separate draft.
+
+Try **Decisions waiting on me** for an executive review or **Overnight inbox** to prepare replies in [Plan](plan.md). Select a template to inspect its full instructions, suggested sources and an example of what to verify in the first report. Edit the name and instructions and enter the sources and scope. Describe where to look without pasting credentials or confidential records. The Product, Sales and Executive templates include editable steps, sample inputs and expected outcomes. **Install as draft** saves a separate copy with your scope and opens the new Orbit Managed agent.
 
 Installation grants no access and starts no work. Check which sources your provider can read, choose a project folder and model, and review the saved instructions and Auto permissions before approving the revision. The templates request private reports. Their wording cannot enforce access limits. Leave the time blank for manual runs, or set a time to enable the schedule on approval. Clear **Enable schedule on approval** to keep it paused.
 

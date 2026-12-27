@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { Breadcrumb } from '../tabs/Breadcrumb'
 import { rovingFocus } from '../tabs/rovingFocus'
-import { AgentTemplates } from './AgentTemplates'
+import { AgentTemplates, type TemplatePosition } from './AgentTemplates'
 import type { PortableDefinition } from '../../shared/portableAgents'
 import { useInvestigation, type Investigate } from './FailureDetails'
 import { weekBounds } from '../../shared/schedule'
@@ -92,6 +92,8 @@ const STANDING_SECTIONS = [
 ]
 
 export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+  const scroll = useRef<HTMLDivElement>(null)
+  const templatePosition = useRef<TemplatePosition>()
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -125,6 +127,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const reset = () => { setHost(null); setNative(false) }
   const [editorResult, setEditorResult] = useState<string>()
   const changeView = (v: AgentsView) => {
+    if (v !== 'Templates') templatePosition.current = undefined
     select(null)
     setView(v)
     showAssumptions(false)
@@ -143,6 +146,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   useImperativeHandle(reviewRef, () => definition => {
     if (!bridge?.portable) throw new Error('Agent import is unavailable.')
     managed.review(definition)
+    if (view === 'Templates') templatePosition.current = { top: scroll.current?.scrollTop ?? 0 }
     select(null)
     showAssumptions(false)
   })
@@ -207,13 +211,19 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
     if (selected && !current && standing && !managedList?.loading) select(null)
   }, [selected, current, standing, managedList?.loading])
   const name = managed.name ?? current?.name
-  const backToList = () => {
-    const focusTab = () => requestAnimationFrame(() => {
-      pageRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
-    })
-    if (editing) exitRef.current?.(focusTab)
-    else { select(null); focusTab() }
+  const backToAgents = () => {
+    const showList = () => {
+      if (templates) changeView('Overview')
+      else select(null)
+      requestAnimationFrame(() => {
+        pageRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+      })
+    }
+    if (editing) exitRef.current?.(showList)
+    else showList()
   }
+  const levels = [{ label: 'Agents', onOpen: backToAgents }]
+  if (templates) levels.push({ label: 'Templates', onOpen: () => exitRef.current?.() })
   const expanded = !!current || assumptions
   const choose = useCallback((row: Summary) => {
     const latest = row.snapshot?.history[0]
@@ -284,10 +294,8 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const result = editing && agents[0]
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
-      {trail && createPortal(<Breadcrumb levels={name
-        ? [{ label: 'Agents', onOpen: backToList }, { label: name }]
-        : [{ label: 'Agents' }]} />, trail)}
-      <div className={styles.scroll}>
+      {trail && createPortal(<Breadcrumb levels={name ? [...levels, { label: name }] : levels} />, trail)}
+      <div ref={scroll} className={styles.scroll}>
         <div className={styles.page} data-editing={editing || undefined}>
           <VisuallyHidden role="heading" aria-level={1}>Agents</VisuallyHidden>
           <div className={styles.head}>
@@ -300,12 +308,11 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
                 </button>
               ))}
             </div>}
-            <HoverTooltip content="Refresh" focusable={false}>
+            {(!templates || editing) && <HoverTooltip content="Refresh" focusable={false}>
               <Button hierarchy="ghost" size="sm" iconOnly startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
                 aria-label="Refresh agents" aria-busy={refreshing} onClick={() => void refresh()} />
-            </HoverTooltip>
-            {!editing && <fieldset className={styles.filters} disabled={templates} aria-label="Agent filters"
-              title={templates ? 'Templates work with any provider' : undefined}>
+            </HoverTooltip>}
+            {!editing && !templates && <fieldset className={styles.filters} aria-label="Agent filters">
               <AgentFilters host={host} managed={native}
                 setManagedOnly={next => { select(null); setNative(next) }}
                 setHost={next => { select(null); setHost(next) }} />
@@ -321,8 +328,8 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
             Close the editor to see {managedTarget.definition.name} in Overview.
           </Text>}
           {editor}
-          {!editing && <div id={panelId} role="tabpanel" aria-labelledby={panelId + active} className={styles.content}>
-            {templates ? <AgentTemplates choose={managed.chooseTemplate} /> : <>
+          {(!editing || templates) && <div id={panelId} role="tabpanel" aria-labelledby={panelId + active} className={styles.content} hidden={editing}>
+            {templates ? <AgentTemplates choose={managed.chooseTemplate} calendar={!!bridge?.calendarAgent} editing={editing} scroll={scroll} position={templatePosition} /> : <>
               {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
                 : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
               {!showingROI ? <AgentSections cards={cards} list={list} loading={managed.loading} /> : <>

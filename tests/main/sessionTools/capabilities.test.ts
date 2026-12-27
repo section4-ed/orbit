@@ -67,6 +67,16 @@ describe('capability registry', () => {
     expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
   })
 
+  it('finds template search without claiming a callable installer', () => {
+    const scope = { provider: 'codex' as const, exposed: [] }
+    const id = 'agent-templates'
+    expect(discoveryAnswer({ topic: 'search agent templates' }, scope).matches[0]).toMatchObject({
+      id, exposure: 'built-in', access: 'unverified', guidance: expect.stringContaining('Agents → Templates'),
+      limitation: expect.stringContaining('grants no access'),
+    })
+    expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
+  })
+
   it('finds an editable personal briefing template without claiming automatic history access', () => {
     const scope = { provider: 'codex' as const, exposed: [] }
     expect(discoveryAnswer({ topic: 'personal briefing template' }, scope).matches[0]).toMatchObject({

@@ -161,7 +161,7 @@
   padding: 0 0 0 var(--gap-md);
   border-left: var(--border-width-thin) solid var(--border-primary);
 }
-.filters:disabled { opacity: 0.45; }
+.content[hidden] { display: none; }
 @container (width < 520px) {
   .head { gap: var(--gap-xs); }
   .head .tabs { gap: var(--gap-lg); }

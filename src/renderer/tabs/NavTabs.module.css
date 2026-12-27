@@ -3,7 +3,8 @@
 .strip {
   --strip-start: calc(var(--padding-6xl) + var(--padding-2xl));
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  /* Reserve room for the controls and let the tab strip scroll when space runs short. */
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--padding-lg);
   min-height: var(--size-height-standard-md);

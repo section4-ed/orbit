@@ -8,13 +8,14 @@ import type { GitProgress } from './git'
 import type { SessionCost } from './cost'
 import type { LinearTicket } from './tickets'
 import type { TaskCall, TaskStep } from './taskList'
-import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionStep, SessionSync, Worktree } from './types'
+import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionHit, SessionStep, SessionSync, Worktree } from './types'
 
 /** A board session: one started outside Orbit (an external_sessions row) or a run Orbit drives. */
 export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
 
 export const REPLY_DRAFT_LIMIT = 32_000
 export interface ReplyDraft { revision: string; text: string }
+export interface SavedReplyDraft extends ReplyDraft { session: SessionHit }
 
 // A lone surrogate or NUL cannot round-trip through SQLite and Swift.
 export function validReplyText(text: unknown): text is string {

@@ -5,6 +5,18 @@ import { afterCommit, stmt, transaction } from './sqlite'
 
 interface Owner { id: string }
 
+/** Empty revisions fence stale saves but never take part in discovery. */
+export function listReplyDrafts(db: DatabaseSync, ids?: readonly string[]): (ReplyDraft & { id: string })[] {
+  const rows = ids === undefined
+    ? stmt(db, "SELECT run_id AS id, revision, text FROM reply_drafts WHERE text <> ''").all()
+    : stmt(db, `SELECT run_id AS id, revision, text FROM reply_drafts
+        WHERE text <> '' AND run_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids))
+  return rows.flatMap(row => {
+    const text = String(row.text)
+    return text.trim() ? [{ id: String(row.id), revision: String(row.revision), text }] : []
+  })
+}
+
 // One in-flight delivery per saved revision, shared by the Mac and phone.
 // A new edit gets its own revision and remains editable during delivery.
 const sending = new WeakMap<DatabaseSync, Set<string>>()

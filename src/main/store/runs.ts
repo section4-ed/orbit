@@ -17,8 +17,9 @@ import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/code
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
 import { rekeySessionLinks } from './linkedWork'
+import { readReplyDraft } from './replyDrafts'
 import { indexMessage } from './messageIndex'
-import { iso, onRollback, sqlList, stmt, transaction } from './sqlite'
+import { afterCommit, iso, onRollback, sqlList, stmt, transaction } from './sqlite'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 
@@ -606,11 +607,18 @@ export function openDeliveryMessage(
  * so the caller can tell the board. Orbit's own Claude runs keep their tracked session row (trackOrbitSession) on every
  * call.
  */
-export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string): boolean {
+export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
+  draftChanged?: (runId: string, revision: string) => void): boolean {
   return transaction(db, () => {
     const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
     if (!run) return false
-    if (run.native_ref !== nativeRef) stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
+    if (run.native_ref !== nativeRef) {
+      stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
+      if (run.native_ref !== null && draftChanged) {
+        const { revision } = readReplyDraft(db, { id: runId })
+        afterCommit(db, () => draftChanged(runId, revision))
+      }
+    }
     trackOrbitSession(db, runId)
     if (run.native_ref === nativeRef) return false
     const from = sessionCardKey(run.provider, run.native_ref, runId)

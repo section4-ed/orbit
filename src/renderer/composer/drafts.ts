@@ -1,6 +1,8 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { SetStateAction } from 'react'
 import type { DelegationStrategy } from '../../shared/delegation'
+import { sessionFromKey, type ReplyDraft } from '../../shared/thread'
+import type { SessionHit } from '../../shared/types'
 import type { Attachment } from '../../shared/attachments'
 
 /**
@@ -42,11 +44,17 @@ export interface Draft extends DraftState {
   textSync?: {
     changed(previous: Pick<DraftState, 'text' | 'localOnlyText' | 'historyOriginal'>, reason: DraftTextChange): void
     hasPending(): boolean
+    localText?(): string | undefined
+    saveEcho?(key: string, revision: string): DraftSaveEcho | 'saving' | undefined
   }
+  editedAt?: number
+  attachmentsEditedAt?: number
   listeners: Set<() => void>
   revision: number
   textRevision: number
 }
+
+export interface DraftSaveEcho extends ReplyDraft { editedAt?: number }
 
 export type DraftTextChange = 'edit' | 'local' | 'accepted' | 'saved' | 'history'
 
@@ -83,8 +91,13 @@ export function updateDraft(draft: Draft, change: Partial<DraftState>, reason: D
   const previous = textChanged && draft.textSync
     ? { text: draft.text, localOnlyText: draft.localOnlyText, historyOriginal: draft.historyOriginal }
     : null
+  const filesChanged = change.files !== undefined && change.files !== draft.files
+  if (textChanged && (reason === 'edit' || reason === 'local') && change.text !== (draft.historyOriginal ?? draft.text)) {
+    draft.editedAt = Date.now()
+  }
+  if (filesChanged) draft.attachmentsEditedAt = Date.now()
   if (textChanged) draft.textRevision++
-  if (textChanged || (change.files !== undefined && change.files !== draft.files) ||
+  if (textChanged || filesChanged ||
     (change.extraFolders !== undefined && change.extraFolders !== draft.extraFolders) ||
     ('delegation' in change && change.delegation !== draft.delegation) ||
     (change.reading !== undefined && change.reading.count !== draft.reading.count)) draft.revision++
@@ -99,6 +112,7 @@ export function updateDraft(draft: Draft, change: Partial<DraftState>, reason: D
   }
   Object.assign(draft, change)
   if (previous) draft.textSync?.changed(previous, reason)
+  if (textChanged || change.files !== undefined || 'localOnlyText' in change) notifyDraftDiscovery(draft)
   for (const listener of draft.listeners) listener()
 }
 
@@ -146,6 +160,33 @@ export function useDraft(draft: Draft): [string, (next: SetStateAction<string>, 
  */
 export type Drafts = Map<string, Draft>
 
+type DraftListener = (key: string, draft: Draft | undefined) => void
+const discoveryListeners = new WeakMap<Drafts, Set<DraftListener>>()
+const draftLocations = new WeakMap<Draft, { drafts: Drafts; key: string }>()
+const draftSessions = new WeakMap<Draft, SessionHit>()
+
+export function observeDrafts(drafts: Drafts, listener: DraftListener) {
+  const listeners = discoveryListeners.get(drafts) ?? new Set()
+  listeners.add(listener)
+  discoveryListeners.set(drafts, listeners)
+  return () => { listeners.delete(listener) }
+}
+
+export function notifyDraftDiscovery(draft: Draft) {
+  const location = draftLocations.get(draft)
+  if (location && location.drafts.get(location.key) === draft) {
+    for (const listener of discoveryListeners.get(location.drafts) ?? []) listener(location.key, draft)
+  }
+}
+
+/** Names a draft even when its session was opened from outside the board's age window. */
+export function nameDraft(draft: Draft, session: SessionHit) {
+  draftSessions.set(draft, session)
+  notifyDraftDiscovery(draft)
+}
+
+export const namedDraftSession = (draft: Draft) => draftSessions.get(draft)
+
 /** A Drafts that lasts as long as the component holding it. */
 export const useDrafts = (): Drafts => useState<Drafts>(() => new Map())[0]
 
@@ -165,9 +206,14 @@ const spent = (d: Draft) => empty(d) && d.listeners.size === 0 && !d.textSync?.h
  * quits; one whose session is closed meanwhile goes then.
  */
 export function draftFor(drafts: Drafts, key: string): Draft {
-  for (const [k, d] of drafts) if (k !== key && spent(d)) drafts.delete(k)
+  for (const [k, d] of drafts) {
+    if (k === key || !spent(d)) continue
+    drafts.delete(k)
+    for (const listener of discoveryListeners.get(drafts) ?? []) listener(k, undefined)
+  }
   let draft = drafts.get(key)
   if (!draft) drafts.set(key, (draft = newDraft()))
+  draftLocations.set(draft, { drafts, key })
   return draft
 }
 
@@ -178,7 +224,15 @@ export function draftFor(drafts: Drafts, key: string): Draft {
 export function moveDraft(drafts: Drafts, from: string, to: string) {
   const draft = drafts.get(from)
   const there = drafts.get(to)
-  if (!draft || (there && !empty(there))) return
+  if (from === to || !draft || (there && (!empty(there) || there.textSync?.hasPending()))) return
   drafts.set(to, draft)
   drafts.delete(from)
+  draftLocations.set(draft, { drafts, key: to })
+  const session = draftSessions.get(draft)
+  const destination = sessionFromKey(to)
+  if (session && destination) draftSessions.set(draft, { ...session, id: destination.id, kind: destination.type })
+  for (const listener of discoveryListeners.get(drafts) ?? []) {
+    listener(from, undefined)
+    listener(to, draft)
+  }
 }

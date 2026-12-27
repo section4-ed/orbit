@@ -15,7 +15,7 @@ import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftRun, Shi
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ThreadUpdate } from './threadUpdates'
-import type { ChildDefaults, NewSession, ReplyDraft, SessionRef, SessionThread, ThreadToolCall } from './thread'
+import type { ChildDefaults, NewSession, ReplyDraft, SavedReplyDraft, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
@@ -64,6 +64,7 @@ import type {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
+  listReplyDrafts?(runIds?: string[]): Promise<SavedReplyDraft[]>
   readReplyDraft?(ref: SessionRef, owner?: string): Promise<ReplyDraft>
   saveReplyDraft?(ref: SessionRef, revision: string, text: string, owner?: string): Promise<ReplyDraft>
   onReplyDraftChanged?(listener: (key: string, revision: string) => void): () => void
@@ -333,7 +334,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     /** An explicit visit clears this session's existing bell entries, including ones already marked read. */
     clearNotices(ref: SessionRef): Promise<void>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */
-    childDefaults(ref: SessionRef): Promise<ChildDefaults>
+    childDefaults(ref: SessionRef, purpose?: 'handoff'): Promise<ChildDefaults>
     /**
      * Replaces a run's extra folders (absolute paths) and tells its session; resolves to the list saved, cleaned
      * (validateExtraFolders). Rejects with the refusal's reason, for an unknown session, and for one that is not a run.

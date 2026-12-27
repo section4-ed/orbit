@@ -592,9 +592,18 @@ async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider,
  * What a new session under a card starts with: its top session's provider, model, speed, effort and absolute folder, and whether a
  * new session on each provider may fork from it (null) or why not. Rejects an unknown session.
  */
-export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promise<ChildDefaults> {
+export async function childDefaults(deps: SessionsDeps, ref: SessionRef, purpose?: 'handoff'): Promise<ChildDefaults> {
   const p = parentFacts(deps, resolveSession(deps.db, ref))
   const known = findModel(p.model ?? undefined, p.provider)?.id ?? null
+  // An independent handoff has no fork option. Never read the transcript or inherit extra folders for it.
+  if (purpose === 'handoff') {
+    const blocked = 'Independent sessions do not fork.'
+    return {
+      parent: ref, provider: p.provider, model: known ?? DEFAULT_MODEL[p.provider].model,
+      fast: p.fast, effort: p.effort, folder: p.folder, extraFolders: [], live: p.live,
+      forkBlocked: { claude: blocked, codex: blocked, gemini: blocked, copilot: blocked, dot: blocked },
+    }
+  }
   let read: Promise<boolean> | null = null
   const readable = () => (read ??= threadOf(deps, p.provider, p.nativeRef!).then(Boolean))
   const [model, claude, codex, gemini, copilot, dot] = await Promise.all([

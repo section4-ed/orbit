@@ -513,7 +513,7 @@ export interface BoardLayout {
 /** A tracked session matching a search (on the board or gone quiet off it): what its result line shows and opens. */
 export interface SessionHit {
   /** A contiguous excerpt of the latest recorded message matching a Mac search. */
-  message?: { role: 'user' | 'assistant'; snippet: string; remaining?: string[] }
+  message?: { role: 'user' | 'assistant'; snippet: string; remaining?: string[]; messageId?: string }
   /** As its board row: an outside session's id, or a run's id (`kind: 'run'`). */
   id: string
   kind: OutsideRow['kind']

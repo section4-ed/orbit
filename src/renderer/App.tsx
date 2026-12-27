@@ -30,7 +30,7 @@ import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref, RefObject } from 'react'
 import { boardCardKey, childPinKey, compareBoardRows, groupCardKey, sessionCardKey, sessionPinKey } from '../shared/board'
-import { familyMembers, rowTitle, sideSessionsUnder } from '../shared/outside'
+import { familyMembers, rowTitle, sessionHit, sideSessionsUnder } from '../shared/outside'
 import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
@@ -71,6 +71,9 @@ import { HistoryButtons } from './tabs/HistoryButtons'
 import { useSignals, Signals } from './state/signals'
 import { AppearanceButton } from './AppearanceButton'
 import { NavTabs } from './tabs/NavTabs'
+import { DraftsList } from './composer/DraftsList'
+import { DraftDiscoveryContext, useReplyDraftDiscovery } from './composer/draftDiscovery'
+import { moveBookmarks } from './tabs/bookmarks'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
 import { readHomeFolder, readPermission, SessionComposer } from './composer/SessionComposer'
@@ -322,9 +325,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   )
   // Each session's unsent reply, likewise, for a return from another session, card or page.
   const threadDrafts = useDrafts()
+  const discovery = useReplyDraftDiscovery(threadDrafts, bridge)
   // Held replies can move a session while another view is open. The active thread also follows voice.
   useEffect(() => bridge.onChange((event) => {
     if (event.kind !== 'thread' || !event.movedTo || event.key === sessionKey(event.movedTo)) return
+    moveBookmarks(event.key, event.movedTo)
     moveDraft(threadDrafts, event.key, sessionKey(event.movedTo))
   }), [bridge, threadDrafts])
   // The host filter, kept here so the board, Sites and a search landing share it.
@@ -375,6 +380,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const { projection, boardRevision } = orbit
   const { rows: boardRows, families, now, byRun, nameRevision } = projection
   // Each link looks up its card. Streamed steps leave the link-name context alone.
+  const resolveDraftSession = useCallback((ref: SessionRef) => {
+    const row = projection.row(ref.id)
+    return row?.kind === ref.type ? sessionHit(row) : undefined
+  }, [projection, nameRevision])
   const sessionName = useMemo(() => (link: OrbitLink) => projection.sessionName(link),
     [projection, nameRevision])
   // One clock for board placement and the Agents badge. Hidden windows catch up on show.
@@ -648,6 +657,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [landing, setLanding] = useState<SearchTarget | null>(null)
   const clearLanding = useCallback(() => setLanding(null), [])
   const mainRef = useRef<HTMLElement>(null)
+  const openPins = useRef<() => void>(null)
   const openCapability = useCallback((destination: CapabilityDestination) => {
     const target = featureTarget(destination)
     if (target.kind === 'settings') {
@@ -659,6 +669,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     leaveAgents(() => {
       setLanding(null)
       setSettingsSection(null)
+      if (target.kind === 'pins') return openPins.current?.()
+      if (target.kind === 'thread' && view.kind === 'session') {
+        mainRef.current?.querySelector<HTMLElement>('[aria-label="Session transcript"]')?.focus({ preventScroll: true })
+        return
+      }
       // Focus the control without launching a shell. Home lets the user pick a session with a folder.
       if (target.kind === 'terminal' && view.kind === 'session') {
         setCapabilityLanding(view)
@@ -781,6 +796,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Marking done consults the latest families, even when the open session has not changed.
   const markDone = useRef(familyDone.setDone)
   useLayoutEffect(() => { markDone.current = familyDone.setDone })
+  const openResult = (session: ReturnType<typeof sessionHit>, focusDraft = false) => leaveAgents(() => {
+    rememberCard(session)
+    void viewSession({ type: session.kind, id: session.id }, session.message, focusDraft)
+  })
   // Keep voice and its composer mounted without rebroadcasting voice context on every board update.
   const sessionPane = useMemo(() => view.kind === 'session' && (
     <div className={styles.threadView}>
@@ -822,6 +841,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 onTerminalFocus={terminalTarget && viewKey(capabilityLanding) === shownKey ? finishTerminalFocus : undefined}
                 visit={orbit.currentVisit}
                 opened={orbit.opened}
+                focusDraft={orbit.intent?.focusDraft}
                 searchMessage={orbit.intent?.searchMessage}
                 onSearchMessageHandled={orbit.consumeIntent}
                 drafts={threadDrafts}
@@ -839,7 +859,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 parent={family && !PROVIDER_TRAITS[family.row.provider].oneConversation ? { type: family.row.kind, id: family.row.id } : null}
                 parentTitle={family ? rowTitle(family.row) : null}
                 onStarted={(ref, title, voice, top) => {
-                  setJoining({ id: ref.id, top, title })
+                  if (top) setJoining({ id: ref.id, top, title })
                   void select(sessionView(ref), voice ? { voice } : null)
                 }}
                 // The check marks the session on screen, never another on its card. Marking the card's top
@@ -969,6 +989,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     <OpenExternal.Provider value={orbit.openExternal}>
     <OpenLink.Provider value={orbit.openLink}>
     <DelegationControls.Provider value={delegation}>
+    <DraftDiscoveryContext.Provider value={discovery}>
     <Signals.Provider value={signals.value}>
     <SessionLinkCheck.Provider value={bridge.isDismissedSessionLink}>
     <SessionNames.Provider value={sessionName}>
@@ -980,13 +1001,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           cancelSearch: bridge.cancelSearch,
           today,
           boardRows,
+          resolveDraftSession,
           todos: orbit.todos,
           standing: orbit.standing,
           sites: orbit.sites,
-          onOpenSession: (session) => leaveAgents(() => {
-            rememberCard(session)
-            void viewSession({ type: session.kind, id: session.id }, session.message)
-          }),
+          onOpenSession: openResult,
           onLand: landOn,
           onOpenCapability: openCapability,
         }}>
@@ -1026,6 +1045,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           <div className={styles.pane}>
             <div className={styles.strip} {...inertWhen(asking)}>
               <PinnedRow
+                openPins={openPins}
+                settingsOpen={settingsOpen}
+                renderDrafts={close => <DraftsList resolveSession={resolveDraftSession} onOpen={session => {
+                  close()
+                  openResult(session, true)
+                }} />}
+                onBookmark={({ ref, snippet, messageId }) => leaveAgents(() => {
+                  void viewSession(ref, { role: 'assistant', snippet, messageId })
+                })}
                 bridge={bridge}
                 start={
                   <HistoryButtons
@@ -1299,6 +1327,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </SessionNames.Provider>
     </SessionLinkCheck.Provider>
     </Signals.Provider>
+    </DraftDiscoveryContext.Provider>
     </DelegationControls.Provider>
     </OpenLink.Provider>
     </OpenExternal.Provider>

@@ -6,7 +6,7 @@ import {
   Text,
   useRefs,
 } from '@orbit/design-system'
-import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, Globe, ListTodo, MessageSquare } from 'lucide-react'
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, FilePenLine, Globe, ListTodo, MessageSquare } from 'lucide-react'
 import { forwardRef, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { featureTarget } from './featureTargets'
@@ -20,6 +20,8 @@ import type { OutsideRow, Provider, SearchResults, SessionHit } from '../../shar
 import { HostBadge, type HostKey } from '../board/brands'
 import { activityAt, sessionHit } from '../../shared/outside'
 import { searchTerms } from '../../shared/text'
+import { DraftDiscoveryContext, useDraftEntries } from '../composer/draftDiscovery'
+import { useDraftResults, type DraftSessionLookup } from '../composer/draftResults'
 import { useDocumentVisible } from '../state/attended'
 import { StatusIcon } from '../board/status'
 import type { PanelRow } from '../thread/ConversationPanel'
@@ -46,22 +48,23 @@ export interface SearchBarProps extends Partial<SearchLists> {
   search(query: string, folder?: string): Promise<SearchResults>
   cancelSearch?(): Promise<boolean>
   boardRows?: readonly OutsideRow[]
+  resolveDraftSession?: DraftSessionLookup
   initialScope?: SearchScope
   onDismiss?(picked: boolean): void
   /** Today, YYYY-MM-DD, for a task's due date. */
   today: string
   /** A session result was picked. */
-  onOpenSession(session: SessionHit): void
+  onOpenSession(session: SessionHit, focusDraft?: true): void
   /** A task, site or agent result was picked. */
   onLand(target: SearchTarget): void
   onOpenCapability?(destination: CapabilityDestination): void
 }
 
 /** The sections, in screen order. */
-const labels = { sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
+const labels = { drafts: 'Drafts', sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
 type SectionId = keyof typeof labels
 type GroupId = SectionId | 'capabilities' | 'links'
-const sectionIcons = { sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
+const sectionIcons = { drafts: FilePenLine, sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
 
 function SectionHeading({ id, label, onScope }: { id: SectionId; label: string; onScope(id: SectionId): void }) {
   const Icon = sectionIcons[id]
@@ -89,6 +92,7 @@ export function scopeLabel(scope: SearchScope): string {
 type Item =
   | { kind: 'link'; href: string; route: 'session' | 'orbit-object' }
   | { kind: 'conversation'; row: PanelRow | null; title: string }
+  | { kind: 'draft'; key: string; session: SessionHit; preview: string }
   | { kind: 'session'; session: SessionHit; recentKey?: string }
   | { kind: 'task'; task: TaskHit; target: SearchTarget }
   | { kind: 'site'; site: SiteHit; target: SearchTarget }
@@ -170,6 +174,8 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
         label: named(item.row ? <StatusIcon status={item.row.look} /> : <MessageSquare size={14} aria-hidden />, item.title),
         count: item.row ? item.row.mark?.label ?? 'Subagent' : 'Parent session',
       }
+    case 'draft':
+      return { label: named(<FilePenLine size={14} aria-hidden />, item.session.title), description: under(item.preview), count: 'Draft' }
     case 'session': {
       const { session } = item
       return {
@@ -224,6 +230,8 @@ function itemKey(item: Item): string {
       return item.href
     case 'conversation':
       return item.row ? `child:${item.row.id}` : 'parent'
+    case 'draft':
+      return `draft:${item.key}`
     case 'session':
       return item.recentKey ? `card:${item.recentKey}` : `session:${item.session.kind}:${item.session.id}`
     case 'task':
@@ -274,7 +282,7 @@ function useRecentSessions(rows: readonly OutsideRow[] | undefined) {
 }
 
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, cancelSearch, today, onOpenSession, onLand, onOpenCapability, boardRows, todos, sites, standing, initialScope, onDismiss },
+  { search, cancelSearch, today, onOpenSession, onLand, onOpenCapability, boardRows, resolveDraftSession, todos, sites, standing, initialScope, onDismiss },
   ref,
 ) {
   // undefined follows the opener's live scope, null explicitly widens to all of Orbit.
@@ -304,12 +312,15 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
 
   const visible = useDocumentVisible()
   const openLink = useContext(OpenLink)
+  const draftSearch = useContext(DraftDiscoveryContext) !== null
   const text = query.trim()
+  const draftFilter = draftSearch ? /^drafts?(?::\s*(.*)|$)/i.exec(text) : null
+  const draftsOnly = scope === 'drafts' || (!!draftFilter && (!scope || folder !== undefined || scope === 'sessions'))
   const linkRoute = /^orbit:/i.test(text) ? linkKind(text) : null
   const link = linkRoute === 'session' ? text : linkRoute === 'orbit-object' ? orbitObjectPlace(text) : null
   useEffect(() => {
     if (!visible) return
-    if (link || family || (!text && !folder)) {
+    if (link || family || draftsOnly || (!text && !folder)) {
       setAnswer(null)
       return
     }
@@ -330,24 +341,30 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
       clearTimeout(timer)
       if (pending) void cancelSearch?.().catch(() => {})
     }
-  }, [text, link, search, cancelSearch, asked, folder, family, visible])
+  }, [text, link, search, cancelSearch, asked, folder, family, draftsOnly, visible])
   // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
   // left and come back to) stays drawn while the new one is on its way, so the list does not jump, but its results are
   // not choices: Enter only opens what matches now, never a session filed or dismissed since.
-  const answerHere = answer?.folder === folder ? answer : null
+  const answerHere = !draftsOnly && answer?.folder === folder ? answer : null
   const answered = answerHere?.query === text && answerHere.asked === asked ? answerHere : null
-  const recent = !text && !folder && !family
+  const recent = !draftsOnly && !text && !folder && !family
   const recentSessions = useRecentSessions(recent && (!scope || scope === 'sessions') ? boardRows : undefined)
   const live = !!link || recent || !!family || !!answered
-  const capabilityQuery = !link && onOpenCapability && focused && visible && !scope ? text : ''
+  const capabilityQuery = !draftsOnly && !link && onOpenCapability && focused && visible && !scope ? text : ''
   const capabilities = useMemo<Item[]>(() => capabilityQuery
     ? findCapabilities(capabilityQuery).map((entry) => ({ kind: 'capability', entry }))
     : [], [capabilityQuery])
+  const entries = useDraftEntries(focused && visible && !link && !family &&
+    (!scope || folder !== undefined || scope === 'sessions' || scope === 'drafts'))
+  const draftQuery = draftFilter ? (draftFilter[1] ?? '') : text
+  const draftMatches = useDraftResults(entries, resolveDraftSession, draftQuery, folder)
+  const drafts = useMemo(() => draftMatches.map(row => ({ kind: 'draft' as const, ...row })), [draftMatches])
   const recordSections = useMemo(() => {
     if (link && (linkRoute === 'session' || linkRoute === 'orbit-object')) {
       return [sectionOf('links', 'Orbit links', [{ kind: 'link', href: link, route: linkRoute }], expanded)]
     }
     if (family) return conversations(family, text)
+    if (draftsOnly) return []
     if (recent) {
       const sessions = recentSessions.map(({ row, key }): Item => ({ kind: 'session', session: sessionHit(row), recentKey: key }))
       const lists = searchLists(null, { today, todos: todos ?? [], sites: sites ?? null, standing: standing ?? null })
@@ -360,17 +377,24 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
       }))
     }
     const results = answerHere ?? NO_RESULTS
-    const groups = sectionsOf(results, results.sessions.map((session) => ({ kind: 'session', session })), expanded)
+    const draftKeys = new Set(drafts.map(item => item.key))
+    const sessions: Item[] = results.sessions
+      .filter(session => session.message || !draftKeys.has(`${session.kind}:${session.id}`))
+      .map(session => ({ kind: 'session', session }))
+    const groups = sectionsOf(results, sessions, expanded)
     return typeof scope === 'string' ? groups.filter((s) => s.id === scope) : groups
-  }, [link, linkRoute, family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope])
-  const sections = useMemo(() => capabilities.length
-    ? [...recordSections, sectionOf('capabilities', 'Capabilities', capabilities, expanded)]
-    : recordSections, [recordSections, capabilities, expanded])
+  }, [link, linkRoute, family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope, draftsOnly, drafts])
+  const sections = useMemo(() => [
+    ...(drafts.length ? [sectionOf('drafts', labels.drafts, drafts, expanded)] : []),
+    ...recordSections,
+    ...(capabilities.length ? [sectionOf('capabilities', 'Capabilities', capabilities, expanded)] : []),
+  ], [recordSections, drafts, capabilities, expanded])
   // The order on screen: each section's shown rows, so the keys follow this, not the index.
-  const items = useMemo(() => sections.flatMap((s) => live || s.id === 'capabilities' ? s.shown : []), [sections, live])
+  const enabled = (id: GroupId) => live || id === 'drafts' || id === 'capabilities'
+  const items = useMemo(() => sections.flatMap((s) => live || s.id === 'drafts' || s.id === 'capabilities' ? s.shown : []), [sections, live])
   const optionId = (i: number) => `${listId}-${i}`
   const drawn = sections.length > 0
-  const open = visible && focused && (drawn || !!answered || !!family)
+  const open = visible && focused && (drawn || !!answered || !!family || draftsOnly)
   const choosing = open && items.length > 0
   // The first result until one is picked out, or when the one picked out has left the list.
   const at = Math.max(0, items.findIndex((item) => itemKey(item) === activeKey))
@@ -398,6 +422,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
       if (item.route === 'orbit-object') requestOpenLink(item.href)
       else openLink(item.href, null)
     } else if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
+    else if (item.kind === 'draft') onOpenSession(item.session, true)
     else if (item.kind === 'session') onOpenSession(item.session)
     else if (item.kind === 'capability') onOpenCapability?.(item.entry.destination)
     else onLand(item.target)
@@ -466,8 +491,8 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         aria-autocomplete="list"
         aria-activedescendant={activeId ?? undefined}
         placeholder={scope ? 'Search…' : 'Search Orbit…'}
-        title={scope ? `Search ${scopeLabel(scope)}` : onOpenCapability
-          ? 'Search sessions, tasks, sites, agents and capabilities (Command K)' : 'Search sessions, tasks, sites and agents (Command K)'}
+        title={scope ? `Search ${scopeLabel(scope)}` :
+          `Search sessions, ${draftSearch ? 'drafts, ' : ''}tasks, sites${onOpenCapability ? ', agents and capabilities' : ' and agents'} (Command K)`}
         autoComplete="off"
         spellCheck={false}
         value={query}
@@ -499,7 +524,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
                     {section.label}
                   </div>
                 ) : section.id !== 'links' && !scope && <SectionHeading id={section.id} label={section.label} onScope={changeScope} />}
-                {section.shown.map((item) => option(item, live || section.id === 'capabilities'))}
+                {section.shown.map((item) => option(item, enabled(section.id)))}
               </div>
             ))}
           </DropdownMenuList>
@@ -516,7 +541,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
             </DropdownMenuFooter>
           ) : (
             !answered?.indexingMessages && items.length === 0 &&
-            (answered || family) && (
+            (answered || family || draftsOnly) && (
               <Text variant="body-sm" tone="secondary" className={styles.status}>
                 No matches
               </Text>

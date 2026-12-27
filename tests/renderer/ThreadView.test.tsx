@@ -7,11 +7,13 @@ import { OpenExternal } from '../../src/renderer/openExternal'
 import { trackPointerFocus } from '../../src/renderer/pointerFocus'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
+import { DraftDiscovery, DraftDiscoveryContext } from '../../src/renderer/composer/draftDiscovery'
 import { draftFor, updateDraft, type Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
 import { readingPosition } from '../../src/renderer/thread/readingPosition'
+import * as pages from '../../src/renderer/thread/historyPages'
 import { useThreadHistory } from '../../src/renderer/thread/useThreadHistory'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
@@ -1570,6 +1572,24 @@ describe('ThreadView', () => {
       await screen.findByText('Reply 421')
       expect(screen.queryByText('Reply 419')).toBeNull()
       expect(size.scrollTop).toBe(500)
+    })
+
+    it('updates shifted page offsets without rebuilding the surviving message rows', async () => {
+      const build = vi.spyOn(pages, 'historyPages')
+      onTestFinished(() => build.mockRestore())
+      const items = replies(160)
+      const { view, set, emit } = show(thread({ thread: { items } }))
+      layout(view)
+      const tail = await screen.findByText('Reply 159')
+      const page = build.mock.results.at(-1)!.value[1] as pages.HistoryPage
+      const maps = vi.spyOn(page.rows, 'map')
+      onTestFinished(() => maps.mockRestore())
+      const older = replies(240).map(item => ({ ...item, id: 'old-' + item.id, text: 'Old ' + item.text }))
+      set(thread({ thread: { items: [...older, ...items] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await waitFor(() => expect(tail.closest('[data-thread-page]')).toHaveAttribute('data-start', '320'))
+      expect(screen.getByText('Reply 159')).toBe(tail)
+      expect(maps).not.toHaveBeenCalled()
     })
 
     it('keeps history bounded while typing and streaming, and catches up on request without disturbing the draft', async () => {
@@ -4035,6 +4055,145 @@ describe('ThreadView: a new session in this card', () => {
     )
     return { ...f, extra, onShow }
   }
+
+  it('reviews a response as a separate session and preserves the original reply on cancel', async () => {
+    const { extra, fake } = showWithParent(TOP, { sessionLink: 'orbit://session/claude/harbor' })
+    const answer = await screen.findByText(/the script now checks the tag first/)
+    const box = () => screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box(), { target: { value: 'Keep this reply' } })
+    const open = async () => {
+      fireEvent.contextMenu(answer)
+      fireEvent.click(screen.getByText('Send to new session…'))
+      await screen.findByText('New session from response')
+      await screen.findByRole('button', { name: 'Folder: harbor' })
+    }
+    await open()
+    expect(extra.childDefaults).toHaveBeenCalledWith(RUN_REF, 'handoff')
+    expect((box() as HTMLTextAreaElement).value).toContain('orbit://session/claude/harbor')
+    expect((box() as HTMLTextAreaElement).value).toContain('> Done: the script now checks the tag first.')
+    expect(extra.start).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(box()).toHaveValue('Keep this reply')
+    await open()
+    fireEvent.change(box(), { target: { value: 'Check this independently' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(extra.start).toHaveBeenCalledTimes(1))
+    expect(extra.start).toHaveBeenCalledWith(expect.objectContaining({ folder: '/Users/me/work/harbor', provider: 'claude', text: 'Check this independently' }))
+    expect(extra.start).not.toHaveBeenCalledWith(expect.objectContaining({ parent: expect.anything() }))
+    expect(fake.sessions.reply).not.toHaveBeenCalled()
+  })
+
+  it('moves an outside bookmark when an immediate reply files the session', async () => {
+    const f = fakeBridge(thread({ ref: OUTSIDE_REF, run: null }))
+    const onShow = vi.fn()
+    const at = (ref: SessionRef) => <ThreadView key={ref.id} bridge={f.bridge} sessionRef={ref} onShow={onShow} />
+    const view = render(at(OUTSIDE_REF))
+    const response = /the script now checks the tag first/
+    fireEvent.contextMenu(await screen.findByText(response))
+    fireEvent.click(screen.getByText('Bookmark'))
+    f.fake.sessions.reply.mockResolvedValueOnce(RUN_REF)
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Go ahead' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(onShow).toHaveBeenCalledWith(RUN_REF))
+    f.set(thread())
+    view.rerender(at(RUN_REF))
+    expect(await screen.findByLabelText('Bookmarked')).toBeInTheDocument()
+    fireEvent.contextMenu(screen.getByText(response))
+    fireEvent.click(screen.getByText('Remove bookmark'))
+    expect(screen.queryByLabelText('Bookmarked')).toBeNull()
+  })
+
+  it('only offers to bookmark a response after it has a stable message ID', async () => {
+    const snapshot = (id: string) => ({ items: [{ id, kind: 'assistant' as const, text: 'Provider response', at: null }] })
+    const f = showWithParent(TOP, { thread: snapshot('early-1') })
+    fireEvent.contextMenu(await screen.findByText('Provider response'))
+    expect(screen.getByText('Bookmark').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.pointerDown(document.body)
+    f.set(thread({ thread: snapshot('native-1') }))
+    act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+    await waitFor(() => expect(screen.getByText('Provider response').closest('li')).toHaveAttribute('data-thread-message', 'native-1'))
+    fireEvent.contextMenu(screen.getByText('Provider response'))
+    fireEvent.click(screen.getByText('Bookmark'))
+    expect(screen.getByLabelText('Bookmarked')).toBeInTheDocument()
+    fireEvent.contextMenu(screen.getByText('Provider response'))
+    fireEvent.click(screen.getByText('Remove bookmark'))
+  })
+
+  it('opens a saved draft for review while Claude owns the prompt and keeps Send blocked', async () => {
+    const f = fakeBridge(thread({ claudeTerminal: 'shared', reply: { mode: 'blocked', message: 'Use the shared prompt' } }))
+    Object.assign(f.bridge, {
+      readReplyDraft: async () => ({ revision: '1', text: 'Continue the investigation' }),
+      saveReplyDraft: vi.fn(), onReplyDraftChanged: () => () => {},
+    })
+    const handled = vi.fn()
+    const drafts: Drafts = new Map()
+    const catalog = new DraftDiscovery(drafts)
+    onTestFinished(catalog.connect(f.bridge))
+    const at = (focusDraft: boolean) => <DraftDiscoveryContext.Provider value={catalog}>
+      <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} drafts={drafts}
+        focusDraft={focusDraft} onSearchMessageHandled={handled} />
+    </DraftDiscoveryContext.Provider>
+    const view = render(at(true))
+    const box = await screen.findByRole('combobox', { name: 'Message' })
+    await waitFor(() => expect(box).toHaveValue('Continue the investigation'))
+    expect(box).toHaveFocus()
+    expect(handled).toHaveBeenCalled()
+    expect(catalog.has('run:r1')).toBe(true)
+    view.rerender(at(false))
+    fireEvent.change(box, { target: { value: '' } })
+    expect(catalog.has('run:r1')).toBe(false)
+    expect(screen.getByRole('combobox', { name: 'Message' })).toBe(box)
+    expect(box).toHaveFocus()
+    fireEvent.change(box, { target: { value: 'Replacement' } })
+    expect(box).toHaveValue('Replacement')
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(f.fake.sessions.reply).not.toHaveBeenCalled()
+  })
+
+  it('quotes only the selected text and marks the containing response without opening a session', async () => {
+    const { extra } = showWithParent()
+    const answer = await screen.findByText(/the script now checks the tag first/)
+    const range = document.createRange()
+    range.setStart(answer.firstChild!, 0)
+    range.setEnd(answer.firstChild!, 4)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    fireEvent.contextMenu(screen.getByRole('region', { name: 'Session transcript' }))
+    fireEvent.click(screen.getByText('Quote in reply'))
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('> Done\n\n')
+    window.getSelection()!.removeAllRanges()
+    fireEvent.contextMenu(answer)
+    fireEvent.click(screen.getByText('Bookmark'))
+    expect(screen.getByLabelText('Bookmarked')).toBeInTheDocument()
+    fireEvent.contextMenu(answer)
+    fireEvent.click(screen.getByText('Remove bookmark'))
+    expect(screen.queryByLabelText('Bookmarked')).toBeNull()
+    expect(extra.childDefaults).not.toHaveBeenCalled()
+  })
+
+  it('copies original Markdown and saves a reviewed task with a link back to the source', async () => {
+    const text = 'Check **the latest build**.'
+    const sessionLink = 'orbit://session/claude/harbor'
+    const { fake } = showWithParent(TOP, { sessionLink, thread: { items: [{ id: 'a', kind: 'assistant', text, at: null }] } })
+    const writeText = vi.fn(async () => {})
+    Object.assign(navigator, { clipboard: { writeText } })
+    const create = vi.fn(async () => ({ id: 'todo', text: 'Check build' }))
+    const change = vi.fn(async () => true)
+    Object.assign(fake, { todos: { create }, links: { address: async () => 'task-link', change } })
+    const answer = await screen.findByText('the latest build')
+    fireEvent.contextMenu(answer)
+    fireEvent.click(screen.getByText('Copy as Markdown'))
+    expect(writeText).toHaveBeenCalledWith(text)
+    fireEvent.contextMenu(answer)
+    fireEvent.click(screen.getByText('Add to Tasks…'))
+    const input = screen.getByLabelText('New todo')
+    expect(create).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'Check build' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(change).toHaveBeenCalledWith(sessionLink, 'task-link', 'link'))
+    expect(create).toHaveBeenCalledWith({ text: 'Check build', dueOn: null })
+  })
 
   it('opens a local upgrade report without a provider and starts a fresh investigation only on Send', async () => {
     const { extra, onShow, fake } = showWithParent(TOP, {

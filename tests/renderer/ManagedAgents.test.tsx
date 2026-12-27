@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest'
 import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
 import libraryEntries from '../../src/renderer/agents/templates.json'
 import { templatePlan } from '../../src/renderer/agents/templatePlan'
+import { planTemplates } from '../../src/renderer/agents/workflowTemplates'
 import { Agents } from '../../src/renderer/agents/Agents'
 import { asStructured, compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
@@ -820,16 +821,20 @@ it.each([
   expect(instructions).toContain(task)
   expect(screen.getByRole('button', { name: 'Install as draft' })).toBeDisabled()
   expect(api.save).not.toHaveBeenCalled()
-  fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: 'Today’s fixture session notes' } })
+  const scope = 'Today’s fixture session notes'
+  const template = planTemplates.find(template => template.name === name)!
+  const expected = templatePlan(template, scope, instructions, name)
+  fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: scope } })
   vi.mocked(api.save).mockImplementation(async definition => ({ id: 'workflow', revision: 1, definition, updatedAt: '' }))
   await click('Install as draft')
   await screen.findByRole('button', { name: 'Close' })
-  const saved = screen.getByLabelText<HTMLTextAreaElement>('Additional instructions').value
-  expect(saved).toContain('Prepare a private review or draft here.')
-  expect(saved).toContain('Do not send, change records or files, schedule actions or request additional access.')
-  expect(saved).toContain('Today’s fixture session notes')
-  expect(saved).toContain(task)
-  expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ schemaVersion: 3, name, instructions: saved }))
+  const prompt = screen.getByLabelText('Compiled prompt text').textContent
+  expect(prompt).toBe(compilePlan(expected))
+  expect(prompt).toContain('Prepare a private review or draft here.')
+  expect(prompt).toContain('Do not send, change records or files, schedule actions or request additional access.')
+  expect(prompt).toContain(scope)
+  expect(prompt).toContain(task)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(expected)
 })
 
 const savedTemplatesKey = 'orbit.plan.workflows.v1.templates'

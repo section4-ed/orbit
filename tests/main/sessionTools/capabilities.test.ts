@@ -38,6 +38,7 @@ describe('capability registry', () => {
 
   it.each([
     ['live MCP progress', 'live-mcp-progress'], ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
+    ['copy markdown', 'response-actions'], ['find bookmarks', 'saved-replies'], ['previous prompt', 'thread-navigation'],
     ['sync reply drafts', 'reply-drafts'],
     ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],

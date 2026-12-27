@@ -27,6 +27,7 @@ import type { SettingKey } from '../../shared/settingKeys'
 
 /** Something to do once on arriving at a view. */
 interface ViewIntent {
+  focusDraft?: boolean
   searchMessage?: SessionHit['message']
   voice?: VoiceStart
   victoryLap?: VictoryLap
@@ -586,8 +587,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setActionError(errorMessage(err))
     }
   }, [])
-  const viewSession = useCallback((ref: SessionRef, message?: SessionHit['message']) =>
-    act(() => select(sessionView(ref), message ? { searchMessage: { ...message } } : null)), [act, select])
+  const viewSession = useCallback((ref: SessionRef, message?: SessionHit['message'], focusDraft?: boolean) =>
+    act(() => select(sessionView(ref), focusDraft ? { focusDraft } : message ? { searchMessage: { ...message } } : null)), [act, select])
   // These go through context to every Markdown message. Board activity must not invalidate the thread.
   const openExternal = useCallback((url: string) => act(() => bridge.openExternal(url)), [act, bridge])
   const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])

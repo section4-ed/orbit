@@ -1402,7 +1402,7 @@ export class RunSupervisor {
       await this.syncLaunch(run.id, cfg)
       prior = this.requireRun(run.id).nativeRef
       relink = prior !== nativeRef
-      if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
+      if (setNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
     } catch (err) {
@@ -2813,7 +2813,7 @@ export class RunSupervisor {
     // broadcast and the hooks wait for that commit, and are never told of writes it rolls back.
     // A run.started's ref is stored whatever the run's status.
     const { cardMoved, seq, ended } = transaction(this.db, () => {
-      const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef)
+      const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged)
       const seq = appendEvent(this.db, runId, e)
       const ended = this.applyRecorded(run, e)
       // A replay can report several ends. An earlier unmatched end can move the session's status without settling this prompt.

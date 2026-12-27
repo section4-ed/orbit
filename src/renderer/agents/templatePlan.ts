@@ -1,6 +1,7 @@
 import { emptySections, type StructuredPlan } from '../../shared/agentPlan'
 import type { AgentTemplate } from './AgentTemplates'
 import library from './templates.json'
+import { reviewWorkflowPlan } from './workflowTemplates'
 
 // Short, invented cases accompany the bundled definitions. Never infer a plan
 // from arbitrary text or apply a library example to a user's replacement.
@@ -43,6 +44,8 @@ const outputLine = /^(Lead with|End with|Write a private|Aim for|Limit the entir
 export const isLibraryTemplate = (template: AgentTemplate) => library.some(entry => entry === template)
 
 export function templatePlan(template: AgentTemplate, scope: string, instructions: string, name: string): StructuredPlan {
+  const workflow = reviewWorkflowPlan(template, scope, instructions, name)
+  if (workflow) return workflow
   const plan = emptySections()
   const formatted = template.formatInstructions?.(scope, instructions)
   const definition: StructuredPlan = { schemaVersion: 3, name, instructions: formatted ?? instructions, plan }

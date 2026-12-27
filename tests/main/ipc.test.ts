@@ -2827,6 +2827,11 @@ describe('session channels', () => {
     const save = (text: string) => call('orbit:replyDraft:save', ref, before.revision, text)
     const draft = await save('An unsent thought')
     expect(await call('orbit:replyDraft:read', ref)).toEqual(draft)
+    expect(await call('orbit:replyDraft:list', [run.id])).toMatchObject([{
+      text: 'An unsent thought', session: { kind: 'run', id: run.id },
+    }])
+    expect(await call('orbit:replyDraft:list', ['unknown'])).toEqual([])
+    await expect(call('orbit:replyDraft:list', [42])).rejects.toThrow('Invalid run ids')
     expect(await save('Stale edit')).toEqual(draft)
     await expect(call('orbit:sessions:reply', ref, 'Old text', [], undefined, false, 'replaced-id')).rejects.toThrow('The session changed')
     await expect(save('/local')).rejects.toThrow('Invalid reply draft')

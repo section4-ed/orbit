@@ -44,8 +44,39 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--padding-md) var(--padding-lg);
+  flex: none;
+  gap: var(--gap-sm);
+  padding: var(--padding-sm) var(--padding-lg);
   border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.sections {
+  display: flex;
+  gap: var(--gap-sm);
+}
+
+.section {
+  padding: var(--padding-sm) var(--padding-md);
+  border: none;
+  border-radius: var(--border-radius-sm);
+  background: none;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.section:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.section[aria-selected='true'] {
+  background: var(--bg-interactive-ghost-focus);
+  color: var(--fg-primary);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .row {
@@ -90,6 +121,7 @@
   background: var(--bg-interactive-ghost-focus);
 }
 
+.section:focus-visible,
 .tab:focus-visible {
   outline: 2px solid var(--border-input-controls-primary-focus);
   outline-offset: -2px;
@@ -97,6 +129,45 @@
 
 .tab > svg {
   flex: none;
+}
+
+.bookmarks {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bookmark {
+  display: flex;
+  align-items: start;
+  gap: var(--gap-sm);
+}
+
+.bookmarkDetails {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--gap-sm) var(--gap-lg);
+  flex: 1;
+  min-width: 0;
+  padding: var(--padding-md);
+}
+
+.bookmarkTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippet {
+  display: -webkit-box;
+  grid-column: 1 / -1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .groupMark {

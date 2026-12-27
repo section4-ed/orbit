@@ -14,7 +14,7 @@ export const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.
 export function useThreadScroll(
   scrollRef: RefObject<HTMLDivElement>,
   { historyRef, fillViewport }: Pick<ReturnType<typeof useThreadHistory>, 'historyRef' | 'fillViewport'>,
-  data: SessionThread | null,
+  data: Pick<SessionThread, 'shells'> | null,
   visit: Visit | undefined,
   covered: boolean,
   wide: boolean,
@@ -29,6 +29,8 @@ export function useThreadScroll(
   const heldAt = useRef<number | null>(null)
   const followedAt = useRef<{ top: number; height: number } | null>(null)
   const replyPosition = useRef<{ top: number } | null>(null)
+  const navigationAt = useRef<number | null>(null)
+  const automaticTop = useRef<number | null>(null)
   const place = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
@@ -38,12 +40,15 @@ export function useThreadScroll(
       // `container`: only the thread scrolls, never what holds it (Chromium 140+; not yet in TypeScript's DOM types).
       first.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
       heldAt.current = el.scrollTop
+      automaticTop.current = heldAt.current
       atBottom.current = nearEnd(el)
     } else if (holdFirst.current === false && atBottom.current) {
       el.toggleAttribute('data-follow-end', true)
       const height = el.scrollHeight
       el.scrollTop = height
-      followedAt.current = { top: el.scrollTop, height }
+      const top = el.scrollTop
+      automaticTop.current = top
+      followedAt.current = { top, height }
     }
   }, [scrollRef])
   const contentRef = useRef<HTMLDivElement>(null)
@@ -64,8 +69,11 @@ export function useThreadScroll(
     if (el.dataset.transcript !== style) el.dataset.transcript = style
     if (el.dataset.timestamps !== timestamps) el.dataset.timestamps = timestamps
     el.toggleAttribute('data-time-margin', margin)
-    if (reading) restoreReadingPosition(el, position, top)
-    else place()
+    if (reading) {
+      restoreReadingPosition(el, position, top)
+      automaticTop.current = el.scrollTop
+      if (navigationAt.current !== null) navigationAt.current = automaticTop.current
+    } else place()
   }, [covered, place, scrollRef])
   // Standard and Wide can have the same outer width but different margins.
   useLayoutEffect(syncLayout, [syncLayout, wide])
@@ -91,6 +99,7 @@ export function useThreadScroll(
       holdFirst.current = false
       atBottom.current = false
       restoreReadingPosition(scrollRef.current, visit.readingPosition, visit.scroll)
+      automaticTop.current = scrollRef.current.scrollTop
     }
     holdFirst.current ??= pendingRef.current !== null
     place()
@@ -122,19 +131,44 @@ export function useThreadScroll(
     if (!atBottom.current && from) visit.threadStart = from
     else delete visit.threadStart
   }, [visit, scrollRef, historyRef])
-  const placeSearchMatch = useCallback((target: HTMLElement, scroller: HTMLDivElement) => {
+  const pauseFollowing = useCallback((scroller: HTMLDivElement) => {
     // Release approval placement and tail following before scrolling into older history.
     holdFirst.current = false
     atBottom.current = false
     followedAt.current = null
     replyPosition.current = null
     scroller.removeAttribute('data-follow-end')
+  }, [])
+  const placeSearchMatch = useCallback((target: HTMLElement, scroller: HTMLDivElement) => {
+    pauseFollowing(scroller)
+    navigationAt.current = null
     target.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+    automaticTop.current = scroller.scrollTop
     // Scroll with the previous mark cleared so picking the same message restarts the flash.
     target.setAttribute('data-search-match', '')
     scroller.focus({ preventScroll: true })
     savePosition()
-  }, [savePosition])
+  }, [pauseFollowing, savePosition])
+
+  const placeNavigation = useCallback((target?: HTMLElement) => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    pauseFollowing(scroller)
+    if (target) {
+      const offset = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop
+      scroller.scrollTop += offset
+    } else scroller.scrollTop = 0
+    // A target near the bottom is still a reading position, even if the browser clamps it to the end.
+    navigationAt.current = scroller.scrollTop
+    automaticTop.current = navigationAt.current
+    savePosition()
+  }, [pauseFollowing, savePosition, scrollRef])
+
+  const isReaderScroll = useCallback((top: number) => {
+    if (top === automaticTop.current) return false
+    automaticTop.current = null
+    return true
+  }, [])
 
   // A size change with no read (an image arriving, the window resized) keeps the same place.
   useEffect(() => {
@@ -153,12 +187,15 @@ export function useThreadScroll(
   const followEnd = useCallback(() => {
     holdFirst.current = false
     atBottom.current = true
+    navigationAt.current = null
     place()
     savePosition()
   }, [place, savePosition])
 
   const trackScroll = (el: HTMLDivElement) => {
     const top = el.scrollTop
+    if (top === navigationAt.current) return
+    navigationAt.current = null
     const end = followedAt.current
     // Scroll events may report an earlier placement after output has grown. A taller viewport can also have
     // clamped that placement against the old content before the new output arrived.
@@ -209,5 +246,5 @@ export function useThreadScroll(
     savePosition()
   }, [savePosition])
 
-  return { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, startReply }
+  return { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, placeNavigation, isReaderScroll, startReply }
 }

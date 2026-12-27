@@ -20,6 +20,14 @@ Choose **Appearance** to change colors, text and conversation style. Switch betw
 
 Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag session pins to reorder them or right-click for session pin actions. To add a site shortcut here, use the pin beside a site in **Sites**. It also appears under **Sites → Pinned**. Right-click the site in Pins to unpin it.
 
+Right-click an assistant response or select part of its text first. **Copy as Markdown** preserves the original Markdown of a full response. **Quote in reply** appends a quotation to your draft. **Add to Tasks** lets you edit a task and due date before pressing Return. Orbit links the task back to the session when a session link is available.
+
+**Send to new session** prepares a separate prompt with the excerpt, a source link when available and instructions to investigate and verify the work. Review the text, provider and project before sending. Cancel returns to your original reply. The new session starts independently.
+
+Choose **Bookmark** to mark the whole response. Open **Pins → Bookmarks** to return to it or remove it. Bookmarks stay on this Mac and leave your pin order and badge alone. **Pins → Drafts** lists unfinished session replies. Search for **drafts** in ⌘K, type part of an unsent reply, or use **drafts: invoice** to narrow the list. Selecting a draft opens the session for editing.
+
+Scroll in a conversation to reveal **Go to beginning**, **Previous prompt** and **Go to last response**. The controls disappear when you stop scrolling.
+
 The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. When you collapse the panel, the parent session’s status icon stays first, followed by its side sessions. Hover over an icon or focus it with Tab to see the task and its status. Click it or press Return to switch without expanding the panel.
 
 Use **←** and **→** beside Pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
@@ -33,6 +41,8 @@ You can also ask a session how to do something in Orbit. A listed tool can still
 For a briefing without a personal agent, open **Agents → Templates → Personal briefing**. Enter the sources and time window you approve, edit the instructions and choose **Install as draft**. Choose a provider, test the draft and run it on demand or set a schedule. The template asks for up to three decisions or commitments, with evidence and any gaps in coverage. It grants no access to your Orbit history. Supply specific session links or notes the chosen provider can read.
 
 In **Agents**, switch between **Overview**, **Templates** and **ROI**. Open an agent, then select **Agents** next to the navigation arrows to return to the same tab and filters. The main Agents icon returns to Overview.
+
+For the end of your day, choose **Agents → Templates → End-of-day wrap-up**. Specify the workday, time zone and approved sources. Review what is unfinished, what needs attention today and what can wait or be handed off overnight. To customize a managed briefing, ask your provider in an Orbit session to propose a revision and review the proposed changes before applying them.
 
 To import an agent, paste its exported JSON by itself into the Agents composer and press Enter. Review the definition locally and choose **Save draft** to keep it. This does not start an interview or enable a schedule.
 

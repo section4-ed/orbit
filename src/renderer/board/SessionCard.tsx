@@ -1,6 +1,6 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { Button, DropdownMenu, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
-import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, FilePenLine, Layers } from 'lucide-react'
 import { createContext, Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref, RefObject } from 'react'
 import { rowUrl } from '../../shared/board'
@@ -8,9 +8,10 @@ import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatAgo, NEEDS_YOU_LABEL, sameAge } from '../../shared/status'
-import { SESSION_TITLE_MAX } from '../../shared/thread'
+import { sessionKey, SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
+import { useHasDraft } from '../composer/draftDiscovery'
 import { PROVIDER_LABEL } from '../composer/send'
 import { showLinks } from '../links/LinkActions'
 import { MoreMenu, type MenuItem } from '../MenuList'
@@ -380,6 +381,7 @@ const CardView = memo(function CardView({
             {...edit.inputProps}
           />
         )}
+        <DraftMark row={row} onOpen={onView} />
         {assistant && unseen && <Tag color="lilac" aria-hidden className={styles.newTag}>New</Tag>}
         <div className={styles.iconActions}>
           {!assistant && (
@@ -705,6 +707,7 @@ export function SessionRow({
         </button>
         {row.checks?.length ? <CardChecks compact checks={row.checks} /> : null}
         {badge}
+        <DraftMark row={row} onOpen={onView} />
         <Text variant="body-xs" tone={lastVisited ? 'accent-blue' : 'tertiary'} as="span" className={sideStyles.age}>
           {lastVisited && <VisuallyHidden>Last visited side session, </VisuallyHidden>}
           {lastVisited ? <b>{time}</b> : time}
@@ -722,6 +725,17 @@ export function SessionRow({
       {sessionExtensions?.labels(row)}
       {below}
     </li>
+  )
+}
+
+function DraftMark({ row, onOpen }: { row: OutsideRow; onOpen(row: OutsideRow): void }) {
+  const present = useHasDraft(sessionKey({ type: row.kind, id: row.id }))
+  if (!present) return null
+  return (
+    <button type="button" className={styles.draftMark} aria-label={`Open draft in ${rowTitle(row)}`} onClick={() => onOpen(row)}>
+      <FilePenLine size={12} aria-hidden />
+      <Text as="span" variant="body-xs" tone="secondary">Draft</Text>
+    </button>
   )
 }
 

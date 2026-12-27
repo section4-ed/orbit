@@ -200,6 +200,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/ManagedScheduleCard.test.tsx`.
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
   Live MCP status reads only the active run and coalesces hidden or covered changes on return (`tests/renderer/LiveStatus.test.tsx`, `tests/renderer/ThreadView.test.tsx`).
+  Count bookmark updates, draft badge renders, saved reply reads and scroll lookups in
+  `tests/renderer/bookmarks.test.tsx`, `tests/renderer/draftDiscovery.test.tsx`,
+  `tests/main/store/replyDraftDiscovery.test.ts` and `tests/renderer/ThreadNavigation.test.tsx`.
   The Pins menu reads site shortcuts only while open and coalesces hidden updates on return
   (`tests/renderer/PinnedTabs.test.tsx`). Check shortcut lookups and source reads in `tests/main/sites/index.test.ts`.
   Inline Orbit links resolve displayed names locally and measure visible draft lines only.

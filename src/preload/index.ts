@@ -174,7 +174,7 @@ const orbit: OrbitBridge = {
     subagents: (ref) => ipcRenderer.invoke('orbit:sessions:subagents', ref),
     subagentPage: (ref, id, cursor) => ipcRenderer.invoke('orbit:sessions:subagentPage', ref, id, cursor),
     threadUpdate: (ref, base, opts) => ipcRenderer.invoke('orbit:sessions:thread', ref, opts, base),
-    childDefaults: (ref) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref),
+    childDefaults: (ref, purpose) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref, ...purpose ? [purpose] : []),
     setExtraFolders: (ref, folders) => ipcRenderer.invoke('orbit:sessions:setExtraFolders', ref, folders),
     watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
     unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),
@@ -365,6 +365,7 @@ const orbit: OrbitBridge = {
       }
     },
   },
+  listReplyDrafts: (runIds) => ipcRenderer.invoke('orbit:replyDraft:list', runIds),
   readReplyDraft: (ref, owner) => ipcRenderer.invoke('orbit:replyDraft:read', ref, owner),
   saveReplyDraft: (ref, revision, text, owner) => ipcRenderer.invoke('orbit:replyDraft:save', ref, revision, text, owner),
   onReplyDraftChanged(cb) {

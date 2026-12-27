@@ -7,6 +7,7 @@ import { useAction } from '../state/useAction'
 import styles from './ForYou.module.css'
 
 export interface QuickAddProps {
+  initialText?: string
   onCreate(input: NewTodo): Promise<unknown>
   /** The text field, so typing on the page can move there. */
   inputRef: RefObject<HTMLInputElement>
@@ -16,8 +17,8 @@ export interface QuickAddProps {
  * The line at the top of Tasks: the text and an optional due day; Enter saves it as Chad's own
  * follow-up with no model call. The page moves typing here through inputRef.
  */
-export function QuickAdd({ onCreate, inputRef }: QuickAddProps) {
-  const [text, setText] = useState('')
+export function QuickAdd({ onCreate, inputRef, initialText = '' }: QuickAddProps) {
+  const [text, setText] = useState(initialText)
   const [dueOn, setDueOn] = useState('')
   // The fields stay enabled while a save is in flight (disabled ones fill grey and drop focus); run() refuses a second.
   const { run, error } = useAction()

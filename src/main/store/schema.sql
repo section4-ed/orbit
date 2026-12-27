@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS reply_drafts (
   text TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS reply_drafts_unsent ON reply_drafts(run_id) WHERE text <> '';
+
 -- A first provider ID completes the original session. A replacement or
 -- project change must fence even a pending first edit from the old composer.
 CREATE TRIGGER IF NOT EXISTS reply_draft_owner AFTER UPDATE OF native_ref, provider, folder ON runs

@@ -147,12 +147,12 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       settingsError={picks.error}
       lead={(confirm) => (
         <>
-          {child && (
+          {(child || mode.handoff) && (
             <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
               <Text variant="body-sm" tone="secondary" as="span">
-                {child.originalParent ? `New child session under ${child.originalParent}` : 'New child session in this card'}
+                {!child ? 'New session from response' : child.originalParent ? `New child session under ${child.originalParent}` : 'New child session in this card'}
               </Text>
-              <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
+              <Button hierarchy="ghost" size="xs" onClick={child?.onCancel ?? mode.handoff?.onCancel} disabled={sending}>
                 Cancel
               </Button>
             </HStack>
@@ -332,7 +332,7 @@ export const readPermission = async (settings: Settings): Promise<PermissionProf
  * change; a failed save puts the pick back; `error` is why a remembered pick could not be read or saved.
  */
 function useStartPicks(mode: StartComposerMode) {
-  const child = mode.child?.defaults ?? null
+  const child = mode.child?.defaults ?? mode.handoff?.defaults ?? null
   const { preferred, saved, hidden } = useAgents()
   // Follows the preferred agent and the default stored in Settings (detection can settle it after mount, and Settings can
   // change it under a covered board) until a model is picked here; a pick then stays, unless its provider is hidden (then

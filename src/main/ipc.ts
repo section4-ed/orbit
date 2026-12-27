@@ -82,7 +82,7 @@ import { isDismissedSessionLink, resolveLink } from './deepLink'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { indexingMessages } from './store/messageIndex'
-import { MAX_QUERY, searchPaletteSessions } from './outside/sessionSearch'
+import { MAX_QUERY, savedReplyDrafts, searchPaletteSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { forgetGitPointersIn } from './git/pointer'
@@ -1168,6 +1168,7 @@ export function registerIpc(
     if (!run || (owner !== undefined && owner !== run.nativeRef)) throw new Error('Session unavailable')
     return run
   }
+  handle('orbit:replyDraft:list', (_e, ids?: unknown) => savedReplyDrafts(db, homedir(), ids === undefined ? undefined : parseIds(ids, 'run ids')))
   handle('orbit:replyDraft:read', (_e, raw: unknown, owner: unknown) => readReplyDraft(db, draftRun(raw, owner)))
   handle('orbit:replyDraft:save', (_e, raw: unknown, revision: unknown, text: unknown, owner: unknown) => {
     return saveReplyDraft(db, draftRun(raw, owner), id(revision, 'draft revision', 64), text, replyDraftChanged)
@@ -1190,7 +1191,8 @@ export function registerIpc(
     if (typeof id !== 'string' || (cursor !== null && typeof cursor !== 'string')) throw new Error('Invalid subagent page request')
     return sessionSubagentPage(sessions, parseSessionRef(ref), id, cursor)
   })
-  handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:childDefaults', (_e, ref: unknown, purpose?: unknown) =>
+    childDefaults(sessions, parseSessionRef(ref), purpose === 'handoff' ? purpose : undefined))
   handle('orbit:sessions:setExtraFolders', (_e, ref: unknown, folders: unknown) => setSessionExtraFolders(sessions, parseSessionRef(ref), folders))
   // Which of a composer's extra folders are gone, so it marks their chips (a refused send names only the first).
   handle('orbit:sessions:goneFolders', (_e, folders: unknown) => goneFolders(folders))

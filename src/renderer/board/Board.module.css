@@ -381,6 +381,24 @@
   border-radius: var(--band-radius);
 }
 
+.draftMark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.draftMark:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Its "New", beside the title: the theme's text on a stronger step of the band's lilac, so it stands out on it.
    Tripled to outrank the Tag's own `[data-color]` colors, whichever stylesheet loads last. */
 .newTag.newTag.newTag {

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react
 import { REPLY_DRAFT_LIMIT, sessionKey, validReplyText, type ReplyDraft, type SessionRef } from '../../shared/thread'
 import type { OrbitBridge } from '../../shared/types'
 import { useCovered } from '../state/covered'
-import { updateDraft, type Draft, type DraftTextChange } from './drafts'
+import { notifyDraftDiscovery, updateDraft, type Draft, type DraftSaveEcho, type DraftTextChange } from './drafts'
 
 type ReplyDraftBridge = Required<Pick<OrbitBridge, 'readReplyDraft' | 'saveReplyDraft' | 'onReplyDraftChanged'>>
 
@@ -14,7 +14,7 @@ const typedText = (draft: TextState) => draft.historyOriginal ?? draft.text
 const syncable = (draft: TextState) => !draft.localOnlyText && validReplyText(typedText(draft))
 
 export interface ReplySubmission { revision: string; retired(revision: string): void }
-interface Edit { text: string; since: number; due: number; flush: boolean }
+interface Edit { text: string; editedAt?: number; since: number; due: number; flush: boolean }
 type Status = 'checking' | 'owner-error' | 'conflict' | 'error' | 'too-long' | null
 
 /** One session's single writer. Its draft outlives the mounted composer and any IPC it started. */
@@ -27,6 +27,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
   private busy: Promise<void> | null = null
   private preparing = false
   private savingNotices: Set<string> | null = null
+  private acknowledgedSave?: DraftSaveEcho
   private ownEchoes = new Set<string>()
   private owner?: string | null
   private checkingOwner = false
@@ -39,6 +40,17 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
 
   private visible = () => this.watching && !this.covered && !document.hidden
   hasPending = () => !!this.edit || this.conflict
+
+  // Settled synced text belongs to the saved index. A composer can remain unmounted
+  // across a phone edit and still hold its previous copy.
+  localText = () => this.edit || this.conflict || !syncable(this.draft) ||
+    (this.saved && this.ownEchoes.has(this.saved.revision)) ? typedText(this.draft) : undefined
+
+  saveEcho = (key: string, revision: string) => {
+    if (key !== sessionKey(this.ref) || this.checkingOwner) return
+    if (this.acknowledgedSave?.revision === revision) return this.acknowledgedSave
+    if (this.savingNotices) return 'saving' as const
+  }
 
   matches(runId: string, bridge: OrbitBridge) {
     return this.ref.id === runId && this.bridge === bridge
@@ -59,6 +71,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
   }
 
   private notify() {
+    notifyDraftDiscovery(this.draft)
     for (const listener of this.listeners) listener()
   }
 
@@ -76,6 +89,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
     this.owner = owner
     if (previous != null && previous !== owner) {
       this.checkingOwner = true
+      this.acknowledgedSave = undefined
       this.error = false
       this.notify()
       this.readingNeeded = true
@@ -143,7 +157,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
         const now = Date.now()
         const since = this.edit?.since ?? now
         const flush = reason === 'accepted'
-        this.edit = { text, since, due: flush ? now : Math.min(now + PAUSE, since + MAX_WAIT), flush }
+        this.edit = { text, editedAt: this.draft.editedAt, since, due: flush ? now : Math.min(now + PAUSE, since + MAX_WAIT), flush }
       }
       this.error = false
     }
@@ -153,6 +167,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
 
   async submit(text: string, send: (version?: ReplySubmission) => Promise<unknown>) {
     const typed = this.draft.text
+    const editedAt = this.draft.editedAt
     if (!typed || this.draft.historyOriginal !== undefined || !syncable(this.draft) || typed.trim() !== text) return send()
     if (!this.edit && !this.savingNotices) return send(this.submittedVersion(typed))
 
@@ -163,7 +178,7 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
       if (this.busy) await this.busy
       if (this.saved && !this.conflict && !this.checkingOwner && this.saved.text !== typed && !this.error) {
         const now = Date.now()
-        this.exchange({ text: typed, since: now, due: now, flush: true }, this.saved)
+        this.exchange({ text: typed, editedAt, since: now, due: now, flush: true }, this.saved)
         await this.busy
       }
       if (this.conflict || this.checkingOwner || (!this.error && this.saved?.text !== typed)) {
@@ -252,8 +267,12 @@ class ReplyDraftSync implements NonNullable<Draft['textSync']> {
         : await this.bridge.readReplyDraft(this.ref, this.owner ?? undefined)
       if (write && expected && notices) {
         const seen = notices.delete(snapshot.revision)
-        if (!seen && this.watching && snapshot.text === write.text && snapshot.revision !== expected.revision) {
-          this.ownEchoes.add(snapshot.revision)
+        if (snapshot.text === write.text && snapshot.revision !== expected.revision) {
+          if (!this.checkingOwner) {
+            const editedAt = this.edit?.text === snapshot.text ? this.edit.editedAt : write.editedAt
+            this.acknowledgedSave = { ...snapshot, editedAt }
+          }
+          if (!seen && this.watching) this.ownEchoes.add(snapshot.revision)
         }
         this.receiveWrite(write, snapshot)
       } else this.receiveRead(snapshot)

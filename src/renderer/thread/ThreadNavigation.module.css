@@ -1,0 +1,28 @@
+.anchor {
+  position: sticky;
+  top: var(--padding-md);
+  z-index: 1;
+  height: 0;
+  /* Cancel the measure's gap so mounting the controls never shifts the transcript. */
+  margin-block-end: calc(-1 * var(--padding-2xl));
+  overflow-anchor: none;
+}
+
+.controls {
+  position: absolute;
+  inset-inline-end: 0;
+  display: flex;
+  gap: var(--gap-xs);
+  padding: var(--padding-xs);
+  background: var(--bg-elevation-1);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-md);
+}
+
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

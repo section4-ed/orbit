@@ -4,7 +4,7 @@ import { AGENTS, FOR_YOU, PLAN, SHIFTS, SITES, type View } from '../views'
 
 type FeatureTarget =
   | { kind: 'view'; view: View; label: string; setup?: SettingsSection }
-  | { kind: 'terminal'; label: string; setup?: never }
+  | { kind: 'terminal' | 'thread' | 'pins'; label: string; setup?: never }
   | { kind: 'settings'; label: string; setup: SettingsSection }
 
 /** Search navigates. The provider finder offers setup even when the primary destination is a view. */
@@ -15,6 +15,8 @@ export function featureTarget(destination: CapabilityDestination): FeatureTarget
     case 'tasks': return { kind: 'view', view: FOR_YOU, label: 'Tasks', setup: 'for-you' }
     case 'sites': return { kind: 'view', view: SITES, label: 'Sites' }
     case 'shift-queue': return { kind: 'view', view: SHIFTS, label: 'Shifts', setup: 'shifts' }
+    case 'thread': return { kind: 'thread', label: 'Session' }
+    case 'pins': return { kind: 'pins', label: 'Pins' }
     case 'session-terminal': return { kind: 'terminal', label: 'Session' }
     default: return { kind: 'settings', setup: destination, label: 'Settings' }
   }

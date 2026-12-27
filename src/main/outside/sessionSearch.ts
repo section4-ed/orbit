@@ -4,6 +4,8 @@ import { activityAt, homeRelative, rowTitle, SESSION_HITS_MAX, sessionHit } from
 import type { SessionLine } from '../../shared/outside'
 import { searchTerms } from '../../shared/text'
 import type { SessionHit } from '../../shared/types'
+import type { SavedReplyDraft } from '../../shared/thread'
+import { listReplyDrafts } from '../store/replyDrafts'
 import { iso } from '../store/sqlite'
 import { liveJobs, recordRead } from '../store/external'
 import { messageMatches } from '../store/messageIndex'
@@ -51,6 +53,18 @@ function line(m: SessionMatch, home: string): SessionLine {
       : null,
   }
   return { id: m.id, kind: 'run', provider: m.provider, ...routeField(m), title: boardRunTitle(run, firstLine(m.message ?? '')), firstMessage: '', folder, ...runActivity(run) }
+}
+
+/** Draft discovery needs only metadata for sessions with a saved reply, including those off the board. */
+export function savedReplyDrafts(db: DatabaseSync, home: string, ids?: string[]): SavedReplyDraft[] {
+  const drafts = listReplyDrafts(db, ids)
+  if (!drafts.length) return []
+  const hits = new Map(runsForMessages(db, drafts.map(draft => draft.id), FIRST_LINE_READ)
+    .map(match => [match.id, sessionHit(line(match, home))]))
+  return drafts.flatMap(({ id, revision, text }) => {
+    const session = hits.get(id)
+    return session ? [{ revision, text, session }] : []
+  })
 }
 
 /** The longest search query Orbit takes (⌘K cuts one short; read_session refuses it). */

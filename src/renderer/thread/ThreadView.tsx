@@ -3,7 +3,7 @@ import { TrackerSessionSettings } from '../settings/TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
-import { ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Bookmark, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { contextualReplyText } from '../../shared/contextualReply'
 import { errorMessage } from '../../shared/errors'
@@ -26,7 +26,7 @@ import { TicketChip } from '../board/TicketChip'
 import type { Visit } from '../state/history'
 import { Previews } from './Previews'
 import { StatusLines } from '../state/signals'
-import { draftFor, updateDraft, moveDraft, type Drafts } from '../composer/drafts'
+import { nameDraft, newDraft, type Draft, draftFor, updateDraft, moveDraft, type Drafts } from '../composer/drafts'
 import { threadPrompts } from '../composer/promptHistory'
 import { ManagedScheduleCard } from '../composer/ManagedScheduleCard'
 import { StartProposalCards } from '../composer/StartProposalCard'
@@ -68,9 +68,14 @@ import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
 import type { ShiftLink } from '../../shared/shifts'
 import { ShiftStrip } from '../shifts/ShiftLinks'
+import { ThreadNavigation } from './ThreadNavigation'
 import { useThreadHistory } from './useThreadHistory'
 import { useThreadScroll } from './useThreadScroll'
 import { tailSeen, useThreadSnapshot } from './useThreadSnapshot'
+import { useResponseActions } from './ResponseActions'
+import { useCaretAfter } from '../composer/caret'
+import { useHasDraft } from '../composer/draftDiscovery'
+import { moveBookmarks, useBookmarked } from '../tabs/bookmarks'
 import { isTextField } from '../textField'
 
 export { nearEnd } from './useThreadScroll'
@@ -85,8 +90,9 @@ export interface ThreadViewProps {
   onVisit?(id: string, link: string | null): void
   onTerminalFocus?: (result: 'focused' | 'no-folder' | 'error') => void
   /** One Search selection. A new object can jump again in the same session. */
+  focusDraft?: boolean
   searchMessage?: ThreadSearchMessage
-  onSearchMessageHandled?(message: ThreadSearchMessage): void
+  onSearchMessageHandled?(message?: ThreadSearchMessage): void
   onOpenJob?: JobOpener | undefined
   /** Shows another session: the run a reply continues in (an outside session Orbit now drives). */
   onShow(ref: SessionRef): void
@@ -97,7 +103,7 @@ export interface ThreadViewProps {
    * A session New Child Session started, with its prompt as its title until the board lists it; shows it like onShow.
    * `voice` when it was started by voice and voice carries on there.
    */
-  onStarted?(ref: SessionRef, title: string, voice: VoiceStart | undefined, top: string): void
+  onStarted?(ref: SessionRef, title: string, voice: VoiceStart | undefined, top?: string): void
   /**
    * The board card this session sits on, pinned (or unpinned) and marked done (or reopened) from here as from its pin and
    * check; null (no buttons) when on none.
@@ -154,9 +160,9 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
-  const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
+  const draft = useMemo(() => drafts ? draftFor(drafts, key) : newDraft(), [drafts, key])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
   const seen = useRef(leftOff)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -166,6 +172,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     voiceFollow(next, sent)
     // The session goes on under its new ref, and so does its draft: what was typed for it, or a reply still going out,
     // whose clear then lands in the box the view moves to. So does its width, when it was toggled.
+    moveBookmarks(key, next)
     if (drafts) moveDraft(drafts, key, sessionKey(next))
     const toggled = wideSessions.get(key)
     if (toggled !== undefined) wideSessions.set(sessionKey(next), toggled)
@@ -187,6 +194,14 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   useLayoutEffect(() => {
     if (onScreen && displayedId) onVisit?.(displayedId, link)
   }, [onScreen, onVisit, displayedId, link])
+  const title = data?.title
+  const provider = data?.provider
+  const folder = data?.folder
+  useEffect(() => {
+    if (title && provider) nameDraft(draft, {
+      kind: sessionRef.type, id: sessionRef.id, title, provider, folder: folder ?? null, activityAt: new Date().toISOString(),
+    })
+  }, [draft, sessionRef.type, sessionRef.id, title, provider, folder])
   const recorded = data?.thread?.items
   const items = recorded ?? []
   const history = useThreadHistory(recorded, visit, scrollRef)
@@ -219,7 +234,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
 
   // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
   const wide = wideSessions.get(key) ?? wideDefault
-  const { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, startReply } =
+  const { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, placeNavigation, isReaderScroll, startReply } =
     useThreadScroll(scrollRef, history, data, visit, covered, wide)
   const noteSeen = () => {
     if (!onScreen || !atBottom.current || !last || lastSeen()) return
@@ -241,7 +256,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
       return remaining.every(term => lower.includes(term.toLowerCase()))
     }
     const queued = role === 'user' && data?.queued.findLast(q => matches(shellsOf(q.id, q.text).text))
-    const index = queued ? -1 : items.findLastIndex(item => item.kind === role && matches(item.text))
+    const index = queued ? -1 : items.findLastIndex(item => item.kind === role && (searchMessage.messageId ? item.id === searchMessage.messageId : matches(item.text)))
     // A busy thread can keep refreshing. Jump as soon as a snapshot has the
     // message, but wait for a pending read before declaring it unavailable.
     if (!queued && index < 0) {
@@ -292,7 +307,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   const liveStep = useMemo(() => data?.step && unshownStep(data.step, data.thread?.items ?? []), [data?.step, data?.thread]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
-  const [child, setChild] = useState<{ defaults: ChildDefaults; title: string | null } | null>(null)
+  const [child, setChild] = useState<{ defaults: ChildDefaults; title: string | null; handoff?: Draft } | null>(null)
   const newSession = useAction()
   // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
   const [, redraw] = useReducer((n: number) => n + 1, 0)
@@ -399,12 +414,15 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
       ? {
           mode: {
             kind: 'start',
-            child: {
+            ...(child.handoff ? {
+              investigation: true,
+              handoff: { defaults: child.defaults, onCancel: () => setChild(null) },
+            } : { child: {
               defaults: child.defaults,
               // A parent that aged off the board still supplies this draft's fork context.
               originalParent: parent && sessionKey(parent) === sessionKey(child.defaults.parent) ? null : child.title,
               onCancel: () => setChild(null),
-            },
+            } }),
             onStart: async (input, voice) => {
               const open = await opensStarted(voice)
               const run = await bridge.sessions.start(input)
@@ -412,7 +430,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               if (!open) return setChild(null)
               const ref: SessionRef = { type: 'run', id: run.id }
               return new StartedNavigation(Promise.resolve().then(() => {
-                if (onStarted) return onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice, child.defaults.parent.id)
+                if (onStarted) return onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice, child.handoff ? undefined : child.defaults.parent.id)
                 return onShow(ref)
               }).catch((err: unknown) => setRunError(errorMessage(err))))
             },
@@ -420,9 +438,10 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             chooseFolder: bridge.sessions.chooseFolder,
             checkFolder: bridge.sessions.checkFolder,
             settings: bridge.settings,
-            ...(shiftTarget ? { shift: { ...shiftTarget, sourceRunId: data.run?.id } } : {}),
+            ...(shiftTarget && !child.handoff ? { shift: { ...shiftTarget, sourceRunId: data.run?.id } } : {}),
           },
-          placeholder: 'Start a new child session in this card',
+          draft: child.handoff,
+          placeholder: child.handoff ? 'Start a new session' : 'Start a new child session in this card',
         }
       : {
           mode: {
@@ -511,7 +530,41 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
 
   const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
   const managed = bridge.portable?.managed
-  const showPrompt = !!composerProps && (!shared || !terminalReady || child || draft?.text || !!draft?.files.length)
+  const actions = useResponseActions(bridge, data, setRunError)
+  const dock = useRef<HTMLDivElement>(null)
+  const placeQuote = useCaretAfter(text => updateDraft(draft, { text }))
+  const addQuote = (text: string) => {
+    const original = draft.historyOriginal ?? draft.text
+    if (draft.sending || /^[!/]/.test(original.trimStart())) {
+      setRunError('Finish the current command before adding a quote.')
+      return
+    }
+    const box = dock.current?.querySelector('textarea')
+    if (!box) return
+    const next = [original, text].filter(Boolean).join('\n\n') + '\n\n'
+    box.focus()
+    placeQuote(box, next, next.length)
+  }
+  const handoff = (text: string) => void newSession.run(async () => {
+    if (!data) return
+    const defaults = await bridge.sessions.childDefaults(data.ref, 'handoff')
+    setChild({ defaults, title: null, handoff: { ...newDraft(), text } })
+  })
+  const hasDraft = useHasDraft(key)
+  // Once a shared prompt's draft opens, clearing it to retype must not unmount the editor.
+  const [reviewingDraft, setReviewingDraft] = useState(false)
+  const draftOpen = hasDraft || focusDraft || !!draft.text || !!draft.files.length
+  useEffect(() => {
+    if (shared && draftOpen) setReviewingDraft(true)
+  }, [shared, draftOpen])
+  const showPrompt = !!composerProps && (!shared || !terminalReady || child || draftOpen || reviewingDraft)
+  useEffect(() => {
+    if (!focusDraft || covered || !data || child) return
+    const input = dock.current?.querySelector('textarea')
+    if (!input) return
+    input.focus()
+    onSearchMessageHandled?.()
+  }, [focusDraft, covered, data, child, onSearchMessageHandled])
   const view = (
     // The viewer steps through every mounted image on the page: the thread's, and those in the cards waiting on Chad.
     <div className={styles.view} data-image-scope="" data-wide={wide || undefined} data-no-prompt={!showPrompt || undefined}>
@@ -594,9 +647,13 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
           )}
         </div>
       </div>
-      <div ref={scrollRef} className={styles.scroll} data-partial-history={history.from > 0 || undefined} onScroll={onScroll}
-        tabIndex={history.from > 0 ? 0 : -1} role="region" aria-label="Session transcript">
+      {!covered && data && actions.render(!child && !data.planUpgrade && showPrompt ? addQuote : null,
+        !child && !newSession.busy && !data.planUpgrade && data.provider !== 'dot' ? handoff : null)}
+      <div ref={scrollRef} onContextMenu={actions.onContextMenu} className={styles.scroll} data-partial-history={history.from > 0 || undefined} onScroll={onScroll}
+        tabIndex={recorded?.length ? 0 : -1} role="region" aria-label="Session transcript">
         <div ref={contentRef} className={styles.measure}>
+          <ThreadNavigation active={onScreen} scrollRef={scrollRef} items={recorded} from={from} reveal={reveal}
+            showAll={history.showAll} expandHistory={expandHistory} isReaderScroll={isReaderScroll} placeNavigation={placeNavigation} />
           {loadError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {loadError}
@@ -628,6 +685,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             <ol className={styles.items} data-transcript-list="" aria-label="Thread">
               {data.thread && (
                 <RecordedItems
+                  bookmarkKey={sessionKey(data.ref)}
                   items={data.thread.items}
                   from={history.from}
                   markAt={markAt}
@@ -761,7 +819,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
         </div>
       </div>
       {composerProps && (
-        <div className={composerStyles.dock}>
+        <div ref={dock} className={composerStyles.dock}>
           <div className={styles.measure}>
             {data && (data.approvals.length > 0 || nextStep) && (
               // What the session waits on where it runs, answered from here, right above the composer: its tool approvals,
@@ -971,6 +1029,7 @@ function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: str
 }
 
 interface ItemProps {
+  bookmarkKey?: string
   item: ThreadItem
   provider: Provider
   /** Where the session works now, where a relative file link in a message is (`src/a.ts`). */
@@ -980,7 +1039,7 @@ interface ItemProps {
 }
 
 const RecordedItems = memo(function RecordedItems({
-  items, markAt, from, provider, folder, onOpenLink, onRunCommand
+  items, bookmarkKey, markAt, from, provider, folder, onOpenLink, onRunCommand
 }: Omit<ItemProps, 'item'> & {
   items: ThreadItem[]
   markAt: string | null
@@ -996,28 +1055,32 @@ const RecordedItems = memo(function RecordedItems({
     const offset = Math.max(0, from - end)
     end += rows.length
     if (offset >= rows.length) return null
-    return <MessagePage key={key} rows={rows} offset={offset} grouped={key !== 0}
-      markAt={markAt} provider={provider} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+    return <MessagePage key={key} start={key === 0 ? null : end - rows.length} bookmarkKey={bookmarkKey}
+      rows={rows} offset={offset} markAt={markAt} provider={provider} folder={folder}
+      onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
   })
 })
 
-const MessagePage = memo(function MessagePage({
-  rows, offset, grouped, markAt, ...props
-}: Omit<ItemProps, 'item'> & { rows: ThreadItem[]; offset: number; grouped: boolean; markAt: string | null }) {
-  const children = (offset ? rows.slice(offset) : rows).map((item) => (
+type PageProps = Omit<ItemProps, 'item'> & { rows: ThreadItem[]; offset: number; markAt: string | null }
+
+// Streaming skips unchanged pages. A large prepend shifts their offsets without rebuilding their rows.
+const MessagePage = memo(function MessagePage({ start, ...props }: PageProps & { start: number | null }) {
+  const messages = <MessageRows {...props} />
+  if (start === null) return messages
+  return (
+    <li role="presentation" data-thread-page="" data-start={start} data-end={start + props.rows.length}>
+      <ol role="presentation" className={styles.items}>{messages}</ol>
+    </li>
+  )
+})
+
+const MessageRows = memo(function MessageRows({ rows, offset, markAt, ...props }: PageProps) {
+  return (offset ? rows.slice(offset) : rows).map((item) => (
     <Fragment key={item.id}>
       {item.id === markAt && <LeftOffMark />}
       <Item item={item} {...props} />
     </Fragment>
   ))
-  // Keep short threads flat. Present longer ones as a single list too: give the messages explicit
-  // listitem roles so they do not inherit the presentational role of the inner ol.
-  if (!grouped) return children
-  return (
-    <li role="presentation" data-thread-page="">
-      <ol role="presentation" className={styles.items}>{children}</ol>
-    </li>
-  )
 })
 
 /** Local wall time from the provider record. Never infer a missing timestamp from a neighboring message. */
@@ -1027,8 +1090,14 @@ function clock(at: string | null): string | undefined {
   return Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 8) : undefined
 }
 
+function BookmarkMarker({ owner, id }: { owner: string; id: string }) {
+  return useBookmarked(owner, id)
+    ? <Bookmark className={styles.bookmark} size={13} fill="currentColor" role="img" aria-label="Bookmarked" />
+    : null
+}
+
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
-export const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
+export const Item = memo(function Item({ item, bookmarkKey, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {
@@ -1067,7 +1136,8 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
   }
   // The agent's words, then the files it sent with them by name (the ChatGPT dot's attachments).
   return (
-    <li role="listitem" className={styles.assistant} data-thread-message={item.id} data-clock={clock(item.at)}>
+    <li role="listitem" className={styles.assistant} data-assistant-response="" data-thread-message={item.id} data-clock={clock(item.at)}>
+      {bookmarkKey && <BookmarkMarker owner={bookmarkKey} id={item.id} />}
       <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
       {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.agentFiles} />}
     </li>

@@ -585,3 +585,18 @@
     white-space: nowrap;
   }
 }
+
+.assistant:has(> .bookmark) {
+  position: relative;
+}
+
+.scroll[data-time-margin] .assistant:has(> .bookmark) {
+  --clock-offset: calc(-100% - var(--padding-md) - 16px);
+}
+
+.bookmark {
+  position: absolute;
+  top: calc(var(--turn-inset, 0px) + 4px);
+  left: -15px;
+  color: var(--fg-accent-blue);
+}

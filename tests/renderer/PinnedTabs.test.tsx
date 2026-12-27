@@ -7,6 +7,7 @@ import { Board } from '../../src/renderer/board/Board'
 import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/orbit.fixture'
 import { FLASH_MS } from '../../src/renderer/state/useFocusFlash'
 import { PinnedRow } from '../../src/renderer/tabs/PinnedRow'
+import { hasBookmark, toggleBookmark, type Bookmark } from '../../src/renderer/tabs/bookmarks'
 import { pinnedTabs } from '../../src/renderer/tabs/pinnedTabs'
 import { collectionPinKey } from '../../src/shared/siteGroups'
 import { childPinKey, pinnedOnBoard, sessionCardKey } from '../../src/shared/board'
@@ -485,7 +486,8 @@ describe('The pinned row in the app', () => {
     })
     expect(pin).toHaveBeenCalledWith('claude:pm', false)
     await waitFor(() => expect(queryPinRow()).not.toBeInTheDocument())
-    expect(within(screen.getByRole('main').previousElementSibling as HTMLElement).queryAllByRole('tab')).toHaveLength(0)
+    expect(within(screen.getByRole('tabpanel', { name: 'Pinned' })).queryAllByRole('tab')).toHaveLength(0)
+    expect(screen.getByRole('tablist', { name: 'Pins sections' })).toBeVisible()
     await expectNavUntouched()
   })
 
@@ -620,6 +622,89 @@ describe('PinnedRow', () => {
   const xray: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'claude:pm', 'group:x'] }
   const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW), xray)
   const props = () => ({ bridge: createFixtureBridge(), pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
+
+  const sectionTab = (name: string) => within(screen.getByRole('tablist', { name: 'Pins sections' })).getByRole('tab', { name })
+
+  it('reads site shortcuts only in Pinned and renders drafts only in Drafts', async () => {
+    const p = { ...props(), bridge: createFixtureBridge({ sites: sampleSites() }) }
+    const read = vi.spyOn(p.bridge.sites, 'pins')
+    const renderDrafts = vi.fn((close: () => void) => <button onClick={close}>Continue draft</button>)
+    render(<PinnedRow {...p} renderDrafts={renderDrafts} />)
+    fireEvent.click(trigger())
+    expect(sectionTab('Pinned')).toHaveAttribute('aria-selected', 'true')
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(renderDrafts).not.toHaveBeenCalled()
+
+    sectionTab('Pinned').focus()
+    fireEvent.keyDown(sectionTab('Pinned'), { key: 'ArrowRight' })
+    const bookmarks = sectionTab('Bookmarks')
+    expect(bookmarks).toHaveFocus()
+    fireEvent.click(bookmarks)
+    expect(screen.getByRole('tabpanel', { name: 'Bookmarks' })).toHaveTextContent('No bookmarks yet')
+    expect(queryPinRow()).toBeNull()
+    const key = 'chatgpt-sites:pricing-tiers'
+    await act(async () => p.bridge.sites.pin(key, true))
+    expect(read).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(sectionTab('Drafts'))
+    expect(renderDrafts).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('tabpanel', { name: 'Drafts' })).toContainElement(screen.getByRole('button', { name: 'Continue draft' }))
+    await act(async () => {
+      await p.bridge.sites.pin(key, false)
+      await p.bridge.sites.pin(key, true)
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(sectionTab('Pinned'))
+    expect(await screen.findByRole('tab', { name: 'Pricing tier comparison' })).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(sectionTab('Pinned')).toHaveFocus()
+    fireEvent.click(sectionTab('Drafts'))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue draft' }))
+    expect(trigger()).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger()).toHaveFocus()
+  })
+
+  it('shows saved messages in date order, opens a selected message and removes it independently of pins', () => {
+    const p = props()
+    const older: Bookmark = { ref: { type: 'outside', id: 'alpha' }, messageId: 'first', title: 'Outcome review', snippet: 'The first pass is ready.', savedAt: NOW - 60_000 }
+    const newer: Bookmark = { ref: { type: 'run', id: 'beta' }, messageId: 'latest', title: 'Budget review', snippet: 'The totals match the draft.', savedAt: NOW }
+    toggleBookmark(newer)
+    toggleBookmark(older)
+    try {
+      const onBookmark = vi.fn()
+      const waiting = pinnedTabs(sessionFamilies(outside, NOW), { groups, groupOf, pinned: ['claude:s2'] })
+      render(<PinnedRow {...p} pins={waiting} onBookmark={onBookmark} />)
+      expect(trigger()).toHaveAccessibleDescription('1 pin needs attention')
+      fireEvent.click(trigger())
+      fireEvent.click(sectionTab('Bookmarks'))
+      const list = screen.getByRole('list', { name: 'Saved messages' })
+      const [first, second] = within(list).getAllByRole('listitem')
+      expect(first).toHaveTextContent(newer.title)
+      expect(first).toHaveTextContent(newer.snippet)
+      expect(first?.querySelector('time')).toHaveAttribute('datetime', new Date(newer.savedAt).toISOString())
+      expect(second).toHaveTextContent(older.title)
+
+      const remove = screen.getByRole('button', { name: `Remove bookmark for ${older.title}` })
+      remove.focus()
+      fireEvent.click(remove)
+      expect(screen.getByRole('tabpanel', { name: 'Bookmarks' })).toHaveFocus()
+      expect(screen.queryByText(older.title)).not.toBeInTheDocument()
+      expect(hasBookmark(older.ref, older.messageId)).toBe(false)
+      expect(onBookmark).not.toHaveBeenCalled()
+      expect(p.onUnpin).not.toHaveBeenCalled()
+      expect(trigger()).toHaveAccessibleDescription('1 pin needs attention')
+
+      fireEvent.click(screen.getByRole('button', { name: /^Budget review/ }))
+      expect(onBookmark).toHaveBeenCalledWith(newer)
+      expect(trigger()).toHaveAttribute('aria-expanded', 'false')
+      expect(trigger()).toHaveFocus()
+    } finally {
+      for (const bookmark of [older, newer]) {
+        if (hasBookmark(bookmark.ref, bookmark.messageId)) act(() => toggleBookmark(bookmark))
+      }
+    }
+  })
 
   it('a click opens a pinned tab by its card key', () => {
     const p = props()

@@ -33,6 +33,7 @@
 
 /* The content area: the view's scroller, and Settings over it in its own. */
 .area {
+  --composer-measure: 800px;
   position: relative;
   display: flex;
   flex: 1;
@@ -49,6 +50,25 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+/* Share the page's stacking context so composer menus can open above notices. */
+.content[data-notice] {
+  container: notice-tray / size;
+}
+
+/* When the notice floats above the dock, let the last row scroll clear of it. */
+@container notice-tray (width < 1360px) {
+  .boardScroll {
+    --notice-space: 96px;
+    scroll-padding-bottom: var(--notice-space);
+  }
+
+  .boardScroll::after {
+    content: '';
+    display: block;
+    height: var(--notice-space);
+  }
 }
 
 .setupLayer {
@@ -83,7 +103,6 @@
 
 /* The board scrolls; the composer stays on the bottom edge, as in a session's thread. */
 .boardView {
-  --composer-measure: 800px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -104,7 +123,7 @@
   scrollbar-gutter: stable;
 }
 
-/* The thread's reading measure (ThreadView.module.css), so the box sits where it does there. */
+/* Line the box up with the thread's reading column. */
 .measure {
   box-sizing: border-box;
   width: 100%;

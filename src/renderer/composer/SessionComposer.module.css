@@ -136,13 +136,21 @@
   grid-area: 1 / 1;
   width: 100%;
   min-height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
-  max-height: calc(10 * var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  --ten-lines: calc(10 * var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  max-height: var(--ten-lines);
   field-sizing: content;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--text-user);
+}
+
+/* Leave room for the notice, dock controls and usage footer as the window shrinks. */
+@container notice-tray (width < 1360px) {
+  .dock .input {
+    max-height: min(var(--ten-lines), 100cqh - 300px);
+  }
 }
 
 .markdownDraft {

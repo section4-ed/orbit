@@ -51,6 +51,32 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
+  it('keeps task cleanup inside the main pane on Home and Tasks until closed', async () => {
+    const bridge = homeBridge()
+    const fire = broadcasts(bridge)
+    const list = await bridge.todos.list()
+    const read = vi.spyOn(bridge.todos, 'list').mockResolvedValue({ ...list, cleanup: { state: 'offer', count: 2 } })
+    const finish = vi.fn(async () => {})
+    bridge.tasks.cleanup = { review: vi.fn(), keep: vi.fn(), dismiss: vi.fn(), undo: vi.fn(), finish }
+    await renderHome(bridge)
+    const pane = within(screen.getByRole('main'))
+    expect(await pane.findByText(/2 older tasks to review/)).toBeVisible()
+
+    read.mockResolvedValue({ ...list, cleanup: { state: 'undo', count: 2, batchId: 'reviewed' } })
+    await fire({ kind: 'todos' })
+    expect(await pane.findByText('Dismissed 2 tasks.')).toBeVisible()
+    expect(pane.queryByText(/older tasks to review/)).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    fireEvent.click(pane.getByRole('button', { name: /Close cleanup notice/ }))
+    await waitFor(() => expect(pane.queryByText('Dismissed 2 tasks.')).toBeNull())
+    expect(finish).toHaveBeenCalledExactlyOnceWith('reviewed')
+    read.mockResolvedValue(list)
+    await fire({ kind: 'todos' })
+    await backHome()
+    expect(screen.queryByRole('region', { name: 'Tasks cleanup' })).toBeNull()
+  })
+
   it('guards Search message hits from an unsaved Agents edit and still jumps to each message', async () => {
     vi.stubGlobal('CSS', { escape: (key: string) => key })
     onTestFinished(() => { vi.unstubAllGlobals() })

@@ -949,6 +949,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </>
   )
 
+  const cleanupNotice = viewReady && (view.kind === 'board' || view.kind === 'for-you') && orbit.taskCleanup && bridge.tasks.cleanup
+    ? <TaskCleanup api={bridge.tasks.cleanup} status={orbit.taskCleanup} />
+    : null
+
   const sessionCards = {
     families, now, order: boardOrder, layout: orbit.boardLayout, board: orbit.board,
     onOpenOutside: orbit.openOutside, onSetRowDone: familyDone.setDone,
@@ -1046,13 +1050,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {/* Settings covers the thread while voice stays on. Keep its notice with the navigation. */}
               <div ref={setVoiceBar} aria-live="polite" />
             </div>
-            {!covered && viewReady && (view.kind === 'board' || view.kind === 'for-you') && orbit.taskCleanup && bridge.tasks.cleanup && (
-              <TaskCleanup api={bridge.tasks.cleanup} status={orbit.taskCleanup} />
-            )}
             <main className={styles.area} ref={mainRef} tabIndex={-1}>
               {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
               <Covered.Provider value={covered}>
-                <div className={styles.content} {...coverProps(covered)}>
+                <div className={styles.content} data-notice={cleanupNotice ? '' : undefined} {...coverProps(covered)}>
                   {!covered && shellLines}
                   {!viewReady ? (
                     waitingFor && (
@@ -1251,6 +1252,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       />
                     </StartDock>
                   )}
+                  {!covered && cleanupNotice}
                 </div>
               </Covered.Provider>
               {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a

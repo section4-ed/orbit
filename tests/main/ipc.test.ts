@@ -173,7 +173,10 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
-  it('offers a local cleanup without a dot and notifies once per committed batch', async () => {
+  it.each([
+    ['cleanupUndo', 'open'],
+    ['cleanupFinish', 'dismissed'],
+  ])('offers local cleanup without a dot and notifies once per committed batch through %s', async (action, state) => {
     const { createTodo } = await import('../../src/main/store/todos')
     const { migrate } = await import('../../src/main/store/db')
     const ids = ['A', 'B'].map(text => createTodo(db, { by: 'for_you', origin: 'session', text, source: { provider: 'codex', nativeRef: 'example' } }).id)
@@ -189,10 +192,13 @@ describe('registerIpc before the launch check finishes', () => {
       expect(changes).not.toHaveBeenCalled()
       await call('orbit:tasks:cleanupDismiss', token, ids)
       expect(changes).toHaveBeenCalledTimes(1)
-      const { cleanup } = await call('orbit:todos:list') as { cleanup: { batchId: string } }
-      await call('orbit:tasks:cleanupUndo', cleanup.batchId)
+      const dismissed = await call('orbit:todos:list') as { cleanup: { batchId: string } }
+      expect(dismissed).toMatchObject({ cleanup: { state: 'undo', count: 2 }, todos: [{ state: 'dismissed' }, { state: 'dismissed' }] })
+      await call(`orbit:tasks:${action}`, dismissed.cleanup.batchId)
       expect(changes).toHaveBeenCalledTimes(2)
-      expect(await call('orbit:todos:list')).not.toHaveProperty('cleanup')
+      const result = await call('orbit:todos:list')
+      expect(result).not.toHaveProperty('cleanup')
+      expect(result).toMatchObject({ todos: [{ state }, { state }] })
     } finally { off() }
   })
 

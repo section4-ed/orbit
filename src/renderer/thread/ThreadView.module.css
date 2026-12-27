@@ -1,8 +1,5 @@
 /* The thread scrolls; the composer stays on the bottom edge, as on the board. */
 .view {
-  /* The reading measure. The board's composer (App.module.css) and the usage corner's gutter (UsageCorner) are sized
-     to the same 800px by hand: change them together. */
-  --measure: 800px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -16,7 +13,7 @@
 }
 
 .view:not([data-wide]) :is(.bar, .scroll) {
-  padding-left: clamp(0px, 100% - var(--measure) - var(--session-panel, 0px), var(--session-panel, 0px));
+  padding-left: clamp(0px, 100% - var(--composer-measure) - var(--session-panel, 0px), var(--session-panel, 0px));
 }
 
 .scroll {
@@ -47,7 +44,7 @@
 .measure {
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--measure);
+  max-width: var(--composer-measure);
   margin: 0 auto;
   padding: 0 var(--padding-2xl);
 }
@@ -57,7 +54,7 @@
    measure: the usage corner sits in the gutter beside it (UsageCorner). */
 .view[data-wide] .bar > .measure,
 .view[data-wide] .scroll > .measure {
-  max-width: max(var(--measure), calc(100% - 240px));
+  max-width: max(var(--composer-measure), calc(100% - 240px));
 }
 
 /* Back to the board, New Child Session and Mark done, above the scrolling thread so they stay in view however long it runs. */

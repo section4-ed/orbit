@@ -35,13 +35,13 @@
   composes: row;
 }
 
-/* Wrap within the gutter beside the centred 800px measure, rising with a thread's terminal panel. */
+/* Wrap within the gutter beside the centred composer, rising with a thread's terminal panel. */
 @container (min-width: 1120px) {
   .corner {
     position: absolute;
     right: var(--padding-xl);
     bottom: var(--terminal-panel-height, 0px);
-    max-width: calc(50% - 400px);
+    max-width: calc(50% - var(--composer-measure) / 2);
     padding-inline: 0;
   }
 
@@ -60,7 +60,7 @@
 @container (1120px <= width < 1376px) {
   .corner {
     column-gap: var(--padding-sm);
-    max-width: min(180px, 50% - 400px);
+    max-width: min(180px, 50% - var(--composer-measure) / 2);
   }
 }
 

@@ -1,14 +1,37 @@
 .notice {
+  position: absolute;
+  box-sizing: border-box;
+  left: var(--padding-lg);
+  top: var(--padding-sm);
+  align-self: safe end;
+  bottom: calc(anchor(--prompt-dock top, 0px) + var(--padding-sm));
+  max-width: min(300px, 100% - 2 * var(--padding-lg));
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: var(--gap-sm);
   padding: var(--padding-sm) var(--padding-md);
   border: var(--border-width-thin) solid var(--border-cards);
   border-radius: var(--border-radius-component-cards);
+  background: var(--bg-elevation-1);
+  box-shadow: var(--shadow-raised);
+}
+
+/* Use the empty gutter next to the composer when the notice fits there. */
+@container notice-tray (min-width: 1360px) {
+  .notice {
+    bottom: var(--padding-lg);
+    max-width: min(300px, 50% - var(--composer-measure) / 2 - 2 * var(--padding-lg));
+  }
 }
 
 .message {
   flex: 1;
+}
+
+.notice .message {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 .content {

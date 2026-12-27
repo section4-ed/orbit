@@ -5,8 +5,10 @@
  * thread view renders as React elements, so no HTML in a message is ever run: every other tag shows as its text.
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
+import { isRecord, trimmedText } from './guards'
 import { basename } from './text'
 import { httpUrl, linkKind } from './urls'
+import { hasHidden } from './visibleText'
 
 export type Inline =
   | { t: 'text'; v: string }
@@ -255,7 +257,7 @@ function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): B
   return out
 }
 
-const paragraph = (lines: string[]): Block => ({ t: 'p', c: parseInline(lines.map((l) => l.trim()).join('\n')) })
+const paragraph = (lines: string[]): Block => ({ t: 'p', c: readInline(lines.map((l) => l.trim()).join('\n'), false, true) })
 
 export function isClosingFence(line: string, mark: string): boolean {
   const trimmed = line.trim()
@@ -368,7 +370,9 @@ const AUTOLINK_AT = new RegExp(`<(${URL_SOURCE})>`, 'iy')
 const URL_START = 'hHfFoO'
 const ESCAPABLE = '\\`*_{}[]()#+-.!|~<>'
 /** The characters where inline syntax can start; everything else is plain text. */
-const SPECIAL = new Set(['\\', '\n', '`', '<', '!', '[', ...URL_START, '~', '*', '_', ':'])
+const SPECIAL = new Set(['\\', '\n', '`', '<', '!', '[', ...URL_START, '~', '*', '_', ':', '\uE200'])
+const VISUALIZE_PREFIX = '\uE200visualize\uE202'
+const VISUALIZE_END = '\uE201'
 /** A Codex file citation: `:codex-file-citation{` then `key="value"` attributes (`\"` is a quote), then `}`. */
 const FILE_CITATION_AT = /:codex-file-citation\{((?:\s*[\w-]+="(?:[^"\\]|\\.)*")*)\s*\}/y
 const ATTRIBUTE_RE = /([\w-]+)="((?:[^"\\]|\\.)*)"/g
@@ -413,6 +417,26 @@ function citedFile(attributes: string): { path: string; label: string } | null {
   return { path, label: where ? `${name} · ${where}` : name }
 }
 
+/** A standalone Codex visualization reference opens its local HTML through the ordinary file-link handler. */
+function visualizeReference(line: string): Inline {
+  const literal: Inline = { t: 'text', v: line }
+  if (!line.endsWith(VISUALIZE_END)) return literal
+  try {
+    const payload: unknown = JSON.parse(line.slice(VISUALIZE_PREFIX.length, -VISUALIZE_END.length))
+    if (!isRecord(payload)) return literal
+    const { path, title } = payload
+    if (typeof path !== 'string' || !/^\/(?!\/)/.test(path) || !/\.html?$/i.test(path) ||
+      /[\\\n\t]/.test(path) || hasHidden(path) || /\/(?:\.|\.\.)(?:\/|$)/.test(path)) return literal
+    // The payload is a filesystem path, so URL punctuation in filenames must survive the opener's URL decoding.
+    const href = 'file://' + path.split('/').map(encodeURIComponent).join('/')
+    const name = trimmedText(title)
+    const label = name && !hasHidden(name) && !/[\n\t]/.test(name) ? name : basename(path)
+    return { t: 'link', href, c: [{ t: 'text', v: `Open preview · ${label}` }] }
+  } catch {
+    return literal
+  }
+}
+
 /** Offsets cover the whole link token in the original inline source. Only explicit links have a label. */
 type InlineLinkVisitor = (start: number, end: number, href: string, label?: Inline[]) => void
 type InlineCodeVisitor = (start: number, end?: number) => void
@@ -422,10 +446,10 @@ type InlineCodeVisitor = (start: number, end?: number) => void
  * it a hard one. Inside a link's label (`inLink`) nothing becomes a link again, so links never nest.
  */
 export function parseInline(s: string, inLink = false, onLink?: InlineLinkVisitor, onCode?: InlineCodeVisitor): Inline[] {
-  return readInline(s, inLink, onLink, 0, onCode)
+  return readInline(s, inLink, false, onLink, 0, onCode)
 }
 
-function readInline(s: string, inLink: boolean, onLink: InlineLinkVisitor | undefined, offset: number, onCode?: InlineCodeVisitor): Inline[] {
+function readInline(s: string, inLink: boolean, previews: boolean, onLink?: InlineLinkVisitor, offset = 0, onCode?: InlineCodeVisitor): Inline[] {
   const out: Inline[] = []
   let text = ''
   let runStart = 0
@@ -499,6 +523,18 @@ function readInline(s: string, inLink: boolean, onLink: InlineLinkVisitor | unde
       continue
     }
 
+    if (ch === '\uE200' && previews && s.startsWith(VISUALIZE_PREFIX, i)) {
+      const newline = s.indexOf('\n', i)
+      const line = s.slice(i, newline === -1 ? s.length : newline)
+      const end = line.lastIndexOf(VISUALIZE_END) + 1 || line.length
+      const reference = line.slice(0, end)
+      const node = (i === 0 || s[i - 1] === '\n') && end === line.length
+        ? visualizeReference(reference)
+        : { t: 'text' as const, v: reference }
+      i = push(node, i, i + end)
+      continue
+    }
+
     if (ch === '<' && !inLink) {
       const auto = matchAt(AUTOLINK_AT, s, i)
       if (auto && linksTo(auto[1]!)) {
@@ -547,7 +583,7 @@ function readInline(s: string, inLink: boolean, onLink: InlineLinkVisitor | unde
     if (ch === '~' && s[i + 1] === '~') {
       const end = close(i + 2, '~~')
       if (end !== -1) {
-        i = push({ t: 'del', c: readInline(s.slice(i + 2, end), inLink, onLink, offset + i + 2, onCode) }, i, end + 2)
+        i = push({ t: 'del', c: readInline(s.slice(i + 2, end), inLink, false, onLink, offset + i + 2, onCode) }, i, end + 2)
         continue
       }
     }
@@ -561,7 +597,7 @@ function readInline(s: string, inLink: boolean, onLink: InlineLinkVisitor | unde
       if (!wordUnderscore && open < s.length && !/\s/.test(s[open]!)) {
         const end = close(open, mark)
         if (end !== -1 && !(ch === '_' && /\w/.test(s[end + mark.length] ?? ''))) {
-          i = push({ t: double ? 'strong' : 'em', c: readInline(s.slice(open, end), inLink, onLink, offset + open, onCode) }, i, end + mark.length)
+          i = push({ t: double ? 'strong' : 'em', c: readInline(s.slice(open, end), inLink, false, onLink, offset + open, onCode) }, i, end + mark.length)
           continue
         }
       }

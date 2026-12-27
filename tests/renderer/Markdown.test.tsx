@@ -87,6 +87,61 @@ describe('Markdown file links', () => {
   })
 })
 
+describe('Codex visualization links', () => {
+  const reference = (payload: string) => `\uE200visualize\uE202${payload}\uE201`
+  const marker = (path: string) => reference(JSON.stringify({ path }))
+
+  it('opens a standalone preview through the ordinary file opener only on click', () => {
+    const text = reference(JSON.stringify({ path: '/tmp/Chart #1%?.html', mode: 'wide', title: 'Chart preview' }))
+    const open = vi.fn()
+    const { container } = render(<Markdown text={`Review the chart.\n${text}\nSee [notes](https://example.com).`} onOpenLink={open} />)
+    const link = screen.getByRole('link', { name: 'Open preview · Chart preview' })
+    expect(link).toHaveAttribute('href', 'file:///tmp/Chart%20%231%25%3F.html')
+    expect(screen.getByRole('link', { name: 'notes' })).toHaveAttribute('href', 'https://example.com')
+    expect(container.querySelector('iframe, script')).toBeNull()
+    expect(container.textContent).not.toContain('\uE200')
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(link)
+    expect(open).toHaveBeenCalledExactlyOnceWith('file:///tmp/Chart%20%231%25%3F.html', null)
+  })
+
+  it('uses the filename when optional fields are absent and preserves fenced and inline examples', () => {
+    const text = marker('/tmp/example.html')
+    const { container } = show(['```text', text, '```', '', '`' + text + '`', '', '`Example across lines', text, 'ends here`', '', text].join('\n'))
+    expect(screen.getAllByRole('link')).toEqual([screen.getByRole('link', { name: 'Open preview · example.html' })])
+    expect(container.querySelector('pre code')).toHaveTextContent(text)
+    expect([...container.querySelectorAll('p code')].map(code => code.textContent)).toEqual([text, `Example across lines ${text} ends here`])
+  })
+
+  it('preserves ordinary links alongside a reference embedded in prose', () => {
+    const text = marker('https://example.net/preview.html')
+    const { container } = show(`${text} [notes](https://example.com)`)
+    expect(container).toHaveTextContent(text)
+    expect(screen.getAllByRole('link')).toEqual([screen.getByRole('link', { name: 'notes' })])
+  })
+
+  it.each([
+    reference('{broken'),
+    reference('null'),
+    reference('{"path":12}'),
+    marker('https://example.com/preview.html'),
+    marker('file://server/preview.html'),
+    marker('//server/preview.html'),
+    marker('javascript:preview.html'),
+    marker('../preview.html'),
+    marker('/tmp/preview.command'),
+    marker('/tmp/preview.html/../other.html'),
+    marker('/tmp/preview\u0000.html'),
+    marker('/tmp/preview\ud800.html'),
+    marker('/tmp/preview.html').slice(0, -1),
+    `Example ${marker('/tmp/preview.html')}`,
+  ])('leaves a malformed, unsafe, or non-standalone reference as text (%j)', (text) => {
+    const { container } = show(text)
+    expect(container.textContent).toBe(text)
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+})
+
 describe('Markdown object links', () => {
   it('keeps author formatting inside a native link and leaves web links alone', () => {
     show('See [**Notes**](orbit://meeting/one) and [the page](https://example.com).')

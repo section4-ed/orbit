@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180">
+  <filter id="grain" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".6" stitchTiles="stitch"/>
+    <!-- High-contrast luminance, with opaque alpha for the overlay blend. -->
+    <feColorMatrix values=".852 2.86 .288 0 -1.5
+                           .852 2.86 .288 0 -1.5
+                           .852 2.86 .288 0 -1.5
+                           0 0 0 0 1"/>
+  </filter>
+  <path filter="url(#grain)" d="M0 0h180v180H0z"/>
+</svg>

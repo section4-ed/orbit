@@ -40,7 +40,11 @@
       const src = img.dataset[t]
       if (img.getAttribute('src') !== src) img.setAttribute('src', src)
     }
-    for (const video of document.querySelectorAll('video[data-near="1"]')) load(video, t)
+    for (const video of document.querySelectorAll('video[data-near="1"]')) {
+      // The other preview can hide a loaded video. Refresh its poster when it returns.
+      if (video.checkVisibility?.() === false) near.observe(video)
+      else load(video, t)
+    }
   }
 
   const near = new IntersectionObserver((entries) => {
@@ -56,12 +60,8 @@
       // On screen it plays on its own unless the visitor paused it, or asked for less motion and has not pressed play.
       const chosen = target.dataset.chosen
       const play = isIntersecting && (chosen === 'play' || (chosen !== 'pause' && !still.matches))
-      // On screen before the nearness check named its source (its callback can run second): name it now.
-      if (play && !target.hasAttribute('src')) {
-        target.dataset.near = '1'
-        near.unobserve(target)
-        load(target, root.dataset.theme)
-      }
+      // The near callback may run second, including after a theme change in the other preview.
+      if (play) load(target, root.dataset.theme)
       ours(target, play ? 'play' : 'pause')
     }
   }, { threshold: 0.35 })
@@ -87,6 +87,11 @@
       apply(next)
     })
   }
+
+  // In-page navigation (Privacy on Home) keeps the sticky header mounted.
+  document.querySelector('.menu-list')?.addEventListener('click', (event) => {
+    if (event.target.closest('a')) event.currentTarget.closest('details').open = false
+  })
 
   // Some browsers scroll to a fragment without opening its enclosing disclosure.
   function revealSection() {

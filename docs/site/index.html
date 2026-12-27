@@ -55,6 +55,7 @@
       <a href="./" aria-current="page">Home</a>
       <a href="features.html">Features</a>
       <a href="themes.html">Themes</a>
+      <a href="./#privacy">Privacy</a>
     </nav>
     <div class="header-end">
       <a class="icon-button github" href="https://github.com/section4-ed/orbit" aria-label="Orbit on GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg></a>
@@ -63,7 +64,7 @@
       <details class="menu">
         <summary class="icon-button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
         <div class="menu-list">
-          <a href="./">Home</a><a href="features.html">Features</a><a href="themes.html">Themes</a>
+          <a href="./">Home</a><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="./#privacy">Privacy</a>
           <a href="https://github.com/section4-ed/orbit">GitHub</a><a href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg">Download for Mac</a>
           <a href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180">Get Orbit for iPhone</a>
         </div>
@@ -75,66 +76,69 @@
 <main>
   <div class="hero">
     <div class="wrap">
-      <h1 class="rise">Manage AI agents <span>the way you’d manage a team.</span></h1>
-      <p class="lede rise">Give Claude, Codex and Gemini different tasks in Orbit for Mac. Let them work in parallel or ask one to review another’s work.</p>
+      <p class="product rise">Orbit for Mac</p>
+      <h1 class="rise">You’ve got AI agents.<br>Run them as a team.</h1>
+      <p class="lede rise">Have Claude draft a proposal while Codex builds the demo. Schedule weekly updates and review the work in one place.</p>
       <div class="cta rise">
         <a class="button primary" href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#m-apple"/></svg>Download for Mac</a>
         <a class="button secondary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180"><svg aria-hidden="true"><use href="#i-phone"/></svg>iPhone app</a>
       </div>
-      <p class="fine rise">The <a href="features.html#iphone">iPhone companion</a> requires Orbit for Mac.</p>
+      <p class="fine rise">The <a href="features.html#iphone">iPhone app</a> requires Orbit for Mac.</p>
     </div>
     <div class="stage wrap rise">
-      <div class="orbit" aria-hidden="true"><i></i><i></i><i></i></div>
       <fieldset class="preview-picker">
         <legend class="vh">Preview Orbit</legend>
-        <label><input class="vh" type="radio" name="preview" value="sessions" checked>Sessions<span>Follow live tasks</span></label>
-        <label><input class="vh" type="radio" name="preview" value="agents">Managed agents<span>Schedule work</span></label>
+        <label>
+          <input class="vh" type="radio" name="preview" value="sessions" checked>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m0-9h12"/></svg>
+          Sessions
+        </label>
+        <label>
+          <input class="vh" type="radio" name="preview" value="agents">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="20" r="2"/><path d="m7 8 3 2m4 0 3-2m-5 7v3"/></svg>
+          Managed agents
+        </label>
       </fieldset>
       <figure class="sessions">
-        <figcaption>
-          <h2>Sessions</h2>
-          <p>Start a conversation for each task. See what’s done and where you need to step in.</p>
-        </figcaption>
+        <figcaption>See which sessions need a decision. Open one to review the request and reply.</figcaption>
         <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/hero-dark.mp4" data-light="media/hero-light.mp4" data-dark-poster="media/hero-dark-poster.avif" data-light-poster="media/hero-light-poster.avif" aria-label="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/hero-light-poster.avif"><img src="media/hero-dark-poster.avif" width="1440" height="900" alt="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></picture></noscript></div>
       </figure>
       <figure class="agents">
-        <figcaption>
-          <h2>Managed agents</h2>
-          <p>Put an agent in charge of your Friday report. Set its schedule and review each run.</p>
-        </figcaption>
+        <figcaption>Give an agent the Friday report. Set a schedule once and review each week’s draft.</figcaption>
         <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="Agents Overview with scheduled reports that need attention and running jobs"></picture></div>
       </figure>
     </div>
   </div>
 
   <section class="shifts-intro">
-    <div class="wrap">
-      <article class="feature wide">
+    <div class="night">
+      <article class="feature wrap">
         <div class="feature-text">
-          <div class="feature-head">
-            <p class="eyebrow">Shifts</p>
-            <h2>Assign work tonight. Wake up to a morning brief.</h2>
-          </div>
-          <div class="feature-body">
-            <p>Queue tasks for Night shift, then start it yourself or set a schedule. Keep your Mac awake with Orbit running. In the morning, see what finished and what needs your attention.</p>
-          </div>
+          <p class="eyebrow">Shifts</p>
+          <h2>What could be ready by morning?</h2>
+          <p>Queue up research for tomorrow’s client meeting. Start a Night shift or schedule it for later. Your morning brief tells you what’s done and what needs a decision.</p>
+          <p>Keep your Mac awake and Orbit running overnight.</p>
+          <a href="features.html#shifts">See how Shifts work →</a>
         </div>
         <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/shifts-dark.mp4" data-light="media/shifts-light.mp4" data-dark-poster="media/shifts-dark-poster.avif" data-light-poster="media/shifts-light-poster.avif" aria-label="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/shifts-light-poster.avif"><img src="media/shifts-dark-poster.avif" width="1440" height="900" alt="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></picture></noscript></div>
       </article>
+    </div>
+    <div class="wrap">
       <article class="feature">
         <div class="feature-text">
           <p class="eyebrow">Why Orbit</p>
-          <h2>Let your agents work together.</h2>
-          <p>Ask Claude to write a proposal, Codex to build the demo and Claude to review it. Follow the handoffs under one card.</p>
+          <h2>Let one agent check another’s work</h2>
+          <p>Ask Claude to check the demo Codex built against the proposal. If something’s missing, send it back to Codex. The whole exchange stays under one card.</p>
           <p>You choose which models can do the work, who can review it and whether agents can share context across providers.</p>
         </div>
         <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/handoff-light.avif"><img loading="lazy" src="media/handoff-dark.avif" data-dark="media/handoff-dark.avif" data-light="media/handoff-light.avif" width="1800" height="1125" alt="A Claude session's thread: it starts a Codex side session, relays Codex's reply, sends a fix back to the same session, and lists that Codex session under its card"></picture></div>
       </article>
+      <h2 class="tour-title">Manage the work in one place</h2>
       <div class="highlights">
         <article>
           <div>
             <p class="eyebrow">Approvals</p>
-            <h3>Step in when an agent needs you</h3>
+            <h3>Decide what gets the go-ahead</h3>
             <p class="lead">Approve a request from the board or open the conversation to check the details before you decide.</p>
           </div>
           <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
@@ -142,7 +146,7 @@
         <article>
           <div>
             <p class="eyebrow">Tasks</p>
-            <h3>Turn follow-ups into assignments</h3>
+            <h3>Assign the next step</h3>
             <p class="lead">Keep a task for yourself, send it to a new session or queue it for tonight’s shift.</p>
           </div>
           <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
@@ -150,7 +154,7 @@
         <article>
           <div>
             <p class="eyebrow">Groups</p>
-            <h3>Bring a project together</h3>
+            <h3>See the whole launch in one place</h3>
             <p class="lead">Drag sessions onto each other to follow a launch across your website, docs and app, even when different agents do the work.</p>
           </div>
           <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/drag-to-group-dark.mp4" data-light="media/drag-to-group-light.mp4" data-dark-poster="media/drag-to-group-dark-poster.avif" data-light-poster="media/drag-to-group-light-poster.avif" aria-label="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/drag-to-group-light-poster.avif"><img src="media/drag-to-group-dark-poster.avif" width="1440" height="900" alt="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></picture></noscript></div>
@@ -166,7 +170,7 @@
         <article>
           <div>
             <p class="eyebrow">Sites</p>
-            <h3>Find what your team published</h3>
+            <h3>Get back to your prototype</h3>
             <p class="lead">Browse Claude artifacts, ChatGPT Sites and pages from your own host. Pin the ones you use every day.</p>
           </div>
           <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="Sites grouped by host, with actions to copy links, open pages and manage published work"></picture></div>
@@ -174,8 +178,8 @@
         <article>
           <div>
             <p class="eyebrow">Usage</p>
-            <h3>Track usage and estimated costs</h3>
-            <p class="lead">Hover over an agent’s icon to see an estimated cost when pricing is available. Compare active agent hours with your workweek so far.</p>
+            <h3>See where your agent hours go</h3>
+            <p class="lead">Compare active agent hours with your workweek so far. Check what those agents delivered, then hover over an agent’s icon for a cost estimate when pricing is available.</p>
           </div>
           <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-no-zoom data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
         </article>
@@ -185,7 +189,7 @@
         <a class="button secondary" href="features.html">Explore all features →</a>
       </div>
       <div class="platforms">
-        <p class="eyebrow">Supported platforms</p>
+        <p class="eyebrow">Works with</p>
         <ul>
           <li><svg class="mark claude" aria-hidden="true"><use href="#m-claude"/></svg>Claude Code</li>
           <li><svg class="mark codex" aria-hidden="true"><use href="#m-codex"/></svg>Codex</li>
@@ -460,7 +464,7 @@ origin=Developer ID Application: …</span></pre>
   </section>
 
   <div class="closing narrow">
-    <h2>Give your team its first assignment.</h2>
+    <h2>What will you hand off first?</h2>
     <p>Use your existing Claude Code, Codex, Gemini or GitHub Copilot CLI account. Requires macOS 26 or later on Apple silicon. <a href="features.html#setup">Setup guide</a></p>
     <div class="cta"><a class="button primary" href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg">Download for Mac</a><a class="button secondary" href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180">Get Orbit for iPhone</a></div>
   </div>
@@ -469,7 +473,7 @@ origin=Developer ID Application: …</span></pre>
 <footer class="site-footer">
   <div class="wrap">
     <span>Orbit is MIT licensed. Not affiliated with Anthropic, OpenAI, Google or OpenRouter.</span>
-    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="https://github.com/section4-ed/orbit">GitHub</a><a href="https://github.com/section4-ed/orbit/blob/main/SECURITY.md">Security</a></nav>
+    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="https://github.com/section4-ed/orbit">GitHub</a><a href="./#privacy">Privacy</a><a href="https://github.com/section4-ed/orbit/blob/main/SECURITY.md">Security</a></nav>
   </div>
 </footer>
 

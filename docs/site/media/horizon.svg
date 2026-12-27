@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 600" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#abd4f3" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#fff2c4"/>
+      <stop offset="1" stop-color="#ffa77e"/>
+    </linearGradient>
+    <linearGradient id="east" x1=".3" y1="1" x2="1" y2="0">
+      <stop stop-color="#ed4d2f"/>
+      <stop offset=".5" stop-color="#ff786d"/>
+      <stop offset="1" stop-color="#ffb5db"/>
+    </linearGradient>
+    <linearGradient id="west" x1="0" y1=".4" x2=".85" y2=".8">
+      <stop stop-color="#2163e5"/>
+      <stop offset=".45" stop-color="#5e9dfa"/>
+      <stop offset=".83" stop-color="#6ad7cb"/>
+      <stop offset="1" stop-color="#ffd299"/>
+    </linearGradient>
+    <linearGradient id="dusk" x1=".25" y1=".9" x2="1" y2=".45">
+      <stop stop-color="#132e90"/>
+      <stop offset=".58" stop-color="#494ee8"/>
+      <stop offset="1" stop-color="#b682f4"/>
+    </linearGradient>
+    <filter id="haze" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="29"/>
+    </filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v600H0z"/>
+  <g filter="url(#haze)">
+    <path fill="url(#east)" d="M400 540C990 230 1070 420 1460 140Q1570 60 1700 50V700H400Z"/>
+    <path fill="url(#west)" d="M-100 90C210 -50 250 410 710 320L950 700H-100Z"/>
+    <path fill="url(#dusk)" d="M-100 435C120 78 740 1000 1720 165V700H-100Z"/>
+  </g>
+  <g fill="white" opacity=".85">
+    <path fill="none" stroke="white" d="M-30 440Q40 180 479 315L800 520M800 600L1070 395Q1610 -10 1640 254"/>
+    <path stroke="white" stroke-width="10" stroke-linecap="round" vector-effect="non-scaling-stroke" d="M132 279h.01M1453 166h.01"/>
+  </g>
+</svg>

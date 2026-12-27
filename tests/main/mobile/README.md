@@ -30,7 +30,7 @@ To change pins on iPhone, enable controls on the Mac as described below. Tap the
 
 ### Finish or reopen a session
 
-Use versions on both devices that support finishing sessions and enable controls on the Mac. For an older pairing, choose **Enable Work** if offered. Tap the checkmark at the top of a conversation, beside a session on **Home** or **Pinned**, or in **Session details**. Confirm the change. When your Mac confirms completion, the conversation closes and a **Done** checkmark appears on Home. For a parent, **Parent only** leaves its side sessions open. **Mark all done** also includes the available open side sessions shown in the confirmation.
+Use versions on both devices that support finishing sessions and enable controls on the Mac. For an older pairing, choose **Enable Work** if offered. On **Home**, swipe a card left or right to mark only that session done. For more options, tap the checkmark at the top of a conversation, beside a session on **Home** or **Pinned**, or in **Session details**. Confirm the change. When your Mac confirms completion, the conversation closes and a **Done** checkmark appears on Home. For a parent, **Parent only** leaves its side sessions open. **Mark all done** also includes the available open side sessions shown in the confirmation.
 
 Marking a session done also completes its open linked checks. Running turns keep working. New activity brings a session back to the board. Open a completed session in **Previous work**, **Pinned** or **Search** and reply directly. Linked checks stay done. To restore the checks closed by that mark, tap the filled checkmark and reopen the session.
 

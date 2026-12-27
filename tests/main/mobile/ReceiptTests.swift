@@ -13,6 +13,7 @@ import SwiftUI
         checkAgentActivity()
         checkPromptLayout()
         try checkThemes()
+        checkHomeSwipe()
         try checkHomeCardPalettes()
         try checkTickets()
         let session = Session()
@@ -1027,6 +1028,24 @@ import SwiftUI
         precondition(MobileTicket(id: "APP-1?x", workspace: "sample", state: nil).destination == nil)
     }
 
+    private static func checkHomeSwipe() {
+        let open = SessionCompletion(generation: "open", done: false, family: .init(generation: "family", sideCount: 1))
+        let done = SessionCompletion(generation: "done", done: true, family: nil)
+        for sign: CGFloat in [-1, 1] {
+            let short = CGSize(width: sign * 32, height: 5)
+            let full = CGSize(width: sign * 120, height: 12)
+            let diagonal = CGSize(width: sign * 120, height: 95)
+            precondition(HomeSwipe(start: full, completion: nil) == nil)
+            precondition(HomeSwipe(start: full, completion: done) == nil)
+            let swipe = HomeSwipe(start: short, completion: open)!
+            precondition(swipe.completes(full, generation: "open"))
+            precondition(!swipe.completes(short, generation: "open"), "Pulling back cancels completion")
+            precondition(!swipe.completes(diagonal, generation: "open"))
+            precondition(!swipe.completes(full, generation: "changed"))
+            precondition(HomeSwipe(start: CGSize(width: 3, height: 20), completion: open) == nil)
+        }
+    }
+
     @MainActor private static func checkHomeCardPalettes() throws {
         func family(in section: String, pin: HomePin? = nil) throws -> HomeStack {
             let parent = HomeCard(session: "family", title: "Pinned parent", folder: "Orbit", section: section,
@@ -1052,7 +1071,7 @@ import SwiftUI
             let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)
             return HomeFamilyCard(stack: stack, theme: theme, selection: .constant(expanded ? .all : nil), showToggle: true,
                                   openDisabled: false, draftStatus: { _ in nil },
-                                  open: { _ in }, setPin: { _ in })
+                                  open: { _ in }, setPin: { _ in }, setCompletion: { _, _, _ in }, swipeToDone: true)
                 .frame(width: width)
                 .environment(\.orbitTheme, wrongTheme)
                 .environment(\.colorScheme, wrongTheme.scheme)

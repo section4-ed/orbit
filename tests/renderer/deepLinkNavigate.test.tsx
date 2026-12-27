@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { settingsPlace } from '../../src/shared/navigate'
+import { outsideRow } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -92,7 +93,10 @@ describe('orbit:// links in the renderer', () => {
   })
 
   it('the menu bar asking for Release notes opens Settings on them, each time it asks, keeping the view under it', async () => {
-    const { bridge, fire } = setup('board')
+    // Keep a real Working lane underneath both navigations without rendering the entire demo workspace.
+    const { bridge, fire } = setup('board', null, {
+      outside: [outsideRow({ id: 'working', lastTurn: 'in_progress', processRunning: true })],
+    })
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Working' })
     await waitFor(() => expect(bridge.onNavigate).toHaveBeenCalled())

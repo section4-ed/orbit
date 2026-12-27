@@ -681,7 +681,7 @@ private struct Board: View {
                 Task { await device.setPin(card) }
             }, setCompletion: { card, completion, choice in
                 Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
-            }, compact: compact)
+            }, compact: compact, swipeToDone: tab == .home)
         }
     }
 
@@ -1219,6 +1219,67 @@ struct TicketBadge: View {
     }
 }
 
+struct HomeSwipe {
+    static let threshold: CGFloat = 72
+    private let generation: String
+
+    // A scroll that veers sideways must stay a scroll. The Mac's generation
+    // identifies the session and its completion state when the swipe began.
+    init?(start: CGSize, completion: SessionCompletion?) {
+        guard let completion, !completion.done, Self.horizontal(start) else { return nil }
+        generation = completion.generation
+    }
+
+    private static func horizontal(_ translation: CGSize) -> Bool {
+        abs(translation.width) > 2 * abs(translation.height)
+    }
+
+    func completes(_ translation: CGSize, generation: String) -> Bool {
+        self.generation == generation && abs(translation.width) >= Self.threshold && Self.horizontal(translation)
+    }
+}
+
+private struct SwipeToDone: ViewModifier {
+    let theme: MobileTheme
+    let completion: SessionCompletion?
+    let enabled: Bool
+    let mark: (SessionCompletion) -> Void
+    // As in SessionSwipe, GestureState can reset before onEnded.
+    @State private var origin: HomeSwipe?
+    @GestureState private var offset: CGFloat?
+
+    func body(content: Content) -> some View {
+        let distance = HomeSwipe.threshold
+        let x = offset ?? 0
+        content
+            .background(theme.surface)
+            .offset(x: x)
+            .background(alignment: x < 0 ? .trailing : .leading) {
+                if x != 0 {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2).foregroundStyle(theme.ready)
+                        .frame(width: distance)
+                        .opacity(abs(x) / distance)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+            // A horizontal drag ending inside a plain button would otherwise also open it.
+            .highPriorityGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                .updating($offset) { drag, offset, _ in
+                    if offset == nil {
+                        origin = HomeSwipe(start: drag.translation, completion: completion)
+                    }
+                    offset = origin == nil ? 0 : max(-distance, min(distance, drag.translation.width))
+                }
+                .onEnded { drag in
+                    if enabled, let completion, origin?.completes(drag.translation, generation: completion.generation) == true {
+                        mark(completion)
+                    }
+                }, including: enabled ? .all : .subviews)
+    }
+}
+
 struct HomeFamilyCard: View {
     let stack: HomeStack
     let theme: MobileTheme
@@ -1231,6 +1292,7 @@ struct HomeFamilyCard: View {
     var setPin: ((HomeCard) -> Void)? = nil
     var setCompletion: ((HomeCard, SessionCompletion, SessionCompletionChoice) -> Void)? = nil
     var compact = false
+    var swipeToDone = false
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 18.0
 
@@ -1243,14 +1305,16 @@ struct HomeFamilyCard: View {
         VStack(spacing: 0) {
             if let primary = stack.primary {
                 let hasSides = !stack.children.isEmpty && showToggle
-                if primary.sideSession == true {
-                    sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
-                    if hasSides { countsRow.padding(.horizontal, 14) }
-                } else if compact && stack.children.isEmpty {
-                    sideSession(primary, parentFolder: nil, showSideSessionLabel: false, compact: true)
-                } else {
-                    header(primary)
-                    footer(primary, hasSides: hasSides)
+                swipeable(primary) {
+                    if primary.sideSession == true {
+                        sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
+                        if hasSides { countsRow.padding(.horizontal, 14) }
+                    } else if compact && stack.children.isEmpty {
+                        sideSession(primary, parentFolder: nil, showSideSessionLabel: false, compact: true)
+                    } else {
+                        header(primary)
+                        footer(primary, hasSides: hasSides)
+                    }
                 }
                 if hasSides {
                     let drafts = stack.childDraftStatuses(draftStatus, excluding: selection)
@@ -1262,8 +1326,10 @@ struct HomeFamilyCard: View {
                     }
                     if let request = stack.review, request.id != primary.id {
                         separator.padding(.horizontal, 14)
-                        reviewButton(request)
-                        if selection?.includes(request) != true { sideTickets(request) }
+                        swipeable(request) {
+                            reviewButton(request)
+                            if selection?.includes(request) != true { sideTickets(request) }
+                        }
                     }
                 }
             } else {
@@ -1272,7 +1338,9 @@ struct HomeFamilyCard: View {
             if let selection {
                 ForEach(stack.rows(selection)) { child in
                     separator.padding(.leading, 22).padding(.trailing, 14)
-                    sideSession(child, parentFolder: stack.primary?.folder, showSideSessionLabel: false)
+                    swipeable(child) {
+                        sideSession(child, parentFolder: stack.primary?.folder, showSideSessionLabel: false)
+                    }
                 }
             }
         }
@@ -1282,6 +1350,17 @@ struct HomeFamilyCard: View {
         // Refresh the rendered family together when its palette or lane changes.
         // The board's outer stack ID still anchors scrolling and expansion.
         .id(Appearance(location: stack.location, theme: theme))
+    }
+
+    @ViewBuilder private func swipeable(_ card: HomeCard, @ViewBuilder content: () -> some View) -> some View {
+        if swipeToDone, let setCompletion {
+            VStack(spacing: 0) { content() }
+                .modifier(SwipeToDone(theme: theme, completion: card.completion, enabled: !openDisabled) {
+                    setCompletion(card, $0, .mark)
+                })
+        } else {
+            content()
+        }
     }
 
     private var separator: some View {

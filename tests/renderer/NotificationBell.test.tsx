@@ -4,8 +4,9 @@ import { App } from '../../src/renderer/App'
 import { NotificationBell } from '../../src/renderer/NotificationBell'
 import { createFixtureBridge, sampleReleases, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { todayLocal } from '../../src/shared/dates'
-import { type OrbitNotification, type PluginUpdateNotification, updateNotification, type SendingNotification } from '../../src/shared/notifications'
+import { type OrbitNotification, type SessionNotification, type PluginUpdateNotification, updateNotification, type SendingNotification } from '../../src/shared/notifications'
 import type { ChangeEvent } from '../../src/shared/types'
+import { run } from './helpers'
 import { deferred } from '../deferred'
 
 const note = (version: string, read: boolean, notes: string[] = ['Behind-the-scenes fixes and improvements.']): OrbitNotification => ({
@@ -19,7 +20,7 @@ const note = (version: string, read: boolean, notes: string[] = ['Behind-the-sce
 })
 
 /** A session's notification, sent `min` minutes ago. */
-const sent = (n: number, title: string, body: string, min: number, read = true, needsYou = false, session = 'Orbit: todo due dates'): OrbitNotification => ({
+const sent = (n: number, title: string, body: string, min: number, read = true, needsYou = false, session = 'Orbit: todo due dates'): SessionNotification => ({
   id: `session:${n}`,
   kind: 'session',
   title,
@@ -262,7 +263,7 @@ describe('NotificationBell following main', () => {
     const state = { now: initial }
     const list = vi.fn(async () => state.now)
     const bridge = {
-      notifications: { list, markAllRead: vi.fn(async () => {}) },
+      notifications: { list, openRun: vi.fn(async () => {}), markAllRead: vi.fn(async () => {}) },
       openLink: vi.fn(async () => {}),
       onChange: (cb: (e: ChangeEvent) => void) => {
         listeners.add(cb)
@@ -433,6 +434,64 @@ describe('NotificationBell in the navigation', () => {
     expect(bell()).toHaveAttribute('aria-expanded', 'true')
     expect(bell().getAttribute('aria-controls')).toBe(panel()!.id)
     expect(panel()!.id).not.toBe('')
+  })
+
+  const title = 'Orbit Managed plan upgrade'
+  const reportId = '00000002-0000-4000-8000-000000000001'
+  async function reportBell(id: string, beforePatch = false) {
+    const report = run({
+      id: reportId, provider: 'codex', title, nativeRef: null, status: 'completed', hasOutput: true,
+      outputSeenAt: beforePatch ? null : new Date().toISOString(),
+    })
+    const bridge = createFixtureBridge({
+      settings: { 'agent.preferred': 'codex' }, runs: [report, { ...report, id: 'another' }],
+      notifications: [{ ...sent(1, title, 'Upgrade summary', 5, true, false, title), link: 'run:' + id }],
+    })
+    const list = vi.spyOn(bridge.sessions, 'list')
+    if (beforePatch) list.mockResolvedValueOnce([])
+    const openLink = vi.spyOn(bridge, 'openLink')
+    const thread = vi.spyOn(bridge.sessions, 'thread')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('button', { name: 'Settings' })
+    fireEvent.click(bell())
+    const row = await within(panel()!).findByRole('button', { name: /Upgrade summary/ })
+    list.mockClear()
+    fireEvent.click(row)
+    return { openLink, thread, list, bridge }
+  }
+
+  it('opens the exact local upgrade report without a provider link or another board read', async () => {
+    const { openLink, thread, list, bridge } = await reportBell(reportId)
+    await screen.findByRole('heading', { name: title })
+    expect(await bridge.notifications.list()).toEqual([])
+    expect(thread.mock.calls[0]?.[0]).toEqual({ type: 'run', id: reportId })
+    expect(panel()).toBeNull()
+    expect(openLink).not.toHaveBeenCalled()
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('opens a fresh report ahead of its board patch, reading only that ID when marking seen', async () => {
+    const { openLink, thread, list } = await reportBell(reportId, true)
+    await screen.findByRole('heading', { name: title })
+    expect(thread.mock.calls[0]?.[0]).toEqual({ type: 'run', id: reportId })
+    expect(list).toHaveBeenCalledExactlyOnceWith([reportId])
+    expect(openLink).not.toHaveBeenCalled()
+  })
+
+  it('rejects a malformed local key before file handling or session lookup', async () => {
+    const { openLink, thread, list } = await reportBell('../report')
+    expect(await within(panel()!).findByRole('alert')).toHaveTextContent('Invalid local session link.')
+    expect(list).not.toHaveBeenCalled()
+    expect(openLink).not.toHaveBeenCalled()
+    expect(thread).not.toHaveBeenCalled()
+  })
+
+  it('leaves a missing run error in the bell without opening a namesake', async () => {
+    const { openLink, thread, list } = await reportBell('missing')
+    expect(await within(panel()!).findByRole('alert')).toHaveTextContent('This local session is no longer available.')
+    expect(list).not.toHaveBeenCalled()
+    expect(openLink).not.toHaveBeenCalled()
+    expect(thread).not.toHaveBeenCalled()
   })
 
   it('clears both alerts for a visited child and leaves other sessions and releases in the bell', async () => {

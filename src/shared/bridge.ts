@@ -559,6 +559,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   notifications: {
     /** Every notification, newest first. */
     list(): Promise<OrbitNotification[]>
+    /** Open the local run identified by a saved session notification's number. */
+    openRun(notice: number): Promise<void>
     /**
      * Marks what the bell showed read (`shown`, shownThrough): every release, the update it listed, and the sessions'
      * notifications up to the newest it listed, so one that arrived since stays unread. A `notifications` change follows

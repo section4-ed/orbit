@@ -39,7 +39,7 @@ export interface MenuBarState {
 export interface MenuBarActions {
   /** Shows a session by its session key. */
   session(key: string): void
-  /** Shows the session an orbit:// link names (a notification's). */
+  /** Opens a notification's session URL or local run key. */
   link(href: string): void
   /** Shows the Settings page for release notes, plugin updates or a sending notice. */
   settings(section: string): void

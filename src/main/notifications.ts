@@ -7,6 +7,7 @@ import { versionOrder } from '../shared/models'
 import {
   type KeptNotification,
   keptNoticeId,
+  notificationRunId,
   type OrbitNotification,
   pluginUpdateTitle,
   type Release,
@@ -98,6 +99,14 @@ const releaseTime = (r: Release): string | undefined => typeof r.at === 'string'
 
 /** Only older release histories lack the time of day. */
 const orderOf = (n: OrbitNotification): number => Date.parse(n.kind === 'release' ? n.at ?? n.date : n.at)
+
+/** Only a stored or native notification can supply a local navigation key. */
+export function localNoticeKey(db: DatabaseSync, link: string): string {
+  const id = notificationRunId(link)
+  if (!id || !stmt(db, 'SELECT 1 FROM runs WHERE id = ?').get(id))
+    throw new Error('This local session is no longer available.')
+  return link
+}
 
 /** Removing an alert never answers its request. A later notice from the same session starts fresh. */
 export function clearSessionNotices(db: DatabaseSync, link: string): boolean {
@@ -245,6 +254,15 @@ export class Notifications {
     })
     if (taken.length) this.onChange()
     return taken
+  }
+
+  /** Look up the original target at click time, even before the board has its new row. */
+  runKey(notice: unknown): string {
+    const row = typeof notice === 'number' && Number.isSafeInteger(notice)
+      ? stmt(this.db, 'SELECT link FROM session_notices WHERE id = ? AND sending IS NULL').get(notice)
+      : undefined
+    if (typeof row?.link !== 'string') throw new Error('This notification is no longer available.')
+    return localNoticeKey(this.db, row.link)
   }
 
   /** Apply the limit after merging all kinds by time. */

@@ -1709,6 +1709,16 @@ describe('outside session channels', () => {
       await call('orbit:outside:setDone', outside.id, true)
       expect(store.list()).toEqual([])
       expect(changed).toHaveBeenCalledTimes(4)
+      const local = boardRun(db)
+      const report = { ...message, link: 'run:' + local.id }
+      store.addSessionNotice(report)
+      store.addSessionNotice(other)
+      await call('orbit:sessions:clearNotices', { type: 'run', id: local.id })
+      expect(store.list().map(n => n.title)).toEqual(['Other'])
+      store.addSessionNotice(report)
+      await call('orbit:sessions:setDone', local.id, true)
+      expect(store.list().map(n => n.title)).toEqual(['Other'])
+      expect(changed).toHaveBeenCalledTimes(6)
     } finally {
       off()
     }
@@ -4018,6 +4028,24 @@ describe('registerUpdateIpc', () => {
 })
 
 describe('registerNotificationsIpc', () => {
+  it('opens only a saved local run by notice number and refuses missing or substituted targets', async () => {
+    const { Notifications } = await import('../../src/main/notifications')
+    const { boardRun } = await import('./outside/builders')
+    const read = () => ({ releases: null, error: null })
+    const store = new Notifications(db, '0.1.0', read)
+    const run = boardRun(db)
+    const key = 'run:' + run.id
+    const show = vi.fn()
+    registerNotificationsIpc(store, read, show)
+    const open = (n: unknown) => Promise.resolve().then(() => handlers.get('orbit:notifications:openRun')!(renderer.event, n))
+    for (const link of [key, 'run:missing', 'run:../report', 'orbit://session/claude/abc', 'outside:' + run.id])
+      store.addSessionNotice({ title: 'Report', session: 'Report', body: '', link })
+    const ids = db.prepare('SELECT id FROM session_notices ORDER BY id').all().map(row => row.id)
+    await open(ids[0])
+    for (const bad of [...ids.slice(1), key, String(ids[0]), 0, null, {}]) await expect(open(bad)).rejects.toThrow()
+    expect(show).toHaveBeenCalledExactlyOnceWith(key)
+  })
+
   it('lists the notifications, marks them read through the store, and gives the release history when asked', async () => {
     const { Notifications, FIRST_SEEN_VERSION_KEY } = await import('../../src/main/notifications')
     const { setSetting } = await import('../../src/main/store/settings')
@@ -4025,7 +4053,7 @@ describe('registerNotificationsIpc', () => {
     const read = vi.fn(() => history)
     const changed = vi.fn()
     setSetting(db, FIRST_SEEN_VERSION_KEY, '0.1.1')
-    registerNotificationsIpc(new Notifications(db, '0.1.2', read, { onChange: changed }), read)
+    registerNotificationsIpc(new Notifications(db, '0.1.2', read, { onChange: changed }), read, vi.fn())
     expect(read).not.toHaveBeenCalled()
     expect(await handlers.get('orbit:notifications:list')!(renderer.event)).toMatchObject([{ id: 'release:0.1.2', title: "What's new in Orbit 0.1.2", notes: ['A bell'], read: false }])
     await handlers.get('orbit:notifications:markAllRead')!(renderer.event, { sessions: null, update: null })
@@ -4037,7 +4065,7 @@ describe('registerNotificationsIpc', () => {
   it("marks the sessions' notifications read up to the newest the bell listed, and none for anything but a whole number", async () => {
     const { Notifications } = await import('../../src/main/notifications')
     const store = new Notifications(db, '0.1.0', () => ({ releases: null, error: null }))
-    registerNotificationsIpc(store, () => ({ releases: null, error: null }))
+    registerNotificationsIpc(store, () => ({ releases: null, error: null }), vi.fn())
     const notice = (title: string) => ({ title, body: '', session: 'A session', link: 'orbit://session/claude/abc' })
     store.addSessionNotice(notice('first'), 1_000)
     store.addSessionNotice(notice('second'), 2_000)
@@ -4055,7 +4083,7 @@ describe('registerNotificationsIpc', () => {
     const history = { releases: [{ version: '0.1.2', date: '2026-12-10', notes: ['A bell'] }], error: null }
     const changed = vi.fn()
     setSetting(db, FIRST_SEEN_VERSION_KEY, '0.1.1')
-    registerNotificationsIpc(new Notifications(db, '0.1.2', () => history, { onChange: changed }), () => history)
+    registerNotificationsIpc(new Notifications(db, '0.1.2', () => history, { onChange: changed }), () => history, vi.fn())
     db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = '${LAST_READ_VERSION_KEY}' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
     // ipcMain.handle turns a handler's throw into the invoke's rejection.
     await expect(Promise.resolve().then(() => handlers.get('orbit:notifications:markAllRead')!(renderer.event, { sessions: null, update: null }))).rejects.toThrow('disk I/O error')

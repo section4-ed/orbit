@@ -28,7 +28,7 @@ import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { describePending } from '../../shared/pendingPrompt'
 import { searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
-import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, keptNoticeNumber, updateNotification } from '../../shared/notifications'
+import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, notificationRunId, keptNoticeNumber, updateNotification } from '../../shared/notifications'
 import { hasTrigram, messageExcerpt, recordedMessageText, searchFolderPath, searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../../shared/housekeeping'
@@ -388,6 +388,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let tasksExtraFolders: string[] = []
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
+  let pendingPlace: string | null = null
+  const navigators = new Set<() => void>()
   let notifications = clone(seed.notifications ?? [])
   // A fixture download is the newest event.
   let readyAt = new Date().toISOString()
@@ -517,8 +519,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const clearNotices = (ref: SessionRef) => {
     const card = ref.type === 'run' ? run(ref.id) : parseCardKey(outside.find((o) => o.id === ref.id)?.cardKey ?? '')
-    if (!card || ('kind' in card && card.kind !== 'session') || !card.nativeRef) return
-    const link = sessionLink(card.provider, card.nativeRef)
+    if (!card || ('kind' in card && card.kind !== 'session')) return
+    const link = runLink(card) ?? sessionKey(ref)
     const kept = notifications.filter((n) => n.kind !== 'session' || n.link !== link)
     if (kept.length === notifications.length) return
     notifications = kept
@@ -1529,7 +1531,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const r = run(runId)
         if (!r.hasOutput || r.outputSeenAt) return
         r.outputSeenAt = new Date().toISOString()
-        runChanged(r)
+        emit({ kind: 'sessions', runIds: [runId] })
       },
     },
     pending: {
@@ -1861,6 +1863,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: marking read tells the bell only when something was unread.
     notifications: {
       list: async () => clone(listed()),
+      openRun: async (notice) => {
+        const n = notifications.find(n => n.kind === 'session' && keptNoticeNumber(n) === notice)
+        if (n?.kind !== 'session') throw new Error('This notification is no longer available.')
+        const id = notificationRunId(n.link)
+        if (!runs.some(r => r.id === id)) throw new Error('This local session is no longer available.')
+        pendingPlace = n.link
+        navigators.forEach(notify => notify())
+      },
       markAllRead: async (through) => {
         const shown = (n: OrbitNotification) =>
           n.kind === 'release' ||
@@ -2250,9 +2260,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     // The fixture has no launch to wait for.
     launched: async () => {},
-    // The fixture has no orbit:// links.
-    pendingNavigate: async () => null,
-    onNavigate: () => () => {},
+    // Local notifications use the same one-shot navigation as the app.
+    pendingNavigate: async () => {
+      const place = pendingPlace
+      pendingPlace = null
+      return place
+    },
+    onNavigate: notify => {
+      navigators.add(notify)
+      return () => navigators.delete(notify)
+    },
   }
   return bridge
 }

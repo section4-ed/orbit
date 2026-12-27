@@ -1,3 +1,5 @@
+import { SESSION_ID } from './orbitLinks'
+import { sessionFromKey } from './thread'
 import type { SendingSection } from './sending'
 
 /**
@@ -64,13 +66,21 @@ export interface SessionNotification {
   body: string
   /** The sending session's title when it was sent. */
   session: string
-  /** The orbit:// link that opens the session. */
+  /** An orbit:// session link or the local run key when there is no provider session. */
   link: string
   /** When it was sent, ISO. */
   at: string
   read: boolean
   /** Orbit's notice of the session entering Needs you, not something the session sent. */
   needsYou: boolean
+}
+
+/** Local keys belong to Orbit's own notifications, never to links in messages or external URLs. */
+export function notificationRunId(link: string): string | null {
+  if (!link.startsWith('run:')) return null
+  const ref = sessionFromKey(link)
+  if (!ref || !SESSION_ID.test(ref.id)) throw new Error('Invalid local session link.')
+  return ref.id
 }
 
 /**

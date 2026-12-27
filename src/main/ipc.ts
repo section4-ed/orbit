@@ -77,7 +77,7 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import type { Notifications } from './notifications'
-import { parseOrbitUrl, type runLink } from '../shared/orbitLinks'
+import { parseOrbitUrl } from '../shared/orbitLinks'
 import { isDismissedSessionLink, resolveLink } from './deepLink'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
@@ -879,7 +879,7 @@ export function registerIpc(
     broadcast(board)
     broadcast({ kind: 'outside' })
   })
-  const clearNotices = (session: Parameters<typeof runLink>[0]) => {
+  const clearNotices = (session: Parameters<typeof removeSessionNotices>[1]) => {
     if (removeSessionNotices(db, session)) broadcast({ kind: 'notifications' })
   }
   handle('orbit:sessions:clearNotices', (_e, ref: unknown) => {
@@ -1649,7 +1649,12 @@ export function registerUpdateIpc(version: string, updater: UpdateAccess<Pick<Up
  * Orbit's notifications and the bundled release history (`releaseNotes`, read the first time it is asked for). Marking
  * them read is saved, and a change reaches the renderer as a 'notifications' event (the store's onChange).
  */
-export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
+export function registerNotificationsIpc(
+  notifications: Pick<Notifications, 'list' | 'markAllRead' | 'runKey'>,
+  releaseNotes: () => ReleaseNotes,
+  showPlace: (key: string) => void,
+): void {
+  trustedHandle('orbit:notifications:openRun', (_e, notice: unknown) => showPlace(notifications.runKey(notice)))
   trustedHandle('orbit:notifications:list', () => notifications.list())
   // Anything but a whole number marks no session's notification read, and anything but a version no update.
   trustedHandle('orbit:notifications:markAllRead', (_e, shown: unknown) => {

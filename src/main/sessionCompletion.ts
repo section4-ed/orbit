@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ChangeEvent } from '../shared/types'
+import type { ChangeEvent, Run } from '../shared/types'
 import { runLink } from '../shared/orbitLinks'
-import type { SessionRef } from '../shared/thread'
+import { sessionKey, type SessionRef } from '../shared/thread'
 import { terminalKey } from '../shared/terminal'
 import { clearSessionNotices } from './notifications'
 import { resolveSession } from './sessions'
@@ -9,9 +9,8 @@ import { transaction } from './store/db'
 import { setSessionDone } from './store/todos'
 import type { TerminalManager } from './terminal/manager'
 
-export function removeSessionNotices(db: DatabaseSync, session: Parameters<typeof runLink>[0]) {
-  const link = runLink(session)
-  return link && clearSessionNotices(db, link)
+export function removeSessionNotices(db: DatabaseSync, session: Pick<Run, 'provider' | 'nativeRef' | 'id'>) {
+  return clearSessionNotices(db, runLink(session) ?? sessionKey({ type: 'run', id: session.id }))
 }
 
 /** Desktop and phone marks share a transaction, linked checks, named updates and idle terminal cleanup. */

@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { UNTITLED_SESSION } from '../shared/runs'
 import { formatAgo, formatWhen } from '../shared/status'
-import { noticeTone, type OrbitNotification, type PluginUpdateNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
+import { keptNoticeNumber, noticeTone, type OrbitNotification, type PluginUpdateNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
 import type { AgentNotice } from './agents/overview'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
@@ -176,7 +176,7 @@ function Rows({
   onInstallUpdate,
 }: {
   list: OrbitNotification[]
-  bridge: Pick<OrbitBridge, 'openLink'>
+  bridge: Pick<OrbitBridge, 'openLink' | 'notifications'>
   onOpened(): void
   onSettings(section: SettingsNotice['section']): void
   onInstallUpdate(): Promise<void>
@@ -240,15 +240,18 @@ function ReleaseRow({ n, when }: { n: ReleaseNotification; when: string }) {
  * as labels; one the session sent shows its title and what it said. The whole row is a button that opens the session,
  * then `onOpened` (the list closes); a failure stays under it, saying why.
  */
-function SessionRow({ n, when, bridge, onOpened }: { n: SessionNotification; when: string; bridge: Pick<OrbitBridge, 'openLink'>; onOpened(): void }) {
+function SessionRow({ n, when, bridge, onOpened }: { n: SessionNotification; when: string; bridge: Pick<OrbitBridge, 'openLink' | 'notifications'>; onOpened(): void }) {
   const opening = useAction()
+  const open = () => n.link.startsWith('run:')
+    ? bridge.notifications.openRun(keptNoticeNumber(n))
+    : bridge.openLink(n.link, null)
   return (
     <li>
       <button
         type="button"
         className={`${styles.item} ${styles.open}`}
         data-tone={noticeTone(n)}
-        onClick={() => void opening.run(() => bridge.openLink(n.link, null)).then((opened) => opened && onOpened())}
+        onClick={() => void opening.run(open).then((opened) => opened && onOpened())}
       >
         <Head title={n.session.trim() || UNTITLED_SESSION} when={when} />
         {n.needsYou ? (

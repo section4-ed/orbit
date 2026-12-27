@@ -72,6 +72,13 @@ describe('openLink', () => {
     await expect(openLink('orbit://session/claude/x', null, d)).rejects.toThrow('Orbit lists no claude session x')
   })
 
+  it('does not treat a local notification key in a message as a session link', async () => {
+    const d = deps({})
+    await expect(openLink('run:local', null, d)).rejects.toThrow('cannot tell which file')
+    expect(d.openSession).not.toHaveBeenCalled()
+    expect(d.realpath).not.toHaveBeenCalled()
+  })
+
   it('opens a document or source file in its default app', async () => {
     const d = deps({})
     await openLink('/Users/example/drafts/front-door.md', null, d)

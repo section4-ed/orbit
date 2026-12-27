@@ -74,7 +74,7 @@ import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvid
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
 import { broadcast, firstThreadOutput, forgetThreadUpdates, notifyTodos, onBroadcast, replyDraftChanged, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
-import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
+import { localNoticeKey, Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
 import { relinkedRows, rowChanges } from './rowChanges'
 import type { SessionRef } from './store/scans'
@@ -1247,7 +1247,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const desktop = (open: (link: string) => void) =>
     Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open }) : undefined
   const sessionDesktop = desktop((link) => {
-    if (link.startsWith('run:')) deepLinks.showPlace(link)
+    if (link.startsWith('run:')) showLocalNotice(link)
     else deepLinks.open(link)
   })
   // A setting that started sending session content to a company (store/settings.ts keeps its notice in the bell as it
@@ -1513,7 +1513,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
   registerVoiceIpc(liveVoice, speech, ready, () => quitGuard.quitting)
   registerUpdateIpc(runningVersion, updates)
-  registerNotificationsIpc(notifications, releaseNotes)
+  registerNotificationsIpc(notifications, releaseNotes, key => deepLinks.showPlace(key))
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
   // Usage and model reads skipped while Orbit was out of view are caught up when Chad comes back to it.
@@ -1930,6 +1930,15 @@ function menuDots(): MenuDots {
   )
 }
 
+// A stale desktop or menu notification still brings the window forward.
+function showLocalNotice(link: string): void {
+  try {
+    deepLinks.showPlace(localNoticeKey(db, link))
+  } catch {
+    deepLinks.show()
+  }
+}
+
 /** Orbit's menu bar icon, reading `state` for its dot and menu; its items open sessions and Orbit through deepLinks. */
 function openMenuBar({
   state,
@@ -1957,6 +1966,7 @@ function openMenuBar({
       session: (key) => deepLinks.showPlace(key),
       // A notification's session Orbit no longer lists still brings Orbit forward, where the bell lists it.
       link: (href) => {
+        if (href.startsWith('run:')) return showLocalNotice(href)
         try {
           deepLinks.follow(href)
         } catch (err) {

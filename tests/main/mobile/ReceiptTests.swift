@@ -6,7 +6,7 @@ import SwiftUI
         for action in ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"] {
             precondition(Request(action: action).needsAIConsent)
         }
-        for action in ["read", "receipt", "stop", "deny", "denyRequest", "work", "workReceipt", "workTaskAdd"] {
+        for action in ["read", "receipt", "saveDraft", "stop", "deny", "denyRequest", "work", "workReceipt", "workTaskAdd"] {
             precondition(!Request(action: action).needsAIConsent)
         }
 
@@ -69,6 +69,12 @@ import SwiftUI
         try await checkFastQueue()
         try await checkPendingDelivery()
         try await checkStopWriteBoundaries()
+        try await checkSharedDraftCadence()
+        try await checkDraftAccessChange()
+        try await checkSharedDraftConflicts(file)
+        try await checkSharedDraftSubmission()
+        try await checkSharedDraftParking()
+        try await checkSharedDraftReadRaces()
         print("Mobile receipts, submission, draft validation, theme and Home checks passed")
     }
 
@@ -107,6 +113,16 @@ import SwiftUI
         func tick() { current?.finish() }
     }
 
+    @MainActor private final class DraftClock {
+        var now = ContinuousClock.now
+        let sleeps = Clock()
+
+        func advance(_ duration: Duration) {
+            now = now.advanced(by: duration)
+            sleeps.tick()
+        }
+    }
+
     @MainActor private static func waitFor(_ condition: () -> Bool) async {
         for _ in 0..<10_000 {
             if condition() { return }
@@ -141,8 +157,13 @@ import SwiftUI
         }
     }
 
-    @MainActor private static func composerDevice(_ phone: FakePhone, page: ResultPage? = nil) throws -> Device {
-        let device = Device(connectPhone: { _ in phone })
+    @MainActor private static func composerDevice(_ phone: FakePhone, page: ResultPage? = nil,
+                                                  draftClock: DraftClock? = nil) throws -> Device {
+        let device = Device(connectPhone: { _ in phone }, replyDraftNow: { draftClock?.now ?? .now },
+                            replyDraftSleep: { duration in
+            if let draftClock { try await draftClock.sleeps.sleep(duration) }
+            else { try await Task.sleep(for: duration) }
+        })
         device.credential = try credential()
         device.session.phone = phone
         device.online = true
@@ -168,6 +189,307 @@ import SwiftUI
         page.controls = TurnControls(generation: generation, queue: true, steer: true, stop: true, queued: false)
         page.fastQueue = fast
         return page
+    }
+
+    @MainActor private static func checkSharedDraftCadence() async throws {
+        let phone = FakePhone()
+        let clock = DraftClock()
+        var page = threadResult("done")
+        page.completion = SessionCompletion(generation: "done", done: true, family: nil)
+        let device = try composerDevice(phone, page: page, draftClock: clock)
+        var saved = ReplyDraft(revision: "empty", text: "")
+        phone.handler = { request in
+            if request.action == "read" {
+                precondition(request.session == "done" && request.includeDone == true)
+                var result = page
+                if request.draftRevision != saved.revision { result.replyDraft = saved }
+                return result
+            }
+            precondition(request.action == "saveDraft" && request.session == "done")
+            precondition(request.id == nil && request.draftRevision == saved.revision && request.images == nil)
+            saved = ReplyDraft(revision: "r\(phone.requests.count)", text: request.text ?? "")
+            return ResultPage(status: "ok", replyDraft: saved)
+        }
+        let long = String(repeating: "📎", count: 16_000)
+        device.session.draft = long
+        precondition(device.session.composer.textWarning != nil, "Older Macs retain the legacy limit")
+        device.session.draft = ""
+        await device.update()
+        precondition(phone.requests.first?.draftRevision == "" && device.session.composer.supportsSharedReply)
+        for _ in 0..<4 { await device.update() }
+        precondition(phone.requests.count == 5 && phone.requests.dropFirst().allSatisfy { $0.draftRevision == "empty" })
+        precondition(clock.sleeps.durations.isEmpty, "Unchanged reads start no saves or timers")
+
+        device.session.draft = long + "x"
+        precondition(device.session.composer.textWarning != nil)
+        device.session.draft = long
+        precondition(device.session.composer.textWarning == nil)
+        let wire = Request(action: "saveDraft", session: "done", text: long, draftRevision: "empty")
+        let bytes = try JSONEncoder().encode(wire).count
+        precondition(bytes > 8192 && wire.fitsWire(bytes))
+        precondition(!Request(action: "steer").fitsWire(bytes))
+        precondition(Request(action: "read", session: "done", draftRevision: "").responseLimit > 64 * 1024)
+        precondition(Request(action: "read").responseLimit == 64 * 1024)
+
+        await waitFor { clock.sleeps.durations.count == 1 }
+        precondition(clock.sleeps.durations.last == .seconds(1))
+        for edit in 1...6 {
+            // Keep the most recent edit ahead of the debounce but inside the same burst.
+            clock.advance(.milliseconds(800))
+            device.session.draft = "\(edit)"
+            await waitFor { clock.sleeps.durations.count == edit + 1 }
+            precondition(phone.requests.count == 5)
+        }
+        precondition(clock.sleeps.durations.last == .milliseconds(200))
+        clock.advance(.milliseconds(200))
+        await waitFor { saved.text == "6" && device.session.thread.sharedReply.saving == nil }
+        precondition(phone.requests.filter { $0.action == "saveDraft" }.count == 1)
+        device.session.draft = "after quiet"
+        await waitFor { clock.sleeps.durations.count == 8 }
+        precondition(clock.sleeps.durations.last == .seconds(1))
+        clock.advance(.seconds(1))
+        await waitFor { saved.text == "after quiet" && device.session.thread.sharedReply.saving == nil }
+        precondition(phone.requests.filter { $0.action == "saveDraft" }.count == 2)
+        device.session.draft = "temporary"
+        device.session.draft = "after quiet"
+        clock.advance(.seconds(10))
+        device.session.draft = "fresh burst"
+        await waitFor { clock.sleeps.durations.count == 9 }
+        precondition(clock.sleeps.durations.last == .seconds(1) && saved.text == "after quiet")
+        device.session.draft = "after quiet"
+    }
+
+    @MainActor private static func checkDraftAccessChange() async throws {
+        let phone = FakePhone()
+        var page = threadResult("session")
+        let device = try composerDevice(phone, page: page)
+        page.replyDraft = ReplyDraft(revision: "initial", text: "Keep this reply")
+        phone.handler = { request in
+            if request.action == "read" { return page }
+            precondition(request.action == "reply" && request.text == "Keep this reply" && request.draftRevision == nil)
+            return ResultPage(status: "accepted")
+        }
+        await device.update()
+        precondition(device.session.composer.supportsSharedReply)
+        page.replyDraft = nil
+        page.replyDraftsDisabled = true
+        await device.update()
+        precondition(!device.session.composer.supportsSharedReply && device.session.draft == "Keep this reply")
+        await device.submit("reply", shown: WriteTarget(page))
+        precondition(device.session.draft.isEmpty && device.session.pending == nil)
+        precondition(phone.requests.filter { $0.action == "reply" }.count == 1)
+    }
+
+    @MainActor private static func checkSharedDraftConflicts(_ file: MobileAttachment) async throws {
+        let phone = FakePhone()
+        var page = threadResult("session")
+        page.attachments = true
+        let clock = DraftClock()
+        let device = try composerDevice(phone, page: page, draftClock: clock)
+        device.session.thread.composer = MobileDraft(items: [.init(file: file)])
+        let item = device.session.composer.items[0]
+        var saved = ReplyDraft(revision: "one", text: "Mac text")
+        phone.handler = { request in
+            if request.action == "read" {
+                var result = page
+                if request.draftRevision != saved.revision { result.replyDraft = saved }
+                return result
+            }
+            precondition(request.action == "saveDraft")
+            guard request.draftRevision == saved.revision else {
+                return ResultPage(status: "conflict", replyDraft: saved)
+            }
+            saved = ReplyDraft(revision: "three", text: request.text ?? "")
+            return ResultPage(status: "ok", replyDraft: saved)
+        }
+        await device.update()
+        let target = WriteTarget(page)
+        precondition(device.session.draft == "" && device.session.thread.sharedReply.conflict?.text == "Mac text")
+        await device.submit("reply", shown: target)
+        precondition(phone.requests.map(\.action) == ["read"])
+        device.resolveReplyDraft(.useSaved(revision: "one"), session: "session")
+        precondition(device.session.draft == "Mac text" && device.session.composer.items.first === item)
+        precondition(phone.requests.map(\.action) == ["read"])
+
+        device.session.draft = "Phone text"
+        saved = ReplyDraft(revision: "two", text: "New Mac text")
+        await waitFor { clock.sleeps.durations.count == 1 }
+        clock.advance(.seconds(1))
+        await waitFor { device.session.thread.sharedReply.conflict?.revision == "two" }
+        precondition(device.session.draft == "Phone text" && device.session.composer.items.first === item)
+        device.resolveReplyDraft(.keepLocal(revision: "one"), session: "session")
+        precondition(device.session.thread.sharedReply.conflict?.revision == "two")
+        device.resolveReplyDraft(.keepLocal(revision: "two"), session: "session")
+        await waitFor { device.session.thread.sharedReply.revision == "three" }
+        precondition(saved.text == "Phone text" && device.session.composer.items.first === item)
+        precondition(phone.requests.filter { $0.action == "saveDraft" }.map(\.draftRevision) == ["one", "two"])
+
+        saved = ReplyDraft(revision: "clear", text: "")
+        await device.update()
+        precondition(device.session.draft == "Phone text" && device.session.thread.sharedReply.conflict?.text == "")
+        device.resolveReplyDraft(.useSaved(revision: "clear"), session: "session")
+        precondition(device.session.draft.isEmpty && device.session.composer.items.first === item)
+    }
+
+    @MainActor private static func checkSharedDraftSubmission() async throws {
+        for action in ["reply", "queue", "steer"] {
+            let phone = FakePhone()
+            let page = action == "reply" ? threadResult("session") : workingPage()
+            let clock = DraftClock()
+            let device = try composerDevice(phone, page: page, draftClock: clock)
+            let saving = HeldRead()
+            let sending = HeldRead()
+            var saved = ReplyDraft(revision: "initial", text: "")
+            phone.handler = { request in
+                switch request.action {
+                case "read":
+                    var result = page
+                    if request.draftRevision != saved.revision { result.replyDraft = saved }
+                    return result
+                case "saveDraft":
+                    if request.text == "original" { return await saving.read() }
+                    precondition(request.draftRevision == "cleared")
+                    saved = ReplyDraft(revision: "next", text: request.text ?? "")
+                    return ResultPage(status: "ok", replyDraft: saved)
+                case action:
+                    precondition(request.draftRevision == "original" && request.text == "original" && request.id != nil)
+                    return await sending.read()
+                default: preconditionFailure("Unexpected request \(request.action)")
+                }
+            }
+            await device.update()
+            device.session.draft = "original"
+            await waitFor { clock.sleeps.durations.count == 1 }
+            clock.advance(.seconds(1))
+            await waitFor { saving.waiting }
+            let submission = Task { await device.submit(action, shown: WriteTarget(page)) }
+            await waitFor { device.session.busy }
+            precondition(phone.requests.filter { $0.action == action }.isEmpty)
+            saved = ReplyDraft(revision: "original", text: "original")
+            saving.release(ResultPage(status: "ok", replyDraft: saved))
+            await waitFor { sending.waiting }
+            device.session.draft = "next"
+            saved = ReplyDraft(revision: "cleared", text: "")
+            sending.release(ResultPage(status: action == "queue" ? "queued" : "accepted"))
+            await submission.value
+            precondition(device.session.draft == "next")
+            precondition(phone.requests.last?.draftRevision == "", "Re-read the revision after the receipt")
+
+            // Leaving immediately flushes the edit made during submission.
+            device.backToHome()
+            await waitFor { saved.revision == "next" }
+            precondition(phone.requests.filter { $0.action == "saveDraft" }.map(\.text) == ["original", "next"])
+            precondition(phone.requests.filter { $0.action == action }.count == 1)
+        }
+    }
+
+    @MainActor private static func checkSharedDraftParking() async throws {
+        let phone = FakePhone()
+        let page = threadResult("session")
+        let clock = DraftClock()
+        let device = try composerDevice(phone, page: page, draftClock: clock)
+        let held = HeldRead()
+        var saved = ReplyDraft(revision: "initial", text: "")
+        phone.handler = { request in
+            if request.action == "read" {
+                var result = page
+                if request.draftRevision != saved.revision { result.replyDraft = saved }
+                return result
+            }
+            precondition(request.action == "saveDraft")
+            if request.text == "first" { return await held.read() }
+            let next = saved.revision == "first" ? "second" : "third"
+            precondition(request.text == next && request.draftRevision == saved.revision)
+            saved = ReplyDraft(revision: next, text: next)
+            return ResultPage(status: "ok", replyDraft: saved)
+        }
+        await device.update()
+        device.session.draft = "first"
+        device.sceneChanged(.inactive)
+        await waitFor { held.waiting }
+        device.sceneChanged(.active)
+        device.session.draft = "second"
+        device.backToHome()
+        precondition(device.threadID == nil && device.retainedThreadCount == 1)
+        saved = ReplyDraft(revision: "first", text: "first")
+        held.release(ResultPage(status: "ok", replyDraft: saved))
+        await waitFor { saved.revision == "second" }
+        device.selectThread("session")
+        await waitFor { device.session.thread.sharedReply.saving == nil }
+        await device.update()
+        precondition(device.session.draft == "second" && phone.requests.last?.draftRevision == "second")
+        precondition(phone.requests.map(\.action) == ["read", "saveDraft", "saveDraft", "read"])
+
+        // If the scene goes straight to the background, keep the local edit for reconnect.
+        device.session.draft = "third"
+        device.sceneChanged(.background)
+        precondition(!device.online && saved.text == "second")
+        device.sceneChanged(.active)
+        await device.reconnect()
+        precondition(device.online && device.session.draft == "third" && phone.requests.last?.draftRevision == "")
+        await waitFor { clock.sleeps.durations.count == 1 }
+        clock.advance(.seconds(1))
+        await waitFor { saved.text == "third" }
+        precondition(phone.requests.filter { $0.action == "saveDraft" }.count == 3)
+    }
+
+    @MainActor private static func checkSharedDraftReadRaces() async throws {
+        let phone = FakePhone()
+        let page = threadResult("session")
+        let clock = DraftClock()
+        let device = try composerDevice(phone, page: page, draftClock: clock)
+        let held = HeldRead()
+        var holdRead = false
+        var loseSave = false
+        var saved = ReplyDraft(revision: "initial", text: "")
+        phone.handler = { request in
+            switch request.action {
+            case "read":
+                if holdRead { return await held.read() }
+                var result = page
+                if request.draftRevision != saved.revision { result.replyDraft = saved }
+                return result
+            case "saveDraft":
+                precondition(request.draftRevision == saved.revision)
+                saved = ReplyDraft(revision: "saved-\(phone.requests.count)", text: request.text ?? "")
+                if loseSave { throw PilotError.emptyResponse }
+                return ResultPage(status: "ok", replyDraft: saved)
+            case "reply":
+                precondition(request.draftRevision == saved.revision)
+                saved = ReplyDraft(revision: "mac-edit", text: "New Mac text")
+                return ResultPage(status: "stale")
+            default: preconditionFailure("Unexpected request \(request.action)")
+            }
+        }
+        await device.update()
+        holdRead = true
+        let reading = Task { await device.update() }
+        await waitFor { held.waiting }
+        device.session.draft = "Phone version"
+        await waitFor { clock.sleeps.durations.count == 1 }
+        clock.advance(.seconds(1))
+        await waitFor { device.session.thread.sharedReply.revision == saved.revision && saved.text == "Phone version" }
+        let currentRevision = saved.revision
+        var oldPage = page
+        oldPage.replyDraft = ReplyDraft(revision: "old-response", text: "Older Mac text")
+        held.release(oldPage)
+        await reading.value
+        holdRead = false
+        precondition(device.session.thread.sharedReply.revision == currentRevision && device.session.draft == "Phone version")
+
+        loseSave = true
+        device.session.draft = "Response lost"
+        await waitFor { clock.sleeps.durations.count == 2 }
+        clock.advance(.seconds(1))
+        await waitFor { device.session.thread.sharedReply.failed }
+        await device.update()
+        precondition(!device.session.thread.sharedReply.failed && device.session.thread.sharedReply.revision == saved.revision)
+        precondition(phone.requests.filter { $0.action == "saveDraft" }.count == 2, "A lost save response needs no repeat write")
+
+        await device.submit("reply", shown: WriteTarget(page))
+        precondition(device.session.thread.sharedReply.conflict?.revision == "mac-edit")
+        precondition(device.session.draft == "Response lost" && device.session.pending == nil)
+        precondition(phone.requests.filter { $0.action == "reply" }.count == 1)
     }
 
     private static func checkPhotoAttachment() throws {

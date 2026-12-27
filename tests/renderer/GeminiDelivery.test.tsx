@@ -7,6 +7,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { GeminiAdapter } from '../../src/main/providers/gemini/adapter'
 import { MessageNotDispatchedError, StoppedBeforeSendError } from '../../src/main/providers/types'
 import { RecordedReplyError, replyToSession, savedReply, sessionThread, type SessionsDeps } from '../../src/main/sessions'
+import { readReplyDraft, saveReplyDraft } from '../../src/main/store/replyDrafts'
 import { openDb } from '../../src/main/store/db'
 import { getRun, listEventsForRun, openDeliveryMessage } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
@@ -158,7 +159,8 @@ it.each([false, true])('gives the stored reply one retry and preserves subsequen
 it('saves the steer when both the preceding prompt and skill preparation fail', async () => {
   const h = await harness(true)
   const gate = h.holdPreparation(true)
-  const refused = expect(h.supervisor.continueRun(h.run.id, message('Keep this steer'))).rejects.toThrow('Skills unavailable')
+  const draft = saveReplyDraft(h.db, h.run, 'empty', 'Keep this steer')
+  const refused = expect(h.supervisor.continueRun(h.run.id, { ...message(draft.text), draftRevision: draft.revision })).rejects.toThrow('Skills unavailable')
   await gate.entered
   h.rejectPrompt()
   await waitFor(() => expect(getRun(h.db, h.run.id)?.status).toBe('failed'))
@@ -168,7 +170,9 @@ it('saves the steer when both the preceding prompt and skill preparation fail', 
   const saved = openDeliveryMessage(h.db, h.run.id)!
   expect(saved.message?.text).toBe('Keep this steer')
   expect(saved.event.savedForRetry).toBe(true)
+  expect(readReplyDraft(h.db, h.run)).toEqual(draft)
   expect(await h.supervisor.resolveDelivery(h.run.id, 'resend', saved.seq)).toEqual({ ok: true })
+  expect(readReplyDraft(h.db, h.run).text).toBe('')
   expect(h.peer.sent('session/prompt')).toHaveLength(2)
   expect(openDeliveryMessage(h.db, h.run.id)).toBeNull()
 })

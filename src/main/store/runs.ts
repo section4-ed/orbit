@@ -253,6 +253,15 @@ export function getRun(db: DatabaseSync, id: string): Run | null {
   return row ? toRun(row) : null
 }
 
+export function requireRun(db: DatabaseSync, id: string, expectedNativeRef?: string): Run {
+  const run = getRun(db, id)
+  if (!run) throw new Error(`Unknown run ${id}`)
+  if (expectedNativeRef !== undefined && run.nativeRef !== expectedNativeRef) {
+    throw new Error('The session changed. Check your reply before sending again.')
+  }
+  return run
+}
+
 /** The model a run continues on (an outside session Orbit takes over with an unknown model gets the default). */
 export function setRunModel(db: DatabaseSync, runId: string, model: string): void {
   stmt(db, 'UPDATE runs SET model = ? WHERE id = ?').run(model, runId)

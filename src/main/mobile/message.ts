@@ -15,8 +15,8 @@ export function mobileText(event: Parameters<typeof authoredText>[0], first: unk
 
 export const mobileAttachmentSupport = { attachments: true as const }
 
-export function mobileMessage(text: unknown, raw: unknown) {
-  if (typeof text !== 'string' || text.length > 1000 || /^[!/]/.test(text.trimStart()) || text.includes('\0')) return
+export function mobileMessage(text: unknown, raw: unknown, limit = 1000) {
+  if (typeof text !== 'string' || text.length > limit || /^[!/]/.test(text.trimStart()) || text.includes('\0')) return
   if (raw !== undefined && (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS || raw.some(file =>
     !isRecord(file) || Object.keys(file).some(key => !['mediaType', 'name', 'data'].includes(key)) ||
     (file.name !== undefined && (typeof file.name !== 'string' || file.name.length > 1024)) ||

@@ -42,6 +42,9 @@ export interface DotDestination {
 
 // Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
 export interface OutgoingMessage extends UserMessage {
+  /** Retained with a queued composer reply until its run records it. */
+  expectedNativeRef?: string
+  draftRevision?: string
   /** Withdrawal of access abandons setup, even when an ordinary Stop would keep a created session. */
   startSignal?: AbortSignal
   dotDestination?: DotDestination

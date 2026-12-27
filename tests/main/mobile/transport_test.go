@@ -23,11 +23,16 @@ import (
 
 func TestRequestLimits(t *testing.T) {
 	upload := `{"action":"reply","images":[{"data":"` + strings.Repeat("A", 40*1024) + `"}]}`
+	draft := `{"action":"saveDraft","draftRevision":"v","text":"` + strings.Repeat("界", 32000) + `"}`
 	queue := strings.Replace(upload, "reply", "queue", 1)
 	for _, c := range []struct {
 		name, frame     string
 		paired, allowed bool
 	}{
+		{"paired draft", draft, true, true},
+		{"bootstrap draft", draft, false, false},
+		{"paired long steer", strings.Replace(draft, "saveDraft", "steer", 1), true, true},
+		{"oversized draft", draft + strings.Repeat(" ", 256*1024), true, false},
 		{"small read", `{"action":"read"}`, false, true},
 		{"paired upload", upload, true, true},
 		{"bootstrap upload", upload, false, false},
@@ -62,7 +67,7 @@ func TestGateway(t *testing.T) {
 		defer ln.Close()
 		defer close(input)
 		scanner := bufio.NewScanner(os.Stdin)
-		scanner.Buffer(nil, 65536)
+		scanner.Buffer(nil, pairedResponseLimit)
 		for scanner.Scan() {
 			input <- scanner.Text()
 		}

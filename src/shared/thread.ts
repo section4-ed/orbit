@@ -13,6 +13,15 @@ import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Pro
 /** A board session: one started outside Orbit (an external_sessions row) or a run Orbit drives. */
 export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
 
+export const REPLY_DRAFT_LIMIT = 32_000
+export interface ReplyDraft { revision: string; text: string }
+
+// A lone surrogate or NUL cannot round-trip through SQLite and Swift.
+export function validReplyText(text: unknown): text is string {
+  return typeof text === 'string' && text.length <= REPLY_DRAFT_LIMIT &&
+    !/^[!/]/.test(text.trimStart()) && !/[\0\uD800-\uDFFF]/u.test(text)
+}
+
 /** The longest name a session can be given, in characters (code points). */
 export const SESSION_TITLE_MAX = 200
 

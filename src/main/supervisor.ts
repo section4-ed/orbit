@@ -1,3 +1,4 @@
+import { replaceReplyDraft } from './store/replyDrafts'
 import { queueDelegatedReply, delegationMessage, workerStartGuard } from './sessionTools/delegation'
 import { capabilityById, resolveCapability } from '../shared/capabilities'
 import { CapabilityUpdates, providerCopy } from './sessionTools/capabilityUpdates'
@@ -42,6 +43,7 @@ import {
   expirePendingById,
   getPending,
   getRun,
+  requireRun,
   keeperStateStore,
   lastEventSeq,
   lastRecoveryRecord,
@@ -342,6 +344,7 @@ export const RECORD_RETRIES = 10
 export const APP_HELD_MS = 60_000
 
 export interface SupervisorOptions {
+  replyDraftChanged?: (runId: string, revision: string) => void
   /** Settle managed board state inside the turn transaction. Publish changes only after commit. */
   onManagedTurn?: (agentId: string, runId: string, turn: SettledTurn) => void
   /** A heartbeat advanced this row's activity. Include it the next time the board refreshes. */
@@ -1465,7 +1468,7 @@ export class RunSupervisor {
     // a command only to be dropped once the Stop resolves.
     this.outbox.assertOpen(runId)
     // Refused before anything else happens, what waits included.
-    const target = this.requireRun(runId)
+    const target = this.requireRun(runId, message.expectedNativeRef)
     this.checkMessage(target.provider, message)
     const { command } = message
     // Bind an intended steer before the first asynchronous check. A command or a held message belongs
@@ -1487,9 +1490,9 @@ export class RunSupervisor {
         this.assertSendOpen(handle.signal)
         this.resumeOne(runId)
       }
-      await this.folderChecks(runId, () => this.assertExtraFolders(this.requireRun(runId)))
+      await this.folderChecks(runId, () => this.assertExtraFolders(this.requireRun(runId, message.expectedNativeRef)))
       this.assertSendOpen(handle.signal)
-      run = this.requireRun(runId)
+      run = this.requireRun(runId, message.expectedNativeRef)
       if (beforeDelivery) {
         if (command || isActive(run.status) || this.outbox.list(runId).length) throw new Error('A delegated correction cannot be queued. Wait for the worker to finish.')
         beforeDelivery()
@@ -1669,7 +1672,7 @@ export class RunSupervisor {
     // Model and effort picks made before this send reach the session first (settled either way: a refused pick fails
     // no send).
     await this.outbox.settled(runId)
-    let run = this.requireRun(runId)
+    let run = this.requireRun(runId, message.expectedNativeRef)
     // Before anything is taken over or recorded: a saved extra folder that is gone or no longer passes refuses the send.
     if (!checked) await this.assertExtraFolders(run)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
@@ -1695,7 +1698,7 @@ export class RunSupervisor {
       beforeDelivery?.()
       if (message.dotDestination && !sameDotDestination(this.dotDestination(), message.dotDestination)) throw new Error(DOT_CONNECTION_CHANGED)
       // Taking the run back can replay a turn end. Read it again before checking for a never-created conversation.
-      run = this.requireRun(runId)
+      run = this.requireRun(runId, message.expectedNativeRef)
       if (isAcpProvider(run.provider) && isActive(run.status)) steerSince ??= lastEventSeq(this.db, runId)
       unsent = await this.neverStarted(run)
       // A null result resumes the existing session, so it needs the same quit and Stop checks as a fresh start.
@@ -1857,7 +1860,7 @@ export class RunSupervisor {
       const save = run.provider === 'gemini' && !guard && err.message !== QUITTING && unsent.resend !== 'none'
       transaction(this.db, () => {
         restoreRun(this.db, run.id, run, { unmovedSince: recordedSeq })
-        this.recordUncertain(run.id, message.text, { ...unsent, ...(save && { savedForRetry: true as const }) })
+        this.recordUncertain(run.id, message.text, { ...unsent, ...(save && { savedForRetry: true as const, draftRevision: message.draftRevision }) })
       })
       this.broadcast(run.id)
       if (save) {
@@ -1990,7 +1993,8 @@ export class RunSupervisor {
         return { resend, sent: open.message!, event: open.event, seq: open.seq, savedMessageSeq, resolvedSeq }
       })
       if (open === null) return { ok: false }
-      const message: UserMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent),
+      const message: OutgoingMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent),
+        ...(open.event.draftRevision && { draftRevision: open.event.draftRevision }),
         ...composerRequestField(open.sent), ...requestIdField(open.sent) }
       if (action === 'dismiss') this.broadcast(run.id)
       else {
@@ -1998,6 +2002,7 @@ export class RunSupervisor {
         try {
           if (open.resend === 'fresh') await this.startFresh(run, message, open.sent.forkedFrom)
           else await this.continueRun(runId, message)
+          if (message.draftRevision) replaceReplyDraft(this.db, run, message.draftRevision, '', this.opts.replyDraftChanged)
         } catch (err) {
           // A Gemini draft can already have handed recovery to this card. If the retry was refused before
           // recording a new prompt, reopen the original delivery unless a newer prompt or choice superseded it.
@@ -2626,10 +2631,8 @@ export class RunSupervisor {
   }
 
 
-  private requireRun(runId: string): Run {
-    const run = getRun(this.db, runId)
-    if (!run) throw new Error(`Unknown run ${runId}`)
-    return run
+  private requireRun(runId: string, expectedNativeRef?: string): Run {
+    return requireRun(this.db, runId, expectedNativeRef)
   }
 
   /** Fails the run unless it already ended (it then keeps its outcome). Returns the turn this ended, if any. */
@@ -2750,7 +2753,7 @@ export class RunSupervisor {
    * Records that `text` may not have reached the run's session: its log says it was not sent, and Send again can send it.
    * `messageSeq`, the recorded message it is about, which Send again sends (with the id it was first posted with, if any).
    */
-  private recordUncertain(runId: string, text: string, delivery: { resend?: 'fresh' | 'none'; messageSeq: number; savedForRetry?: true }): void {
+  private recordUncertain(runId: string, text: string, delivery: { resend?: 'fresh' | 'none'; messageSeq: number; savedForRetry?: true; draftRevision?: string }): void {
     appendEvent(this.db, runId, { type: 'delivery.uncertain', text, ...delivery })
   }
 

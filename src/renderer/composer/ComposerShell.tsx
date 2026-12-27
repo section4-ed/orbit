@@ -1,6 +1,6 @@
 import { Button, HStack, HoverTooltip, Text, useHoverTooltip } from '@orbit/design-system'
 import { ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
-import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { STOPPING } from '../../shared/runs'
 import type { CommandTarget } from '../../shared/commands'
@@ -155,7 +155,7 @@ export function ComposerShell({
   })
   const typingShell = kind === 'command' || kind === 'empty-command'
   const clearIfUnchanged = (typed: string) => {
-    if (kept.text === typed) updateDraft(kept, { text: '' })
+    if (kept.text === typed) updateDraft(kept, { text: '' }, 'local')
   }
   const attachments = useAttachments(kept)
   const { run, busy, error } = action
@@ -201,7 +201,9 @@ export function ComposerShell({
         }
         // The send can finish before the thread refresh replaces the previous answer.
         if (answer) updateDraft(kept, { dismissedSuggestion: answer.id })
-        if (withFiles && kept.textRevision === typed) updateDraft(kept, { text: '' })
+        if (withFiles && kept.textRevision === typed) {
+          updateDraft(kept, { text: '' }, session?.type === 'run' && result !== LOCAL ? 'accepted' : 'local')
+        }
         voice.expectAnswer(message, showing)
         done()
         if (result instanceof StartedNavigation) await result.settled
@@ -421,7 +423,12 @@ function ComposerInput({
     list: useContext(CommandList),
     files: useContext(FileList),
   })
-  const history = usePromptHistory(prompts, text, setText)
+  const browsingKey = useRef(false)
+  const setHistoryText = useCallback((value: string) => {
+    // A navigation cleanup restores only an active preview. An edit may have already replaced it.
+    if (browsingKey.current || draft.historyOriginal !== undefined) setText(value, 'history')
+  }, [draft, setText])
+  const history = usePromptHistory(prompts, text, setHistoryText)
   const [markdown] = useState(() => new ComposerMarkdown())
   const nativeGeometry = typeof (HTMLTextAreaElement.prototype as TextareaGeometry).createValueRange === 'function'
   const mirror = useMemo(() => {
@@ -469,7 +476,10 @@ function ComposerInput({
     if (e.defaultPrevented || composing(e)) return
     // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
     // recalled prompt shows.
-    if (history(e, slash.open) || slash.onKeyDown(e)) return
+    browsingKey.current = true
+    const browsed = history(e, slash.open)
+    browsingKey.current = false
+    if (browsed || slash.onKeyDown(e)) return
     const useHint = hint && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
     if (useHint) {
       if (e.key === 'Tab' || e.key === 'ArrowRight') {

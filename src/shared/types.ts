@@ -783,7 +783,7 @@ export type NormalizedEvent = (
    * (absent only on events stored before deliveries named theirs: the run's last user message before it).
    * savedForRetry marks a confirmed unsent composer handoff. It survives later messages until explicitly resolved.
    */
-  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number; savedForRetry?: true }
+  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number; savedForRetry?: true; draftRevision?: string }
   /**
    * After a restart: the provider's record of the session as Orbit found it, stored when it is missing or
    * unreadable, and when it is found again after either.

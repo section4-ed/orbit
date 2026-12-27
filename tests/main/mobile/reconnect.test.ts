@@ -117,6 +117,19 @@ it('retains earlier Work access without implicitly expanding the saved grant', a
   expect(t.host.interactive).toBe(false)
 })
 
+it('keeps unsent replies private on an older extended grant until approved', async () => {
+  const grant = JSON.stringify({ peer: 'phone', identity: {}, target: 'home', interactive: true, work: true, extended: true })
+  const t = await saved({ grant })
+  t.host.start()
+  await t.connect()
+  expect(t.host.extended).toBe(true)
+  expect(t.host.replyDrafts).toBe(false)
+  await t.host.setControls(true)
+  expect(t.host.replyDrafts).toBe(true)
+  await t.host.setControls(false)
+  expect(t.host.replyDrafts).toBe(false)
+})
+
 it('starts a saved pairing again after its helper exits, without a click', async () => {
   const t = await saved()
   t.host.start()

@@ -52,6 +52,8 @@ Pair only with a Mac you control. Orbit exchanges messages, selected files, proj
 
 When you approve expanded controls in **Settings → Mobile** on the Mac, the iPhone can also receive eligible linked work, agent group labels, pinned site titles and URLs, and the titles and times of visible meetings from the Mac’s saved Plan. Private meetings show only protected time. Excluded calendars, meeting briefs and calendar account details stay on the Mac. Opening a pinned site uses your iPhone’s browser and the site’s own access settings.
 
+Orbit saves unsent session reply text in its database on the Mac. When you approve reply drafts in **Settings → Mobile**, the paired iPhone can read and edit that text for eligible sessions. Draft sync excludes attachments. Saving a draft does not send it to an AI service. Clear the composer while connected to remove a saved draft. Revoking access or forgetting the Mac leaves saved drafts on the Mac.
+
 The Mac can send messages, attachments and project context to Anthropic, OpenAI, Google, GitHub Copilot and its model providers, or OpenRouter and its model providers. A meeting follow-up includes the editable draft you choose to send. Delegation can involve multiple providers. Turn off **Allow sharing with AI services** on the phone to prevent future sends from that device. Existing schedules and earlier sends remain in place. Manage provider copies through each provider’s own controls.
 
 Orbit uses the camera to scan the pairing code and take photos you choose to attach to messages. Local network access helps reach the Mac, and device authentication unlocks access. Dictation uses the microphone and on-device speech recognition. Manage permissions in iOS Settings.

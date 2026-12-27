@@ -7,7 +7,7 @@ import { OpenExternal } from '../../src/renderer/openExternal'
 import { trackPointerFocus } from '../../src/renderer/pointerFocus'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
-import type { Drafts } from '../../src/renderer/composer/drafts'
+import { draftFor, updateDraft, type Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
@@ -16,7 +16,7 @@ import { useThreadHistory } from '../../src/renderer/thread/useThreadHistory'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
 import { ThreadUpdates } from '../../src/shared/threadUpdates'
-import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
+import type { ReplyDraft, SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { SessionCost } from '../../src/shared/cost'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach, StartProposal } from '../../src/shared/types'
@@ -3533,6 +3533,477 @@ describe("ThreadView: a session's unsent reply", () => {
     act(() => emit({ kind: 'thread', key: 'run:r1', movedTo: OTHER }))
     expect(texts(drafts)).toEqual({ 'outside:o2': 'A follow-up' })
     expect(await open(OTHER)).toHaveValue('A follow-up')
+  })
+})
+
+describe('ThreadView: shared reply text', () => {
+  const second: SessionRef = { type: 'run', id: 'r2' }
+
+  function fixture(initial = '') {
+    const f = fakeBridge(thread())
+    const listeners = new Set<(key: string, revision: string) => void>()
+    let revision = 0
+    const saved = new Map<string, ReplyDraft>([[sessionKey(RUN_REF), { revision: '0', text: initial }]])
+    const peek = (ref = RUN_REF) => saved.get(sessionKey(ref)) ?? { revision: '0', text: '' }
+    const emit = (ref: SessionRef, revision = peek(ref).revision) => listeners.forEach(listener => listener(sessionKey(ref), revision))
+    const change = (text: string, ref = RUN_REF, notify = true) => {
+      const snapshot = { revision: String(++revision), text }
+      saved.set(sessionKey(ref), snapshot)
+      if (notify) emit(ref)
+      return snapshot
+    }
+    const read = vi.fn(async (ref: SessionRef) => peek(ref))
+    const save = vi.fn(async (ref: SessionRef, expected: string, text: string) => {
+      const current = peek(ref)
+      return expected === current.revision && current.text !== text ? change(text, ref) : current
+    })
+    const subscribe = vi.fn((listener: (key: string, revision: string) => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    })
+    Object.assign(f.bridge, {
+      readReplyDraft: (ref: SessionRef) => read(ref),
+      saveReplyDraft: (ref: SessionRef, revision: string, text: string) => save(ref, revision, text),
+      onReplyDraftChanged: subscribe,
+    })
+    const drafts: Drafts = new Map()
+    const at = (ref = RUN_REF, covered = false) => (
+      <StrictMode><Covered.Provider value={covered}>
+        <ThreadView key={sessionKey(ref)} bridge={f.bridge} sessionRef={ref} onShow={() => {}} drafts={drafts} />
+      </Covered.Provider></StrictMode>
+    )
+    const view = render(at())
+    const box = () => screen.getByRole('combobox', { name: 'Message' })
+    const type = (value: string) => fireEvent.change(box(), { target: { value } })
+    const browse = (key: 'ArrowUp' | 'ArrowDown') => {
+      const input = box() as HTMLTextAreaElement
+      input.setSelectionRange(0, 0)
+      fireEvent.keyDown(input, { key })
+    }
+    const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const show = async (ref = RUN_REF, covered = false) => {
+      f.set(thread({ ref, run: ref.type === 'run' ? run({ id: ref.id, provider: 'claude' }) : null }))
+      await act(async () => view.rerender(at(ref, covered)))
+    }
+    return { ...f, threadChange: f.emit, read, save, peek, change, emit, listeners, drafts, view, box, type, browse, send, show }
+  }
+
+  const settle = () => act(async () => {})
+  const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('counts one save per pause, bounds continuous editing and idles after its own event', async () => {
+    const f = fixture()
+    await settle()
+    expect(f.read).toHaveBeenCalledExactlyOnceWith(RUN_REF)
+    expect(f.listeners.size).toBe(1)
+    f.type('First edit')
+    await advance(600)
+    f.type('After a pause')
+    await advance(999)
+    expect(f.save).not.toHaveBeenCalled()
+    await advance(1)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'After a pause')
+    expect(f.read).toHaveBeenCalledTimes(1)
+
+    f.type('Long edit')
+    for (let i = 1; i <= 6; i++) {
+      await advance(800)
+      f.type(`Long edit ${i}`)
+    }
+    expect(f.save).toHaveBeenCalledTimes(1)
+    await advance(200)
+    expect(f.save).toHaveBeenNthCalledWith(2, RUN_REF, '1', 'Long edit 6')
+    await advance(60_000)
+    expect(f.save).toHaveBeenCalledTimes(2)
+    expect(f.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes a live draft only when the provider replaces its session', async () => {
+    const f = fixture('Original')
+    await settle()
+    const replace = async (nativeRef: string) => {
+      f.set(thread({ run: run({ id: RUN_REF.id, provider: 'claude', nativeRef }) }))
+      await act(async () => { f.threadChange({ kind: 'sessions', runIds: [RUN_REF.id] }) })
+    }
+    await replace('native-1')
+    expect(f.read).toHaveBeenCalledTimes(1)
+    f.change('', RUN_REF, false)
+    const pending = deferred<ReplyDraft>()
+    f.read.mockReturnValueOnce(pending.promise)
+    await replace('native-2')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    f.type('x'.repeat(32_001))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    f.type('Original')
+    await act(async () => pending.reject(new Error('Unavailable')))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry sync' })))
+    expect(f.read).toHaveBeenCalledTimes(3)
+    expect(f.box()).toHaveValue('')
+    f.type('Local edit')
+    f.change('', RUN_REF, false)
+    await replace('native-3')
+    expect(f.box()).toHaveValue('Local edit')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await advance(5_000)
+    expect(f.save).not.toHaveBeenCalled()
+  })
+
+  it('ignores its late save notification after loading a newer revision', async () => {
+    const f = fixture()
+    f.save.mockImplementationOnce(async (ref, _revision, text) => f.change(text, ref, false))
+    await settle()
+    f.type('Mac draft')
+    await advance(1_000)
+    expect(f.save).toHaveBeenCalledOnce()
+    expect(f.read).toHaveBeenCalledTimes(1)
+    await act(async () => { f.change('Newer phone draft') })
+    expect(f.read).toHaveBeenCalledTimes(2)
+    await act(async () => f.emit(RUN_REF, '1'))
+    expect(f.read).toHaveBeenCalledTimes(2)
+    expect(f.box()).toHaveValue('Newer phone draft')
+  })
+
+  it('keeps a concurrent notification when its own save echo arrives during IPC', async () => {
+    const f = fixture()
+    const ack = deferred<ReplyDraft>()
+    f.save.mockReturnValueOnce(ack.promise)
+    await settle()
+    f.type('Mac draft')
+    await advance(1_000)
+    const mac = f.change('Mac draft', RUN_REF, false)
+    await act(async () => {
+      f.change('Concurrent phone draft')
+      f.emit(RUN_REF, mac.revision)
+    })
+    expect(f.read).toHaveBeenCalledTimes(1)
+    await act(async () => ack.resolve(mac))
+    expect(f.read).toHaveBeenCalledTimes(2)
+    expect(f.box()).toHaveValue('Concurrent phone draft')
+  })
+
+  it('skips a reverted edit before debounce but preserves a revert while a write is in flight', async () => {
+    const f = fixture('Saved draft')
+    await settle()
+    f.type('Transient edit')
+    await advance(500)
+    f.type('Saved draft')
+    await advance(5_000)
+    expect(f.save).not.toHaveBeenCalled()
+
+    const ack = deferred<ReplyDraft>()
+    f.save.mockReturnValueOnce(ack.promise)
+    f.type('Autosaving')
+    await advance(1_000)
+    f.type('Saved draft')
+    await act(async () => ack.resolve(f.change('Autosaving')))
+    await advance(1_000)
+    expect(f.save).toHaveBeenNthCalledWith(2, RUN_REF, '1', 'Saved draft')
+    expect(f.peek().text).toBe('Saved draft')
+    expect(f.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a recalled prompt local and restores and saves only the typed draft on exit', async () => {
+    const f = fixture()
+    await settle()
+    f.browse('ArrowUp')
+    expect(f.box()).toHaveValue('Tidy the release script')
+    await advance(5_000)
+    expect(f.save).not.toHaveBeenCalled()
+    f.browse('ArrowDown')
+    expect(f.box()).toHaveValue('')
+
+    f.type('Original reply')
+    f.browse('ArrowUp')
+    expect(f.box()).toHaveValue('Tidy the release script')
+    await f.show(second)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'Original reply')
+    await f.show()
+    expect(f.box()).toHaveValue('Original reply')
+    f.browse('ArrowUp')
+    f.type('Tidy the updated release script')
+    await advance(1_000)
+    expect(f.save).toHaveBeenNthCalledWith(2, RUN_REF, '1', 'Tidy the updated release script')
+  })
+
+  it('requires an explicit choice before pairing remote text with local attachments', async () => {
+    const f = fixture()
+    await settle()
+    const draft = draftFor(f.drafts, sessionKey(RUN_REF))
+    act(() => updateDraft(draft, { reading: { count: 1, bytes: 1 } }))
+    await act(async () => { f.change('Phone draft during file read') })
+    expect(f.box()).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Load saved' })).toBeVisible()
+    const files = [{ id: 1, name: 'notes.txt', data: 'YQ==', mediaType: 'text/plain' }]
+    act(() => updateDraft(draft, { files, reading: { count: 0, bytes: 0 } }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Keep mine' })))
+    expect(f.box()).toHaveValue('')
+    expect(f.save).not.toHaveBeenCalled()
+
+    await act(async () => { f.change('New phone draft') })
+    expect(f.box()).toHaveValue('')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load saved' })))
+    expect(f.box()).toHaveValue('New phone draft')
+    expect(draft.files).toBe(files)
+    await act(async () => { f.change('') })
+    expect(f.box()).toHaveValue('New phone draft')
+    expect(screen.getByRole('button', { name: 'Load saved' })).toBeVisible()
+  })
+
+  it('flushes on navigation and hide, and coalesces only the visible session’s changes', async () => {
+    const f = fixture('From phone')
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    onTestFinished(() => hidden.mockRestore())
+    await settle()
+    expect(f.box()).toHaveValue('From phone')
+    await act(async () => { f.change('Other', second) })
+    expect(f.read).toHaveBeenCalledTimes(1)
+    f.type('Before navigation')
+    await f.show(second)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'Before navigation')
+    expect(f.read.mock.calls).toEqual([[RUN_REF], [second]])
+    expect(f.box()).toHaveValue('Other')
+
+    f.type('Before hiding')
+    await act(async () => {
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(f.save).toHaveBeenNthCalledWith(2, second, '1', 'Before hiding')
+    await act(async () => { f.change('Hidden change', second); f.change('Final hidden change', second) })
+    expect(f.read).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(f.read).toHaveBeenCalledTimes(3)
+    expect(f.box()).toHaveValue('Final hidden change')
+
+    await f.show(second, true)
+    await act(async () => { f.change('Covered change', second); f.change('Final covered change', second) })
+    expect(f.read).toHaveBeenCalledTimes(3)
+    await f.show(second)
+    expect(f.read).toHaveBeenCalledTimes(4)
+    expect(f.box()).toHaveValue('Final covered change')
+    await f.show(second, true)
+    await f.show(second)
+    expect(f.read).toHaveBeenCalledTimes(4)
+    await f.show(OUTSIDE_REF)
+    expect(f.listeners.size).toBe(0)
+    expect(f.read).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps local edits and attachments through conflicts, and resolves using the saved revision', async () => {
+    const f = fixture('Shared')
+    await settle()
+    f.type('Local edit')
+    const draft = draftFor(f.drafts, sessionKey(RUN_REF))
+    const files = [{ id: 1, name: 'notes.txt', data: 'YQ==', mediaType: 'text/plain' }]
+    act(() => updateDraft(draft, { files }))
+    await act(async () => { f.change('Phone edit') })
+    await advance(5_000)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.box()).toHaveValue('Local edit')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Keep mine' })))
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '1', 'Local edit')
+
+    f.type('Another local edit')
+    await act(async () => { f.change('Another phone edit') })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load saved' })))
+    expect(f.box()).toHaveValue('Another phone edit')
+    expect(draft.files).toBe(files)
+    await advance(5_000)
+    expect(f.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not overwrite a saved draft discovered after editing starts', async () => {
+    const f = fixture()
+    const initial = deferred<ReplyDraft>()
+    f.read.mockReturnValueOnce(initial.promise)
+    await settle()
+    f.type('Already typing')
+    await advance(1_000)
+    await act(async () => initial.resolve({ revision: 'fresh', text: 'Already saved' }))
+    expect(f.read).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.box()).toHaveValue('Already typing')
+    expect(screen.getByRole('button', { name: 'Load saved' })).toBeVisible()
+  })
+
+  it('keeps a later edit during a delayed autosave and writes it against the acknowledged revision', async () => {
+    const f = fixture()
+    const saved = deferred<ReplyDraft>()
+    f.save.mockReturnValueOnce(saved.promise)
+    await settle()
+    f.type('Saving this')
+    await advance(1_000)
+    f.type('Still typing')
+    await advance(1_000)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'Saving this')
+    await act(async () => saved.resolve(f.change('Saving this')))
+    expect(f.box()).toHaveValue('Still typing')
+    expect(f.save).toHaveBeenNthCalledWith(2, RUN_REF, '1', 'Still typing')
+    expect(f.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears only accepted unchanged sends and explicit editor deletions', async () => {
+    const f = fixture('First reply')
+    await settle()
+    const reply = deferred<SessionRef>()
+    f.fake.sessions.reply.mockReturnValueOnce(reply.promise)
+    f.send()
+    f.type('Second reply')
+    await act(async () => reply.resolve(RUN_REF))
+    expect(f.box()).toHaveValue('Second reply')
+    expect(f.save).not.toHaveBeenCalled()
+    await advance(1_000)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'Second reply')
+
+    f.fake.sessions.reply.mockRejectedValueOnce(new Error('Reply rejected'))
+    f.send()
+    await settle()
+    expect(f.box()).toHaveValue('Second reply')
+    expect(f.save).toHaveBeenCalledTimes(1)
+    f.send()
+    await settle()
+    expect(f.save).toHaveBeenNthCalledWith(2, RUN_REF, '1', '')
+    expect(f.box()).toHaveValue('')
+
+    await act(async () => { f.change('Delete from editor') })
+    f.type('')
+    await advance(1_000)
+    expect(f.save).toHaveBeenNthCalledWith(3, RUN_REF, '3', '')
+  })
+
+  it.each([false, true])('submits only the current edit before and during autosave (%s)', async saving => {
+    const f = fixture('Earlier reply')
+    await settle()
+    const ack = deferred<ReplyDraft>()
+    f.save.mockReturnValueOnce(ack.promise)
+    f.type('Changed reply')
+    if (saving) await advance(1000)
+    f.send()
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', 'Changed reply')
+    expect(f.fake.sessions.reply).not.toHaveBeenCalled()
+    await act(async () => ack.resolve(f.change('Changed reply')))
+    expect(f.fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, 'Changed reply', [], undefined, false, 'native-1', '1')
+    expect(f.save).toHaveBeenLastCalledWith(RUN_REF, '1', '')
+  })
+
+  it.each([false, true])('keeps the clicked reply ahead of later typing during a delayed save (%s)', async revise => {
+    const f = fixture()
+    await settle()
+    const ack = deferred<ReplyDraft>()
+    const reply = deferred<SessionRef>()
+    f.save.mockReturnValueOnce(ack.promise)
+    f.fake.sessions.reply.mockReturnValueOnce(reply.promise)
+    f.type('Saving')
+    await advance(1000)
+    if (revise) f.type('Send this instead')
+    f.send()
+    f.type('Next reply')
+    await advance(1000)
+    expect(f.save).toHaveBeenCalledTimes(1)
+    await act(async () => ack.resolve(f.change('Saving')))
+    expect(f.fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, revise ? 'Send this instead' : 'Saving',
+      [], undefined, false, 'native-1', revise ? '2' : '1')
+    expect(f.fake.sessions.reply.mock.invocationCallOrder[0]).toBeLessThan(f.save.mock.invocationCallOrder.at(-1)!)
+    expect(f.peek().text).toBe('Next reply')
+    await act(async () => reply.resolve(RUN_REF))
+    expect(f.box()).toHaveValue('Next reply')
+    expect(f.peek().text).toBe('Next reply')
+  })
+
+  it('retires the submitted version while the editor switches to a local command', async () => {
+    const f = fixture('From phone')
+    await settle()
+    const reply = deferred<SessionRef & { clearedRevision: string }>()
+    f.fake.sessions.reply.mockReturnValueOnce(reply.promise)
+    f.send()
+    expect(f.fake.sessions.reply).toHaveBeenCalledWith(RUN_REF, 'From phone', [], undefined, false, 'native-1', '0')
+    f.type('/compact')
+    await act(async () => reply.resolve({ ...RUN_REF, clearedRevision: f.change('').revision }))
+    expect(f.box()).toHaveValue('/compact')
+    f.type('Next')
+    await advance(1000)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '1', 'Next')
+    f.type('x'.repeat(32_001))
+    f.type('')
+    await advance(1000)
+    expect(f.peek().text).toBe('')
+  })
+
+  it('leaves shared text intact when a send is retained locally for retry', async () => {
+    const f = fixture('Try this reply')
+    await settle()
+    const retained = { ...RUN_REF, savedForRetry: true as const }
+    f.fake.sessions.reply.mockResolvedValueOnce(retained)
+    f.send()
+    await settle()
+    expect(f.box()).toHaveValue('')
+    expect(f.peek().text).toBe('Try this reply')
+    expect(f.save).not.toHaveBeenCalled()
+  })
+
+  it('uses CAS to protect a phone edit during send, including after the Mac leaves the session', async () => {
+    const f = fixture('Sending this')
+    await settle()
+    const reply = deferred<SessionRef>()
+    f.fake.sessions.reply.mockReturnValueOnce(reply.promise)
+    f.send()
+    await f.show(second)
+    await act(async () => { f.change('Written on phone during send') })
+    await act(async () => reply.resolve(RUN_REF))
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '0', '')
+    expect(f.peek().text).toBe('Written on phone during send')
+    await f.show()
+    expect(screen.getByRole('button', { name: 'Load saved' })).toBeVisible()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load saved' })))
+    expect(f.box()).toHaveValue('Written on phone during send')
+    expect(f.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps commands, staged Plan text and overlength edits local', async () => {
+    const f = fixture('Saved ordinary reply')
+    await settle()
+    f.type('  !pwd')
+    await advance(1_000)
+    f.send()
+    await settle()
+    expect(f.fake.sessions.shell).toHaveBeenCalledExactlyOnceWith(RUN_REF, 'pwd')
+    f.type('/compact')
+    await advance(1_000)
+    f.send()
+    await settle()
+    expect(f.fake.sessions.reply).toHaveBeenCalledWith(RUN_REF, '/compact', [], undefined, false, 'native-1')
+    const draft = draftFor(f.drafts, sessionKey(RUN_REF))
+    act(() => updateDraft(draft, { text: 'Reviewed Plan material', localOnlyText: true }))
+    f.type('Edited Plan review')
+    await act(async () => { f.change('Phone edit during Plan review') })
+    expect(f.box()).toHaveValue('Edited Plan review')
+    expect(f.read).toHaveBeenCalledTimes(1)
+    await advance(1_000)
+    f.send()
+    await settle()
+    expect(f.fake.sessions.reply).toHaveBeenLastCalledWith(RUN_REF, 'Edited Plan review', [], undefined, false, 'native-1')
+    expect(f.box()).toHaveValue('Phone edit during Plan review')
+    const limit = '😀'.repeat(16_000)
+    f.type('A nul\u0000 cannot sync')
+    await advance(1_000)
+    f.type('A lone surrogate \ud800 cannot sync')
+    await advance(1_000)
+    f.type(limit + 'a')
+    await advance(1_000)
+    expect(f.box()).toHaveValue(limit + 'a')
+    expect(screen.getByText(/32,000 characters/)).toBeVisible()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.peek().text).toBe('Phone edit during Plan review')
+    f.type(limit)
+    await advance(1_000)
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(RUN_REF, '1', limit)
   })
 })
 

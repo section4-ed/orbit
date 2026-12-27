@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { toUSVString } from 'node:util'
 import { isRecord } from '../../shared/guards'
 import { isObserved, markHolds } from '../../shared/outside'
-import type { SessionRef } from '../../shared/thread'
+import { REPLY_DRAFT_LIMIT, validReplyText, type ReplyDraft, type SessionRef } from '../../shared/thread'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { discardAttachments, isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
 import type { BoardProjection } from '../boardProjection'
@@ -20,6 +20,7 @@ import { oneDiscoveryPerAction } from '../skills/discover'
 import { runActivity } from '../outside/file'
 import { waitAtMost } from '../timeout'
 import { stmt, transaction } from '../store/db'
+import { readReplyDraft, replaceReplyDraft, reserveReplyDraft, saveReplyDraft } from '../store/replyDrafts'
 import { appendEvent, getRun, hasOpenPendingForRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
 import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileToolProgress, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
@@ -57,6 +58,8 @@ export interface MobileDeps extends SessionsDeps {
   mcpProgress?: Pick<McpProgress, 'current'>
   extended?: () => boolean
   reminderRevision?: () => number
+  replyDrafts?: () => boolean
+  replyDraftChanged?: (runId: string, revision: string) => void
   mobileOutputSeen?: (id: string) => void
   copilotHome?: () => boolean
   interactive?: () => boolean
@@ -230,14 +233,23 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
   const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
   const interactive = () => !!card && deps.interactive?.() === true
   const denied = { status: 'denied' }
-  return async (sender: string, raw: unknown): Promise<ReturnType<typeof snapshot> | { status: string }> => {
+  return async (sender: string, raw: unknown): Promise<(ReturnType<typeof snapshot> | { status: string }) & { replyDraft?: ReplyDraft; replyDraftsDisabled?: true }> => {
     if (sender !== peer || !isRecord(raw)) return denied
-    const { action, id: operation, text, generation } = raw
+    const { action, id: operation, text, generation, draftRevision } = raw
     const completedRead = action === 'read' && completion?.done && interactive()
     const run = completedRead && active() ? selected(deps, target, undefined, true, true) : current()
     if (!run) return denied
     const session = card ?? run.id
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
+    const drafts = interactive() && deps.replyDrafts?.() === true && raw.session === session && typeof draftRevision === 'string' && draftRevision.length <= 64
+    if (action === 'saveDraft') {
+      if (!drafts || !draftRevision) return denied
+      if (!validReplyText(text) || Object.keys(raw).some(key => !['action', 'session', 'text', 'draftRevision'].includes(key))) {
+        return { status: 'invalid' }
+      }
+      const replyDraft = saveReplyDraft(db, run, draftRevision, text, deps.replyDraftChanged)
+      return { status: replyDraft.text === text ? 'ok' : 'conflict', replyDraft }
+    }
     if (action === 'read') {
       const proposal = hasManagedReview(db, run.id)
       const enabled = interactive()
@@ -248,15 +260,41 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         : approval(deps, run)
       const turn = enabled ? mobileTurn(deps, run, undefined, proposal || ask !== null) : undefined
       if (turn && completion?.done) turn.wire.stop = false
-      return snapshot(read, raw, deps, run, session, ask, busy(), turn,
+      const page = snapshot(read, raw, deps, run, session, ask, busy(), turn,
         controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
         completion, controls ? sessionSettings(deps, run) : undefined, enabled && !!supervisor.heldFor, proposal)
+      // Only an opted-in phone allows a larger response. Keep draft bytes
+      // independent of the transcript window and its unchanged digest.
+      const replyDraft = drafts && page.status === 'ok' && readReplyDraft(db, run, draftRevision)
+      if (typeof draftRevision === 'string' && page.status === 'ok' && !drafts) return { ...page, replyDraftsDisabled: true }
+      return replyDraft ? { ...page, replyDraft } : page
     }
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
     const priorStatus = receiptStatus(db, run.id, id, prior?.status)
     if (action === 'receipt') return { status: priorStatus ? String(priorStatus) : 'missing' }
+    const shared = draftRevision !== undefined && (action === 'reply' || action === 'queue' || action === 'steer')
+    if (shared && (!drafts || !draftRevision)) return { status: 'stale' }
+    const limit = shared ? REPLY_DRAFT_LIMIT : undefined
+    const reserve = (hash: string, status: string) => {
+      const release = shared && typeof draftRevision === 'string' ? reserveReplyDraft(db, run, draftRevision, text) : undefined
+      if (shared && !release) return
+      try {
+        stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, status)
+        return { release }
+      } catch (err) {
+        release?.()
+        throw err
+      }
+    }
+    const clearDraft = () => {
+      // Dispatch already checked permission. Retire only the accepted version,
+      // even if controls were switched off while awaiting its receipt.
+      if (shared && typeof draftRevision === 'string') {
+        return replaceReplyDraft(db, run, draftRevision, '', deps.replyDraftChanged)
+      }
+    }
     if (controlActions.has(action)) {
       if (!interactive()) return denied
       // A later opt-in must never authorize an earlier pending write.
@@ -264,11 +302,13 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       const interactiveRun = () => interactive() && deps.controlRevision?.() === revision ? current() : undefined
       const fields = action === 'sessionSetting' ? ['model', 'effort'] : action === 'queue' ? ['text', 'images'] : action === 'steer' ? ['text']
         : action === 'stop' ? ['confirmed'] : action === 'answer' ? ['answers'] : []
+      if (shared) fields.push('draftRevision')
       if (Object.keys(raw).some(key => !['action', 'id', 'session', 'generation'].includes(key) && !fields.includes(key))) return { status: 'invalid' }
-      // The control envelope keeps its limit. mobileMessage applies the attachment budget separately.
+      // The control envelope keeps its limit. Bound shared text and files separately.
       const { images, ...envelope } = raw
+      if (shared) delete envelope.text
       if (Buffer.byteLength(JSON.stringify(envelope)) >= 8192) return { status: 'invalid' }
-      const queuedMessage = action === 'queue' ? mobileMessage(text, images) : undefined
+      const queuedMessage = action === 'queue' ? mobileMessage(text, images, limit) : undefined
       if (action === 'queue' && (!queuedMessage || (images !== undefined && !queuedMessage.images.length))) return { status: 'invalid' }
       const hash = createHash('sha256').update(JSON.stringify([session, action, generation, text, raw.answers, raw.confirmed,
         ...(action === 'sessionSetting' ? [raw.model, raw.effort] : []),
@@ -315,16 +355,23 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       if (typeof generation !== 'string' || generation !== (turnAction ? turn?.wire.generation : prompt?.wire.generation)) {
         return { status: 'stale' }
       }
-      const message = action === 'steer' ? mobileMessage(text, undefined) : undefined
+      const message = action === 'steer' ? mobileMessage(text, undefined, limit) : undefined
       const answer = prompt && mobileAnswer(prompt, action, raw.answers)
       if ((action === 'stop' && raw.confirmed !== true) || (action === 'steer' && !message) ||
           (!turnAction && !answer)) return { status: 'invalid' }
       if (action === 'queue' && (!turn?.wire.queue || supervisor.heldFor?.(run.id).length)) return { status: 'busy' }
       if (action === 'steer' && !turn?.wire.steer) return { status: 'stale' }
-      stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, action === 'queue' ? 'queued' : 'unknown')
+      const receipt = reserve(hash, action === 'queue' ? 'queued' : 'unknown')
+      if (!receipt) return { status: 'stale' }
+      const { release } = receipt
       if (queuedMessage && turn) {
+        const cleared = clearDraft()
+        release?.()
+        const restore = cleared && typeof text === 'string' && text ? () => {
+          replaceReplyDraft(db, run, cleared, text, deps.replyDraftChanged)
+        } : undefined
         queueFollowUp(deps, run.id, id, turn.start, active, interactiveRun, (next, guard) =>
-          deliverMobileMessage(deps, next, queuedMessage, guard))
+          deliverMobileMessage(deps, next, queuedMessage, guard, true), restore)
         return { status: 'queued' }
       }
       const sameTurn = () => {
@@ -355,15 +402,19 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
           status = result.ok ? 'answered' : 'stale'
         }
       } catch { /* A provider may have received the write. Keep the receipt reserved. */ }
+      finally { release?.() }
       transaction(db, () => {
         if (action === 'steer' && status === 'accepted' && message && getRun(db, run.id)?.nativeRef === target.nativeRef) {
+          clearDraft()
           appendEvent(db, run.id, { type: 'message', role: 'user', text: message.text, final: true, steer: true })
         }
-        if (active()) stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+        if (active() || (shared && status === 'accepted')) {
+          stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ? AND hash = ?').run(status, id, hash)
+        }
       })
       return active() ? { status } : denied
     }
-    const message = action === 'reply' ? mobileMessage(text, raw.images) : undefined
+    const message = action === 'reply' ? mobileMessage(text, raw.images, limit) : undefined
     if (action === 'reply' && !message) return { status: 'invalid' }
     const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,
       ...(message ? attachmentHashInput(message.images) : [])])).digest('hex')
@@ -377,7 +428,9 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     } else if (action === 'allow' || action === 'deny') {
       if (!ask || ask.generation !== generation) return { status: 'stale' }
     } else return { status: 'invalid' }
-    stmt(db, "INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,'unknown')").run(id, hash)
+    const receipt = reserve(hash, 'unknown')
+    if (!receipt) return { status: 'stale' }
+    const { release } = receipt
     if (message) return withDeliveryReceipt(db, key, run.id, raw.pendingReceipt, active, async lease => {
       let status = 'unknown'
       try {
@@ -390,9 +443,13 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         }, raw.pendingReceipt === true, lease.signal)
         status = sent ? 'accepted' : 'invalid'
       } catch { /* An attempted write may have reached the provider. */ }
-      if (!active() || lease.signal.aborted) return denied
-      stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
-      return { status }
+      finally { release?.() }
+      if (lease.signal.aborted) return denied
+      if (status === 'accepted') clearDraft()
+      if (active() || (shared && status === 'accepted')) {
+        stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ? AND hash = ?').run(status, id, hash)
+      }
+      return active() ? { status } : denied
     })
     let status = 'unknown'
     try {

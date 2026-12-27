@@ -47,6 +47,7 @@ import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRe
 import { homeRelative, isObserved } from '../shared/outside'
 import { searchFolderPath } from '../shared/search'
 import { discover } from './previews'
+import { readReplyDraft, replaceReplyDraft, reserveReplyDraft, saveReplyDraft } from './store/replyDrafts'
 import { ThreadUpdates } from '../shared/threadUpdates'
 import { SCRATCH, sessionFromKey, sessionKey as threadKey, type SessionRef } from '../shared/thread'
 import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
@@ -157,6 +158,10 @@ export function onBroadcast(cb: (event: ChangeEvent) => void): () => void {
 export function firstThreadOutput(runId: string, watching: (key: string) => boolean) {
   const key = threadKey({ type: 'run', id: runId })
   if (watching(key)) sendToTrustedRenderers(CHANGE_CHANNEL, { kind: 'thread', key, firstOutput: true } satisfies ChangeEvent)
+}
+
+export function replyDraftChanged(runId: string, revision: string) {
+  sendToTrustedRenderers('orbit:replyDraft:changed', threadKey({ type: 'run', id: runId }), revision)
 }
 
 export function broadcast(event: ChangeEvent): void {
@@ -1150,6 +1155,16 @@ export function registerIpc(
     const guard = Object.assign(draft.check, { requiresFreshInputs: true })
     return startSession(sessions, input, undefined, draft.record, undefined, guard, draft.context)
   }))
+  function draftRun(raw: unknown, owner: unknown) {
+    const ref = parseSessionRef(raw)
+    const run = ref.type === 'run' && getRun(db, ref.id)
+    if (!run || (owner !== undefined && owner !== run.nativeRef)) throw new Error('Session unavailable')
+    return run
+  }
+  handle('orbit:replyDraft:read', (_e, raw: unknown, owner: unknown) => readReplyDraft(db, draftRun(raw, owner)))
+  handle('orbit:replyDraft:save', (_e, raw: unknown, revision: unknown, text: unknown, owner: unknown) => {
+    return saveReplyDraft(db, draftRun(raw, owner), id(revision, 'draft revision', 64), text, replyDraftChanged)
+  })
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (event, raw: unknown, opts: unknown, base: unknown) => {
     const ref = parseSessionRef(raw)
@@ -1181,25 +1196,33 @@ export function registerIpc(
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
   // his words. A slash command carries none: they wait for the next message that is not one.
-  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown) => oneDiscoveryPerAction(async () => {
+  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown, expectedNativeRef: unknown, rawRevision: unknown) => oneDiscoveryPerAction(async () => {
     const from = parseSessionRef(ref)
+    if (expectedNativeRef !== undefined && (from.type !== 'run' || typeof expectedNativeRef !== 'string')) throw new Error('Invalid reply destination')
+    const revision = rawRevision === undefined ? undefined : id(rawRevision, 'draft revision', 64)
+    const release = revision && from.type === 'run' ? reserveReplyDraft(db, from, revision, text, true) : undefined
+    if (revision && !release) throw new Error('The saved reply changed or is already sending. Check the draft before sending again.')
     try {
-      refuseReplyEarly(sessions, from)
+      refuseReplyEarly(sessions, from, expectedNativeRef)
       const picked = pickedCommand(command)
       const message = await acceptMessage(text, images)
-      const resolved = from.type === 'outside' ? null : resolveSession(db, from)
-      if (await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
       const recorded = (err: unknown) => err instanceof RecordedReplyError
-      return await sendOrDiscard(
+      const result = await sendOrDiscard(
         message,
         async () => {
+          const resolved = from.type === 'outside' ? null : resolveSession(db, from, expectedNativeRef)
+          if (await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
           const reply = await typed({ session: from }, message, picked)
-          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true)
+          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true, expectedNativeRef, revision)
           return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
         },
         recorded,
       ).catch(err => savedReply(from, err))
+      if (!revision || 'savedForRetry' in result) return result
+      const clearedRevision = replaceReplyDraft(db, from, revision, '', replyDraftChanged)
+      return clearedRevision ? { ...result, clearedRevision } : result
     } finally {
+      release?.()
       if (from.type === 'outside') {
         // A reply may have filed the session even on failure, moving its children between parents.
         broadcast({ kind: 'outside', pairedWithSessions: true })

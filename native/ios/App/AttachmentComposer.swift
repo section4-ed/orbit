@@ -7,9 +7,14 @@ import UniformTypeIdentifiers
     struct Version {
         let draft: MobileDraft
         fileprivate let revision: Int
+        fileprivate let textRevision: Int
 
         @MainActor func matches(_ current: MobileDraft) -> Bool {
             draft === current && revision == current.revision
+        }
+
+        @MainActor func matchesText(_ current: MobileDraft) -> Bool {
+            draft === current && textRevision == current.textRevision
         }
     }
 
@@ -30,7 +35,17 @@ import UniformTypeIdentifiers
 
     fileprivate let isTask: Bool
     @ObservationIgnored private var revision = 0
-    var text: String { didSet { revision &+= 1 } }
+    @ObservationIgnored private var textRevision = 0
+    @ObservationIgnored var onTextEdited: (() -> Void)?
+    var supportsSharedReply = false
+    var text: String {
+        didSet {
+            guard !text.utf8.elementsEqual(oldValue.utf8) else { return }
+            revision &+= 1
+            textRevision &+= 1
+            onTextEdited?()
+        }
+    }
     private(set) var items: [Item] { didSet { revision &+= 1 } }
     private(set) var loading = false
     var isDictating = false
@@ -48,7 +63,9 @@ import UniformTypeIdentifiers
     }
 
     var textWarning: String? {
-        if text.utf16.count > 1000 {
+        let limit = supportsSharedReply ? ReplyDraft.textLimit : 1000
+        if text.utf16.count > limit {
+            if supportsSharedReply { return "Shorten your message to 32,000 characters." }
             return isTask ? "Shorten your task to 1,000 characters." : "Shorten your message to 1,000 characters."
         }
         if isTask {
@@ -61,7 +78,7 @@ import UniformTypeIdentifiers
             }
             return invalid ? "Remove unsupported characters from your task." : nil
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: supportsSharedReply ? Self.taskWhitespace : .whitespacesAndNewlines)
         if trimmed.hasPrefix("/") || trimmed.hasPrefix("!") { return "Use your Mac for commands starting with / or !." }
         if text.contains("\0") { return "Remove unsupported characters from your message." }
         return nil
@@ -69,9 +86,24 @@ import UniformTypeIdentifiers
 
     var canSend: Bool { readyToSend && textWarning == nil }
     fileprivate var readyToSend: Bool { hasContent && !loading && !isDictating }
-    var version: Version { Version(draft: self, revision: revision) }
+    var version: Version { Version(draft: self, revision: revision, textRevision: textRevision) }
     var remainingBytes: Int { MobileAttachment.totalLimit - items.reduce(0) { $0 + $1.file.data.count } }
     var images: [MobileAttachment]? { items.isEmpty ? nil : items.map(\.file) }
+
+    func applySharedText(_ text: String) {
+        let onTextEdited = self.onTextEdited
+        self.onTextEdited = nil
+        self.text = text
+        self.onTextEdited = onTextEdited
+    }
+
+    func clearSharedSubmission(_ version: Version) {
+        if version.matches(self) {
+            items = []
+            problem = nil
+        }
+        if version.matchesText(self) { applySharedText("") }
+    }
 
     func restoreIfEmpty(_ request: Request) {
         guard !hasContent, !loading, !isDictating, let text = request.text else { return }
@@ -353,7 +385,7 @@ private struct PromptEditor: UIViewRepresentable {
         view.textColor = UIColor(theme.primary)
         // Only replace the text for external edits, such as inserting dictation.
         // Reassigning it on refresh moves the selection and scrolls back to the caret.
-        if view.text != draft.text {
+        if !(view.text ?? "").utf8.elementsEqual(draft.text.utf8) {
             view.text = draft.text
             view.invalidateIntrinsicContentSize()
         }

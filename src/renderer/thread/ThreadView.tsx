@@ -1,3 +1,4 @@
+import type { ReplySubmission } from '../composer/replyDraftSync'
 import { TrackerSessionSettings } from '../settings/TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
@@ -349,13 +350,19 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   const finished = data?.answerComplete ?? (!!run && !isObserved(run) && (run.status === 'idle' || run.status === 'completed'))
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
-  const reply = async (text: string, images: Attachment[], command?: string) => {
+  const reply = async (text: string, images: Attachment[], command?: string, submitted?: ReplySubmission) => {
     const position = startReply()
     try {
-      const next = liveCodex
+      const owner = bridge.readReplyDraft && sessionRef.type === 'run' && data?.run?.nativeRef
+      const next = submitted
+        ? await bridge.sessions.reply(sessionRef, text, images, command, !!liveCodex, owner || undefined, submitted.revision)
+        : owner
+        ? await bridge.sessions.reply(sessionRef, text, images, command, !!liveCodex, owner)
+        : liveCodex
         ? await bridge.sessions.reply(sessionRef, text, images, command, true)
         : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
       if (next.savedForRetry) return LOCAL
+      if (next.clearedRevision) submitted?.retired(next.clearedRevision)
       position.accepted()
       if (sessionKey(next) !== key) moveTo(next)
     } finally {
@@ -430,6 +437,8 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             ...(agent ? { agent } : {}),
             ...(agent && data.run?.origin === 'orbit' && (shift?.link?.role === 'worker' || !parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
             session: sessionRef,
+            replyDraftBridge: bridge,
+            replyDraftOwner: data.run?.nativeRef,
             answer,
             contextualReply,
             // Replies still queued or held count too: the one just sent is the first Up recalls.

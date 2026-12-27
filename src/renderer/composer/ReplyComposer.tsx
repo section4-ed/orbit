@@ -1,4 +1,4 @@
-import { Text } from '@orbit/design-system'
+import { Button, HStack, Text } from '@orbit/design-system'
 import { useEffect, useState } from 'react'
 import { findModel } from '../../shared/models'
 import { ORBIT_COMMANDS } from '../../shared/commands'
@@ -11,6 +11,8 @@ import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { CostChip } from '../usage/CostChip'
 import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell'
+import { useDraftHolder } from './drafts'
+import { useReplyDraftSync } from './replyDraftSync'
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { DelegationPicker } from './DelegationPicker'
 import { RunSettings } from './RunSettings'
@@ -25,8 +27,12 @@ type ReplyComposerMode = Extract<ComposerMode, { kind: 'reply' }>
  * folders show as chips after them, added from the `+` menu and saved to the session at once (it takes them from its
  * next message).
  */
-export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComposerMode }) {
+export function ReplyComposer({ mode, draft, ...shell }: ShellProps & { mode: ReplyComposerMode }) {
   const action = useAction()
+  const kept = useDraftHolder(draft)
+  const { sync, status } = useReplyDraftSync(kept, mode.session, mode.replyDraftBridge, mode.replyDraftOwner)
+  const blocked = status === 'conflict' ? 'Choose which draft to use before sending.'
+    : status === 'checking' || status === 'owner-error' ? 'Check the draft for this new session before sending.' : null
   const folders = useReplyFolders(mode, action)
   const { onClear } = mode
   const suggestion = !shell.working && !shell.stopping && !shell.blocked ? mode.contextualReply : null
@@ -39,14 +45,31 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
   return (
     <ComposerShell
       {...shell}
+      blocked={shell.blocked ?? blocked}
+      draft={kept}
       action={action}
+      lead={sync && status && status !== 'checking' && (
+        <HStack gap="gap-sm" align="center" className={styles.line}>
+          <Text variant="body-sm" tone="secondary" role="status">
+            {status === 'conflict' ? 'The saved reply draft changed.' : status === 'error' || status === 'owner-error'
+              ? 'Could not sync the reply draft.' : 'Drafts over 32,000 characters stay on this Mac.'}
+          </Text>
+          {status === 'conflict' && <>
+            <Button size="xs" onClick={sync.keepMine}>Keep mine</Button>
+            <Button size="xs" hierarchy="ghost" onClick={sync.loadSaved}>Load saved</Button>
+          </>}
+          {(status === 'error' || status === 'owner-error') && <Button size="xs" onClick={sync.retry}>Retry sync</Button>}
+        </HStack>
+      )}
       commands={{
         target: mode.session ? { session: mode.session } : null,
         // Main lists the session's extra folders too: a change to them lists the files again at once.
         filesVersion: JSON.stringify(folders.extras),
         orbit: onClear ? [{ command: ORBIT_COMMANDS.clear, run: onClear }] : [],
       }}
-      onSend={mode.onReply}
+      onSend={sync ? (text, images, command) => sync.submit(text, submitted =>
+        submitted ? mode.onReply(text, images, command, submitted)
+          : command ? mode.onReply(text, images, command) : mode.onReply(text, images)) : mode.onReply}
       onShell={mode.onShell}
       warmShell={mode.warmShell}
       session={mode.session ?? null}

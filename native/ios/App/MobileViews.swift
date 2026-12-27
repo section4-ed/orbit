@@ -173,7 +173,8 @@ struct MobileRoot: View {
             if device.session.page == nil {
                 ProgressView("Opening session…").frame(maxHeight: .infinity)
             } else {
-                Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
+                Conversation(session: device.session, mode: device.mode, checking: device.checking,
+                             chooseReplyDraft: device.resolveReplyDraft) { action, target in
                     Task { await device.submit(action, shown: target) }
                 }
                 .modifier(OrbitLinkHandler(device: device))

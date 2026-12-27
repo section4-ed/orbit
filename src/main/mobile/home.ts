@@ -982,7 +982,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     const threadDeps = action === 'read' && includeCopilot ? { ...scoped, copilotHome: copilotAvailable } : scoped
     const target = run && targetOf(run, true, includeCopilot)
     const message = action === 'reply' || action === 'queue' || action === 'steer'
-    const doneOffer = message && completedThread?.session === session ? completedThread : undefined
+    const doneOffer = (message || action === 'saveDraft') && completedThread?.session === session ? completedThread : undefined
     if (target && doneOffer) target.doneOffer = doneOffer
     const wantsCompletion = action === 'read' || action === 'sessionDoneOptions'
     const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run) : undefined

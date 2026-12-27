@@ -34,6 +34,27 @@ struct Request: Codable, Sendable {
     var trackResultSeen: Bool?
     var receiptID: String?
     var pendingReceipt: Bool?
+    var draftRevision: String?
+
+    var isReplyMessage: Bool { ["reply", "queue", "steer"].contains(action) }
+
+    var carriesSharedReply: Bool {
+        session != nil && draftRevision != nil && (action == "saveDraft" || isReplyMessage)
+    }
+
+    func fitsWire(_ bytes: Int) -> Bool {
+        if images?.isEmpty == false {
+            return ["start", "reply", "queue"].contains(action) && bytes <= 14 * 1024 * 1024
+        }
+        if carriesSharedReply { return bytes <= 256 * 1024 }
+        return isControl ? bytes < 8192 : bytes <= 8192
+    }
+
+    var responseLimit: Int {
+        // JSON escapes can take six bytes per UTF-16 unit, in addition to the transcript.
+        draftRevision != nil && session != nil && (action == "read" || action == "saveDraft")
+            ? 64 * 1024 + 256 * 1024 : 64 * 1024
+    }
 
     var needsAIConsent: Bool {
         ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
@@ -481,6 +502,14 @@ struct WorkAgentGroup: Codable, Identifiable, Sendable {
     let id, label: String
 }
 
+struct ReplyDraft: Codable, Sendable {
+    static let textLimit = 32_000
+    let revision: String
+    let text: String
+
+    var isValid: Bool { !revision.isEmpty && revision.utf16.count <= 64 && text.utf16.count <= Self.textLimit }
+}
+
 struct ResultPage: Codable, Sendable {
     var explore: String? = nil
     let status: String
@@ -531,6 +560,8 @@ struct ResultPage: Codable, Sendable {
     var agentGroups: [WorkAgentGroup]?
     var toolProgress: MobileToolProgress?
     var resultSeenToken: String?
+    var replyDraft: ReplyDraft?
+    var replyDraftsDisabled: Bool?
 }
 
 struct WorkTask: Codable, Identifiable, Sendable {
@@ -654,10 +685,7 @@ actor Phone: MobileConnection {
         catch { throw MobileWriteNotAttempted(cause: error) }
         let uploading = request.images?.isEmpty == false
         let timeout: Duration = uploading ? .seconds(90) : .seconds(10)
-        let fits = uploading
-            ? ["start", "reply", "queue"].contains(request.action) && data.count <= 14 * 1024 * 1024
-            : (request.isControl ? data.count < 8192 : data.count <= 8192)
-        guard fits else { throw PilotError.oversized }
+        guard request.fitsWire(data.count) else { throw PilotError.oversized }
         if let permitted, !(await permitted()) { throw PilotError.inactive }
         guard !Task.isCancelled else { throw PilotError.inactive }
         let stream = try await {
@@ -673,7 +701,7 @@ actor Phone: MobileConnection {
             while true {
                 let bytes = try await stream.receive(timeout: timeout)
                 if bytes.isEmpty { break }
-                guard reply.count + bytes.count <= 65536 else { throw PilotError.missingResponse }
+                guard reply.count + bytes.count <= request.responseLimit else { throw PilotError.missingResponse }
                 reply.append(bytes)
             }
             await stream.close()

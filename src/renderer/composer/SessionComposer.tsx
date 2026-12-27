@@ -1,3 +1,4 @@
+import type { ReplySubmission } from './replyDraftSync'
 import type { Attachment } from '../../shared/attachments'
 import type { ChildDefaults, NewSession, SessionRef } from '../../shared/thread'
 import type { OrbitBridge, Provider } from '../../shared/types'
@@ -74,7 +75,7 @@ export type ComposerMode =
       /** Home-relative or absolute; null when unknown. */
       folder: string | null
       /** Sends the reply with any attached files (empty when none), naming the `/` menu command it completed, if any. */
-      onReply(text: string, images: Attachment[], command?: string): Promise<unknown>
+      onReply(text: string, images: Attachment[], command?: string, draft?: ReplySubmission): Promise<unknown>
       /**
        * Runs a `!` message's command in the session's folder, starting no turn; the next reply carries it and its
        * output. Without it, a `!` message is sent as typed.
@@ -84,6 +85,9 @@ export type ComposerMode =
       warmShell?(): void
       /** The session the mic talks to; without it the mic dictates into the box. */
       session?: SessionRef
+      /** Shared text drafts for an existing session's Mac thread composer. */
+      replyDraftBridge?: OrbitBridge
+      replyDraftOwner?: string | null
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
       /** A draft from housekeeping for this completed turn. */

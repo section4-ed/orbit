@@ -21,7 +21,8 @@ import (
 const (
 	smallRequestLimit = 8 * 1024
 	// Base64 expands the desktop's 10 MiB attachment budget. Leave space for JSON and text.
-	pairedRequestLimit = 14 * 1024 * 1024
+	pairedRequestLimit  = 14 * 1024 * 1024
+	pairedResponseLimit = 320 * 1024
 )
 
 type identity struct {
@@ -38,7 +39,8 @@ func main() {
 
 func run() error {
 	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(nil, 128*1024)
+	// A draft-capable read can carry both a transcript and 32,000 escaped UTF-16 units.
+	scanner.Buffer(nil, pairedResponseLimit)
 	var config struct {
 		Peer     string
 		Identity *identity
@@ -118,7 +120,7 @@ func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Enco
 	return nil
 }
 
-// Larger frames are for uploads from an enrolled peer only.
+// Larger frames are for uploads and shared replies from an enrolled peer only.
 func readRequest(r io.Reader, paired bool) json.RawMessage {
 	limit := smallRequestLimit
 	if paired {
@@ -129,12 +131,20 @@ func readRequest(r io.Reader, paired bool) json.RawMessage {
 		return nil
 	}
 	if len(data) > smallRequestLimit {
-		var header struct{ Action string }
+		var header struct {
+			Action        string
+			DraftRevision string
+			Images        json.RawMessage
+		}
 		if json.Unmarshal(data, &header) != nil {
 			return nil
 		}
 		switch header.Action {
 		case "reply", "start", "queue":
+		case "saveDraft", "steer":
+			if len(data) > 256*1024 || header.DraftRevision == "" || header.Images != nil {
+				return nil
+			}
 		default:
 			return nil
 		}

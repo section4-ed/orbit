@@ -213,6 +213,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
   The portfolio defers changes while hidden, skips unchanged jobs and refreshes only the repaired agent (`tests/renderer/Agents.test.tsx`).
+  Session reply drafts save only edited text and refresh the affected composer. Count reads, writes and
+  notifications in `tests/renderer/ThreadView.test.tsx`, `tests/main/mobile/replyDrafts.test.ts`,
+  `tests/main/ipc.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
   Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
   The one-time managed plan upgrade skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).

@@ -213,6 +213,90 @@ it('answers the visible fields of a Copilot native form through the existing ans
   expect(await h.send({ action: 'read' })).toEqual({ status: 'denied' })
 })
 
+it.each(['queue', 'steer'])('checks shared text separately from the %s control envelope and clears only once', async action => {
+  const h = await setup()
+  const changed = vi.fn()
+  h.deps.replyDrafts = () => true
+  h.deps.replyDraftChanged = changed
+  h.deps.steer = { current: () => true, send: async () => ({ turnId: 'turn-a' }) }
+  const generation = await h.read()
+  const read = async () => {
+    const result = await h.send({ action: 'read', draftRevision: '' })
+    if (!('replyDraft' in result) || !result.replyDraft) throw Error('Draft not returned')
+    return result.replyDraft
+  }
+  const text = '界'.repeat(32_000)
+  const draftRevision = (await read()).revision
+  expect(await h.send({ action: 'saveDraft', text, draftRevision })).toMatchObject({ status: 'ok' })
+  const request = { action, generation, text, draftRevision: (await read()).revision, id: 'long' }
+  expect(await h.send({ ...request, generation: 'x'.repeat(8192) })).toEqual({ status: 'invalid' })
+  expect(await h.send({ ...request, text: 'different' })).toEqual({ status: 'stale' })
+  expect((await read()).text).toBe(text)
+  const receipt = { status: action === 'queue' ? 'queued' : 'accepted' }
+  expect(await h.send(request)).toEqual(receipt)
+  expect(await h.send(request)).toEqual(receipt)
+  expect((await read()).text).toBe('')
+  expect(changed).toHaveBeenCalledTimes(2)
+  if (action === 'queue') {
+    h.emit({ type: 'turn.completed' })
+    await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'accepted' }))
+  }
+})
+
+it.each([false, true])('restores a dropped queued draft only when no new edit replaced it (%s)', async changed => {
+  const h = await setup()
+  h.deps.replyDrafts = () => true
+  const read = async () => {
+    const result = await h.send({ action: 'read', draftRevision: '' })
+    if (!('replyDraft' in result) || !result.replyDraft) throw Error('Missing draft')
+    return result.replyDraft
+  }
+  const text = 'Keep this follow-up'
+  await h.send({ action: 'saveDraft', draftRevision: (await read()).revision, text })
+  expect(await h.send({ action: 'queue', generation: await h.read(), id: 'queued', text, draftRevision: (await read()).revision }))
+    .toEqual({ status: 'queued' })
+  expect((await read()).text).toBe('')
+  if (changed) await h.send({ action: 'saveDraft', draftRevision: (await read()).revision, text: 'New' })
+  dropWaitingFollowUps(h.deps.db)
+  expect((await read()).text).toBe(changed ? 'New' : text)
+})
+
+it('retires the dispatched steer even if controls change before its acknowledgement', async () => {
+  const h = await setup()
+  let enabled = true
+  h.deps.replyDrafts = () => enabled
+  h.deps.steer = { current: () => true, send: async () => {
+    enabled = false
+    return { turnId: 'turn-a' }
+  } }
+  const generation = await h.read()
+  const text = 'Continue'
+  const result = await h.send({ action: 'saveDraft', draftRevision: 'empty', text })
+  if (!('replyDraft' in result) || !result.replyDraft) throw Error('Draft not returned')
+  expect(await h.send({ action: 'steer', generation, text, draftRevision: result.replyDraft.revision, id: 'accepted' }))
+    .toEqual({ status: 'accepted' })
+  enabled = true
+  expect(await h.send({ action: 'read', draftRevision: '' })).toMatchObject({ replyDraft: { text: '' } })
+})
+
+it('stores an accepted steer receipt after losing the gateway but fences the old connection', async () => {
+  const h = await setup()
+  h.deps.replyDrafts = () => true
+  h.deps.steer = { current: () => true, send: async () => {
+    h.revoke()
+    return { turnId: 'turn-a' }
+  } }
+  const generation = await h.read()
+  const text = 'Continue'
+  const result = await h.send({ action: 'saveDraft', draftRevision: 'empty', text })
+  if (!('replyDraft' in result) || !result.replyDraft) throw Error('Draft not returned')
+  const request = { action: 'steer', generation, text, draftRevision: result.replyDraft.revision, id: 'ack' }
+  expect(await h.send(request)).toEqual({ status: 'denied' })
+  const reconnect = mobileRun(h.deps, h.target, 'phone', () => true, 'opaque-card')
+  expect(await reconnect('phone', { session: 'opaque-card', action: 'receipt', id: 'ack' })).toEqual({ status: 'accepted' })
+  expect(await reconnect('phone', { session: 'opaque-card', action: 'read', draftRevision: '' })).toMatchObject({ replyDraft: { text: '' } })
+})
+
 it('queues a single text follow-up behind the named turn and tracks final delivery', async () => {
   const h = await setup()
   const request = { action: 'queue', id: 'queue', generation: await h.read(), text: 'Check another total' }
@@ -769,7 +853,11 @@ it('keeps Gemini Stop, Queue and later idle replies available beside a saved Mac
 
 it.each(['replacement', 'approval', 'failure'] as const)('rechecks a queued turn at native write after %s', async reason => {
   const h = await setup()
-  const request = { action: 'queue', generation: await h.read(), text: 'Follow up', id: 'guarded-queue' }
+  h.deps.replyDrafts = () => true
+  const text = 'Follow up'
+  const saved = await h.send({ action: 'saveDraft', draftRevision: 'empty', text })
+  if (!('replyDraft' in saved) || !saved.replyDraft) throw Error('Missing saved draft')
+  const request = { action: 'queue', generation: await h.read(), text, id: 'guarded-queue', draftRevision: saved.replyDraft.revision }
   const deliver = h.agent.send.bind(h.agent)
   const reads = vi.spyOn(StatementSync.prototype, 'get')
   onTestFinished(() => reads.mockRestore())
@@ -797,6 +885,7 @@ it.each(['replacement', 'approval', 'failure'] as const)('rechecks a queued turn
   await settle()
   expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'dropped' })
   expect(h.agent.callsOf('send')).toHaveLength(0)
+  expect(await h.send({ action: 'read', draftRevision: '' })).toMatchObject({ replyDraft: { text } })
 })
 
 it('bounds waiting follow-ups across sessions and admits one again after a drop', async () => {

@@ -15,7 +15,7 @@ import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftRun, Shi
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ThreadUpdate } from './threadUpdates'
-import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
+import type { ChildDefaults, NewSession, ReplyDraft, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
@@ -64,6 +64,9 @@ import type {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
+  readReplyDraft?(ref: SessionRef, owner?: string): Promise<ReplyDraft>
+  saveReplyDraft?(ref: SessionRef, revision: string, text: string, owner?: string): Promise<ReplyDraft>
+  onReplyDraftChanged?(listener: (key: string, revision: string) => void): () => void
   links?: {
     address(kind: import('./linkedWork').NonSessionKind, key: string): Promise<string>
     key(url: string): Promise<string | null>
@@ -343,7 +346,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * Sends from the thread view: continues the session in place, or into the live process that holds it. Resolves to the
      * ref the view shows next (a run ref once Orbit drives it); rejects with the reason when it may not reply now.
      */
-    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean): Promise<SessionRef & { savedForRetry?: true }>
+    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean, expectedNativeRef?: string, draftRevision?: string): Promise<SessionRef & { savedForRetry?: true; clearedRevision?: string }>
     /**
      * Runs a shell command (`!cmd`) in the session's folder through Chad's login shell; starts no turn. It shows in the
      * thread as it runs, and his next reply carries it and its output to the agent. Rejects when the folder is unknown.

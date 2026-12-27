@@ -59,6 +59,20 @@ CREATE TABLE IF NOT EXISTS runs (
   extra_folders TEXT
 );
 
+CREATE TABLE IF NOT EXISTS reply_drafts (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  revision TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+
+-- A first provider ID completes the original session. A replacement or
+-- project change must fence even a pending first edit from the old composer.
+CREATE TRIGGER IF NOT EXISTS reply_draft_owner AFTER UPDATE OF native_ref, provider, folder ON runs
+WHEN (old.native_ref IS NOT NULL AND old.native_ref IS NOT new.native_ref)
+  OR old.provider IS NOT new.provider OR old.folder IS NOT new.folder BEGIN
+  INSERT OR REPLACE INTO reply_drafts(run_id, revision, text) VALUES (new.id, lower(hex(randomblob(16))), '');
+END;
+
 CREATE TABLE IF NOT EXISTS events (
   run_id TEXT NOT NULL REFERENCES runs(id),
   seq INTEGER NOT NULL,

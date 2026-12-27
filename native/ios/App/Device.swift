@@ -243,12 +243,22 @@ struct StartSubmission {
     var recovering: Bool { recovery != nil }
     private let connectPhone: (Credential) throws -> any MobileConnection
     private let recoverySleep: @Sendable (Duration) async throws -> Void
+    private let replyDraftNow: () -> ContinuousClock.Instant
+    private let replyDraftSleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private var replyDraftTimer: Task<Void, Never>?
+    @ObservationIgnored private var replyDraftTimerID = UUID()
+    @ObservationIgnored private var replyDraftConnection = UUID()
+    @ObservationIgnored private var replyDraftInactiveFlush = false
 
     init(connectPhone: @escaping (Credential) throws -> any MobileConnection = {
         try Phone(address: $0.address, identity: $0.identity)
-    }, recoverySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+    }, recoverySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         replyDraftNow: @escaping () -> ContinuousClock.Instant = { .now },
+         replyDraftSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.connectPhone = connectPhone
         self.recoverySleep = recoverySleep
+        self.replyDraftNow = replyDraftNow
+        self.replyDraftSleep = replyDraftSleep
     }
 
     private(set) var destination: HomeTab = .home
@@ -331,12 +341,20 @@ struct StartSubmission {
     #endif
 
     func sceneChanged(_ phase: ScenePhase) {
+        let leavingActive = self.phase == .active && phase == .inactive
+        if phase != .inactive { replyDraftInactiveFlush = false }
         #if os(iOS)
         if phase != .active, authentication == nil { submissionForeground = UUID() }
         #else
         if phase != .active { submissionForeground = UUID() }
         #endif
         self.phase = phase
+        if leavingActive {
+            replyDraftInactiveFlush = true
+            flushReplyDraftOnDeparture()
+        } else if phase == .active {
+            scheduleReplyDraftSave()
+        }
         if phase != .active, recovering {
             disconnect()
             error = "Connection interrupted. Reconnect to check the Mac."
@@ -605,6 +623,9 @@ struct StartSubmission {
     }
 
     private func detachPhone() {
+        cancelReplyDraftTimer()
+        replyDraftConnection = UUID()
+        session.composer.supportsSharedReply = false
         cameraDraft = nil
         session.resetTranscript()
         if session.page?.fastQueue == true { session.page?.fastQueue = nil }
@@ -698,6 +719,9 @@ struct StartSubmission {
                 settingStatus = receipt.status
             }
             var request = session.readRequest(mode: mode, session: threadID, includeDone: true)
+            let shared = session.thread.sharedReply
+            let draftReadVersion = shared.readVersion
+            request.draftRevision = shared.connection == replyDraftConnection ? shared.readRevision : ""
             request.includeCopilot = true
             request.trackResultSeen = resultDisplayUncovered ? true : nil
             if session.page?.fastQueue == true, let queued = session.thread.queued, queued.request.session == threadID,
@@ -714,7 +738,26 @@ struct StartSubmission {
                     // A missing or mismatched echo must fall back to a standalone lookup.
                     result.fastQueue = nil
                 }
+                let replyDraft = result.replyDraft
+                result.replyDraft = nil
                 try session.apply(result, mode: mode, requestedSession: threadID, sentDigest: request.transcriptDigest)
+                if result.replyDraftsDisabled == true {
+                    // Permission changed while this thread was open. Retain the local
+                    // composer and detach the old writer even if its save is in flight.
+                    if shared.connection != nil {
+                        cancelReplyDraftTimer()
+                        shared.saving?.cancel()
+                        session.thread.sharedReply = SharedReplyDraft()
+                        session.composer.supportsSharedReply = false
+                        bindReplyDraftEditor()
+                    }
+                } else if let replyDraft, replyDraft.isValid, shared.readVersion == draftReadVersion,
+                   shared.saving == nil, session.pending == nil {
+                    shared.receive(replyDraft, in: session.composer)
+                    shared.connection = replyDraftConnection
+                    session.composer.supportsSharedReply = true
+                    bindReplyDraftEditor()
+                }
                 if let id = request.receiptID, let receipt {
                     applyActiveQueueReceipt(receipt, id: id)
                 }
@@ -722,6 +765,7 @@ struct StartSubmission {
                     session.thread.updating = nil
                     if settingStatus != "updated" { session.notice = "Check the model and effort before sending." }
                 }
+                if replyDraft != nil || shared.firstEdit != nil { scheduleReplyDraftSave() }
                 return
             }
             let notice = "This session is unavailable."
@@ -950,6 +994,7 @@ struct StartSubmission {
     }
 
     func selectThread(_ id: String?, fromWork: Bool = false, homeRefreshed: Bool = false) {
+        flushReplyDraftOnDeparture()
         cameraDraft = nil
         submissionDestination = UUID()
         #if os(iOS)
@@ -971,12 +1016,167 @@ struct StartSubmission {
         let key = id.map { Data($0.utf8) }
         if let key { parkedQueues.removeAll { $0 == key } }
         session.thread = key.flatMap { threadStates.removeValue(forKey: $0) } ?? .init()
+        session.composer.supportsSharedReply = session.thread.sharedReply.connection == replyDraftConnection
+        bindReplyDraftEditor()
         session.page = nil
         session.resetTranscript(clearRows: true)
     }
 
     private func storeThread(_ state: Session.ThreadState, for key: Data) {
         threadStates[key] = state.needsParking ? state : nil
+    }
+
+    private func bindReplyDraftEditor() {
+        let shared = session.thread.sharedReply
+        session.composer.onTextEdited = { [weak self, weak shared] in
+            guard let self, let shared, self.session.thread.sharedReply === shared,
+                  self.session.composer.supportsSharedReply else { return }
+            shared.retry()
+            guard shared.needsSave(self.session.composer) else {
+                shared.resetTimer()
+                self.cancelReplyDraftTimer()
+                return
+            }
+            let now = self.replyDraftNow()
+            if shared.firstEdit == nil { shared.firstEdit = now }
+            shared.lastEdit = now
+            self.scheduleReplyDraftSave()
+        }
+    }
+
+    private func cancelReplyDraftTimer() {
+        replyDraftTimer?.cancel()
+        replyDraftTimer = nil
+        replyDraftTimerID = UUID()
+    }
+
+    private func scheduleReplyDraftSave() {
+        let state = session.thread
+        let shared = state.sharedReply
+        guard replyDraftTimer == nil, let id = threadID, let phone = session.phone,
+              online, phase == .active, !session.busy, state.pending == nil, shared.saving == nil,
+              state.composer.supportsSharedReply, !shared.failed, shared.needsSave(state.composer),
+              state.composer.textWarning == nil else { return }
+        if shared.firstEdit == nil { shared.firstEdit = replyDraftNow() }
+        if shared.lastEdit == nil { shared.lastEdit = shared.firstEdit }
+        let timerID = UUID()
+        replyDraftTimerID = timerID
+        replyDraftTimer = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.replyDraftTimerID == timerID { self.replyDraftTimer = nil } }
+            while !Task.isCancelled, self.session.thread.sharedReply === shared,
+                  let first = shared.firstEdit, let last = shared.lastEdit {
+                let deadline = min(first.advanced(by: .seconds(5)), last.advanced(by: .seconds(1)))
+                let remaining = self.replyDraftNow().duration(to: deadline)
+                if remaining <= .zero {
+                    guard !self.session.busy else { return }
+                    self.saveReplyDraft(state, id: id, via: phone)
+                    return
+                }
+                do { try await self.replyDraftSleep(remaining) }
+                catch { return }
+            }
+        }
+    }
+
+    private func flushReplyDraftOnDeparture() {
+        cancelReplyDraftTimer()
+        guard let id = threadID, let phone = session.phone, session.pending == nil else { return }
+        let shared = session.thread.sharedReply
+        if shared.saving != nil { shared.flushAfterSave = true }
+        else { saveReplyDraft(session.thread, id: id, via: phone) }
+    }
+
+    @discardableResult
+    private func saveReplyDraft(_ state: Session.ThreadState, id: String, via phone: any MobileConnection) -> Task<Void, Never>? {
+        let shared = state.sharedReply
+        let composer = state.composer
+        guard shared.saving == nil, shared.connection == replyDraftConnection, !shared.failed,
+              shared.needsSave(composer), composer.textWarning == nil,
+              let revision = shared.revision else { return nil }
+        let key = Data(id.utf8)
+        let grant = credential
+        let connection = replyDraftConnection
+        @MainActor func ownsDraft(_ device: Device) -> Bool {
+            device.sameGrant(as: grant) &&
+                (device.session.thread.sharedReply === shared || device.threadStates[key]?.sharedReply === shared)
+        }
+        @MainActor func permitted(_ device: Device) -> Bool {
+            guard ownsDraft(device), device.mode == .home, device.online, !Task.isCancelled,
+                  device.replyDraftConnection == connection, device.session.phone === phone else { return false }
+            if device.session.thread.sharedReply === shared {
+                guard device.session.pending == nil else { return false }
+            } else {
+                guard device.threadStates[key]?.pending == nil else { return false }
+            }
+            if device.phase == .active { return device.permits(phone) }
+            guard device.phase == .inactive, device.replyDraftInactiveFlush,
+                  device.session.thread.sharedReply === shared else { return false }
+            #if os(iOS)
+            return device.unlocked
+            #else
+            return true
+            #endif
+        }
+        guard permitted(self) else { return nil }
+        let text = composer.text
+        let request = Request(action: "saveDraft", session: id, text: text, draftRevision: revision)
+        shared.resetTimer()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let result: Result<ResultPage, any Error>
+            do {
+                let page = try await phone.send(request) { [weak self] in self.map { permitted($0) } == true }
+                result = .success(page)
+            } catch {
+                result = .failure(error)
+            }
+            shared.saving = nil
+            let flush = shared.flushAfterSave
+            shared.flushAfterSave = false
+            guard ownsDraft(self) else { return }
+            switch result {
+            case let .success(page):
+                if let remote = page.replyDraft, remote.isValid, page.status == "ok" {
+                    shared.recordSaved(remote, resetTiming: false)
+                } else if let remote = page.replyDraft, remote.isValid, page.status == "conflict" {
+                    shared.receiveSaveConflict(remote, attempted: text, in: composer)
+                } else {
+                    shared.reportFailure()
+                }
+            case let .failure(error) where error is MobileWriteNotAttempted || (error as? PilotError) == .inactive:
+                if permitted(self) { shared.reportFailure() }
+            case .failure:
+                shared.reportFailure(attemptedText: text)
+            }
+            if flush && permitted(self) { self.saveReplyDraft(state, id: id, via: phone) }
+            if self.session.thread.sharedReply === shared {
+                self.scheduleReplyDraftSave()
+            } else if let parked = self.threadStates[key] {
+                self.storeThread(parked, for: key)
+            }
+        }
+        shared.saving = task
+        return task
+    }
+
+    func resolveReplyDraft(_ choice: ReplyDraftChoice, session id: String?) {
+        let state = session.thread
+        let shared = state.sharedReply
+        guard mode == .home, online, !connecting, !recovering, !session.busy,
+              let id, threadID == id, session.page?.session == id, let phone = session.phone, permits(phone),
+              state.pending == nil, state.composer.supportsSharedReply else { return }
+        switch choice {
+        case .retry:
+            shared.retry()
+        case let .keepLocal(revision), let .useSaved(revision):
+            guard let conflict = shared.conflict, conflict.revision.utf8.elementsEqual(revision.utf8),
+                  !state.composer.loading, !state.composer.isDictating else { return }
+            if case .useSaved = choice { state.composer.applySharedText(conflict.text) }
+            shared.recordSaved(conflict)
+        }
+        cancelReplyDraftTimer()
+        saveReplyDraft(state, id: id, via: phone)
     }
 
     private func recoverFollowUp(_ write: PendingWrite, dropped: Bool) {
@@ -1114,6 +1314,7 @@ struct StartSubmission {
         guard permits(phone) else { throw PilotError.inactive }
         session.route = direct ? "Direct" : "Relay"
         online = true
+        scheduleReplyDraftSave()
     }
 
     private func readFailed(_ failure: any Error, via phone: any MobileConnection) {
@@ -1224,7 +1425,10 @@ struct StartSubmission {
               !id.isEmpty, id.utf8.count <= 256,
               let phone = session.phone, permits(phone) else { return }
         session.busy = true
-        defer { session.busy = false }
+        defer {
+            session.busy = false
+            scheduleReplyDraftSave()
+        }
         poll?.cancel()
         await poll?.value
         guard !Task.isCancelled, current(), threadID == replacing, online, permits(phone),
@@ -1659,7 +1863,10 @@ struct StartSubmission {
             return
         }
         session.busy = true
-        defer { session.busy = false }
+        defer {
+            session.busy = false
+            scheduleReplyDraftSave()
+        }
 
         if action == "refresh" && session.refreshNeeded {
             await refreshAfterReceipt(phone, notice: session.notice)
@@ -1681,11 +1888,12 @@ struct StartSubmission {
         if action == "edit", !session.thread.replySending, let previous, (!previous.isDecision || previous.request.isControl), previous.target == shown,
            session.thread.replyOutcomeUnknown || (page.attachments != true && previous.request.images != nil) {
             if previous.request.action == "queue" { session.composer.restoreIfEmpty(previous.request) }
+            session.protectUnsentReplyDraft(previous)
             session.pending = nil
             session.thread.replyOutcomeUnknown = false
             return
         }
-        let write: PendingWrite
+        var write: PendingWrite
         if action == "retry" {
             guard let previous, !previous.request.isControl, previous.target == shown,
                   !session.thread.replySending, !session.thread.replyOutcomeUnknown else { return }
@@ -1724,7 +1932,7 @@ struct StartSubmission {
         #endif
 
         let context = submissionContext
-        @MainActor func current(_ device: Device, pendingID: String?) -> Bool {
+        @MainActor func current(_ device: Device, pendingID: String?, write: PendingWrite) -> Bool {
             let session = device.session
             guard device.permitsSubmission(context, via: phone, request: write.request),
                   session.pending?.request.id == pendingID, !session.refreshNeeded,
@@ -1764,7 +1972,7 @@ struct StartSubmission {
         }
 
         if takesPriority { await poll?.value }
-        guard current(self, pendingID: previous?.request.id) else {
+        guard current(self, pendingID: previous?.request.id, write: write) else {
             noteUnsent(changed)
             return
         }
@@ -1797,17 +2005,44 @@ struct StartSubmission {
                 return
             }
         }
-        guard current(self, pendingID: previous?.request.id) else {
+        guard current(self, pendingID: previous?.request.id, write: write) else {
             noteUnsent(changed)
             return
         }
 
-        session.pending = write
+        if write.request.isReplyMessage, mode == .home, session.composer.supportsSharedReply, let id = threadID {
+            let state = session.thread
+            let shared = state.sharedReply
+            cancelReplyDraftTimer()
+            while let saving = shared.saving { await saving.value }
+            guard current(self, pendingID: previous?.request.id, write: write) else {
+                noteUnsent(changed)
+                return
+            }
+            if previous == nil && shared.needsSave(state.composer) {
+                await saveReplyDraft(state, id: id, via: phone)?.value
+            }
+            guard current(self, pendingID: previous?.request.id, write: write) else {
+                noteUnsent(changed)
+                return
+            }
+            guard !shared.blocksSend, !shared.needsSave(state.composer),
+                  previous == nil || write.request.draftRevision == shared.revision else {
+                noteUnsent(shared.conflict != nil ? "Choose which draft to use before sending." :
+                           "Check the saved draft before sending again.")
+                return
+            }
+            if previous == nil { write.request.draftRevision = shared.revision }
+        }
+
+        let submitted = write
+        session.pending = submitted
         let receipt: ResultPage
         do {
-            receipt = try await phone.send(write.request) { [weak self] in
+            receipt = try await phone.send(submitted.request) { [weak self] in
                 guard let self else { return false }
-                return current(self, pendingID: write.request.id) && (!fastQueue || self.session.page?.fastQueue == true)
+                return current(self, pendingID: submitted.request.id, write: submitted) &&
+                    (!fastQueue || self.session.page?.fastQueue == true)
             }
         } catch PilotError.inactive {
             noteUnsent(changed, reserved: true)
@@ -1857,6 +2092,7 @@ struct StartSubmission {
             }
         case "invalid", "failed": notice = "The Mac rejected this request."
         case "stale":
+            session.protectUnsentReplyDraft(write)
             if mode.isLive && write.isDecision { session.decided = write.target }
             notice = "The request changed. Review the current session."
         case "busy": notice = "The Mac is busy. Check the session before trying again."

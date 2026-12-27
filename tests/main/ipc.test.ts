@@ -2788,6 +2788,42 @@ describe('session channels', () => {
     } finally { approval.mockRestore() }
   })
 
+  it('saves only session reply text and sends only the affected key to trusted windows', async () => {
+    const { call, claude } = setup()
+    const run = await call('orbit:sessions:start', VALID(root)) as { id: string }
+    const ref = { type: 'run', id: run.id }
+    const sent = vi.spyOn(renderer.event.senderFrame, 'send')
+    const before = await call('orbit:replyDraft:read', ref) as { revision: string }
+    const save = (text: string) => call('orbit:replyDraft:save', ref, before.revision, text)
+    const draft = await save('An unsent thought')
+    expect(await call('orbit:replyDraft:read', ref)).toEqual(draft)
+    expect(await save('Stale edit')).toEqual(draft)
+    await expect(call('orbit:sessions:reply', ref, 'Old text', [], undefined, false, 'replaced-id')).rejects.toThrow('The session changed')
+    await expect(save('/local')).rejects.toThrow('Invalid reply draft')
+    expect(sent.mock.calls.filter(([name]) => name === 'orbit:replyDraft:changed')).toEqual([
+      ['orbit:replyDraft:changed', 'run:' + run.id, expect.any(String)],
+    ])
+    expect(claude.callsOf('send')).toHaveLength(0)
+  })
+
+  it('reserves the displayed reply once and retires its revision in main', async () => {
+    const { call, claude } = setup()
+    const run = await call('orbit:sessions:start', VALID(root)) as { id: string }
+    const ref = { type: 'run', id: run.id }
+    const read = () => call('orbit:replyDraft:read', ref) as Promise<{ revision: string; text: string }>
+    await expect(call('orbit:replyDraft:read', ref, 'old')).rejects.toThrow('Session unavailable')
+    await expect(call('orbit:replyDraft:save', ref, 'empty', 'Earlier', 'old')).rejects.toThrow('Session unavailable')
+    const draft = await call('orbit:replyDraft:save', ref, (await read()).revision, 'Reply') as { revision: string }
+    const send = () => call('orbit:sessions:reply', ref, 'Reply', [], undefined, false, undefined, draft.revision)
+    const sending = send()
+    await expect(send()).rejects.toThrow('already sending')
+    const sent = await sending
+    expect(sent).toEqual({ ...ref, clearedRevision: (await read()).revision })
+    expect((await read()).text).toBe('')
+    await expect(send()).rejects.toThrow('saved reply changed')
+    expect(claude.callsOf('send')).toHaveLength(1)
+  })
+
   it('starts a session, lists it and reads its thread; refuses bad input', async () => {
     const { call, claude } = setup()
     await expect(call('orbit:sessions:start', { ...VALID(root), pluginDraftId: 'forged' })).rejects.toThrow(/Reopen the plugin/)

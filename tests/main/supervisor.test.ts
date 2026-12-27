@@ -32,7 +32,7 @@ import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { runState } from '../../src/shared/runs'
 import {
-  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, openDeliveryMessage, runNotices, runTitle, setRunExtraFolders, setRunStatus, TOUCH_EVERY_MS,
+  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, openDeliveryMessage, runNotices, runTitle, setNativeRef, setRunExtraFolders, setRunStatus, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, ROUTE_SWITCH_REFUSED, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
@@ -1872,6 +1872,16 @@ describe('extra folders', () => {
     told.extraFoldersChanged(run, [extra('docs')])
     expect(broadcasts).toBe(1)
     expect(threads).toEqual([run.id])
+  })
+
+  it('checks the native session again after a composer reply waits for folders', async () => {
+    const run = await sup.startRun('claude', msg('Go'), { folder: extra('work'), extraFolders: [extra('docs')] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const expectedNativeRef = getRun(db, run.id)!.nativeRef!
+    const sending = sup.continueRun(run.id, { ...msg('Earlier reply'), expectedNativeRef })
+    setNativeRef(db, run.id, 'replacement')
+    await expect(sending).rejects.toThrow('The session changed')
+    expect(claude.callsOf('send')).toHaveLength(0)
   })
 
   it('continueRun refuses a gone extra folder with its own copy before recording or sending, and one that no longer passes with the validator message', async () => {

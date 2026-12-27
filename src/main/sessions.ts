@@ -50,7 +50,7 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso, stmt } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
+import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, requireRun, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
 import { usableExtraFolders, validateExtraFolders } from './extraFolders'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
@@ -696,11 +696,9 @@ export type ResolvedSession = { run: Run } | { outside: ExternalSession }
 export const ownOutsideSession = (db: DatabaseSync, resolved: ResolvedSession): ExternalSession | null =>
   'run' in resolved ? externalSessionOfRun(db, resolved.run.id) : resolved.outside
 
-export function resolveSession(db: DatabaseSync, ref: SessionRef): ResolvedSession {
+export function resolveSession(db: DatabaseSync, ref: SessionRef, expectedNativeRef?: string): ResolvedSession {
   if (ref.type === 'run') {
-    const run = getRun(db, ref.id)
-    if (!run) throw new Error(`Unknown run ${ref.id}`)
-    return { run }
+    return { run: requireRun(db, ref.id, expectedNativeRef) }
   }
   const outside = getExternalSession(db, ref.id)
   if (!outside) throw new Error(`Unknown outside session ${ref.id}`)
@@ -1463,9 +1461,9 @@ export function savedReply(from: SessionRef, err: unknown) {
  * the run like any other; when the Codex app holds the thread (the supervisor leaves the run as it was), the reply is
  * queued for the app to run instead.
  */
-async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMessage): Promise<SessionRef> {
+async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMessage, expectedNativeRef?: string, draftRevision?: string): Promise<SessionRef> {
   try {
-    await deps.supervisor.continueRun(runId, message)
+    await deps.supervisor.continueRun(runId, expectedNativeRef || draftRevision ? { ...message, expectedNativeRef, draftRevision } : message)
   } catch (err) {
     // A refusal after the run recorded the reply (a Stop's, a dot's send that failed) keeps its images with that record;
     // the app holding the thread is handled below.
@@ -1475,7 +1473,7 @@ async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMe
     // text, so it goes no further (the supervisor recorded that it was not sent).
     if (message.command) throw new RecordedReplyError(commandRefusal({ to: 'codexApp' }))
     try {
-      const nativeRef = getRun(deps.db, runId)?.nativeRef
+      const nativeRef = requireRun(deps.db, runId, expectedNativeRef).nativeRef
       if (!nativeRef) throw new Error(CODEX_WRITER_HELD)
       await deliverToLiveCodexThread(deps, nativeRef, message)
     } catch (queued) {
@@ -1537,8 +1535,8 @@ export async function resolveCommandTarget(
  * Why a reply to the session cannot be sent now, found before its message is accepted (nothing saved): an unknown
  * session, or an outside session no live process could take it into whose reply is blocked. Throws with the reason.
  */
-export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
-  const resolved = resolveSession(deps.db, ref)
+export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef, expectedNativeRef?: string): void {
+  const resolved = resolveSession(deps.db, ref, expectedNativeRef)
   if (!('outside' in resolved) || resolved.outside.provider === 'claude') return
   const reply = outsideReply(resolved.outside, (deps.now ?? Date.now)())
   if (reply.mode === 'blocked') throw new Error(reply.message)
@@ -1553,8 +1551,8 @@ export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
  * RecordedReplyError once a run has recorded it, else before anything recorded it. A held reply is sent this way once
  * its session is quiet.
  */
-export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply, liveCodex = false): Promise<SessionRef> {
-  const resolved = resolveSession(deps.db, ref)
+export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply, liveCodex = false, expectedNativeRef?: string, draftRevision?: string): Promise<SessionRef> {
+  const resolved = resolveSession(deps.db, ref, expectedNativeRef)
   // The outside session a reply may be held for: this one, or the one this run was filed from.
   const own = ownOutsideSession(deps.db, resolved)
   const { command } = reply
@@ -1631,7 +1629,7 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
       if (heldShells.length) deps.held?.dropShells(own!.id)
     }
     try {
-      const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message)
+      const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message, expectedNativeRef, draftRevision)
       carriedHeld()
       return to
     } catch (err) {

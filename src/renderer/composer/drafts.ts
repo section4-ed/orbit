@@ -1,5 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import type { Dispatch, SetStateAction } from 'react'
+import type { SetStateAction } from 'react'
 import type { DelegationStrategy } from '../../shared/delegation'
 import type { Attachment } from '../../shared/attachments'
 
@@ -16,6 +16,9 @@ export type PendingAttachment = Attachment & { id: number }
  */
 interface DraftState {
   text: string
+  localOnlyText?: boolean
+  /** The typed text held aside while the editor shows a recalled prompt. */
+  historyOriginal?: string
   files: PendingAttachment[]
   /** A start box's extra folders; null until it picks any (a child's box then shows its top session's). */
   extraFolders: string[] | null
@@ -36,10 +39,16 @@ export interface Draft extends DraftState {
   /** Release a staged reservation only on an explicit editor clear before any send attempt. */
   onDiscard?: () => void
   onSubmit?: () => void
+  textSync?: {
+    changed(previous: Pick<DraftState, 'text' | 'localOnlyText' | 'historyOriginal'>, reason: DraftTextChange): void
+    hasPending(): boolean
+  }
   listeners: Set<() => void>
   revision: number
   textRevision: number
 }
+
+export type DraftTextChange = 'edit' | 'local' | 'accepted' | 'saved' | 'history'
 
 export const newDraft = (): Draft => ({
   text: '',
@@ -69,18 +78,27 @@ export function beginDraftSubmission(draft: Draft): boolean {
 }
 
 /** Writes `change` to the draft and tells every box showing it. */
-export function updateDraft(draft: Draft, change: Partial<DraftState>) {
+export function updateDraft(draft: Draft, change: Partial<DraftState>, reason: DraftTextChange = 'edit') {
   const textChanged = change.text !== undefined && change.text !== draft.text
+  const previous = textChanged && draft.textSync
+    ? { text: draft.text, localOnlyText: draft.localOnlyText, historyOriginal: draft.historyOriginal }
+    : null
   if (textChanged) draft.textRevision++
   if (textChanged || (change.files !== undefined && change.files !== draft.files) ||
     (change.extraFolders !== undefined && change.extraFolders !== draft.extraFolders) ||
     ('delegation' in change && change.delegation !== draft.delegation) ||
     (change.reading !== undefined && change.reading.count !== draft.reading.count)) draft.revision++
-  if (textChanged && !change.text) {
-    draft.onDiscard = undefined
-    draft.onSubmit = undefined
+  if (textChanged) {
+    const original = draft.historyOriginal ?? draft.text
+    draft.historyOriginal = reason === 'history' && change.text !== original ? original : undefined
+    if (!change.text && reason !== 'history') {
+      draft.onDiscard = undefined
+      draft.onSubmit = undefined
+      draft.localOnlyText = undefined
+    }
   }
   Object.assign(draft, change)
+  if (previous) draft.textSync?.changed(previous, reason)
   for (const listener of draft.listeners) listener()
 }
 
@@ -108,13 +126,13 @@ export function useDraftSnapshot<T>(draft: Draft, snapshot: () => T): T {
 }
 
 /** The box's text, kept in its draft. */
-export function useDraft(draft: Draft): [string, Dispatch<SetStateAction<string>>] {
+export function useDraft(draft: Draft): [string, (next: SetStateAction<string>, reason?: DraftTextChange) => void] {
   const text = useDraftValue(draft, 'text')
-  const setText = useCallback<Dispatch<SetStateAction<string>>>(
-    (next) => {
+  const setText = useCallback(
+    (next: SetStateAction<string>, reason?: DraftTextChange) => {
       const value = typeof next === 'function' ? next(draft.text) : next
-      const discard = !value && draft.text ? draft.onDiscard : undefined
-      updateDraft(draft, { text: value })
+      const discard = !value && draft.text && reason !== 'history' ? draft.onDiscard : undefined
+      updateDraft(draft, { text: value }, reason)
       discard?.()
     },
     [draft],
@@ -139,7 +157,7 @@ const empty = (d: Draft) =>
   !d.text && d.files.length === 0 && d.extraFolders === null && !d.delegation && !d.problem && d.reading.count === 0 && !d.sending
 
 /** Nothing to keep: empty, and no box showing it. */
-const spent = (d: Draft) => empty(d) && d.listeners.size === 0
+const spent = (d: Draft) => empty(d) && d.listeners.size === 0 && !d.textSync?.hasPending()
 
 /**
  * The `key` box's draft in `drafts`, made on first use. Each call first drops every other draft that is spent, so the

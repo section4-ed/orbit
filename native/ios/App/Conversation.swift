@@ -45,7 +45,7 @@ struct WriteTarget: Equatable {
 }
 
 struct PendingWrite {
-    let request: Request
+    var request: Request
     let target: WriteTarget
     var draftVersion: MobileDraft.Version? = nil
 
@@ -91,6 +91,12 @@ struct PendingWrite {
     }
 }
 
+enum ReplyDraftChoice {
+    case keepLocal(revision: String)
+    case useSaved(revision: String)
+    case retry
+}
+
 final class TranscriptRow: Identifiable, Equatable {
     enum ID: Hashable { case key(Data), position(Int) }
     let id: ID
@@ -113,9 +119,115 @@ final class TranscriptRow: Identifiable, Equatable {
     }
 }
 
+@MainActor @Observable final class SharedReplyDraft {
+    private(set) var saved: ReplyDraft?
+    private(set) var conflict: ReplyDraft?
+    private(set) var failed = false
+    @ObservationIgnored var connection: UUID?
+    @ObservationIgnored private(set) var readVersion = 0
+    @ObservationIgnored var saving: Task<Void, Never>?
+    @ObservationIgnored var flushAfterSave = false
+    @ObservationIgnored var firstEdit: ContinuousClock.Instant?
+    @ObservationIgnored var lastEdit: ContinuousClock.Instant?
+    @ObservationIgnored private var attemptedText: String?
+    private(set) var needsRefresh = false
+    @ObservationIgnored private var preserveAfterDelivery = false
+    @ObservationIgnored private var confirmedClear = false
+
+    var revision: String? { !needsRefresh ? saved?.revision : nil }
+    var readRevision: String { !needsRefresh ? (conflict ?? saved)?.revision ?? "" : "" }
+    var blocksSend: Bool { conflict != nil || needsRefresh }
+
+    func needsSave(_ composer: MobileDraft) -> Bool {
+        guard let saved, !blocksSend else { return false }
+        return !composer.text.utf8.elementsEqual(saved.text.utf8)
+    }
+
+    func resetTimer() {
+        firstEdit = nil
+        lastEdit = nil
+    }
+
+    func receive(_ remote: ReplyDraft, in composer: MobileDraft) {
+        let local = composer.text
+        let baseline = confirmedClear ? "" : saved?.text ?? ""
+        let hasLocalText = preserveAfterDelivery || !local.utf8.elementsEqual(baseline.utf8)
+        let protectsAttachments = !composer.items.isEmpty || composer.loading || composer.isDictating
+        let baselineStillCurrent = saved == nil || confirmedClear ||
+            saved?.revision.utf8.elementsEqual(remote.revision.utf8) == true
+        if local.utf8.elementsEqual(remote.text.utf8) {
+            recordSaved(remote)
+        } else if let attemptedText, remote.text.utf8.elementsEqual(attemptedText.utf8) {
+            // A save may have reached the Mac before its response was lost.
+            recordSaved(remote, resetTiming: false)
+        } else if hasLocalText && conflict == nil && baselineStillCurrent && remote.text.utf8.elementsEqual(baseline.utf8) {
+            recordSaved(remote, resetTiming: false)
+        } else if hasLocalText || protectsAttachments || conflict != nil {
+            reportConflict(remote)
+        } else {
+            composer.applySharedText(remote.text)
+            recordSaved(remote)
+        }
+    }
+
+    func recordSaved(_ remote: ReplyDraft, resetTiming: Bool = true) {
+        saved = remote
+        conflict = nil
+        attemptedText = nil
+        needsRefresh = false
+        preserveAfterDelivery = false
+        confirmedClear = false
+        failed = false
+        readVersion &+= 1
+        if resetTiming { resetTimer() }
+    }
+
+    func reportConflict(_ remote: ReplyDraft) {
+        conflict = remote
+        attemptedText = nil
+        needsRefresh = false
+        preserveAfterDelivery = false
+        confirmedClear = false
+        failed = false
+        readVersion &+= 1
+        resetTimer()
+    }
+
+    func receiveSaveConflict(_ remote: ReplyDraft, attempted: String, in composer: MobileDraft) {
+        if remote.text.utf8.elementsEqual(attempted.utf8) ||
+            remote.text.utf8.elementsEqual(composer.text.utf8) ||
+            attemptedText.map({ remote.text.utf8.elementsEqual($0.utf8) }) == true {
+            recordSaved(remote, resetTiming: false)
+        } else {
+            reportConflict(remote)
+        }
+    }
+
+    func reportFailure(attemptedText: String? = nil) {
+        failed = true
+        self.attemptedText = attemptedText
+        readVersion &+= 1
+        resetTimer()
+    }
+
+    func retry() { failed = false }
+
+    func refreshAfterDelivery(confirmed: Bool, preserveText: Bool) {
+        needsRefresh = true
+        preserveAfterDelivery = preserveText
+        confirmedClear = confirmed
+        conflict = nil
+        failed = false
+        attemptedText = nil
+        readVersion &+= 1
+        resetTimer()
+    }
+}
+
 @MainActor @Observable final class Session {
     @MainActor struct ThreadState {
         var composer = MobileDraft()
+        var sharedReply = SharedReplyDraft()
         var notice = ""
         var pending: PendingWrite?
         var queued: PendingWrite?
@@ -128,7 +240,9 @@ final class TranscriptRow: Identifiable, Equatable {
         var needsParking: Bool {
             !composer.text.isEmpty || !composer.items.isEmpty || composer.loading || composer.isDictating ||
                 composer.problem != nil || !notice.isEmpty || pending != nil || queued != nil || updating != nil ||
-                replyOutcomeUnknown || decided != nil || refreshNeeded
+                replyOutcomeUnknown || decided != nil || refreshNeeded ||
+                sharedReply.conflict != nil || sharedReply.saving != nil ||
+                sharedReply.needsRefresh || sharedReply.needsSave(composer)
         }
 
         static func waitingForDelivery(_ status: String) -> Bool {
@@ -171,7 +285,8 @@ final class TranscriptRow: Identifiable, Equatable {
     func readRequest(mode: SessionMode, session: String? = nil, includeDone: Bool? = nil) -> Request {
         let tracks = mode.isLive
         return Request(action: "read", session: session, trackTranscript: tracks ? true : nil,
-                       transcriptDigest: tracks ? transcriptDigest : nil, includeDone: includeDone)
+                       transcriptDigest: tracks ? transcriptDigest : nil, includeDone: includeDone,
+                       draftRevision: mode == .home && session != nil ? "" : nil)
     }
     var thread = ThreadState()
     var draft: String {
@@ -182,6 +297,11 @@ final class TranscriptRow: Identifiable, Equatable {
     func clearDraft() { thread.composer = MobileDraft() }
 
     func clearSubmittedDraft(_ write: PendingWrite) {
+        if write.request.isReplyMessage, write.request.draftRevision != nil, let version = write.draftVersion {
+            thread.sharedReply.refreshAfterDelivery(confirmed: true, preserveText: !version.matchesText(composer))
+            composer.clearSharedSubmission(version)
+            return
+        }
         if let version = write.draftVersion {
             if version.matches(composer) { clearDraft() }
         } else if write.request.action == "queue" || write.request.action == "reply" ||
@@ -222,6 +342,7 @@ final class TranscriptRow: Identifiable, Equatable {
             thread.replyOutcomeUnknown = false
             notice = "Sending message…"
         case "invalid" where !pending.isDecision, "failed" where !pending.isDecision, "stale" where !pending.isDecision:
+            if status == "stale" { protectUnsentReplyDraft(pending) }
             self.pending = nil
             thread.replySending = false
             thread.replyOutcomeUnknown = false
@@ -276,6 +397,7 @@ final class TranscriptRow: Identifiable, Equatable {
         case "invalid":
             notice = "The Mac rejected this request."
         case "stale", "unavailable":
+            if status == "stale" { protectUnsentReplyDraft(write) }
             notice = "The session changed. Review the current request."
         case "busy":
             notice = "The Mac is busy. Check the session before trying again."
@@ -286,6 +408,12 @@ final class TranscriptRow: Identifiable, Equatable {
         }
         pending = nil
         thread.replyOutcomeUnknown = false
+    }
+
+    func protectUnsentReplyDraft(_ write: PendingWrite) {
+        if write.request.isReplyMessage, write.request.draftRevision != nil {
+            thread.sharedReply.refreshAfterDelivery(confirmed: false, preserveText: true)
+        }
     }
 
     func apply(_ incoming: ResultPage, mode: SessionMode, requestedSession: String? = nil,
@@ -366,6 +494,7 @@ struct Conversation: View {
     @Bindable var session: Session
     let mode: SessionMode
     let checking: Bool
+    var chooseReplyDraft: (@MainActor (ReplyDraftChoice, String?) -> Void)? = nil
     let submit: @MainActor (String, WriteTarget?) -> Void
     @State private var confirmStop = false
     @State private var stopTarget: WriteTarget?
@@ -655,7 +784,8 @@ struct Conversation: View {
         }
         if canSteer {
             dockAction("Send now") { submit("steer", target) }
-                .disabled(!session.composer.canSend)
+                .disabled(!session.composer.canSend ||
+                          (session.composer.supportsSharedReply && session.thread.sharedReply.blocksSend))
                 .accessibilityHint("Sends your message into the current turn instead of queuing it.")
         }
         if controls.stop {
@@ -735,6 +865,9 @@ struct Conversation: View {
         let controls = page.controls
         let blocked = mode.isLive && page.blocked != nil && controls == nil
         return VStack(alignment: .leading, spacing: 4) {
+            if session.composer.supportsSharedReply {
+                sharedDraftActions(target)
+            }
             if controls == nil, let settings = page.settings {
                 settingsMenu(settings, page: page)
             }
@@ -749,9 +882,36 @@ struct Conversation: View {
                             supportsAttachments: page.attachments == true && (controls == nil || page.queueAttachments == true),
                             macTakesAttachments: page.attachments == true,
                             sendAllowed: !session.busy && !blocked && session.thread.updating == nil &&
+                                (!session.composer.supportsSharedReply || !session.thread.sharedReply.blocksSend) &&
                                 (controls == nil || (controls?.queue == true && session.thread.queued == nil))) {
                 submit(controls == nil ? "reply" : "queue", target)
             }.id(ObjectIdentifier(session.composer))
+        }
+    }
+
+    @ViewBuilder private func sharedDraftActions(_ target: WriteTarget) -> some View {
+        let shared = session.thread.sharedReply
+        if let conflict = shared.conflict {
+            DisclosureGroup("The saved draft changed on your Mac") {
+                if conflict.text.isEmpty {
+                    Text("The saved draft is empty.").font(.footnote)
+                } else {
+                    ScrollView {
+                        Text(verbatim: conflict.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 120)
+                }
+                dockAction(session.composer.text.isEmpty ? "Clear saved text" : "Keep my text") { chooseReplyDraft?(.keepLocal(revision: conflict.revision), target.session) }
+                dockAction("Use saved text") { chooseReplyDraft?(.useSaved(revision: conflict.revision), target.session) }
+            }
+            .font(.footnote)
+            .disabled(session.busy || session.composer.loading || session.composer.isDictating)
+        } else if shared.failed {
+            Text("Couldn’t save this draft to your Mac.")
+                .font(.footnote).foregroundStyle(theme.warning)
+            dockAction("Retry saving draft") { chooseReplyDraft?(.retry, target.session) }
         }
     }
 

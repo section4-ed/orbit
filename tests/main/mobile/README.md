@@ -34,6 +34,14 @@ Use versions on both devices that support finishing sessions and enable controls
 
 Marking a session done also completes its open linked checks. Running turns keep working. New activity brings a session back to the board. Open a completed session in **Previous work**, **Pinned** or **Search** and reply directly. Linked checks stay done. To restore the checks closed by that mark, tap the filled checkmark and reopen the session.
 
+### Resume a session reply on another device
+
+Update both apps, pair with Orbit Home and enable session controls on the Mac. For an existing pairing, choose **Enable reply drafts** in **Settings → Mobile** if offered. Open the same eligible conversation on either device. Orbit saves your reply text on the Mac about a second after you pause, or every five seconds as you type. Leave Orbit running and the Mac awake and connected for sync. You can resume a saved draft after restarting Orbit.
+
+If you edit on both devices, choose which version to keep when prompted. Sending or queuing a reply clears the submitted version. Deleting the text clears the saved draft after sync. Unsynced edits on iPhone can be lost if you quit before they reach the Mac.
+
+Shared replies support up to 32,000 UTF-16 units. Some emoji count as two or more. Attachments stay on the device where you added them. Commands, staged reviews and new session drafts stay local. Saving a draft never starts a turn.
+
 ### Edit a long draft
 
 The composer grows to half the screen on the fifth line, including wrapped lines. It uses less space when the keyboard or controls need room. Swipe down inside the draft to read earlier text. Tap the down chevron to hide the keyboard and collapse the draft to one line. Tap the draft to expand it again.

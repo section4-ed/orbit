@@ -178,7 +178,7 @@ const orbit: OrbitBridge = {
     setExtraFolders: (ref, folders) => ipcRenderer.invoke('orbit:sessions:setExtraFolders', ref, folders),
     watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
     unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),
-    reply: (ref, text, images, command, liveCodex) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images, command, liveCodex),
+    reply: (ref, text, images, command, liveCodex, expectedNativeRef, draftRevision) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images, command, liveCodex, expectedNativeRef, draftRevision),
     shell: (ref, command, watched) => ipcRenderer.invoke('orbit:sessions:shell', ref, command, watched),
     dismissCheck: (ref, id) => ipcRenderer.invoke('orbit:sessions:dismissCheck', ref, id),
     activity: () => ipcRenderer.invoke('orbit:sessions:activity'),
@@ -362,6 +362,13 @@ const orbit: OrbitBridge = {
         ipcRenderer.removeListener(TERMINAL_ACTION_CHANNEL, listener)
       }
     },
+  },
+  readReplyDraft: (ref, owner) => ipcRenderer.invoke('orbit:replyDraft:read', ref, owner),
+  saveReplyDraft: (ref, revision, text, owner) => ipcRenderer.invoke('orbit:replyDraft:save', ref, revision, text, owner),
+  onReplyDraftChanged(cb) {
+    const listener = (_e: unknown, key: string, revision: string) => cb(key, revision)
+    ipcRenderer.on('orbit:replyDraft:changed', listener)
+    return () => { ipcRenderer.removeListener('orbit:replyDraft:changed', listener) }
   },
   onChange(cb) {
     const listener = (_e: unknown, event: ChangeEvent): void => cb(event)

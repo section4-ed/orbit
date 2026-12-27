@@ -73,7 +73,7 @@ import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
-import { broadcast, firstThreadOutput, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, firstThreadOutput, forgetThreadUpdates, notifyTodos, onBroadcast, replyDraftChanged, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
 import { relinkedRows, rowChanges } from './rowChanges'
@@ -1008,6 +1008,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
+      replyDraftChanged,
       onManagedTurn: (agentId, runId, turn) => {
         try {
           managed.runs.turnSettled(agentId, runId, turn)
@@ -1554,6 +1555,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
               },
             },
             codex: codexAdapter, gemini: geminiAdapter, copilot: copilotAdapter, mcpProgress,
+            replyDraftChanged,
             mobileOutputSeen: runId => broadcast({ kind: 'sessions', runIds: [runId] }),
             reminderRevision: () => reminderRevision,
             steer: {

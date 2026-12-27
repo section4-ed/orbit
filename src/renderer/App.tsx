@@ -423,9 +423,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         setPlanError('The destination has an unsent draft. Review it before adding this request.')
         return false
       }
-      updateDraft(target, { text })
       target.onDiscard = onDiscard
       target.onSubmit = onSubmit
+      updateDraft(target, { text, localOnlyText: true })
       void viewSession(ref)
       return
     }

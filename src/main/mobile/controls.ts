@@ -230,6 +230,7 @@ export function mobileAnswer(prompt: NonNullable<ReturnType<typeof mobilePrompt>
 }
 
 interface QueuedFollowUp {
+  restore?: () => void
   receipt: string
   start: number
   deadline: number
@@ -284,6 +285,7 @@ export function dropQueuedFollowUp(db: DatabaseSync, runId: string, start: numbe
   const dropped = stmt(db, "UPDATE mobile_receipts SET status = 'dropped' WHERE id = ? AND status = 'queued'").run(queued.receipt)
   if (dropped.changes) {
     queue.waiting.delete(runId)
+    queued.restore?.()
     if (!queued.sending) queue.slots.delete(queued)
     arm(queue)
   }
@@ -294,14 +296,14 @@ export function dropWaitingFollowUps(db: DatabaseSync) {
 }
 
 export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, start: number,
-  active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: DeliveryGuard) => Promise<boolean>) {
+  active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: DeliveryGuard) => Promise<boolean>, restore?: () => void) {
   const { db, supervisor } = deps
   const queue: Queue = queues.get(db) ?? { waiting: new Map(), slots: new Set() }
   queues.set(db, queue)
   const { waiting } = queue
   const deadline = Date.now() + 30 * 60_000
   let scheduled = false
-  const entry = { receipt, start, deadline, sending: false, wake() {
+  const entry = { receipt, start, deadline, restore, sending: false, wake() {
     if (scheduled || entry.sending) return
     scheduled = true
     setImmediate(() => {
@@ -315,6 +317,7 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
     if (waiting.get(runId) !== entry) return
     waiting.delete(runId)
     arm(queue)
+    if (status === 'dropped') restore?.()
     if (status && active()) update(status)
   }
   const tick = async () => {

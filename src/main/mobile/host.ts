@@ -15,7 +15,7 @@ import { retireInactiveDeliveries } from './receipts'
 import { mobileRun, selected, type MobileDeps, type Target } from './run'
 
 type Scope = Target | 'home'
-interface Grant { target: Scope; peer: string; identity: object; interactive?: boolean; work?: boolean; extended?: boolean }
+interface Grant { target: Scope; peer: string; identity: object; interactive?: boolean; work?: boolean; extended?: boolean; replyDrafts?: boolean }
 type Vault = Pick<SafeStorage, 'encryptStringAsync' | 'decryptStringAsync' | 'isAsyncEncryptionAvailable'>
 
 export function mobilePipe(bin: string, pairing = false) {
@@ -127,10 +127,15 @@ export class MobileHost {
     return this.workEnabled && this.grant?.extended === true
   }
 
+  // Earlier controls grants never covered unsent text.
+  get replyDrafts() {
+    return this.extended && this.grant?.replyDrafts === true
+  }
+
   async setControls(enabled: boolean) {
     const grant = this.grant
-    if (!this.connected || grant?.target !== 'home' || (enabled ? this.extended : !this.interactive)) return
-    const updated = { ...grant, interactive: enabled, work: enabled, extended: enabled }
+    if (!this.connected || grant?.target !== 'home' || (enabled ? this.replyDrafts : !this.interactive)) return
+    const updated = { ...grant, interactive: enabled, work: enabled, extended: enabled, replyDrafts: enabled }
     const sealed = await this.vault.encryptStringAsync(JSON.stringify(updated))
     if (this.grant !== grant) return
     stmt(this.deps.db, 'UPDATE mobile_grant SET sealed=? WHERE id=1').run(sealed)
@@ -295,6 +300,7 @@ export class MobileHost {
       const completion = () => active() && this.workEnabled ? this.deps.saveSessionDone : undefined
       const deps = {
         ...this.deps,
+        replyDrafts: () => active() && this.replyDrafts,
         extended: () => active() && this.extended,
         interactive: () => active() && this.interactive, controlRevision: () => this.revision,
         get saveSessionDone() { return completion() },

@@ -83,7 +83,7 @@ async function pairedTransport(card?: string) {
   const gateway = children.start('gateway', { peer: key })
   phone.write((await gateway.read()).address)
   const target = targetOf(getRun(host.deps.db, host.runId)!)!
-  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined }, interactive: () => !!card },
+  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined }, interactive: () => !!card, replyDrafts: () => !!card },
     target, key, () => true, card)
   async function send(request: object, drop = false) {
     phone.write(JSON.stringify({ session: card ?? target.id, ...request }))
@@ -132,4 +132,19 @@ it('changes a working session’s model and queues a file from the paired Swift 
   expect(host.agent.callsOf('send')).toHaveLength(1)
   const [file] = host.agent.callsOf('send')[0]!.images!
   expect(await readFile(file!.path)).toEqual(bytes)
+})
+
+it('round-trips a long unsent reply over the paired Swift connection and clears it on delivery', async () => {
+  const { host, send } = await pairedTransport('fixture')
+  const first = await send({ action: 'read', draftRevision: '' })
+  const text = '界'.repeat(32_000)
+  const saved = await send({ action: 'saveDraft', draftRevision: first.replyDraft.revision, text })
+  expect(saved.replyDraft.text).toBe(text)
+  const draftRevision = saved.replyDraft.revision
+  expect((await send({ action: 'read', draftRevision: '' })).replyDraft).toEqual(saved.replyDraft)
+  expect(await send({ action: 'read', draftRevision })).not.toHaveProperty('replyDraft')
+  expect(host.agent.callsOf('send')).toHaveLength(0)
+  expect((await send({ action: 'reply', id: 'long-text', draftRevision, text })).status).toBe('accepted')
+  expect(host.agent.callsOf('send')).toMatchObject([{ text }])
+  expect((await send({ action: 'read', draftRevision })).replyDraft.text).toBe('')
 })

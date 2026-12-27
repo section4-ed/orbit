@@ -251,6 +251,8 @@ const orbit: OrbitBridge = {
       runNow: (ref, token) => ipcRenderer.invoke('orbit:managed:run', ref, token),
       resetSession: (ref, token) => ipcRenderer.invoke('orbit:managed:reset', ref, token),
     },
+    reviewPlan: draft => ipcRenderer.invoke('orbit:portable:reviewPlan', draft),
+    answerPlan: (draft, review, accept) => ipcRenderer.invoke('orbit:portable:answerPlan', draft, review, accept),
     history: (id) => ipcRenderer.invoke('orbit:portable:history', id),
     archive: (previous) => ipcRenderer.invoke('orbit:portable:archive', previous),
     generate: (request, model) => ipcRenderer.invoke('orbit:portable:generate', request, model),

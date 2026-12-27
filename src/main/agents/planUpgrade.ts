@@ -6,6 +6,7 @@ import type { PortableAgents } from '../portableAgents'
 import { hasTable, stmt, transaction } from '../store/db'
 import { appendEvent, createRun, setRunStatus } from '../store/runs'
 import { keepNotice } from '../store/sessionNotices'
+import { organizeExistingPlans, type Organizer } from './instructionUpgrade'
 
 const TITLE = 'Orbit Managed plan upgrade'
 const active = new WeakMap<DatabaseSync, Promise<void>>()
@@ -13,6 +14,7 @@ const active = new WeakMap<DatabaseSync, Promise<void>>()
 interface Options {
   db: DatabaseSync
   agents: PortableAgents
+  organizer?: Organizer
   stopped(): boolean
   providerShown?: (provider: Provider) => boolean
   changed(event: ChangeEvent): void
@@ -27,7 +29,7 @@ export function upgradeManagedPlans(options: Options): Promise<void> {
   return upgrade
 }
 
-async function runUpgrade({ db, agents, stopped, providerShown, changed }: Options) {
+async function runUpgrade({ db, agents, stopped, providerShown, changed, organizer }: Options) {
   await yieldToApp()
   if (stopped()) return
   // Snapshot UUID folders once. Keep each pending revision durably across the filesystem/SQLite commit boundary.
@@ -42,20 +44,25 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed }: Optio
   const migration = stmt(db, 'SELECT scanned, complete, run_id, report FROM managed_plan_upgrade WHERE id = 1').get() as {
     scanned: number; complete: number; run_id: string | null; report: string | null
   }
-  if (migration.complete) return
+  // Version 1 only wrapped the old text. It deleted its inventory on success.
+  if (migration.complete >= (organizer ? 2 : 1)) return
 
   let folderFailed = false
+  let inventory: string[] | undefined
   if (!migration.scanned) {
-    let ids: string[] = []
     try {
-      const candidates = agents.planUpgradeCandidates()
-      // A new profile has no library yet. Do not mark a missing library as permanently scanned.
-      if (!candidates) return
-      ids = candidates
+      inventory = agents.planUpgradeCandidates()
+      if (!inventory) {
+        // Keep the local format upgrade available for a restored library, but never
+        // send drafts created after the provider migration's first launch.
+        if (organizer) await organizeExistingPlans(db, agents, stopped, organizer, [])
+        return
+      }
     } catch {
       folderFailed = true
     }
-    if (!folderFailed) transaction(db, () => {
+    const ids = inventory
+    if (ids) transaction(db, () => {
       for (const id of ids) stmt(db, 'INSERT INTO managed_plan_upgrade_drafts(id) VALUES (?)').run(id)
       stmt(db, 'UPDATE managed_plan_upgrade SET scanned = 1 WHERE id = 1').run()
     })
@@ -93,25 +100,32 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed }: Optio
 
   const { upgraded, failed } = stmt(db, `SELECT count(*) FILTER (WHERE state = 'upgraded') AS upgraded,
     count(*) FILTER (WHERE state = 'failed') AS failed FROM managed_plan_upgrade_drafts`).get() as { upgraded: number; failed: number }
-  const hasIssues = folderFailed || failed > 0
-  const report = [
+  const organized = organizer && !folderFailed ? await organizeExistingPlans(db, agents, stopped, organizer, inventory) : undefined
+  if (stopped()) return
+  if (organized?.changed) changed({ kind: 'portable' })
+  if (organized?.issuesChanged) issuesChanged = true
+  const hasIssues = folderFailed || failed > 0 || !!organized?.failed
+  const localReport = [
     upgraded === 1 ? 'Upgraded one local managed agent to a structured plan.'
       : upgraded ? `Upgraded ${upgraded} local managed agents to structured plans.`
       : hasIssues ? 'No local managed agents were upgraded.' : 'No local managed agents needed an upgrade.',
-    upgraded ? 'Orbit kept the original instructions, revision history, approvals and timing. The new plan fields are empty.' : '',
+    upgraded && !organized?.report ? 'Orbit kept the original instructions, revision history, approvals and timing. The new plan fields are empty.' : '',
     folderFailed ? 'Orbit could not read its local agent folder.' : '',
     failed === 1 ? 'One local agent definition could not be read or upgraded.'
       : failed ? `${failed} local agent definitions could not be read or upgraded.` : '',
     ...Array.from(failures).sort(),
-    hasIssues ? 'Check Agents for unreadable drafts. Orbit will retry outstanding records the next time it opens.' : '',
+    folderFailed || failed ? 'Check Agents for unreadable drafts. Orbit will retry outstanding records the next time it opens.' : '',
   ].filter(Boolean).join('\n\n')
 
+  const report = organized?.report && !failed ? organized.report
+    : [localReport, organized?.report].filter(Boolean).join('\n\n')
   const runId = transaction(db, () => {
-    if (!hasIssues) {
-      stmt(db, 'UPDATE managed_plan_upgrade SET complete = 1 WHERE id = 1').run()
+    if (!folderFailed && !failed && (!organized || organized.complete)) {
+      stmt(db, 'UPDATE managed_plan_upgrade SET complete = ? WHERE id = 1').run(organized ? 2 : 1)
+      if (organized) stmt(db, "DELETE FROM managed_instruction_upgrade WHERE state = 'saved'").run()
       stmt(db, 'DELETE FROM managed_plan_upgrade_drafts').run()
-    }
-    if (report === migration.report || !(upgraded || hasIssues || migration.run_id)) return
+    } else if (migration.complete) stmt(db, 'UPDATE managed_plan_upgrade SET complete = 0 WHERE id = 1').run()
+    if (report === migration.report || !(upgraded || hasIssues || organized?.report || (!migration.complete && migration.run_id))) return
 
     // A provider is only card metadata. The report is entirely local and has no provider session to resume.
     const id = migration.run_id ?? createRun(db, {
@@ -139,8 +153,10 @@ async function runUpgrade({ db, agents, stopped, providerShown, changed }: Optio
 
 // Use current checkpoint data for the local display, outside the transcript and investigation message.
 export function planUpgradeIssues(db: DatabaseSync) {
-  return stmt(db, "SELECT id, issue FROM managed_plan_upgrade_drafts WHERE state = 'failed' ORDER BY id").all()
-    .map(({ id, issue }) => String(id).slice(0, 8) + '… ' + issue)
+  const issues = stmt(db, "SELECT id, issue FROM managed_plan_upgrade_drafts WHERE state = 'failed' ORDER BY id").all()
+  if (hasTable(db, 'managed_instruction_upgrade'))
+    issues.push(...stmt(db, 'SELECT id, issue FROM managed_instruction_upgrade WHERE issue IS NOT NULL ORDER BY id').all())
+  return issues.map(({ id, issue }) => String(id).slice(0, 8) + '… ' + issue)
 }
 
 /** Return only the sanitized summary stored by the upgrade, never arbitrary session events. */

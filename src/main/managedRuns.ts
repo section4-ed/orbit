@@ -647,6 +647,7 @@ export class ManagedRuns {
 
   /** A composer review shows the complete new plan and the existing schedule it will inherit. */
   revise(ref: Revision, plan: AgentPlan) {
+    if (this.preparing.has(ref.id)) throw new Error('Wait for the agent to finish starting.')
     const prior = this.draft(ref)
     const binding = this.read(ref.id)
     const saved = this.agents.save(plan, ref)

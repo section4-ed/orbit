@@ -537,6 +537,7 @@ it('claims before handoff, refuses concurrent manual work, and never retries fai
   }
   const pending = managed.tick()
   await entered
+  expect(() => managed.revise(draft, PLAN)).toThrow(/finish starting/)
   await expect(managed.runNow(draft, token(draft))).rejects.toThrow(/already starting/)
   const restarted = service()
   expect(restarted.state(draft).error).toContain('closed before confirming')

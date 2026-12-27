@@ -156,7 +156,11 @@ In **Agents**, choose **Manage agent** on an agent card. Start with the objectiv
 
 Under **Examples**, add an input and expected result. **Test examples** sends the task instructions and inputs to the housekeeping model shown, omitting the example section and its expected answers. Compare the results side by side. This checks sample responses without starting the agent or checking its live connections.
 
-Orbit upgrades existing local plans once in the background. It keeps the original text in **Additional instructions** and leaves new sections empty so the prompt, approval and schedule stay the same. The **Orbit Managed plan upgrade** session records the outcome. If a draft fails, Orbit retries it on the next launch. Send a question from the report to open an investigation with a provider. The upgrade itself runs locally.
+Orbit first puts older instructions in **Additional instructions** locally. A one-time background pass then sends each free-text plan’s instructions to your default provider using its lightweight housekeeping model. This can use your provider allowance. The organizer has no tools and cannot run the agent. It leaves plans with existing sections, imported references, archived agents and the built-in Calendar Agent alone. Housekeeping must be enabled, and your default must support background work.
+
+Orbit checks that the provider accounted for the original wording. It saves unconfigured drafts as new revisions, with the originals in **History**. For configured agents, choose **Agents → Manage agent → Review plan**. Compare the sections and compiled prompt, then choose **Use structured plan** or **Keep original**. Until you accept, the existing revision and schedule stay in place. An unapproved draft still needs run approval.
+
+The **Orbit Managed plan upgrade** session records the outcome without including your instructions. If a provider is unavailable or the result fails validation, Orbit leaves that agent unchanged. It retries unfinished work on the next launch and stops after two unsuccessful provider responses.
 
 Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 

@@ -1326,7 +1326,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   const completion = sessionCompletion(db, broadcast, terminals)
   const managed = createManagedRuntime(sessions, {
-    orbitHome, jobs, providersDetected: () => !!agents.current(), quitting: () => quitGuard.quitting,
+    orbitHome, jobs, planOrganizer: housekeeper.planOrganizer, providersDetected: () => !!agents.current(), quitting: () => quitGuard.quitting,
     broadcast, requestsChanged: (runId) => turnWaits.changed(runId),
     onResume: (wake) => {
       powerMonitor.on('resume', wake)

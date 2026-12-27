@@ -5,12 +5,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { isPlanUpgradeRun, planUpgradeReport, upgradeManagedPlans } from '../../../src/main/agents/planUpgrade'
+import { answerPlan, planReviews, reviewPlan } from '../../../src/main/agents/instructionUpgrade'
+import type { Housekeeper } from '../../../src/main/housekeeping'
+import { calendarPlan } from '../../../src/shared/calendarAgent'
 import { createManagedRuntime } from '../../../src/main/agents/runtime'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { ManagedRuns } from '../../../src/main/managedRuns'
 import { boardRows } from '../../../src/main/outside/file'
 import { PortableAgents } from '../../../src/main/portableAgents'
 import { sessionThread, type SessionsDeps } from '../../../src/main/sessions'
+import { setSetting } from '../../../src/main/store/settings'
+import { CALENDAR_KEY } from '../../../src/main/agents/calendar'
 import { openDb, stmt } from '../../../src/main/store/db'
 import { getRun, runNotices } from '../../../src/main/store/runs'
 import { asStructured } from '../../../src/shared/agentPlan'
@@ -281,4 +286,183 @@ it('keeps an edit from a pre-upgrade window in the new format', async () => {
   await upgrade()
   const edit = { ...plan, instructions: 'My edits.' }
   expect(agents.save(edit, original).definition).toEqual(asStructured(edit))
+})
+
+const prose = { ...plan, instructions: 'Check releases. Never publish.' }
+function organizer(onCall?: () => void) {
+  const send = vi.fn()
+  const provider: Housekeeper = {
+    async run<T>(task: string, input: string, atSend?: () => string) {
+      send(task, atSend?.() ?? input)
+      onCall?.()
+      return { value: { passages: [
+        { section: 'objective', text: 'Check releases.', outcome: null },
+        { section: 'boundaries', text: 'Never publish.', outcome: null },
+      ] } as T, backend: 'codex', model: 'fixture', ms: 0 }
+    },
+  }
+  const get = vi.fn<() => Housekeeper | null>(() => provider)
+  const run = (stopped = () => false) => upgradeManagedPlans({
+    db, agents, stopped, changed, organizer: { provider: get, jobs: { limited: work => work() } },
+  })
+  return { send, get, run }
+}
+
+it('organizes wrapped drafts once after a completed local upgrade and reviews configured plans before changing approval', async () => {
+  const unbound = agents.save(prose)
+  const configured = agents.save(prose)
+  const skipped = asStructured(prose)
+  skipped.plan.sources = ['Already structured']
+  agents.save(skipped)
+  agents.save(calendarPlan)
+  const renamed = agents.save({ ...calendarPlan, name: 'Work hours' })
+  setSetting(db, CALENDAR_KEY, renamed.id)
+  agents.save(REVIEWER)
+  agents.save(prose, undefined, true)
+  agents.archive(agents.save(prose))
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  managed.configure(configured, null, { provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15' }, undefined, true)
+  await upgrade()
+  const run = investigation()
+  const initial = managed.state(configured)
+  const batch = organizer()
+  changed.mockClear()
+  await Promise.all([batch.run(), batch.run()])
+  expect(batch.send).toHaveBeenCalledTimes(2)
+  expect(batch.send).toHaveBeenCalledWith('organize_plan', expect.stringContaining(prose.instructions))
+  expect(agents.get(unbound.id)).toMatchObject({ revision: 2, definition: {
+    instructions: '', plan: { objective: 'Check releases.', boundaries: ['Never publish.'] },
+  } })
+  expect(agents.history(unbound.id)[1]?.definition).toEqual(asStructured(prose))
+  expect(agents.get(configured.id).revision).toBe(1)
+  expect(managed.state(configured)).toEqual(initial)
+  expect(changed.mock.calls.filter(([e]) => e.kind === 'portable')).toHaveLength(1)
+  expect(investigation().id).toBe(run.id)
+  expect(planUpgradeReport(db, run.id)).toContain('ready for review')
+  expect(planUpgradeReport(db, run.id)).not.toContain(prose.name)
+  reopen()
+  const next = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  const scan = vi.spyOn(agents, 'planUpgradeCandidates')
+  const read = vi.spyOn(agents, 'get')
+  await batch.run()
+  expect(scan).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(batch.send).toHaveBeenCalledTimes(2)
+  expect(planReviews(db, agents.list().drafts)).toEqual({ [configured.id]: true })
+  const review = reviewPlan(db, agents, configured)
+  expect(review.plan).toEqual(agents.get(unbound.id).definition)
+  expect(() => answerPlan(db, agents, next, configured, { ...review, plan: skipped }, true)).toThrow(/changed/)
+  next.schedule(configured, review.token, false)
+  expect(() => answerPlan(db, agents, next, configured, review, true)).toThrow(/changed/)
+  const refreshed = reviewPlan(db, agents, configured)
+  answerPlan(db, agents, next, configured, refreshed, true)
+  expect(agents.get(configured.id)).toMatchObject({ revision: 2, definition: review.plan })
+  expect(next.state(agents.get(configured.id)).binding).toMatchObject({ approved: true, enabled: false, time: '09:15', provider: 'claude' })
+  expect(planReviews(db, agents.list().drafts)).toBeUndefined()
+})
+
+it('preserves concurrent edits and archives, and retries only the failed record without exposing provider errors', async () => {
+  const drafts = [agents.save(prose), agents.save(prose), agents.save(prose), agents.save(prose)]
+    .sort((a, b) => a.id.localeCompare(b.id))
+  let index = 0
+  const batch = organizer(() => {
+    const current = drafts[index++]!
+    if (index === 1) agents.save({ ...prose, instructions: 'New wording.' }, current)
+    if (index === 2) agents.archive(current)
+    if (index === 3) throw new Error('synthetic private provider error')
+  })
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(4)
+  expect(agents.get(drafts[0]!.id).definition.instructions).toBe('New wording.')
+  expect(agents.get(drafts[2]!.id).revision).toBe(1)
+  expect(agents.get(drafts[3]!.id).revision).toBe(2)
+  const run = investigation()
+  expect(run.status).toBe('failed')
+  expect(planUpgradeReport(db, run.id)).not.toContain('synthetic private')
+  reopen()
+  const read = vi.spyOn(agents, 'get')
+  await batch.run()
+  expect(new Set(read.mock.calls.map(([id]) => id))).toEqual(new Set([drafts[2]!.id]))
+  expect(batch.send).toHaveBeenCalledTimes(5)
+  expect(investigation().status).toBe('completed')
+})
+
+it('sends nothing without the default provider and discards a response after shutdown', async () => {
+  const draft = agents.save(prose)
+  let stopped = false
+  const batch = organizer(() => { stopped = true })
+  batch.get.mockReturnValueOnce(null).mockReturnValueOnce(null)
+  await batch.run()
+  expect(batch.send).not.toHaveBeenCalled()
+  expect(planUpgradeReport(db, investigation().id)).toContain('default provider')
+  reopen()
+  const read = vi.spyOn(agents, 'get')
+  await batch.run()
+  expect(read).not.toHaveBeenCalled()
+  for (let launch = 0; launch < 2; launch++) {
+    stopped = false
+    await batch.run(() => stopped)
+    expect(agents.get(draft.id).revision).toBe(1)
+    reopen()
+  }
+  await batch.run()
+  expect(agents.get(draft.id).revision).toBe(2)
+})
+
+it('bounds provider attempts for an unconvertible agent and leaves its original available', async () => {
+  const draft = agents.save(plan)
+  const batch = organizer()
+  await batch.run()
+  reopen()
+  await batch.run()
+  reopen()
+  const read = vi.spyOn(agents, 'get')
+  await batch.run()
+  expect(read).not.toHaveBeenCalled()
+  expect(batch.send).toHaveBeenCalledTimes(2)
+  expect(agents.get(draft.id).definition).toEqual(asStructured(plan))
+  expect(planUpgradeReport(db, investigation().id)).toContain('two attempts')
+})
+
+it('does not send a first draft created after startup on a fresh profile', async () => {
+  const batch = organizer()
+  await batch.run()
+  const later = agents.save(asStructured(prose))
+  reopen()
+  await batch.run()
+  expect(batch.send).not.toHaveBeenCalled()
+  expect(agents.get(later.id)).toEqual(later)
+})
+
+it('keeps an enabled schedule and the original revision when declining a comparison', async () => {
+  const draft = agents.save(asStructured(prose))
+  const managed = new ManagedRuns(agents, sessions(() => true), changed, () => false)
+  managed.configure(draft, null, { provider: 'claude', model: DEFAULT_MODEL.claude.model, folder: home, time: '09:15' }, undefined, true)
+  const before = managed.state(draft).binding
+  const batch = organizer()
+  await batch.run()
+  const proposal = reviewPlan(db, agents, draft)
+  answerPlan(db, agents, managed, draft, proposal, false)
+  expect(() => answerPlan(db, agents, managed, draft, proposal, true)).toThrow(/no longer available/)
+  expect(managed.state(draft).binding).toEqual(before)
+  expect(agents.history(draft.id)).toEqual([draft])
+  reopen()
+  await batch.run()
+  expect(batch.send).toHaveBeenCalledTimes(1)
+})
+
+it('retries a local write from the checked result even when the provider is no longer available', async () => {
+  const draft = agents.save(asStructured(prose))
+  const batch = organizer()
+  for (let launch = 0; launch < 2; launch++) {
+    vi.spyOn(agents, 'save').mockImplementationOnce(() => { throw new Error('Synthetic disk failure') })
+    await batch.run()
+    expect(investigation().status).toBe('failed')
+    reopen()
+    batch.get.mockReturnValue(null)
+  }
+  await batch.run()
+  expect(agents.get(draft.id)).toMatchObject({ revision: 2, definition: { plan: { objective: 'Check releases.' } } })
+  expect(batch.send).toHaveBeenCalledTimes(1)
+  expect(investigation().status).toBe('completed')
 })

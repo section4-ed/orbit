@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TitleOutput } from '../../src/main/housekeeping/types'
+import { organizeInstructions } from '../../src/main/agents/organizeInstructions'
 import { judgeWaiting } from '../../src/main/housekeeping/waiting'
 import { resolveGeminiBin } from '../../src/main/providers/gemini/binary'
 import { geminiBrainDir } from '../../src/main/providers/gemini/transcript'
@@ -67,6 +68,16 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('housekeeper (live)', () => {
   })
 
   for (const backend of ['claude', 'codex', 'gemini'] as const) {
+    it(`${backend} organizes a managed plan without rewriting its instructions`, async () => {
+      const plan = await organizeInstructions(createHousekeeper(backend), {
+        schemaVersion: 2, name: 'Release summary',
+        instructions: 'Summarize release changes. Read the release notes. Return a table. Never publish anything.',
+      }, () => {})
+      expect(plan.plan.objective).toContain('Summarize release changes.')
+      expect(plan.plan.boundaries).toContain('Never publish anything.')
+      expect(plan.plan.output).toContain('Return a table.')
+    })
+
     it(`${backend} titles an instruction in under 60 characters`, async () => {
       const res = await createHousekeeper(backend).run<TitleOutput>('title', instruction)
       console.log(`live ${backend} title (${res.model}, ${res.ms}ms):`, JSON.stringify(res.value.title))

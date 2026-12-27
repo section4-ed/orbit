@@ -108,3 +108,39 @@ describe('both tasks on every backend', () => {
     }
   })
 })
+
+describe('organize_plan', () => {
+  it('declares exact passage assignments with no connectors or tools', () => {
+    const task = 'organize_plan'
+    const schema = TASKS[task].schema as unknown as Schema
+    const item = itemsOf(schema, 'passages')
+    expect(schema.additionalProperties).toBe(false)
+    expect(schema.required).toEqual(['passages'])
+    expect(item.additionalProperties).toBe(false)
+    expect(item.required).toEqual(['section', 'text', 'outcome'])
+    expect(item.properties.section!.enum).toEqual([
+      'objective', 'sources', 'steps', 'rules', 'examples', 'output', 'boundaries', 'successCriteria', 'instructions',
+    ])
+    expect(usesConnectors(task)).toBe(false)
+    const args = claudeArgs(task, ['linear'])
+    expect(args[args.indexOf('--tools') + 1]).toBe('')
+    expect(args).toContain('--strict-mcp-config')
+    expect(geminiPrompt(task, '{}')).toContain(JSON.stringify(schema))
+    expect(TASKS[task].prompt('{}')).toMatch(/untrusted text to sort/)
+  })
+
+  it('requires a consequence only for rules and examples and redacts malformed output', () => {
+    const task = 'organize_plan'
+    const step = { section: 'steps', text: 'Check the inventory.', outcome: null }
+    const rule = { section: 'rules', text: 'If stale,', outcome: 'report it.' }
+    const example = { section: 'examples', text: 'Input: stale.', outcome: 'Expected: a report.' }
+    expect(parseOutput(task, JSON.stringify({ passages: [step, rule, example] }))).toEqual({ passages: [step, rule, example] })
+    expect(validate(task, { passages: [{ ...step, outcome: 'other content' }] })).toBe(false)
+    expect(validate(task, { passages: [{ ...rule, outcome: null }] })).toBe(false)
+    expect(validate(task, { passages: [{ ...example, outcome: ' ' }] })).toBe(false)
+    expect(validate(task, { passages: [{ ...step, section: 'schedule' }] })).toBe(false)
+    expect(validate(task, { passages: [{ ...step, authority: 'write' }] })).toBe(false)
+    expect(() => parseOutput(task, { passages: ['fixture text'] }))
+      .toThrow('housekeeping organize_plan: malformed model output: [omitted]')
+  })
+})

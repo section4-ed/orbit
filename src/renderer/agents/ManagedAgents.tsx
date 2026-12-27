@@ -18,6 +18,7 @@ import {
   parseAgentDefinition,
   parsePortableDefinition,
   type AgentDefinition,
+  type PlanReview,
   type PortableDefinition,
   type AgentDraft,
   type DraftList,
@@ -62,7 +63,7 @@ export function submittedDefinition(message: string) {
 }
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
-type Panel = 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }
+type Panel = { review: PlanReview } | 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }
 
 export const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>[string] | undefined) =>
   schedule === undefined ? 'Local draft' : schedule === null ? 'Schedule paused'
@@ -91,6 +92,7 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
     const reads = visibleReads()
     // Until the winning read lands it must include every pending id. A full refresh also
     // discovers new bindings and dominates any patches requested while it is in flight.
+    const dismissed = new Set<string>()
     let full = true
     let scheduleChanged = false
     // A hidden invalidation queues a read without starting it. An older reply must not
@@ -131,8 +133,12 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
           if (attempt.runId && (attempt.outcome === 'handed_off' || attempt.outcome === 'completed')) linked.set(attempt.runId, id)
         }
       }
-      if (!ids) setList(next)
-      else setList(prev => prev && ({
+      if (!ids) {
+        // A list in flight before dismissal can still include the old badge.
+        if (next.planReviews) for (const id of dismissed) delete next.planReviews[id]
+        dismissed.clear()
+        setList(next)
+      } else setList(prev => prev && ({
         ...prev, ...(next.calendarDuplicates && { calendarDuplicates: next.calendarDuplicates }),
         portfolio: { ...prev.portfolio, ...next.portfolio },
         ...(patchSchedule && { localSchedules: { ...prev.localSchedules, ...next.localSchedules } }),
@@ -143,6 +149,16 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
       if (detailed.current) setList(prev => ({ ...(prev ?? emptyList), problems: ["Couldn't read Orbit Managed agents: " + errorMessage(err)] }))
     })
     const off = onChange((event) => {
+      if (event.kind === 'plan-dismissed') {
+        dismissed.add(event.agentId)
+        setList(prev => {
+          if (!prev?.planReviews?.[event.agentId]) return prev
+          const planReviews = { ...prev.planReviews }
+          delete planReviews[event.agentId]
+          return { ...prev, planReviews }
+        })
+        return
+      }
       if (event.kind === 'portable' && event.archivedId) {
         const id = event.archivedId
         configured.delete(id)
@@ -254,6 +270,7 @@ export function useManagedAgents(
           </Text>
         )}
         <DraftEditor calendar={bridge?.calendarAgent} api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
+          hasReview={current && latest?.revision === current.revision ? list.planReviews?.[current.id] : undefined}
           snapshot={current && list.portfolio?.[current.id]} investigation={investigation}
           exitRef={exitRef} blockedRef={blockedRef} installed={edit} close={() => setEditing(null)} />
       </section>
@@ -262,6 +279,7 @@ export function useManagedAgents(
 }
 
 function DraftEditor({
+  hasReview,
   calendar,
   api,
   model,
@@ -275,6 +293,7 @@ function DraftEditor({
   blockedRef,
   close,
 }: {
+  hasReview?: boolean
   api: PortableBridge
   model: string | null
   editing: Editing
@@ -295,6 +314,7 @@ function DraftEditor({
   const [scope, setScope] = useState(initialScope)
   const validationId = useId()
   const [panel, show] = useState<Panel>('edit')
+  const review = typeof panel === 'object' && 'review' in panel ? panel.review : null
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
   const results = preview?.model === model ? preview.results : []
   const menu = useDropdown()
@@ -446,6 +466,12 @@ function DraftEditor({
                 <Input autoFocus={editing.imported} value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
               </label>
             </>}
+            {hasReview && previous && api.reviewPlan && api.answerPlan && <div className={styles.actions}>
+              <strong>Structured plan ready</strong>
+              <Button hierarchy="secondary" disabled={unsaved} onClick={() => void run(async () => {
+                show({ review: await api.reviewPlan!(previous) })
+              })}>Review plan</Button>
+            </div>}
             {d.schemaVersion === 1 && (
               <div>
                 When <strong>{d.on[0].event === REVIEWER.on[0].event ? 'a GitHub pull request opens' : d.on[0].event}</strong> ·{' '}
@@ -570,6 +596,21 @@ function DraftEditor({
             </Button>
             <strong>{d.name}</strong>
           </div>
+          {review && (hasReview && previous && d.schemaVersion !== 1 && api.answerPlan ? <>
+            <p>Your default provider organized the existing instructions. Compare the sections before approving.
+              The new revision keeps the current run settings and schedule. If the draft still needs run approval, it will stay paused.</p>
+            <PlanPresentation plan={review.plan} previous={d} />
+            <div className={styles.actions}>
+              <Button hierarchy="primary" onClick={() => void run(async () => {
+                await api.answerPlan!(previous, review, true)
+                close()
+              })}>Use structured plan</Button>
+              <Button hierarchy="ghost" onClick={() => void run(async () => {
+                await api.answerPlan!(previous, review, false)
+                show('edit')
+              })}>Keep original</Button>
+            </div>
+          </> : <p>This proposal is no longer available.</p>)}
           {panel === 'hosts' && d.schemaVersion === 1 && <HostComparison api={api} d={d} run={run} />}
           {panel === 'export' && (
             <>
@@ -589,7 +630,7 @@ function DraftEditor({
               </Button>
             </>
           )}
-          {typeof panel === 'object' && panel.history.map((entry, index) => (
+          {typeof panel === 'object' && 'history' in panel && panel.history.map((entry, index) => (
             <RevisionEntry key={entry.revision} entry={entry} previous={panel.history[index + 1]}
               restore={() => { update(managed && entry.definition.schemaVersion === 2 ? asStructured(entry.definition) : entry.definition); show('edit') }} />
           ))}

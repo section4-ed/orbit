@@ -1,6 +1,6 @@
 import type { Revision } from '../../shared/portableAgents'
 import { isAutomationProvider, type ChangeEvent } from '../../shared/types'
-import type { HousekeeperJobs } from '../housekeeper-jobs'
+import type { HousekeeperJobs, HousekeeperSource } from '../housekeeper-jobs'
 import { ManagedRuns } from '../managedRuns'
 import { onComposerRequests } from '../managedRequests'
 import { slackScreen } from '../managedSlack'
@@ -12,6 +12,7 @@ import { upgradeManagedPlans } from './planUpgrade'
 interface ManagedOptions {
   orbitHome(): string
   jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'>
+  planOrganizer?: HousekeeperSource['planOrganizer']
   providersDetected(): boolean
   quitting(): boolean
   broadcast(event: ChangeEvent): void
@@ -60,6 +61,7 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
       broadcast({ kind: 'managed' })
       void upgradeManagedPlans({ db: sessions.db, agents: portable, stopped: () => disposed || quitting(),
         providerShown: sessions.providerShown, changed: broadcast,
+        organizer: options.planOrganizer && { provider: options.planOrganizer, jobs: options.jobs },
       }).catch(() => (sessions.log ?? console.warn)('[orbit] could not finish the local managed plan upgrade'))
     },
     dispose() {

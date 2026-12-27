@@ -247,7 +247,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
       const group = covered.has(row.id) ? 'idle' : groupOf(row, sessions)
       cards[group].push({
         id: row.id,
-        card: <ManagedCard key={row.id} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
+        card: <ManagedCard key={row.id} review={!!list.planReviews?.[row.id]} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
           onGoTo={actions.onGoTo} edit={managed.edit} open={choose} controls={controls} now={cardNow} timeZone={timeZone}
           schedule={scheduleLabel(list.localSchedules?.[row.id])} />,
       })

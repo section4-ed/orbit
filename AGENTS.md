@@ -217,7 +217,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   notifications in `tests/renderer/ThreadView.test.tsx`, `tests/main/mobile/replyDrafts.test.ts`,
   `tests/main/ipc.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
   Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
-  The one-time managed plan upgrade skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
+  The one-time managed plan upgrade bounds provider sends, skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).

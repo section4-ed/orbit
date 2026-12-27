@@ -2,7 +2,7 @@ import type { CalendarBridge } from './calendarAgent'
 import type { StructuredPlan } from './agentPlan'
 import type { AgentChoice } from './types'
 import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
-import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, Revision, TestResult } from './portableAgents'
+import type { AgentDefinition, AgentDraft, DraftList, Host, PlanReview, PortableDefinition, Revision, TestResult } from './portableAgents'
 
 export interface ManagedBridge {
   conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
@@ -24,6 +24,8 @@ export interface PortableBridge {
   /** Omit ids to discover drafts. A run update reads only its known agents. */
   list(ids?: string[], mode?: 'status'): Promise<DraftList>
   save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
+  reviewPlan?(draft: Revision): Promise<PlanReview>
+  answerPlan?(draft: Revision, review: PlanReview, accept: boolean): Promise<void>
   history(id: string): Promise<AgentDraft[]>
   archive(previous: Revision): Promise<void>
   generate(request: string, model: string): Promise<AgentDefinition>

@@ -19,8 +19,24 @@ export type HousekeepingTask =
   | 'draft_reviewer'
   | 'test_reviewer'
   | 'test_plan'
+  | 'organize_plan'
   | 'screen_slack'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
+
+export const PLAN_PASSAGE_SECTIONS = [
+  'objective', 'sources', 'steps', 'rules', 'examples', 'output', 'boundaries', 'successCriteria', 'instructions',
+] as const
+
+type PlanPassageSection = (typeof PLAN_PASSAGE_SECTIONS)[number]
+type PairedPlanSection = 'rules' | 'examples'
+type PlanPassage = { text: string } & (
+  | { section: PairedPlanSection; outcome: string }
+  | { section: Exclude<PlanPassageSection, PairedPlanSection>; outcome: null }
+)
+
+export interface OrganizePlanOutput {
+  passages: PlanPassage[]
+}
 
 export interface HousekeepingResult<T> {
   value: T

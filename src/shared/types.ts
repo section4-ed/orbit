@@ -103,6 +103,7 @@ export type ChangeEvent =
   | { kind: 'standing' }
   | { kind: 'portable'; calendar?: true; archivedId?: string; configuredId?: string; savedId?: string }
   | { kind: 'managed'; agentId?: string; handedOff?: true }
+  | { kind: 'plan-dismissed'; agentId: string }
   | { kind: 'managed-preference'; agentId: string }
   | { kind: 'managed-editor'; watch: string }
   | { kind: 'managed-coverage'; agentIds: string[] }

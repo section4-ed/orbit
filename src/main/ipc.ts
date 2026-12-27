@@ -7,6 +7,7 @@ import type { McpProgress } from './providers/mcpProgress'
 import { editableTrackerPolicy, parseTrackerScope, saveEditedPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
+import { answerPlan, planReviews, reviewPlan } from './agents/instructionUpgrade'
 import { managedEditorUpdates, type ManagedEditorScope } from './agents/editorUpdates'
 import type { ManagedRuntime } from './agents/runtime'
 import { removeSessionNotices, type sessionCompletion } from './sessionCompletion'
@@ -351,7 +352,7 @@ export interface IpcOptions {
   scanOutside?: () => Promise<unknown>
   sessions: SessionsDeps
   managed: {
-    runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'setAutoDone' | 'schedule' | 'state'>
+    runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'revise' | 'setAutoDone' | 'schedule' | 'state'>
     conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState'>
     portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list'>
     saveAgent: ManagedRuntime['saveAgent']
@@ -1114,9 +1115,15 @@ export function registerIpc(
     for (const draft of list.drafts) {
       if (!draft.imported && draft.definition.schemaVersion === 2) draft.definition = asStructured(draft.definition)
     }
-    return { ...list, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
+    const reviews = !ids && mode !== 'status' && planReviews(db, list.drafts)
+    return { ...list, ...(reviews && { planReviews: reviews }), model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
   })
   handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
+  handle('orbit:portable:reviewPlan', (_e, ref: Revision) => reviewPlan(db, portable, ref))
+  handle('orbit:portable:answerPlan', (_e, ref: Revision, review: unknown, accept: unknown) => {
+    answerPlan(db, portable, managed, ref, review, accept)
+    if (!accept) broadcast({ kind: 'plan-dismissed', agentId: ref.id })
+  })
   handle('orbit:portable:history', (_e, id: string) => portable.history(id))
   handle('orbit:portable:archive', (_e, previous: Revision) => managedConversation.archive(previous))
   handle('orbit:portable:generate', (_e, request: unknown, model: unknown) =>

@@ -212,6 +212,14 @@ export class PortableAgents {
     ]
   }
 
+  isArchived(id: string) {
+    if (!isUuid(id)) return false
+    try {
+      directory(join(directory(this.root), ARCHIVED + id))
+      return true
+    } catch { return false }
+  }
+
   archivedIds() {
     const entries = readdirSync(directory(this.root), { withFileTypes: true })
     const names = new Set(entries.map((entry) => entry.name))

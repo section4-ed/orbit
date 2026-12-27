@@ -26,7 +26,9 @@ export type PortableDefinition = AgentDefinition | AgentPlan
 export type Revision = { id: string; revision: number }
 export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string; imported?: true; sourceRunId?: string }
 export type TestResult = { actual: string; reason: string }
+export type PlanReview = { plan: StructuredPlan; token: string }
 export type DraftList = {
+  planReviews?: Record<string, true>
   drafts: AgentDraft[]
   /** Unbound template proposals and the subset covered by the approved Plan schedule. */
   calendarDuplicates?: { candidates: string[]; ids: string[] }

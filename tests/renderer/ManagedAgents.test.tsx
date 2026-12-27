@@ -326,6 +326,39 @@ function localExecution(onRefresh?: () => Promise<void>) {
   return { state, managed, ...mount(managed, onRefresh) }
 }
 
+it.each([true, false])('compares the original and organized plan before a decision (accept %s)', async accept => {
+  const { api, chatDraft, update } = localExecution()
+  const original = asStructured(PLAN)
+  const organized = asStructured({ ...PLAN, instructions: '' })
+  organized.plan.objective = PLAN.instructions
+  const review = { plan: organized, token: 'scheduled' }
+  api.reviewPlan = vi.fn(async () => review)
+  api.answerPlan = vi.fn(async () => {})
+  await chatDraft(original)
+  vi.mocked(api.list).mockResolvedValue({ ...await api.list(), planReviews: { a: true } })
+  await update({ kind: 'portable' })
+  await click(PLAN.name)
+  const name = screen.getByLabelText('Name')
+  fireEvent.change(name, { target: { value: 'Unsaved name' } })
+  expect(screen.getByText('Review plan').closest('button')).toBeDisabled()
+  fireEvent.change(name, { target: { value: PLAN.name } })
+  expect(api.reviewPlan).not.toHaveBeenCalled()
+  await click('Review plan')
+  await screen.findByText('Use structured plan')
+  expect(api.reviewPlan).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 })
+  expect(screen.getAllByText(PLAN.instructions)).toHaveLength(2)
+  expect(api.answerPlan).not.toHaveBeenCalled()
+  await click(accept ? 'Use structured plan' : 'Keep original')
+  await waitFor(() => expect(api.answerPlan).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, review, accept))
+  expect(api.save).not.toHaveBeenCalled()
+  if (!accept) {
+    vi.mocked(api.list).mockClear()
+    await update({ kind: 'plan-dismissed', agentId: 'a' })
+    expect(screen.queryByText('Review plan')).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
+  }
+})
+
 it('refreshes the managed list and schedule labels even when nothing broadcasts, and keeps the last list on failure', async () => {
   const standing = vi.fn(async () => {})
   const { api, chatDraft } = mount(undefined, standing)

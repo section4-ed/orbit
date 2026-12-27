@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
 import { AGENT_PREFERRED_KEY, backgroundAgent, defaultAgent, HIDDEN_KEY, type DetectedAgents } from '../shared/agents'
 import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingChoice, isHousekeepingBackend } from '../shared/housekeeping'
+import { setupDone } from '../shared/sending'
 import { type NormalizedEvent, type Run } from '../shared/types'
 import { createHousekeeper } from './housekeeping'
 import type { Housekeeper, HousekeepingBackend } from './housekeeping'
@@ -16,7 +17,7 @@ import type { RunHooks } from './supervisor'
 export const MAX_CONCURRENT_CALLS = 2
 
 /** The housekeeper for the setting as it reads now, and the disposal (for quit) of every one it made. */
-export type HousekeeperSource = (() => Housekeeper | null) & { dispose(): Promise<void> }
+export type HousekeeperSource = (() => Housekeeper | null) & { planOrganizer(): Housekeeper | null; dispose(): Promise<void> }
 
 /**
  * The housekeeper for the setting as it reads now (housekeepingChoice against `agents`, the latest detection), so a
@@ -31,6 +32,21 @@ export function housekeeperFromSettings(
     createHousekeeper(backend, { claudeInstalled: () => agents()?.claude !== 'missing' }),
 ): HousekeeperSource {
   const cache = new Map<HousekeepingBackend, Housekeeper | null>()
+  const forBackend = (backend: HousekeepingBackend) => {
+    if (!cache.has(backend)) cache.set(backend, create(backend))
+    return cache.get(backend) ?? null
+  }
+  // The one-time organizer uses the user's default provider, even when routine
+  // housekeeping has a different model. Never substitute another company.
+  const planOrganizer = () => {
+    const value = getSetting(db, HOUSEKEEPING_KEY)
+    if ((value !== null && !isHousekeepingBackend(value)) || !setupDone(key => getSetting(db, key))) return null
+    const detected = agents()
+    const stored = getSetting(db, AGENT_PREFERRED_KEY)
+    const preferred = defaultAgent(getSetting(db, HIDDEN_KEY), stored, detected)
+    if (stored && stored !== preferred) return null
+    return isHousekeepingBackend(preferred) && detected?.[preferred] === 'installed' ? forBackend(preferred) : null
+  }
   let warned: string | null = null
   const get = () => {
     const value = getSetting(db, HOUSEKEEPING_KEY)
@@ -45,10 +61,9 @@ export function housekeeperFromSettings(
       }
       return null
     }
-    if (!cache.has(runs)) cache.set(runs, create(runs))
-    return cache.get(runs) ?? null
+    return forBackend(runs)
   }
-  return Object.assign(get, { dispose: () => Promise.all([...cache.values()].map((hk) => hk?.dispose?.())).then(() => {}) })
+  return Object.assign(get, { planOrganizer, dispose: () => Promise.all([...cache.values()].map((hk) => hk?.dispose?.())).then(() => {}) })
 }
 
 export interface JobDeps {

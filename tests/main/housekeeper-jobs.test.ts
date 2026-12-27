@@ -671,6 +671,30 @@ describe('housekeeperFromSettings', () => {
     expect(made).toEqual(['claude', 'codex'])
   })
 
+  it('organizes plans only with the installed default and respects disabled housekeeping', () => {
+    const { made, create } = recorder()
+    let detected = ALL
+    const get = housekeeperFromSettings(db, () => detected, create)
+    expect(get.planOrganizer()).toBeNull()
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    setSetting(db, 'housekeeping.backend', 'claude')
+    const organizer = get.planOrganizer()
+    expect(organizer).toBeTruthy()
+    expect(organizer).toBe(get.planOrganizer())
+    expect(get()).not.toBe(organizer)
+    for (const codex of ['missing', 'unknown'] as const) {
+      detected = { ...ALL, codex }
+      expect(get.planOrganizer()).toBeNull()
+    }
+    detected = ALL
+    setSetting(db, AGENT_PREFERRED_KEY, 'copilot')
+    expect(get.planOrganizer()).toBeNull()
+    setSetting(db, AGENT_PREFERRED_KEY, 'gemini')
+    setSetting(db, 'housekeeping.backend', 'off')
+    expect(get.planOrganizer()).toBeNull()
+    expect(made).toEqual(['codex', 'claude'])
+  })
+
   it('unset follows the preferred agent', () => {
     const { made, create } = recorder()
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')

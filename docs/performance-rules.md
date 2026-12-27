@@ -1,0 +1,172 @@
+# Performance rules
+
+Orbit's work is proportional to what changed, not to how many sessions exist. Features have put that cost back
+before without breaking anything: each one worked, and each read the whole board again. So a branch that breaks a
+rule below is a regression even when every feature works. Each rule names the tests that fail when the work comes
+back; never weaken or delete one to land a branch. Fix the branch, or take the rule to Chad.
+
+- **A change event names its rows.** `broadcast` carries the run or session ids it is about, and every consumer
+  patches only those rows. An event with no ids makes every consumer reload its whole list, so each one still sent
+  has a comment saying why its rows cannot be known, and `tests/main/layers.test.ts` counts them per file.
+  `tests/main/rowChanges.test.ts`.
+- **Nothing in the main process rebuilds the board on a change event.** The menu bar, the dot, the iPhone and
+  anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).
+  `tests/main/layers.test.ts` lists the files that may use the board readers and how often: a new file or one more
+  read is a decision, written there with its reason. `tests/main/boardProjection.test.ts`.
+  The menu checks affected attention groups and their time boundaries. Count family builds there and
+  sort comparisons for named patches in `tests/main/rowChanges.test.ts`.
+- **The window renders what changed.** Unchanged rows keep their identity across reloads
+  (`src/renderer/state/shareRows.ts`) and the actions the app shell hands down are stable, so one changed session
+  renders one card and nothing renders for a session that is not on screen. `tests/renderer/Board.test.tsx`,
+  `tests/renderer/quietUpdates.test.tsx`, `tests/renderer/useOrbit.test.tsx`.
+  Previous work mounts only nearby batches and retains the current position on Back. Count mounted cards,
+  offscreen edits and covered reads in `tests/renderer/PreviousWork.test.tsx`.
+- **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
+  thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
+  idle terminal is polled slowly, and the preview port check stops behind another page.
+  Upgrade cleanup shares the Tasks read and broadcasts once per batch. Count reads and updates in
+  `tests/renderer/useOrbit.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/store/taskCleanup.test.ts` and `tests/main/reminders.test.ts`.
+  Dot briefings read choices on open and only selected threads at preview and send. Count those reads in
+  `tests/main/dot/briefing.test.ts` and `tests/renderer/DotBriefing.test.tsx`.
+  Plan reuses the board projection. Count changed child renders, side list age checks, visible schedule reads, selected meeting
+  links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
+  and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
+  Count indexed relationship lookups, session ID replacements and on-demand reads in
+  `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
+  `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
+  Plan reads only the linked Calendar Agent’s settled attempts and coalesces hidden changes on return.
+  Count reads and hourly starts in `tests/renderer/DayWorkspace.test.tsx` and `tests/main/managedRuns.test.ts`.
+  Searching for an inbox reply session reads the projection only on input. Count reads in
+  `tests/renderer/Workflows.test.tsx`. Calendar setup rechecks only its unbound proposals on configuration
+  changes and skips them on pause and hourly runs (`tests/renderer/Agents.test.tsx`).
+  The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
+  A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
+  full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
+  Managed editors follow the selected agent, caller and linked session tree. Count reads on unrelated updates,
+  hidden catch-up and relinking in `tests/main/managedRuns.test.ts`, `tests/renderer/ManagedAgents.test.tsx` and
+  `tests/renderer/ManagedScheduleCard.test.tsx`.
+  Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
+  Live MCP status reads only the active run and coalesces hidden or covered changes on return (`tests/renderer/LiveStatus.test.tsx`, `tests/renderer/ThreadView.test.tsx`).
+  Count bookmark updates, draft badge renders, saved reply reads and scroll lookups in
+  `tests/renderer/bookmarks.test.tsx`, `tests/renderer/draftDiscovery.test.tsx`,
+  `tests/main/store/replyDraftDiscovery.test.ts` and `tests/renderer/ThreadNavigation.test.tsx`.
+  The Pins menu reads site shortcuts only while open and coalesces hidden updates on return
+  (`tests/renderer/PinnedTabs.test.tsx`). Check shortcut lookups and source reads in `tests/main/sites/index.test.ts`.
+  Inline Orbit links resolve displayed names locally and measure visible draft lines only.
+  Count reads and ranges in `tests/renderer/InlineNames.test.tsx` and `tests/renderer/InlineOrbitLink.test.tsx`.
+  Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
+  Grouping agent cards does not reread providers. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
+  `tests/renderer/AgentPortfolio.test.tsx`).
+  Reviewed preferences refresh only the affected editors. Unchanged schedules stay idle and muted alerts
+  skip session titles (`tests/renderer/TrackerSettings.test.tsx`, `tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).
+  Feature search and agent requirements skip unchanged work. Count reads and lookups in
+  `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
+  `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
+  The portfolio defers changes while hidden, skips unchanged jobs and refreshes only the repaired agent (`tests/renderer/Agents.test.tsx`).
+  Session reply drafts save only edited text and refresh the affected composer. Count reads, writes and
+  notifications in `tests/renderer/ThreadView.test.tsx`, `tests/main/mobile/replyDrafts.test.ts`,
+  `tests/main/ipc.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
+  Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
+  The one-time managed plan upgrade bounds provider sends, skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
+  Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
+  The Agents count and bell share a status read and skip accounting outside Agents
+  (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).
+  The Mac pairing mark stops while its window is hidden and resumes once per return
+  (`tests/main/mobile/PairingTests.swift`).
+  The Home eclipse uses the board clock and stays still while hidden or covered. Count glow changes and timers
+  (`tests/renderer/HomeSky.test.tsx`).
+  Workday and hour edits update the ratio without scanning sessions. A time zone change can move the week boundary
+  (`tests/main/hours.test.ts`, `tests/renderer/useBridgeRead.test.tsx`,
+  `tests/renderer/RatioChip.test.tsx`).
+  Reopening a plugin checks its saved provider first. Count probes and closed sessions in
+  `tests/main/plugins/connections.test.ts`.
+  Plugin card subscriptions wake on changes without reading rows while waiting. Count projected families,
+  snapshots and provider reads in `tests/main/plugins/cardProjection.test.ts` and `tests/main/plugins/projects.test.ts`.
+  Named plugin changes visit affected families. Count row visits, receipts, move bytes and order recovery in
+  `tests/main/plugins/projects.test.ts`, `tests/main/plugins/cardProjection.test.ts` and `tests/renderer/PluginSurface.test.tsx`.
+  Plugin tab cache writes read neither providers nor session rows and schedule no expiry timer.
+  `tests/main/plugins/projects.test.ts`, `tests/main/plugins/viewCache.test.ts`.
+  Managed connector discovery suspends status reads while hidden (`tests/main/plugins/claudeSession.test.ts`).
+  Plugin update checks pause while hidden and share one release listing per repository and access mode.
+  `tests/main/plugins/updates.test.ts`, `tests/renderer/quietUpdates.test.tsx`, `tests/main/tickets/refresh.test.ts`, `tests/main/usage/service.test.ts`,
+  `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
+- **Scans and history reads stop at what changed.** A file event refreshes that file, a history read stops at the
+  stored mark, git reads are shared by every folder of one worktree, and the Codex watcher reads only threads that
+  are active. At quit it checks one turn header per missed outcome, only for turns handed off at disconnect
+  (`tests/main/keeper/codexWatch.test.ts`). `tests/main/outside/watcher.test.ts`, `tests/main/providers/history.test.ts`,
+  `tests/main/git/progress.test.ts`, `tests/main/store/agentTurns.test.ts`, `tests/main/keeper/codexWatchIdle.test.ts`.
+  Connector discovery uses the requesting session only and starts no new provider process. Changes to the provider
+  inventory add no Orbit startup text or ordinary follow-up reads (`tests/main/sessionTools/connectorDiscovery.test.ts`,
+  `tests/main/providers/codex.connectors.test.ts`, `tests/main/providers/claude.connectors.test.ts`).
+  Message search indexes new messages with their events. The initial fill pauses while hidden and resumes at its
+  saved position. Fully indexed queries read only displayed excerpts. Short words are checked in cancellable
+  batches of candidates (tests/main/outside/sessionSearch.test.ts).
+  Folder search intersects postings with run membership. Palette ranking and excerpt reads yield between
+  batches. Hours selects recent records before grouping. Count candidates, excerpts and reads in
+  `tests/main/outside/sessionSearch.test.ts`, `tests/main/ipc.test.ts` and `tests/main/store/agentTurns.test.ts`.
+  Archive scans seek in pages of 100. Rollout discovery shares directory listings within a pass. Waiting checks
+  read the verified completed turn. Count rows, listings and returned items in `tests/main/outside/watcher.test.ts`,
+  `tests/main/providers/rollout.test.ts` and `tests/main/providers/history.test.ts`.
+  A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
+  Only an explicit parent retry checks the preceding message. Only an unmarked opening message needs a phone receipt lookup.
+  `tests/main/sessionTools/handoffs.test.ts`.
+  Live Codex Linear results update only the affected ticket owners. Count notifications and provider calls
+  in `tests/main/providers/codex.test.ts`.
+  A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
+  and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
+  only the affected cards (`tests/renderer/Agents.test.tsx`).
+  iPhone Search pauses the covered board and keeps Pinned separate from fallback search pages. Count Home reads and
+  visible reminder deadlines in `tests/main/mobile/ReceiptTests.swift`, and eligible reminder rows and titles in
+  `tests/main/mobile/day.test.ts`.
+  iPhone Plan reads one session page without replacing Home or reading behind Search. Count reads in
+  `tests/main/mobile/ReceiptTests.swift` and saved agenda reads in `tests/main/mobile/day.test.ts`.
+  iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
+  Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
+  Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,
+  `explore.test.ts`, `alerts.test.ts` and `work.test.ts`. Queued follow-ups wake on changes and share one
+  expiry alarm (`controls.test.ts`). Check saved view reads, linked writes and pinned-site lookups in `day.test.ts`,
+  closed-window storage reads in `pageStorage.test.ts`, agent group reuse in `work.test.ts` and visible tool reads in `real.test.ts`. On the phone, count visible reads, prefix visits, recovery attempts,
+  surviving message rows, receipt writes, reads behind the camera and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
+  `SmartAlertsTests.swift` and `ControlsTests.swift`.
+  A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
+- **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
+  Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
+  Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
+  `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
+- **Composer work follows the edit and the destination.** Count Markdown lines, visible decorations and file
+  completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and
+  `tests/renderer/SlashMenu.test.tsx`. Recheck draft ownership and start acknowledgements in
+  `tests/renderer/FolderCheck.test.tsx` and `tests/renderer/ComposerStart.test.tsx`. Preference reads in
+  `tests/renderer/useOrbit.test.tsx` follow Settings changes. Folder checks reuse
+  unaffected histories (`tests/main/folderMatch.test.ts`). A new provider id patches identified rows
+  (`tests/main/rowChanges.test.ts`). Only the watching thread gets first output before the next board batch
+  (`tests/main/supervisor.test.ts`, `tests/main/ipc.test.ts`, `tests/renderer/ThreadView.test.tsx`).
+  A late native write replaces the preliminary reply once (`tests/main/sessions.test.ts`).
+  Verify the external prefix once per ordinary append to detect in-place rewrites before reusing parsed items.
+  Count reads of failed turns and recent user prompts in `tests/main/store/runs.test.ts` and
+  `tests/main/supervisor.test.ts`, search work in `tests/main/outside/sessionSearch.test.ts`, and appended
+  lines in `tests/main/outside/thread/claude.test.ts` and `tests/main/outside/thread/codex.test.ts`.
+  iPhone Start checks the offered destination and validates each payload once. Count checks, reads and sends
+  in `tests/main/mobile/home.test.ts`, `tests/main/mobile/controls.test.ts`, `tests/main/mobile/skills.test.ts`,
+  `tests/main/mobile/strictSteer.test.ts`, `tests/main/mobile/reconnect.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
+- **A process start is counted.** Each one costs most of a second on Chad's Mac (see [Commands](../AGENTS.md#commands)), so work on a timer
+  or on every change event shares a start already made or skips it. One alarm covers all pending reminders and idles
+  with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot
+  and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
+  `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
+  Check that Copilot reloads revalidate changed approvals and skip unchanged logs in
+  `tests/main/providers/copilot.adapter.test.ts`. Empty listings skip the native session query in `tests/main/outside/watcher.test.ts`.
+  Copilot quota checks join concurrent reads and defer hidden turn refreshes (`tests/main/usage/service.test.ts`).
+  Native session and terminal closure requeue only their own journal (`tests/main/providers/copilot.adapter.test.ts`).
+  Open threads pick up late accounting and defer it while hidden (`tests/main/sessions.test.ts`,
+  `tests/main/outside/watcher.test.ts`). The journal verifies its prefix before resuming and replaces rewritten totals (`tests/main/cost/scan.test.ts`).
+  Copilot reuses its live model and command lists without starting another CLI or injecting skills. Count changes and reads in
+  `tests/main/models/service.test.ts` and `tests/main/skills/catalog.test.ts`.
+- **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the
+  same under any load; a wall-clock assertion fails on this machine for reasons that are not the code's.
+
+A feature that listens to change events, lists sessions or does work on a timer ships with a counting test of its
+own, named under its rule above. To see what a branch costs on a large board, run `node --run bench:board` (20,000
+generated runs; `ORBIT_BENCH_RUNS` sets the size) for the main process, and
+`ORBIT_FIXTURES=1 pnpm build && node scripts/bench-interactions.mjs --busy-home` for the window.
+See [renderer startup measurements](renderer-startup.md) before splitting secondary screens.

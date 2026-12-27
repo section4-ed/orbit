@@ -14,6 +14,11 @@ import { git, run } from './run'
 vi.setConfig({ testTimeout: 90_000 }) // each case runs dozens of real git, lsof and ps processes, at up to a second each under load
 const SCRIPT = resolve(__dirname, '../../scripts/worktree.mjs')
 
+it('keeps the complete worktree and publication guide within the default Codex project instruction limit', () => {
+  const guide = readFileSync(resolve(__dirname, '../../AGENTS.md'))
+  expect(guide.byteLength).toBeLessThanOrEqual(32 * 1024)
+})
+
 const dirs: string[] = []
 /** Processes a test started, ended after it however it went. */
 const started: ChildProcess[] = []

@@ -1,7 +1,7 @@
 import type { CalendarBridge } from './calendarAgent'
 import type { StructuredPlan } from './agentPlan'
 import type { AgentChoice } from './types'
-import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
+import type { AgentTriggers, ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
 import type { AgentDefinition, AgentDraft, DraftList, Host, PlanReview, PortableDefinition, Revision, TestResult } from './portableAgents'
 
 export interface ManagedBridge {
@@ -13,6 +13,8 @@ export interface ManagedBridge {
   reviewFolder(folder: string): Promise<{ project: ManagedProject; timeZone: string }>
   configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject: ManagedProject, schedule: { enable: boolean; timeZone: string }): Promise<void>
   setAutoDone?(draft: Revision, token: string, enabled: boolean): Promise<void>
+  eventTriggers?(ref: Revision): Promise<AgentTriggers>
+  setEventTrigger?(ref: Revision, token: string, source: Revision, enabled: boolean): Promise<void>
   schedule(draft: Revision, token: string, enabled: boolean): Promise<void>
   investigate(draft: Revision, attemptId: string, choice: AgentChoice): Promise<string>
   runNow(draft: Revision, token: string): Promise<void>

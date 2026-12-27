@@ -252,6 +252,11 @@
 }
 
 .heading svg { color: var(--fg-accent-lilac); }
+
+.triggerSettings, .triggerList { display: grid; gap: var(--gap-sm); min-width: 0; }
+.triggerList { list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
+.triggerList button { width: 100%; justify-content: space-between; white-space: normal; text-align: start; }
+
 .editor .status[data-tone="approved"] { color: var(--fg-system-success); }
 .editor .status[data-tone="working"] { color: var(--status-working); }
 .editor .status[data-tone="attention"] { color: var(--fg-system-warning); }

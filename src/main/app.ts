@@ -1010,11 +1010,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     {
       replyDraftChanged,
       onManagedTurn: (agentId, runId, turn) => {
-        try {
-          managed.runs.turnSettled(agentId, runId, turn)
-        } catch (error) {
-          console.warn('[orbit] could not update the managed session card', error)
-        }
+        // Delivery publication must commit or roll back with the matched turn.
+        managed.runs.turnSettled(agentId, runId, turn)
         afterCommit(db, () => {
           settledAgents.add(agentId)
           throttledSessions(runId)

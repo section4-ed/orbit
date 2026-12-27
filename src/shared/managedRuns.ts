@@ -134,7 +134,7 @@ export type ManagedOutcome = 'quiet' | 'filtered' | 'starting' | 'handed_off' | 
 export interface ManagedAttempt {
   id: string
   at: number
-  trigger: 'manual' | 'scheduled'
+  trigger: 'manual' | 'scheduled' | 'event'
   outcome: ManagedOutcome
   runId: string | null
   sessionLink: string | null
@@ -148,10 +148,17 @@ export interface ManagedProject {
 export interface ManagedBinding extends ManagedConfig {
   /** Local board preference. Never part of a portable plan or proposed run configuration. */
   autoDone?: boolean
+  triggerCount?: number
+  triggersUnavailable?: boolean
   token: string
   revision: number
   approved: boolean
   enabled: boolean
+}
+
+export interface AgentTriggers {
+  sources: Array<Revision & { name: string; enabled: boolean }>
+  history: Array<{ source: string; state: 'pending' | 'claimed' | 'failed'; reason: string | null }>
 }
 
 export interface ManagedState {

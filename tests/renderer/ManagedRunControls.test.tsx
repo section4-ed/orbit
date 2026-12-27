@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ManagedRunControls } from '../../src/renderer/agents/ManagedRunControls'
 import { resolveCapability } from '../../src/shared/capabilities'
-import type { OrbitBridge } from '../../src/shared/types'
-import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
+import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
+import type { AgentTriggers, ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
 import { deferred } from '../deferred'
 
 vi.mock('../../src/shared/capabilities', async (importOriginal) => {
@@ -28,9 +28,18 @@ function setup(instructions: string, binding: ManagedState['binding'] = null, ov
     reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
     ...overrides,
   }
-  const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn<OrbitBridge['onChange']>(() => () => {}) }
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const onChange = vi.fn<OrbitBridge['onChange']>(listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange }
   const rendered = render(<ManagedRunControls {...props} />)
-  return { api, state, onChange: props.onChange, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
+  return {
+    api, state, onChange,
+    emit: (event: ChangeEvent) => { for (const listener of listeners) listener(event) },
+    rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />),
+  }
 }
 
 const autoDoneName = 'Automatically mark successful runs as done'
@@ -88,6 +97,203 @@ it.each([
   setup('Check the build.', binding, overrides)
   await screen.findByRole('button', { name: button })
   expect(screen.queryByRole('switch', { name: autoDoneName })).not.toBeInTheDocument()
+})
+
+const targetRef = { id: 'agent', revision: 2 }
+const buildRef = { id: 'build', revision: 3 }
+const notesRef = { id: 'notes', revision: 4 }
+const triggers: AgentTriggers = {
+  sources: [
+    { ...buildRef, name: 'Build check', enabled: false },
+    { ...notesRef, name: 'Collect notes', enabled: false },
+  ],
+  history: [
+    { source: buildRef.id, state: 'pending', reason: null },
+    { source: 'Archived source', state: 'claimed', reason: null },
+    { source: notesRef.id, state: 'failed', reason: 'The project moved.' },
+  ],
+}
+
+async function openTriggers() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Manage triggers', expanded: false }))
+  return within(screen.getByRole('region', { name: 'Agent triggers' }))
+}
+
+it('allows a retained trigger to be switched off when the folder needs approval again', async () => {
+  const eventTriggers = vi.fn(async () => ({ sources: [{ ...buildRef, name: 'Build check', enabled: true }], history: [] }))
+  const setEventTrigger = vi.fn()
+  setup('Assemble a report.', { ...configured, approved: false, triggerCount: 1 }, { eventTriggers, setEventTrigger })
+  const panel = await openTriggers()
+  fireEvent.click(await panel.findByRole('switch', { name: 'Build check', checked: true }))
+  expect(setEventTrigger).toHaveBeenCalledWith(targetRef, 'saved', buildRef, false)
+  await waitFor(() => expect(eventTriggers).toHaveBeenCalledTimes(2))
+})
+
+it('opts in to multiple sources and removes one independently of Schedule', async () => {
+  const saving = deferred()
+  let snapshot = triggers
+  const eventTriggers = vi.fn(async () => snapshot)
+  const setEventTrigger = vi.fn<NonNullable<ManagedBridge['setEventTrigger']>>(async (_target, token, source, enabled) => {
+    if (token === 'saved') await saving.promise
+    snapshot = { ...snapshot, sources: snapshot.sources.map(row => row.id === source.id ? { ...row, enabled } : row) }
+    state.binding = { ...configured, enabled: false, token: token + '-updated' }
+  })
+  const { api, state } = setup('Assemble a report.', { ...configured, enabled: false }, { eventTriggers, setEventTrigger })
+  const panel = await openTriggers()
+  expect(panel.getByRole('button', { name: 'Hide triggers', expanded: true })).toBeVisible()
+  const build = await panel.findByRole('switch', { name: 'Build check', checked: false })
+  expect(build).toHaveAccessibleDescription(/successful final answer ending with “Run complete\.” on its own line.*shares the answer.*independently of Schedule/)
+  const history = within(panel.getByRole('list', { name: 'Trigger history' }))
+  expect(history.getByText('Build check · Pending')).toBeVisible()
+  expect(history.getByText('Archived source · Claimed')).toBeVisible()
+  expect(history.getByText('Collect notes · Failed · The project moved.')).toBeVisible()
+  expect(setEventTrigger).not.toHaveBeenCalled()
+
+  fireEvent.click(build)
+  expect(setEventTrigger).toHaveBeenNthCalledWith(1, targetRef, 'saved', buildRef, true)
+  expect(build).not.toBeChecked()
+  expect(build).toBeDisabled()
+  expect(panel.getByRole('switch', { name: 'Collect notes' })).toBeDisabled()
+  await act(async () => saving.resolve())
+  expect(build).toBeChecked()
+  expect(build).toBeEnabled()
+
+  await act(async () => { fireEvent.click(panel.getByRole('switch', { name: 'Collect notes' })) })
+  expect(setEventTrigger).toHaveBeenNthCalledWith(2, targetRef, 'saved-updated', notesRef, true)
+  expect(panel.getAllByRole('switch', { checked: true })).toHaveLength(2)
+
+  await act(async () => { fireEvent.click(build) })
+  expect(setEventTrigger).toHaveBeenNthCalledWith(3, targetRef, 'saved-updated-updated', buildRef, false)
+  expect(build).not.toBeChecked()
+  expect(panel.getByRole('switch', { name: 'Collect notes', checked: true })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Enable schedule', checked: false })).toBeEnabled()
+  expect(api.schedule).not.toHaveBeenCalled()
+  expect(api.configure).not.toHaveBeenCalled()
+  expect(api.runNow).not.toHaveBeenCalled()
+})
+
+it('only reads triggers on opening and relevant changes, and ignores older results', async () => {
+  const first = deferred<AgentTriggers>()
+  const eventTriggers = vi.fn<NonNullable<ManagedBridge['eventTriggers']>>()
+    .mockReturnValueOnce(first.promise).mockResolvedValue(triggers)
+  const { emit } = setup('Assemble a report.', configured, { eventTriggers, setEventTrigger: vi.fn() })
+  await screen.findByRole('button', { name: 'Manage triggers' })
+  await act(async () => emit({ kind: 'managed', agentId: targetRef.id }))
+  expect(eventTriggers).not.toHaveBeenCalled()
+
+  const panel = await openTriggers()
+  expect(panel.getByRole('status')).toHaveTextContent('Loading triggers')
+  expect(eventTriggers).toHaveBeenCalledExactlyOnceWith(targetRef)
+  await act(async () => {
+    emit({ kind: 'managed', agentId: targetRef.id })
+    emit({ kind: 'managed', agentId: 'unrelated', triggers: true })
+    emit({ kind: 'managed' })
+    emit({ kind: 'portable', configuredId: 'unrelated' })
+  })
+  expect(eventTriggers).toHaveBeenCalledTimes(1)
+  await act(async () => emit({ kind: 'managed', agentId: targetRef.id, triggers: true }))
+  expect(eventTriggers).toHaveBeenCalledTimes(2)
+  expect(panel.getByRole('switch', { name: 'Build check' })).toBeVisible()
+  await act(async () => first.resolve({ sources: [], history: [] }))
+  expect(panel.getByRole('switch', { name: 'Build check' })).toBeVisible()
+
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    await act(async () => {
+      emit({ kind: 'portable', savedId: buildRef.id })
+      emit({ kind: 'managed-preference', agentId: targetRef.id })
+    })
+    expect(eventTriggers).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(eventTriggers).toHaveBeenCalledTimes(3)
+  } finally {
+    visibility.mockRestore()
+  }
+
+  fireEvent.click(panel.getByRole('button', { name: 'Hide triggers' }))
+  expect(panel.queryByRole('switch')).toBeNull()
+  await act(async () => emit({ kind: 'managed', agentId: targetRef.id }))
+  expect(eventTriggers).toHaveBeenCalledTimes(3)
+  await openTriggers()
+  expect(eventTriggers).toHaveBeenCalledTimes(4)
+  expect(eventTriggers.mock.calls).toEqual(Array.from({ length: 4 }, () => [targetRef]))
+})
+
+it('recovers from a read failure and refreshes both revisions and the token after a stale write', async () => {
+  const revised = { ...buildRef, revision: 5 }
+  const updated = { ...triggers, sources: [{ ...revised, name: 'Build check', enabled: false }] }
+  const eventTriggers = vi.fn<NonNullable<ManagedBridge['eventTriggers']>>()
+    .mockRejectedValueOnce(new Error('Could not read triggers.'))
+    .mockResolvedValueOnce(triggers).mockResolvedValue(updated)
+  const setEventTrigger = vi.fn().mockRejectedValueOnce(new Error('Run settings changed. Review them again.')).mockResolvedValue(undefined)
+  const { state } = setup('Assemble a report.', configured, { eventTriggers, setEventTrigger })
+  const panel = await openTriggers()
+  expect(await panel.findByRole('alert')).toHaveTextContent('Could not read triggers.')
+  expect(panel.queryByRole('switch')).toBeNull()
+  fireEvent.click(panel.getByRole('button', { name: 'Retry' }))
+  const source = await panel.findByRole('switch', { name: 'Build check', checked: false })
+
+  state.binding = { ...configured, token: 'updated' }
+  fireEvent.click(source)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Run settings changed.')
+  expect(source).not.toBeChecked()
+  expect(source).toBeEnabled()
+  expect(panel.queryByRole('switch', { name: 'Collect notes' })).toBeNull()
+  await act(async () => { fireEvent.click(source) })
+  expect(setEventTrigger.mock.calls).toEqual([
+    [targetRef, 'saved', buildRef, true],
+    [targetRef, 'updated', revised, true],
+  ])
+})
+
+it('defers the refresh from a save that finishes while the window is hidden', async () => {
+  const saving = deferred()
+  const updated = { ...triggers, sources: [{ ...buildRef, name: 'Build check', enabled: true }] }
+  const eventTriggers = vi.fn<NonNullable<ManagedBridge['eventTriggers']>>()
+    .mockResolvedValueOnce(triggers).mockResolvedValue(updated)
+  const { emit } = setup('Assemble a report.', configured, { eventTriggers, setEventTrigger: () => saving.promise })
+  const panel = await openTriggers()
+  const build = await panel.findByRole('switch', { name: 'Build check', checked: false })
+  fireEvent.click(build)
+
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      emit({ kind: 'managed-preference', agentId: targetRef.id })
+      saving.resolve()
+    })
+    expect(eventTriggers).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(eventTriggers).toHaveBeenCalledTimes(2)
+    expect(build).toBeChecked()
+  } finally {
+    visibility.mockRestore()
+  }
+})
+
+it.each([
+  { label: 'unapproved targets', binding: { ...configured, approved: false }, setEventTrigger: vi.fn() },
+  { label: 'an older binding revision', binding: { ...configured, revision: 1 }, setEventTrigger: vi.fn() },
+  { label: 'a bridge without a write method', binding: configured, setEventTrigger: undefined },
+])('hides triggers for $label', async ({ binding, setEventTrigger }) => {
+  const eventTriggers = vi.fn()
+  setup('Assemble a report.', binding, { eventTriggers, setEventTrigger })
+  await screen.findByRole('button', { name: 'Edit run settings' })
+  expect(screen.queryByRole('region', { name: 'Agent triggers' })).toBeNull()
+  expect(eventTriggers).not.toHaveBeenCalled()
+})
+
+it('labels event-triggered attempts in recent runs and run activity', async () => {
+  const { state } = setup('Assemble a report.', configured)
+  state.history.push({
+    id: 'event-1', at: Date.UTC(2026, 11, 27), trigger: 'event', outcome: 'completed', runId: null, sessionLink: null,
+  })
+  fireEvent.click(await screen.findByRole('button', { name: /Agent trigger · Parent turn completed/ }))
+  const details = within(screen.getByRole('region', { name: 'Run details' }))
+  expect(details.getByText(/Agent trigger ·/)).toBeVisible()
 })
 
 it('skips managed state reads for behavior preferences and still refreshes the available models', async () => {

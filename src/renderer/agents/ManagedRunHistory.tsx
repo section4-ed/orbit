@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, Text } from '@orbit/design-system'
-import { ArrowUpRight, CalendarClock, ChevronRight, CircleMinus, CircleX, Play, X } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, ChevronRight, CircleMinus, CircleX, Play, X, Zap } from 'lucide-react'
 import type { ManagedAttempt, ManagedOutcome, ManagedState } from '../../shared/managedRuns'
 import type { DraftList, Revision } from '../../shared/portableAgents'
 import { STATUS_LOOK } from '../board/look'
@@ -28,6 +28,12 @@ const LEGACY_OUTCOME: Record<NonNullable<ManagedState['lastAttempt']>, string> =
   sent: 'Sent to session',
   failed: 'Failed',
   interrupted: 'Interrupted',
+}
+
+const RUN_TRIGGER = {
+  manual: { label: 'Manual', Icon: Play },
+  scheduled: { label: 'Scheduled', Icon: CalendarClock },
+  event: { label: 'Agent trigger', Icon: Zap },
 }
 
 type HistoryProps = {
@@ -64,11 +70,12 @@ export function ManagedRunHistory({ state, openRun, review, showFailure, failure
         {state.history.map((attempt) => {
           const { id, at, trigger, outcome, runId } = attempt
           const date = managedDate(at, state.timeZone)
-          const source = trigger === 'scheduled' ? 'Scheduled' : 'Manual'
+          const { label: source, Icon } = RUN_TRIGGER[trigger]
           return (
             <li key={id} className={styles.row}>
               {review ? <span className={styles.date} title={source + ' · ' + OUTCOME[outcome] + ' · ' + date}>
-                {trigger === 'scheduled' ? <CalendarClock size={14} /> : <Play size={13} />}
+                <Icon size={14} aria-hidden />
+                {trigger === 'event' && <span>{source}</span>}
                 <time dateTime={new Date(at).toISOString()}>{compact?.format(at)}</time>
                 {outcome === 'failed' && showFailure ? <button className={styles.failed}
                   aria-label={`Failed ${source.toLowerCase()} run on ${date}`} aria-pressed={id === failureId}
@@ -108,14 +115,14 @@ function InspectorRunList({ attempts, format, select, selected }: {
   selected?: string
 }) {
   return <ul className={styles.list}>
-    {attempts.map(({ id, outcome, at }) => {
+    {attempts.map(({ id, outcome, at, trigger }) => {
       const { Icon, color } = RUN_LOOK[outcome]
       return <li key={id}>
         <button type="button" className={styles.inspectorRow} onClick={event => select(id, event)}
           aria-haspopup={selected === undefined ? 'dialog' : undefined}
           aria-pressed={selected === undefined ? undefined : id === selected}>
           <Icon size={14} color={color} aria-hidden />
-          <span>{OUTCOME[outcome]}</span>
+          <span>{trigger === 'event' && `${RUN_TRIGGER[trigger].label} · `}{OUTCOME[outcome]}</span>
           <time dateTime={new Date(at).toISOString()}>{format(at)}</time>
           {selected === undefined && <ChevronRight size={13} aria-hidden />}
         </button>
@@ -187,7 +194,7 @@ function InspectorRunDetails({ attempt, timeZone, openRun, draft, investigation,
   return <section className={styles.runDetails} aria-label={failed ? 'Failure details' : 'Run details'}>
     <Text variant="body-emphasis-sm" as="h3">{OUTCOME[outcome]}</Text>
     <Text variant="body-xs" as="div" tone="secondary">
-      {trigger === 'scheduled' ? 'Scheduled' : 'Manual'} · <time dateTime={new Date(at).toISOString()}>{managedDate(at, timeZone)}</time>
+      {RUN_TRIGGER[trigger].label} · <time dateTime={new Date(at).toISOString()}>{managedDate(at, timeZone)}</time>
     </Text>
     {failed && <FailureBody draft={draft} attempt={snapshot?.history.find(row => row.id === id) ?? attempt}
       folder={snapshot?.folder} investigation={investigation} />}

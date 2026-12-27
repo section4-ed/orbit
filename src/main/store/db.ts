@@ -231,6 +231,7 @@ export function migrate(db: DatabaseSync): void {
         AND NOT EXISTS (SELECT 1 FROM reminders WHERE task_id = t.id)`)
   })
   addMissingColumns(db, 'managed_attempts', [
+    { column: 'audience', decl: 'TEXT' },
     { column: 'failure', decl: 'TEXT' }, { column: 'provider', decl: 'TEXT' }, { column: 'model', decl: 'TEXT' },
   ])
   addMissingColumns(db, 'tracker_provider_refusals', [{ column: 'operation', decl: 'TEXT' }])

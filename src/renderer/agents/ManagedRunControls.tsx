@@ -14,6 +14,7 @@ import { folderName } from '../../shared/folders'
 import type { Summary } from './weekly'
 import type { useInvestigation } from './FailureDetails'
 import styles from './ManagedAgents.module.css'
+import { ManagedEventTriggers } from './ManagedEventTriggers'
 import { InspectorHistory } from './ManagedRunHistory'
 import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat, ScheduleApproval, type ScheduleReview } from './ManagedScheduleFields'
 import { useManagedState } from './useManagedState'
@@ -43,7 +44,7 @@ export function ManagedRunControls({
   const autoDoneHint = useId()
   const ref = { id, revision }
   const saved = state?.binding
-  const { setAutoDone } = api
+  const { setAutoDone, eventTriggers, setEventTrigger } = api
   const autoDone = saved?.autoDone ?? false
   const token = saved?.token ?? null
   const savedModel = saved ? modelKey(saved.provider, saved.model) : ''
@@ -126,11 +127,22 @@ export function ManagedRunControls({
           <div className={styles.schedule}>
             <div className={styles.line}><strong><CalendarDays size={16} />Schedule</strong>{toggle}</div>
             <Button hierarchy="link" aria-label="Edit schedule" className={styles.property} endIcon={<Pencil />} onClick={() => setPage('schedule')}>
-              {scheduleLabel(saved)}
+              {!hasManagedSchedule(saved) && saved.triggerCount ? 'No schedule' : scheduleLabel(saved)}
             </Button>
             {hasManagedSchedule(saved) && <span>{saved.enabled && state.nextAt !== null && <>Next run {managedDate(state.nextAt, state.timeZone)} · </>}{state.timeZone}</span>}
             {saved.slackCheck && <span>Slack check · {saved.slackCheck.channelId}</span>}
           </div>
+          {(saved.approved || !!saved.triggerCount) && !saved.triggersUnavailable && !saved.slackCheck && saved.revision === revision && eventTriggers && setEventTrigger && (
+            <ManagedEventTriggers key={id + ':' + revision} draft={ref} count={saved.triggerCount} read={eventTriggers} onChange={onChange}
+              disabled={settings.busy || changed || !!readError}
+              save={(source, enabled, refreshTriggers) => void settings.run(async () => {
+                try {
+                  await setEventTrigger(ref, saved.token, source, enabled)
+                } finally {
+                  await Promise.all([refresh(), refreshTriggers()])
+                }
+              })} />
+          )}
           <div className={styles.block}>
             <div className={styles.line}>
               <strong className={styles.heading}><SlidersHorizontal size={16} />Run settings</strong>

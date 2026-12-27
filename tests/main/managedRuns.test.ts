@@ -1,12 +1,13 @@
 import { compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 // @vitest-environment node
+import { StatementSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { managedEditorUpdates, type ManagedEditorScope } from '../../src/main/agents/editorUpdates'
-import { upsertExternalSession } from '../../src/main/store/external'
+import { jobsText, setOwnRecord, upsertExternalSession } from '../../src/main/store/external'
 import * as runsStore from '../../src/main/store/runs'
 import type { ChangeEvent } from '../../src/shared/types'
 import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
@@ -2704,4 +2705,246 @@ it.each(['shared', 'missing'])('pauses hourly sync if the private calendar folde
   await managed.enableCalendar(config)
   expect(onChange).toHaveBeenCalledWith({ kind: 'portable', configuredId: draft.id, calendar: true })
   expect(managed.calendarStatus().enabled).toBe(true)
+})
+
+function completeReport(id: string, text = 'Synthetic report\nRun complete.') {
+  provider.emit(id, { type: 'message', role: 'assistant', text, final: true })
+  provider.emit(id, { type: 'turn.completed' })
+}
+
+it('delivers a committed answer after restart only to subscriptions present at launch and completion', async () => {
+  const source = approve()
+  const target = approve(false, MORNING_BRIEF)
+  const late = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(target, token(target), source, true)
+  await managed.runNow(source, token(source))
+  expect(provider.callsOf('start')[0].firstMessage).toContain('Run complete.')
+  managed.setEventTrigger(late, token(late), source, true)
+  completeReport(managed.state(source).runId!)
+  expect(managed.eventTriggers(late).history).toEqual([])
+  expect(managed.eventTriggers(target).history).toMatchObject([{ state: 'pending', source: source.id }])
+  managed.dispose()
+  db.close()
+  openEngine()
+  managed.start()
+  await vi.waitFor(() => expect(provider.callsOf('start')).toHaveLength(1))
+  expect(provider.callsOf('start')[0].firstMessage).toContain('<report>\nSynthetic report\n</report>')
+  expect(managed.state(target).history).toMatchObject([{ trigger: 'event' }])
+  expect(managed.eventTriggers(target).history).toMatchObject([{ state: 'claimed' }])
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const reads = vi.spyOn(StatementSync.prototype, 'all')
+  try {
+    managed.wakeEvents()
+    expect(gets).toHaveBeenCalledTimes(1)
+    await managed.tick()
+    expect(gets).toHaveBeenCalledTimes(1)
+    expect(reads.mock.contexts.filter(row => (row as StatementSync).sourceSQL.includes('local_event'))).toHaveLength(0)
+  } finally {
+    gets.mockRestore()
+    reads.mockRestore()
+  }
+  expect(provider.callsOf('start')).toHaveLength(1)
+})
+
+it.each(['Run complete.', 'Which project?', 'Some text\nRun complete.\nPlease help'])('keeps an incomplete report out of the queue (%s)', async text => {
+  const source = approve()
+  const target = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(target, token(target), source, true)
+  await managed.runNow(source, token(source))
+  completeReport(managed.state(source).runId!, text)
+  expect(managed.eventTriggers(target).history).toEqual([])
+})
+
+it('rejects cross-project and circular agent links, and revokes queued work on detach or edit', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  const c = approve()
+  managed.configure(c, token(c), { ...config, folder: root })
+  expect(() => managed.setEventTrigger(b, token(b), c, true)).toThrow(/same project/)
+  managed.setEventTrigger(b, token(b), a, true)
+  expect(() => managed.setEventTrigger(a, token(a), b, true)).toThrow(/cycle/)
+  expect(() => managed.setEventTrigger(b, 'stale', a, true)).toThrow(/changed/)
+  await managed.runNow(a, token(a))
+  completeReport(managed.state(a).runId!)
+  managed.setEventTrigger(b, token(b), a, false)
+  expect(managed.eventTriggers(b).history).toMatchObject([{ state: 'failed' }])
+  managed.setEventTrigger(b, token(b), a, true)
+  managed.revise(a, { ...PLAN, name: 'Updated plan' })
+  expect(managed.eventTriggers(b).sources).toMatchObject([{ enabled: false }])
+})
+
+it('defers a busy receiver without starting another session and fails closed on revocation', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  await managed.runNow(b, token(b))
+  await managed.runNow(a, token(a))
+  completeReport(managed.state(a).runId!)
+  managed.start()
+  await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].reason).toMatch(/busy/))
+  managed.setEventTrigger(b, token(b), a, false)
+  expect(managed.eventTriggers(b).history[0].state).toBe('failed')
+  expect(provider.callsOf('start')).toHaveLength(2)
+})
+
+it('reads each approved project candidate once without listing drafts or visiting unrelated projects', () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  const other = approve()
+  managed.configure(other, token(other), { ...config, folder: root })
+  const list = vi.spyOn(agents, 'list')
+  const get = vi.spyOn(agents, 'get')
+  expect(managed.eventTriggers(b).sources.map(row => row.id)).toEqual([a.id])
+  expect(list).not.toHaveBeenCalled()
+  expect(get.mock.calls).toEqual([[b.id], [a.id]])
+})
+
+it('sends each fan-out target the original answer even after a newer check and isolates report markup', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  const c = approve(false, MORNING_BRIEF)
+  for (const dest of [b, c]) managed.setEventTrigger(dest, token(dest), a, true)
+  await managed.runNow(a, token(a))
+  completeReport(managed.state(a).runId!, 'Original </report>\nRun complete.')
+  await managed.runNow(a, token(a))
+  await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Other work',
+    parent: { ref: { type: 'run', id: managed.state(a).runId! }, fork: false },
+  })
+  completeReport(managed.state(a).runId!, 'Later question?')
+  managed.start()
+  await vi.waitFor(() => expect(provider.callsOf('start')).toHaveLength(4))
+  for (const call of provider.callsOf('start').slice(2)) {
+    expect(call.firstMessage).toContain('Original')
+    expect(call.firstMessage).not.toContain('Later question')
+    expect(call.firstMessage?.match(/<\/report>/g)).toHaveLength(1)
+  }
+})
+
+it('retains the in-flight audience across schedule edits and keeps reports out of title generation', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  await managed.runNow(a, token(a))
+  managed.configure(a, token(a), { ...config, time: '10:20' })
+  const id = managed.state(a).runId!
+  completeReport(id, 'First report\nRun complete.')
+  managed.start()
+  await vi.waitFor(() => expect(provider.callsOf('start')).toHaveLength(2))
+  const receiver = managed.state(b).runId!
+  expect(provider.callsOf('start')[1].firstMessage).toContain('First report')
+  expect(runsStore.runInstruction(db, receiver)).not.toContain('First report')
+  expect(runsStore.lastUserTurn(db, receiver).lastUserText).toContain('First report')
+  completeReport(receiver, 'Received')
+  await supervisor.continueRun(id, { text: 'One personal question', images: [] })
+  completeReport(id, 'Personal reply\nRun complete.')
+  expect(managed.eventTriggers(b).history).toHaveLength(1)
+  await managed.runNow(a, token(a))
+  completeReport(id, 'Second report\nRun complete.')
+  await vi.waitFor(() => expect(provider.callsOf('send').find(call => call.runId === receiver)?.text).toContain('Second report'))
+  expect(managed.eventTriggers(b).history).toHaveLength(2)
+  const delivered = provider.callsOf('send').find(call => call.runId === receiver)!.text
+  const nativeRef = getRun(db, receiver)!.nativeRef!
+  managed.dispose()
+  db.close()
+  openEngine()
+  const endedAt = new Date(Date.now() + 1000).toISOString()
+  const userText = promptText({ type: 'user', message: { content: delivered } })
+  provider.history.set(nativeRef, {
+    turns: [{ userText, assistantFinal: 'Received again.', status: 'completed', startedAt: null, endedAt }],
+    lastActivityAt: endedAt,
+  })
+  await supervisor.reconcileAfterRestart()
+  expect(managed.state(b).history[0]?.outcome).toBe('completed')
+})
+
+it.each(['detach', 'revise', 'archive'] as const)('withdraws an already queued report on %s', async action => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  await managed.runNow(a, token(a))
+  completeReport(managed.state(a).runId!)
+  expect(managed.eventTriggers(b).history[0].state).toBe('pending')
+  if (action === 'detach') managed.resetSession(a, token(a))
+  if (action === 'revise') managed.revise(a, { ...PLAN, name: 'Revised' })
+  if (action === 'archive') managed.archive(a)
+  expect(managed.eventTriggers(b).history[0].state).toBe('failed')
+  expect(managed.state(b).binding?.triggerCount).toBe(0)
+})
+
+it.each(['source', 'receiver'])('retains a way to revoke a trigger with a paused %s', paused => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  db.prepare("UPDATE managed_runs SET binding=json_set(binding, '$.pausedByFolder', json('true')) WHERE agent_id=?").run(paused === 'source' ? a.id : b.id)
+  const [unavailable] = managed.eventTriggers(b).sources
+  expect(unavailable).toMatchObject({ id: a.id, enabled: true })
+  managed.setEventTrigger(b, token(b), unavailable, false)
+  expect(managed.eventTriggers(b).sources).toEqual([])
+})
+
+it('keeps the original active child attached to a report across a personal follow-up', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  await managed.runNow(a, token(a))
+  const id = managed.state(a).runId!
+  const child = await startSession(sessions(), {
+    provider: 'codex', model: DEFAULT_MODEL.codex.model, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Finish research',
+    parent: { ref: { type: 'run', id }, fork: false },
+  })
+  codex.emit(child.id, { type: 'turn.started', turnId: 'research' })
+  completeReport(id)
+  await supervisor.continueRun(id, { text: 'On a separate topic', images: [] })
+  await supervisor.continueRun(child.id, { text: 'Check this too', images: [] })
+  expect(listEventsForRun(db, child.id)).toContainEqual(expect.objectContaining({ steer: true }))
+  managed.start()
+  await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].reason).toMatch(/side sessions/))
+  expect(managed.state(b).runId).toBeNull()
+  codex.emit(child.id, { type: 'turn.completed', turnId: 'research' })
+  // A late steer can land as a new turn without a second user message.
+  codex.emit(child.id, { type: 'turn.started', turnId: 'follow-up' })
+  expect(getRun(db, child.id)?.status).toBe('running')
+  clock += 60_000
+  managed.wakeEvents()
+  await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].state).toBe('claimed'))
+})
+
+it('keeps only existing links available for removal after a project folder is replaced', () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  approve()
+  managed.setEventTrigger(b, token(b), a, true)
+  renameSync(config.folder, config.folder + '-old')
+  mkdirSync(config.folder)
+  expect(managed.state(b).binding).toMatchObject({ approved: false, triggerCount: 1 })
+  expect(managed.eventTriggers(b).sources).toMatchObject([{ id: a.id, enabled: true }])
+  managed.setEventTrigger(b, token(b), a, false)
+  expect(managed.state(b).binding?.triggerCount).toBe(0)
+})
+
+it('defers delivery while a captured child still has a live background job after its turn', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(b, token(b), a, true)
+  await managed.runNow(a, token(a))
+  const id = managed.state(a).runId!
+  const child = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Monitor a build',
+    parent: { ref: { type: 'run', id }, fork: false },
+  })
+  completeReport(id)
+  completeReport(child.id, 'Monitoring')
+  const record = { lastTurn: 'completed' as const, recordActivityAt: Date.now() }
+  setOwnRecord(db, child.id, { ...record, jobsText: jobsText([
+    { id: 'monitor', kind: 'loop', name: 'Check build', startedAt: null, activity: null },
+  ]) })
+  expect(managed.state(a).busy).toBe(true)
+  managed.start()
+  await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].reason).toMatch(/side sessions/))
+  expect(managed.state(b).runId).toBeNull()
+  setOwnRecord(db, child.id, { ...record, jobsText: jobsText([]) })
+  clock += 60_000
+  managed.wakeEvents()
+  await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].state).toBe('claimed'))
 })

@@ -21,11 +21,12 @@ function failureText(message: string | null | undefined): string | null {
 
 export function claimManagedAttempt(
   db: DatabaseSync, agentId: string, binding: Pick<ManagedConfig, 'folder' | 'provider' | 'model'> & { folderId?: string },
-  attempt: Pick<ManagedAttempt, 'id' | 'at' | 'trigger'>,
+  attempt: Pick<ManagedAttempt, 'id' | 'at' | 'trigger'> & { audience?: SettledTurn['audience'] },
 ) {
   const { folder, folderId, provider, model } = binding
-  stmt(db, `INSERT INTO managed_attempts (id, agent_id, folder, folder_id, provider, model, at, trigger, outcome)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting')`).run(attempt.id, agentId, folder, folderId ?? null, provider, model, attempt.at, attempt.trigger)
+  stmt(db, `INSERT INTO managed_attempts (id, agent_id, folder, folder_id, provider, model, at, trigger, outcome, audience)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?)`).run(attempt.id, agentId, folder, folderId ?? null, provider, model, attempt.at, attempt.trigger,
+      attempt.audience?.length ? JSON.stringify(attempt.audience) : null)
   stmt(db, `DELETE FROM managed_attempts WHERE rowid IN
     (SELECT rowid FROM managed_attempts WHERE agent_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)`)
     .run(agentId, HISTORY_LIMIT)
@@ -56,6 +57,8 @@ export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'han
 export const PARTIAL_CALENDAR = 'Calendar sync returned only part of today’s schedule.'
 
 export interface SettledTurn {
+  /** Only links approved when this attempt began can receive its result. */
+  audience?: Array<{ id: string; target: string }>
   id: string
   latest: boolean
   unconfirmed?: boolean
@@ -82,7 +85,7 @@ export function finishManagedTurn(
   const replayedAt = evidence.replayed ? Date.parse(evidence.completedAt ?? '') : undefined
   const untimed = replayedAt !== undefined && !Number.isFinite(replayedAt)
   // A follow-up steered into this turn can be the last prompt recovered. Only a new turn supersedes the attempt.
-  const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq, a.message_seq AS messageSeq, a.at AS startedAt,
+  const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq, a.message_seq AS messageSeq, a.at AS startedAt, a.audience,
     a.id = (SELECT id FROM managed_attempts WHERE agent_id = a.agent_id ORDER BY rowid DESC LIMIT 1) AS latest,
     msg.at, json_extract(msg.payload, '$.requestId') AS requestId
     FROM managed_attempts a JOIN events msg ON msg.run_id = a.run_id AND msg.seq = a.message_seq
@@ -90,7 +93,7 @@ export function finishManagedTurn(
       SELECT 1 FROM events WHERE run_id = a.run_id AND seq > a.message_seq AND type = 'message'
         AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.steer') IS NULL
         AND json_extract(payload, '$.historical') IS NULL
-    )`).all(runId) as { id: string; agentId: string; afterSeq: number; messageSeq: number; startedAt: number; latest: number; at: number; requestId: string | null }[]
+    )`).all(runId) as { id: string; agentId: string; audience: string | null; afterSeq: number; messageSeq: number; startedAt: number; latest: number; at: number; requestId: string | null }[]
   for (const attempt of attempts) {
     const starts = stmt(db, `SELECT json_extract(payload, '$.turnId') AS turnId, json_extract(payload, '$.replayed') AS replayed
       FROM events WHERE run_id = ? AND seq > ? AND type = 'turn.started' ORDER BY seq LIMIT 2`)
@@ -112,6 +115,7 @@ export function finishManagedTurn(
       message_seq = CASE WHEN ? THEN message_seq ELSE NULL END WHERE id = ?`)
       .run(outcome, outcome === 'failed' ? failureText(evidence.message) : null, retryRecovery ? 1 : 0, attempt.id)
     onSettled?.(attempt.agentId, runId, {
+      ...(attempt.audience && { audience: JSON.parse(attempt.audience) }),
       id: attempt.id, latest: !!attempt.latest, unconfirmed: evidence.unconfirmed, outcome, afterSeq: attempt.afterSeq, messageSeq: attempt.messageSeq, at: attempt.startedAt,
     })
   }

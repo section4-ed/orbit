@@ -12,6 +12,8 @@ export interface DeliveryGuard {
   (dispatch?: boolean): void
   /** Replaying recorded text would lose required staged inputs or authorization. */
   requiresFreshInputs?: boolean
+  /** Append to the first prompt and its recovery record, keeping the title instruction separate. */
+  reportContext?: string
   existingSessionOnly?: boolean
   /** A handoff withdrawn while the recipient is reopening cancels the resume only. */
   resumeSignal?: AbortSignal

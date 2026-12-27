@@ -69,7 +69,7 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
       if (removeWake || disposed || quitting()) return
       recoverPlanHandoffs(sessions.db, portable)
       runs.start()
-      removeWake = options.onResume(() => void runs.tick())
+      removeWake = options.onResume(() => { runs.wakeEvents(); void runs.tick() })
       broadcast({ kind: 'managed' })
       void upgrade().catch(() => (sessions.log ?? console.warn)('[orbit] could not finish the local managed plan upgrade'))
     },

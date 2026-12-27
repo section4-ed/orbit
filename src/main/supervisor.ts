@@ -1319,7 +1319,7 @@ export class RunSupervisor {
     if (opts.dotDestination && !sameDotDestination(this.dotDestination(), opts.dotDestination)) throw new Error(DOT_CONNECTION_CHANGED)
     const guard = opts.beforeFirstWrite
     guard?.()
-    const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? instruction }, guard)
+    const firstMessage = withRequestId(provider, { ...message, text: (opts.firstMessage ?? instruction) + (guard?.reportContext ?? '') }, guard)
     const run = transaction(this.db, () => {
       const created = createRun(this.db, {
         instruction,

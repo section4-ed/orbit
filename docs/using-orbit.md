@@ -178,6 +178,16 @@ For a new draft, choose the workspace and model, then a schedule. Leave the time
 
 Select a recent run to see its details, or **View all** for the available history. Use [run history](agents-portfolio.md#check-a-run) to distinguish dispatch, completion and a verified result.
 
+## Run an agent after another agent
+
+In **Agents**, open **Manage agent** on the receiving agent, choose **Manage triggers** and switch on a source. Both agents need approved plans in the same project. Future successful source runs share their final answer with the receiving agent’s provider. The private Calendar Agent stays separate. A receiving agent with Slack screening needs its scheduled check.
+
+Orbit asks the source to end a successful report with **Run complete.** on a separate line. A missing marker, a marker alone or an interrupted run won’t trigger delivery. Keep any existing schedule you still want. If you used a later schedule only to wait for a report, pause it to avoid a second run.
+
+Check **Trigger history** for pending work or failures. **Claimed** means Orbit recorded a receiving attempt. Check **Recent runs** for its outcome. Orbit retries a busy receiver after one, two and four minutes. If delivery is uncertain, inspect the session before running again.
+
+Turn off a source to withdraw pending deliveries. This leaves any prompt already sent in the receiving conversation. Review connections after editing a plan, switching projects, changing the model or detaching a session. Those changes remove the affected connections.
+
 ## Archive a managed agent
 
 Open the agent in **Agents**, choose **More (…) › Archive**, then confirm **Archive agent**. Orbit deletes the schedule and removes the agent from the list. Saved revisions stay on your Mac, and existing conversations stay in Orbit. To stop scheduled runs and keep the agent available, switch off **Schedule**.

@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS managed_runs (
   agent_id TEXT PRIMARY KEY,
   binding TEXT NOT NULL CHECK (json_valid(binding))
 );
+CREATE INDEX IF NOT EXISTS idx_managed_runs_project ON managed_runs(json_extract(binding, '$.folderId'));
 CREATE INDEX IF NOT EXISTS idx_managed_runs_session ON managed_runs(json_extract(binding, '$.runId'));
 
 -- Recent local attempts only. message_seq is set at dispatch and cleared when the associated turn settles.
@@ -141,6 +142,7 @@ CREATE TABLE IF NOT EXISTS managed_attempts (
   folder_id TEXT,
   at INTEGER NOT NULL,
   trigger TEXT NOT NULL,
+  audience TEXT,
   outcome TEXT NOT NULL,
   run_id TEXT,
   message_seq INTEGER,

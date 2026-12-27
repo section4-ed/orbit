@@ -18,7 +18,7 @@ struct OrbitDock: Codable {
         let lock = open(folder.appendingPathComponent("dock-pin.lock").path, O_CREAT | O_EXLOCK | O_NOFOLLOW | O_RDWR, 0o600)
         guard lock >= 0 else { throw Failure.unreadable }
         defer { close(lock) }
-        let file = folder.appendingPathComponent("vortex-pin.json")
+        let file = folder.appendingPathComponent("vortex-pin-v2.json")
         var state: OrbitDock
         do {
             state = try JSONDecoder().decode(OrbitDock.self, from: Data(contentsOf: file))

@@ -6,9 +6,9 @@
 <title>Themes · Orbit</title>
 <meta name="description" content="Orbit's color, text and icon themes, after the editor themes you know, and how to add your own with one JSON file.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" type="image/png" sizes="180x180" href="media/icon.png?v=vortex">
-<link rel="icon" type="image/svg+xml" sizes="any" href="media/Vortex.svg">
-<link rel="apple-touch-icon" sizes="180x180" href="media/icon.png?v=vortex">
+<link rel="icon" type="image/png" sizes="180x180" href="media/icon.png?v=2">
+<link rel="icon" type="image/svg+xml" sizes="any" href="media/Vortex.svg?v=2">
+<link rel="apple-touch-icon" sizes="180x180" href="media/icon.png?v=2">
 <script>
   try { var t = localStorage.getItem('orbit-site-theme') } catch (e) {}
   t = document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
@@ -23,8 +23,8 @@
   <div class="wrap">
     <a class="brand" href="./">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="media/icon-dark.png">
-        <img src="media/icon.png?v=vortex" data-light="media/icon.png?v=vortex" data-dark="media/icon-dark.png" width="28" height="28" alt="">
+        <source media="(prefers-color-scheme: dark)" srcset="media/icon-dark.png?v=2">
+        <img src="media/icon.png?v=2" data-light="media/icon.png?v=2" data-dark="media/icon-dark.png?v=2" width="28" height="28" alt="">
       </picture>
       Orbit
     </a>

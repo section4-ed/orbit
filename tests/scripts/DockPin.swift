@@ -76,6 +76,9 @@ struct DockPinTests {
 
         // The native completion record survives a helper failure and is shared across Orbit profiles.
         let folder = app.deletingLastPathComponent()
+        // A completed refresh for the previous artwork must not suppress this one.
+        try JSONEncoder().encode(OrbitDock(guid: 12, done: true))
+            .write(to: folder.appendingPathComponent("vortex-pin.json"))
         let verified = Date(timeIntervalSince1970: 100)
         do {
             try OrbitDock.once(in: folder) { state, save in

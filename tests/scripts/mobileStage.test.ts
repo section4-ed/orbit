@@ -49,6 +49,11 @@ it('stages the iPhone app metadata and production Swift files in their Xcode tar
   const stage = await run('/bin/bash', [join(root, 'tests/main/mobile/stage.sh'), app, tailcat, themes])
   expect(stage.status, stage.stderr).toBe(0)
 
+  const mark = readFileSync(join(root, 'build/AppIcon.icon/Assets/Vortex.svg'), 'utf8')
+  for (const path of ['AppIcon.icon/Assets', 'Assets.xcassets/Vortex.imageset']) {
+    expect(readFileSync(join(app, 'Sources', path, 'Vortex.svg'), 'utf8')).toBe(mark)
+  }
+
   const config = readFileSync(join(app, 'Config/App.xcconfig'), 'utf8')
   expect(config).toMatch(/^INFOPLIST_KEY_NSCameraUsageDescription\s*=.*pairing.*photo.*message/im)
   const plist = config.match(/^INFOPLIST_FILE\s*=\s*(\S+)/m)![1]

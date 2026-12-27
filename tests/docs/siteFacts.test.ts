@@ -56,6 +56,13 @@ const block = (text: string, open: string, close: string) => {
 const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
 
 describe('website', () => {
+  it('uses the app artwork for the website favicon', () => {
+    expect(page('media/Vortex.svg')).toBe(readFileSync(join(__dirname, '../../build/AppIcon.icon/Assets/Vortex.svg'), 'utf8'))
+    for (const name of Object.keys(PAGES)) {
+      expect(page(name), name).toMatch(/<link rel="icon" [^>]*href="media\/Vortex\.svg(?:\?[^"]+)?"/)
+    }
+  })
+
   it('every Download action goes directly to the latest installer built for Mac', () => {
     const config = readFileSync(join(__dirname, '../../electron-builder.yml'), 'utf8')
     const filename = config.match(/^dmg:\n(?:  .*\n)*?  artifactName: (\S+\.dmg)$/m)?.[1]

@@ -49,12 +49,12 @@ it.each([
   expect(repair).toHaveBeenCalledTimes(1)
 })
 
-it('repairs pins even if the old running-icon refresh was marked complete', async () => {
+it.each(['1', 'pin'])('refreshes the previous icon once after marker %s', async (marker) => {
   const db = open()
   setSetting(db, 'notifications.firstSeenVersion', '0.1.119')
-  setSetting(db, 'orbit.vortexIcon', '1')
+  setSetting(db, 'orbit.vortexIcon', marker)
   db.close()
-  expect(await launch('0.1.302')).toBe('pin')
+  expect(await launch('0.1.302')).toBe('pin-v2')
   await launch('0.1.303')
   expect(repair).toHaveBeenCalledTimes(1)
 })
@@ -69,6 +69,6 @@ it('includes older installs without release history and retries when the helper 
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   repair.mockRejectedValueOnce(new Error('changed'))
   expect(await launch('0.1.300', true)).toBeNull()
-  expect(await launch('0.1.300')).toBe('pin')
+  expect(await launch('0.1.300')).toBe('pin-v2')
   expect(repair).toHaveBeenCalledTimes(2)
 })

@@ -52,25 +52,6 @@
   overflow: auto;
 }
 
-/* Share the page's stacking context so composer menus can open above notices. */
-.content[data-notice] {
-  container: notice-tray / size;
-}
-
-/* When the notice floats above the dock, let the last row scroll clear of it. */
-@container notice-tray (width < 1360px) {
-  .boardScroll {
-    --notice-space: 96px;
-    scroll-padding-bottom: var(--notice-space);
-  }
-
-  .boardScroll::after {
-    content: '';
-    display: block;
-    height: var(--notice-space);
-  }
-}
-
 .setupLayer {
   position: fixed;
   inset: 0;
@@ -103,6 +84,7 @@
 
 /* The board scrolls; the composer stays on the bottom edge, as in a session's thread. */
 .boardView {
+  container: start-dock / size;
   display: flex;
   flex-direction: column;
   height: 100%;

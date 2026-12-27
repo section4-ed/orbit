@@ -887,7 +887,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
   const footer = !hasComposer(view)
-  const usageCorner = useMemo(() => <UsageCorner hidden={covered} footer={footer} onSchedule={() => setSettingsSection('schedule')} />, [covered, footer])
+  const cleanup = view.kind === 'board' || view.kind === 'for-you' ? orbit.taskCleanup : undefined
+  const usageCorner = useMemo(() => (
+    <UsageCorner hidden={covered} footer={footer} onSchedule={() => setSettingsSection('schedule')}
+      message={cleanup && bridge.tasks.cleanup && <TaskCleanup api={bridge.tasks.cleanup} status={cleanup} />} />
+  ), [covered, footer, cleanup, bridge.tasks.cleanup])
 
   // Command K (Control K off the Mac) opens search from anywhere in the window.
   useEffect(() => {
@@ -948,10 +952,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       ))}
     </>
   )
-
-  const cleanupNotice = viewReady && (view.kind === 'board' || view.kind === 'for-you') && orbit.taskCleanup && bridge.tasks.cleanup
-    ? <TaskCleanup api={bridge.tasks.cleanup} status={orbit.taskCleanup} />
-    : null
 
   const sessionCards = {
     families, now, order: boardOrder, layout: orbit.boardLayout, board: orbit.board,
@@ -1053,7 +1053,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             <main className={styles.area} ref={mainRef} tabIndex={-1}>
               {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
               <Covered.Provider value={covered}>
-                <div className={styles.content} data-notice={cleanupNotice ? '' : undefined} {...coverProps(covered)}>
+                <div className={styles.content} {...coverProps(covered)}>
                   {!covered && shellLines}
                   {!viewReady ? (
                     waitingFor && (
@@ -1252,12 +1252,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       />
                     </StartDock>
                   )}
-                  {!covered && cleanupNotice}
                 </div>
+                {/* Keep the footer laid out under Settings so the view retains its scroll position. */}
+                {viewReady && usageCorner}
               </Covered.Provider>
-              {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
-                  row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
-              {viewReady && usageCorner}
               {settingsSection !== null && (!asking || agents.onboarded) && (
                 // Recovery keeps Settings mounted. First-run Settings waits for setup to finish writing its defaults.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>

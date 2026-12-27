@@ -6,6 +6,7 @@ import { dayLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
 import type { CleanupReview, CleanupStatus, TaskCleanupApi } from '../../shared/taskCleanup'
 import { plural } from '../../shared/text'
+import { useCovered } from '../state/covered'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
 import { KIND_WORDS } from './TaskSections'
@@ -23,6 +24,7 @@ export function TaskCleanup(props: Props) {
 }
 
 function CleanupNotice({ api, status }: Props) {
+  const covered = useCovered()
   const [open, setOpen] = useState(false)
   const [review, setReview] = useState<(CleanupReview & { offerCount: number }) | null>(null)
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
@@ -130,12 +132,12 @@ function CleanupNotice({ api, status }: Props) {
     const { batchId, count } = status
     return (
       <section className={styles.notice} aria-label="Tasks cleanup">
-        <HStack align="center" gap="gap-lg" wrap>
-          <Text variant="body-sm" role="status" className={styles.message}>{`Dismissed ${plural(count, 'task', 'tasks')}.`}</Text>
-          <Button size="xs" disabled={busy !== null} onClick={() => void run('save', () => api.undo(batchId), finishNotice, 'Could not undo cleanup.')}>
+        <Text variant="body-xs" tone="secondary" role="status">{`Dismissed ${plural(count, 'task', 'tasks')}.`}</Text>
+        <HStack align="center" gap="gap-sm">
+          <Button hierarchy="link" size="xs" disabled={busy !== null} onClick={() => void run('save', () => api.undo(batchId), finishNotice, 'Could not undo cleanup.')}>
             Undo
           </Button>
-          <Button size="xs" hierarchy="ghost" iconOnly startIcon={<X />} aria-label="Close cleanup notice and end undo"
+          <Button size="xs" hierarchy="ghost" className={styles.close} iconOnly startIcon={<X />} aria-label="Close cleanup notice and end undo"
             title="Close and end undo" disabled={busy !== null}
             onClick={() => void run('save', () => api.finish(batchId), finishNotice, 'Could not close cleanup notice.')} />
         </HStack>
@@ -155,20 +157,18 @@ function CleanupNotice({ api, status }: Props) {
       }
     }}>
       <section className={styles.notice} aria-label="Tasks cleanup">
-        <HStack align="center" gap="gap-lg" wrap>
-          <Text variant="body-sm" className={styles.message}>
-            {`Tasks update · ${plural(status.count, 'older task', 'older tasks')} to review`}
-          </Text>
+        <Text variant="body-xs" tone="secondary">{`${plural(status.count, 'older task', 'older tasks')} to review`}</Text>
+        <HStack align="center" gap="gap-lg">
           <Dialog.Trigger asChild>
-            <Button size="xs" disabled={busy !== null}>Review</Button>
+            <Button hierarchy="link" size="xs" disabled={busy !== null}>Review</Button>
           </Dialog.Trigger>
-          <Button hierarchy="ghost" size="xs" title="Permanently skip this cleanup review" disabled={busy !== null} onClick={keepAll}>
+          <Button hierarchy="link" size="xs" title="Permanently skip this cleanup review" disabled={busy !== null} onClick={keepAll}>
             Keep all
           </Button>
         </HStack>
         {!open && failure}
       </section>
-      {open && (
+      {open && !covered && (
         <DialogPortal>
           <Dialog.Overlay className={dialog.overlay} />
           <Dialog.Content className={`${dialog.content} ${styles.content}`} aria-modal="true"

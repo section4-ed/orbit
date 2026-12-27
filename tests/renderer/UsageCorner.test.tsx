@@ -32,13 +32,13 @@ function Detected({ children }: { children: ReactNode }) {
   return useAgents().detected ? <>{children}</> : null
 }
 
-function renderCorner(usage: UsageSnapshot, settings: Record<string, string> = {}) {
+function renderCorner(usage: UsageSnapshot, settings: Record<string, string> = {}, message?: ReactNode) {
   const bridge = createFixtureBridge({ settings, agents: everyAgent('installed'), usage })
   render(
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
         <Detected>
-          <UsageCorner />
+          <UsageCorner message={message} />
         </Detected>
       </UsageProvider>
     </AgentsProvider>,
@@ -82,7 +82,7 @@ describe('UsageCorner', () => {
     }
   })
 
-  it('sizes the composer band to the floating rows and clears it when usage takes its own space', async () => {
+  it.each([false, true])('sizes the composer band to the taller side until the footer takes its own space (message %s)', async withMessage => {
     const resize = new Map<Element, () => void>()
     vi.stubGlobal('ResizeObserver', class {
       constructor(private notify: () => void) {}
@@ -90,7 +90,7 @@ describe('UsageCorner', () => {
       disconnect() { resize.clear() }
     })
     try {
-      const bridge = renderCorner(THREE)
+      const bridge = renderCorner(THREE, {}, withMessage && <span>Task update</span>)
       await pollUntil(() => expect(items()).toHaveLength(3))
       const row = corner()
       const frame = row.parentElement!
@@ -104,10 +104,22 @@ describe('UsageCorner', () => {
       expect(band()).toBe('48px')
       setHeight(row, 76)
       expect(band()).toBe('76px')
+      if (withMessage) {
+        const message = screen.getByText('Task update').parentElement!
+        setHeight(message, 88)
+        expect(band()).toBe('88px')
+        setHeight(message, 32)
+        expect(band()).toBe('76px')
+      }
       setHeight(frame, 76)
       expect(band()).toBe('0px')
       act(() => bridge.setUsage({}))
-      await pollUntil(() => expect(band()).toBe(''))
+      await pollUntil(() => expect(screen.queryByRole('group', { name: 'Usage' })).toBeNull())
+      if (withMessage) {
+        expect(screen.getByText('Task update')).toBeVisible()
+        setHeight(frame, 0)
+        expect(band()).toBe('32px')
+      } else expect(band()).toBe('')
     } finally {
       vi.unstubAllGlobals()
     }

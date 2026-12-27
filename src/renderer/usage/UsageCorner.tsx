@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { CalendarPlus, RefreshCw } from 'lucide-react'
 import { HoverTooltip, Text, TooltipButton } from '@orbit/design-system'
 import { PROVIDERS } from '../../shared/types'
@@ -31,46 +31,63 @@ const CHECKED_TICK_MS = 60_000
  * window with its reset, or why there is no figure, and why the last check failed when the figure is kept from an
  * earlier one. Main's snapshot holds only installed providers Chad has not hidden; one with no usage read yet has no
  * item. Narrow areas wrap the items, then give them their own row below the composer (UsageCorner.module.css).
+ * `message` uses the left side of the same footer, even before usage is available.
  * `hidden` while something covers the view (Settings, setup), keeping what it read.
  * `footer` on a view with no composer (Agents, Sites): there is no empty corner beside a composer to sit in, so
  * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
-export function UsageCorner({ hidden = false, footer = false, onSchedule }: { hidden?: boolean; footer?: boolean; onSchedule?(): void }) {
+export function UsageCorner({ hidden = false, footer = false, message, onSchedule }: {
+  hidden?: boolean
+  footer?: boolean
+  message?: ReactNode
+  onSchedule?(): void
+}) {
   const usage = useUsage()
   const hours = useWeekHours()
   const now = useNow(CHECKED_TICK_MS)
   const shown = usage ? PROVIDERS.flatMap((p) => p === 'copilot' && !usage[p]?.headline ? [] : usage[p] ?? []) : []
   const visible = !!hours || shown.length > 0
+  const present = visible || !!message
+  const left = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLDivElement>(null)
-  // Only the part floating beside the composer needs a band. When usage takes its own row the
-  // frame is as tall as the figures. Observe both so a layout switch with identical text still counts.
+  // Beside the composer the taller side sets the shaded band. Below it the footer
+  // already takes its own space, even when the message and figures wrap differently.
   useLayoutEffect(() => {
     const figures = row.current
-    const frame = figures?.parentElement
+    const note = left.current
+    const frame = note?.parentElement
     const area = frame?.parentElement
-    if (!figures || !frame || !area || footer) return
-    const stopFollowing = followTerminal(figures)
-    const measure = () => area.style.setProperty('--usage-height', `${figures.offsetHeight - frame.offsetHeight}px`)
+    if (!note || !frame || !area || footer) return
+    const stopFollowing = figures && followTerminal(figures)
+    const measure = () => {
+      const height = Math.max(figures?.offsetHeight ?? 0, note.offsetHeight)
+      area.style.setProperty('--usage-height', `${Math.max(0, height - frame.offsetHeight)}px`)
+    }
     const observer = new ResizeObserver(measure)
-    observer.observe(figures)
+    if (figures) observer.observe(figures)
+    observer.observe(note)
     observer.observe(frame)
     return () => {
       observer.disconnect()
-      stopFollowing()
+      stopFollowing?.()
       area.style.removeProperty('--usage-height')
     }
-  }, [visible, footer])
-  if (!visible) return null
+  }, [visible, present, footer])
+  if (!present) return null
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
-      <div ref={row} role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
-        {hours && (hours === 'unset' || 'retry' in hours
-          ? <ScheduleButton retry={hours !== 'unset'} onClick={hours === 'unset' ? onSchedule : hours.retry} />
-          : <RatioChip hours={hours} />)}
-        {shown.map((u) => (
-          <UsageItem key={u.provider} usage={u} now={now} />
-        ))}
-      </div>
+      {/* Keeping this slot mounted lets the same observer follow messages appearing and disappearing. */}
+      <div ref={left} className={styles.message}>{message}</div>
+      {visible && (
+        <div ref={row} role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
+          {hours && (hours === 'unset' || 'retry' in hours
+            ? <ScheduleButton retry={hours !== 'unset'} onClick={hours === 'unset' ? onSchedule : hours.retry} />
+            : <RatioChip hours={hours} />)}
+          {shown.map((u) => (
+            <UsageItem key={u.provider} usage={u} now={now} />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

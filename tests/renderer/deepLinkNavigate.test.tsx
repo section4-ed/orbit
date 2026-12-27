@@ -111,6 +111,27 @@ describe('orbit:// links in the renderer', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true'))
   })
 
+  it('lets a menu bar link cover cleanup and restores the review selection on Back', async () => {
+    const { bridge, fire } = setup('board')
+    const list = await bridge.todos.list()
+    vi.spyOn(bridge.todos, 'list').mockResolvedValue({ ...list, cleanup: { state: 'offer', count: 1 } })
+    const review = vi.fn(async () => ({
+      token: 'review',
+      items: [{ id: 'one', text: 'Draft notes', kind: 'yours' as const, dueOn: null }],
+    }))
+    bridge.tasks.cleanup = { review, keep: vi.fn(), dismiss: vi.fn(), undo: vi.fn(), finish: vi.fn() }
+    render(<App bridge={bridge} />)
+    const notice = await screen.findByRole('region', { name: 'Tasks cleanup' })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Review' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Keep Draft notes' }))
+    await fire(settingsPlace('releases'))
+    expect(await screen.findByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('dialog', { name: 'Review older tasks' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByRole('checkbox', { name: 'Keep Draft notes' })).toBeChecked()
+    expect(review).toHaveBeenCalledTimes(1)
+  })
+
   it('a session asked for while Settings covers that same session shows it, closing Settings', async () => {
     const { bridge, fire } = setup('session:run:l1')
     render(<App bridge={bridge} />)

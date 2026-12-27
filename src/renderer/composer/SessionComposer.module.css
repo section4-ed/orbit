@@ -146,10 +146,10 @@
   color: var(--text-user);
 }
 
-/* Leave room for the notice, dock controls and usage footer as the window shrinks. */
-@container notice-tray (width < 1360px) {
+/* The dock's container excludes the footer. Leave room for the controls and at least one list row. */
+@container start-dock (height < 500px) {
   .dock .input {
-    max-height: min(var(--ten-lines), 100cqh - 300px);
+    max-height: min(var(--ten-lines), 100cqh - 220px);
   }
 }
 

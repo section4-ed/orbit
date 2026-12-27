@@ -4,6 +4,9 @@
 .footer {
   anchor-name: --usage-footer;
   position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   flex: none;
   container-type: inline-size;
   background: var(--footer-bg);
@@ -18,11 +21,25 @@
 
 .frame[hidden],
 .footer[hidden] {
-  display: block;
+  display: flex;
   visibility: hidden;
 }
 
+.message:empty {
+  display: none;
+}
+
+.message {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--padding-sm) var(--padding-xl);
+  overflow-wrap: anywhere;
+}
+
+/* Wrap the figures below the message only when even the widest item cannot fit beside it. */
 .row {
+  flex: 1 0 min-content;
+  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -37,6 +54,15 @@
 
 /* Wrap within the gutter beside the centred composer, rising with a thread's terminal panel. */
 @container (min-width: 1120px) {
+  .frame > .message {
+    position: absolute;
+    bottom: 0;
+    translate: 0 min(0px, 50% - var(--usage-height, 0px) / 2);
+    left: var(--padding-xl);
+    max-width: calc(50% - var(--composer-measure) / 2);
+    padding-inline: 0;
+  }
+
   .corner {
     position: absolute;
     right: var(--padding-xl);

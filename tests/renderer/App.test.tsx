@@ -51,7 +51,7 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
-  it('keeps task cleanup inside the main pane on Home and Tasks until closed', async () => {
+  it('keeps task cleanup in the existing usage footer on Home and Tasks until closed', async () => {
     const bridge = homeBridge()
     const fire = broadcasts(bridge)
     const list = await bridge.todos.list()
@@ -60,7 +60,18 @@ describe('App', () => {
     bridge.tasks.cleanup = { review: vi.fn(), keep: vi.fn(), dismiss: vi.fn(), undo: vi.fn(), finish }
     await renderHome(bridge)
     const pane = within(screen.getByRole('main'))
+    const usage = await pane.findByRole('group', { name: 'Usage' })
+    const footer = usage.parentElement!
     expect(await pane.findByText(/2 older tasks to review/)).toBeVisible()
+    const observe = vi.spyOn(ResizeObserver.prototype, 'observe')
+    onTestFinished(() => { observe.mockRestore() })
+    const notice = pane.getByRole('region', { name: 'Tasks cleanup' })
+    expect(footer).toContainElement(notice)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(footer).toContainElement(notice)
+    expect(notice).not.toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(notice).toBeVisible()
 
     read.mockResolvedValue({ ...list, cleanup: { state: 'undo', count: 2, batchId: 'reviewed' } })
     await fire({ kind: 'todos' })
@@ -68,6 +79,8 @@ describe('App', () => {
     expect(pane.queryByText(/older tasks to review/)).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
+    expect(footer).toContainElement(pane.getByText('Dismissed 2 tasks.'))
+    expect(usage).not.toContainElement(within(footer).getByRole('button', { name: 'Undo' }))
     fireEvent.click(pane.getByRole('button', { name: /Close cleanup notice/ }))
     await waitFor(() => expect(pane.queryByText('Dismissed 2 tasks.')).toBeNull())
     expect(finish).toHaveBeenCalledExactlyOnceWith('reviewed')
@@ -75,6 +88,8 @@ describe('App', () => {
     await fire({ kind: 'todos' })
     await backHome()
     expect(screen.queryByRole('region', { name: 'Tasks cleanup' })).toBeNull()
+    expect(usage).toBeVisible()
+    expect(observe).not.toHaveBeenCalledWith(usage)
   })
 
   it('guards Search message hits from an unsaved Agents edit and still jumps to each message', async () => {

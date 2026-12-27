@@ -2,19 +2,6 @@
 import Foundation
 import Observation
 
-enum WorkSection: String {
-    case today, tasks, reminders, shifts, agents
-
-    var tab: HomeTab {
-        switch self {
-        case .today, .tasks, .reminders: .plan
-        case .agents, .shifts: .agents
-        }
-    }
-
-    var readsDay: Bool { self == .today || self == .reminders }
-}
-
 @MainActor @Observable final class MobileWorkState {
     static let controlsInstructions = "On your Mac, open Settings → Mobile and choose Enable Today and Copilot, Enable Work or Enable controls."
     let draft = MobileDraft(isTask: true)
@@ -23,7 +10,6 @@ enum WorkSection: String {
     var revision = 0
     var outcomeUnknown = false
     var meetingTask = ""
-    var showingDay = false
     var agentGroupFilter: String?
 
     func sent(_ result: ResultPage, request: Request, checking: Bool) {
@@ -63,7 +49,6 @@ enum WorkSection: String {
         draft.text = ""
         meetingTask = ""
         notice = ""
-        showingDay = false
         agentGroupFilter = nil
         revision += 1
     }

@@ -1450,9 +1450,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     if (!win && devUrl) return
     // Fixed scripts only. No phone input is passed to the renderer.
     const script = source === 'plan'
-      ? "localStorage.getItem('orbit.plan.day.v1')" : "localStorage.getItem('orbit.agents.groups.v1')"
+      ? "[localStorage.getItem('orbit.plan.day.v1'), localStorage.getItem('orbit.plan.hours.v1')]" : "localStorage.getItem('orbit.agents.groups.v1')"
     const json: unknown = win ? await win.webContents.executeJavaScript(script) : await readSavedView(rendererDir, script)
-    return typeof json === 'string' && json.length <= 5_242_880 ? json : null
+    const bounded = (value: unknown) => typeof value === 'string' && value.length <= 5_242_880 ? value : null
+    if (source === 'plan' && Array.isArray(json)) return { plan: bounded(json[0]), hours: bounded(json[1]) }
+    return bounded(json)
   })
   registerIpc(db, supervisor, jobs, {
     briefingRows: board.read,
@@ -1550,7 +1552,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             work: {
               managed: managed.runs, todosChanged: notifyTodos, agentGroups: snapshots.agentGroups, ensureGroups: snapshots.ensureGroups,
               day: {
-                plan: snapshots.plan,
+                plan: snapshots.plan, hours: snapshots.hours,
                 sites: siteHub,
                 linksChanged: (from, to) => sendToTrustedRenderers('orbit:mobile:links', [from, to]),
               },

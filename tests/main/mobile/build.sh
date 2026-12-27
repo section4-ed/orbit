@@ -58,7 +58,7 @@ xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library \
 "$out/transcript-tests"
 common+=("$sources/MobilePlayback.swift" "$sources/Conversation.swift" "$sources/AttachmentComposer.swift" "$sources/Transcript.swift")
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$here/fixtures/Demo.swift" "$out/mac.a" -o "$out/companion"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$sources/MobileViews.swift" "$here/ReceiptTests.swift" "$out/mac.a" -o "$out/receipt-tests"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$sources/MobileViews.swift" "$sources/PlanAgenda.swift" "$here/ReceiptTests.swift" "$out/mac.a" -o "$out/receipt-tests"
 "$out/receipt-tests"
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$here/ControlsTests.swift" "$out/mac.a" -o "$out/control-tests"
 "$out/control-tests"

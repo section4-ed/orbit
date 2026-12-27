@@ -1,57 +1,6 @@
 #if os(iOS)
 import SwiftUI
 
-private struct WorkPreview: Decodable, Identifiable {
-    let kind, title: String
-    private let idFromMac: String?
-    private enum CodingKeys: String, CodingKey {
-        case kind, title, session, address, label, state, dueOn, generation, start, end, dueAt, allDay
-        case idFromMac = "id"
-    }
-    let session, address, label, state, dueOn, generation: String?
-    let start, end, dueAt: Double?
-    let allDay: Bool?
-    var id: String { idFromMac ?? session ?? address ?? "\(kind)-\(start ?? 0)-\(title)" }
-
-    var symbol: String {
-        switch kind {
-        case "session": "bubble.left.and.bubble.right"
-        case "task": "checkmark.circle"
-        case "agent": "cpu"
-        case "site": "safari"
-        case "reminder": "bell"
-        case "shift": "moon.stars"
-        case "group": "folder"
-        default: "calendar"
-        }
-    }
-
-    var time: String? {
-        if allDay == true { return "All day" }
-        if let start, let end {
-            let format = Date.FormatStyle(date: .omitted, time: .shortened)
-            return Date(timeIntervalSince1970: start / 1000).formatted(format) + " – " +
-                Date(timeIntervalSince1970: end / 1000).formatted(format)
-        }
-        if let dueAt { return Date(timeIntervalSince1970: dueAt / 1000).formatted(date: .abbreviated, time: .shortened) }
-        return dueOn
-    }
-}
-
-private struct Agenda: Decodable {
-    struct Site: Decodable, Identifiable {
-        let id, title, url: String
-    }
-    let day, zone, coverage: String
-    var dateLabel: String {
-        guard let date = try? Date.ISO8601FormatStyle().year().month().day().parse(day) else { return day }
-        return date.formatted(Date.FormatStyle(timeZone: .gmt).weekday(.wide).month(.abbreviated).day())
-    }
-    let meetings: [WorkPreview]
-    let sites: [Site]
-    let more: Bool
-}
-
 // A read belongs to the destination and foreground that requested it.
 @MainActor private struct WorkRead<Value: Decodable & Sendable, Content: View>: View {
     let device: Device
@@ -59,7 +8,6 @@ private struct Agenda: Decodable {
     var target: String?
     var targetExpiresAt: Date?
     var startOver: (() -> Void)?
-    var onLocked: (() -> Void)?
     @ViewBuilder var content: (Value, Binding<Int>) -> Content
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
@@ -105,7 +53,6 @@ private struct Agenda: Decodable {
             await response.load(current: { scope == shown }) {
                 try await device.mobileRead(request, current: { scope == shown })
             }
-            if !Task.isCancelled, scope == shown, case .locked = response.state { onLocked?() }
         }
     }
 }
@@ -127,8 +74,9 @@ private struct WorkPaging: View {
 
 private extension WorkPaging {
     init(offset: Binding<Int>, more: Bool) {
-        previous = offset.wrappedValue > 0 ? { offset.wrappedValue = max(0, offset.wrappedValue - 16) } : nil
-        next = more ? { offset.wrappedValue += 16 } : nil
+        let current = offset.wrappedValue
+        previous = current > 0 ? { offset.wrappedValue = max(0, current - 16) } : nil
+        next = more ? { offset.wrappedValue = current + 16 } : nil
     }
 }
 
@@ -190,83 +138,271 @@ struct MobileRemindersView: View {
     }
 }
 
-struct MobileDayView: View {
+struct MobilePlanView<Settings: View>: View {
     let device: Device
-    let onLocked: () -> Void
-    @Environment(\.orbitTheme) private var theme
-    @State private var selected: WorkPreview?
-    @State private var revision = UUID()
+    let select: (HomeTab) -> Void
+    let settings: Settings
 
     var body: some View {
-        WorkRead(device: device, section: "today", onLocked: onLocked) { (agenda: Agenda, offset: Binding<Int>) in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(verbatim: agenda.dateLabel).font(.headline)
-                        Spacer()
-                        Text(verbatim: agenda.zone).font(.caption).foregroundStyle(theme.secondary)
-                    }
-                    if agenda.zone != TimeZone.current.identifier {
-                        Text("Times shown in \(TimeZone.current.identifier)").font(.footnote).foregroundStyle(theme.secondary)
-                    }
-                    if agenda.coverage != "complete" {
-                        Text(agenda.coverage == "partial" ? "Some calendars are missing. Check Plan on your Mac." :
-                             "Open Plan on your Mac to refresh today’s calendar.")
-                            .font(.footnote).foregroundStyle(theme.secondary)
-                    }
-                    if agenda.meetings.isEmpty && offset.wrappedValue == 0 {
-                        Text("No meetings to show").foregroundStyle(theme.secondary).padding(.vertical, 12)
-                    }
-                    TimelineView(.everyMinute) { clock in
-                        let now = clock.date.timeIntervalSince1970 * 1000
-                        let next = agenda.meetings.first { $0.allDay != true && ($0.start ?? 0) > now }
-                        ForEach(agenda.meetings) { meeting in
-                            let current = meeting.allDay != true && (meeting.start ?? 0) <= now && (meeting.end ?? 0) > now
-                            Button { selected = meeting } label: {
-                                HStack(spacing: 12) {
-                                    RoundedRectangle(cornerRadius: 2).fill(current ? theme.accent : theme.border).frame(width: 3)
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            if current || next?.id == meeting.id {
-                                                Text(current ? "Now" : "Next").foregroundStyle(theme.accent).bold()
-                                            }
-                                            Text(verbatim: meeting.time ?? "").foregroundStyle(theme.secondary)
-                                        }.font(.subheadline)
-                                        Text(verbatim: meeting.title).font(.headline).foregroundStyle(theme.primary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: meeting.address == nil ? "lock" : "chevron.right")
-                                        .font(.caption).foregroundStyle(theme.secondary)
-                                }.padding(14).background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
-                            }.buttonStyle(.plain).disabled(meeting.address == nil)
-                        }
-                    }
-                    if !agenda.sites.isEmpty {
-                        Label("Pinned sites", systemImage: "pin").font(.headline).padding(.top, 12)
-                        ForEach(agenda.sites) { site in
-                            if let url = URL(string: site.url), url.scheme == "https", let host = url.host,
-                               url.user == nil, url.password == nil {
-                                Link(destination: url) {
-                                    HStack {
-                                        VStack(alignment: .leading) {
-                                            Text(verbatim: site.title).foregroundStyle(theme.primary)
-                                            Text(verbatim: host).font(.caption).foregroundStyle(theme.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "arrow.up.right")
-                                    }.frame(minHeight: 44)
-                                }
-                            }
-                        }
-                    }
-                    WorkPaging(offset: offset, more: agenda.more)
-                }.padding(.horizontal, 18).padding(.vertical, 8)
-            }.refreshable { revision = UUID() }
+        if let detail = device.planDetail {
+            MobileWorkView(device: device, section: .constant(detail), filter: .constant(nil), expanded: .constant([]),
+                           select: select, settings: settings)
+        } else {
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Plan").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { device.showDestination(.plan, planDetail: .tasks) } label: {
+                        Image(systemName: "checklist").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Tasks").accessibilityIdentifier("plan.tasks")
+                    Button { device.showDestination(.plan, planDetail: .reminders) } label: {
+                        Image(systemName: "bell").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Reminders").accessibilityIdentifier("plan.reminders")
+                    Button { device.work.revision += 1 } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Refresh Plan").accessibilityIdentifier("work.refresh")
+                    settings
+                }.font(.title3).padding(.horizontal, 18).disabled(device.session.busy)
+                WorkRecovery(device: device)
+                PlanDay(device: device)
+                HomeNavigation(tab: .plan, select: select, search: device.openSearch).disabled(device.session.busy)
+            }
         }
-        .id(revision)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct PlanDay: View {
+    let device: Device
+    @Environment(\.orbitTheme) private var theme
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    @State private var selected: WorkPreview?
+    @State private var agenda = ExploreRead<PlanAgenda>()
+    @State private var offset = 0
+    @State private var earlier = false
+    @State private var displayed: Scope?
+    @State private var boundary: Int?
+
+    private struct Scope: Equatable {
+        let revision, offset: Int
+        let boundary: Int?
+    }
+
+    private var scope: Scope? {
+        guard enabled, phase == .active, device.online, !device.recovering, selected == nil,
+              device.destination == .plan, device.threadID == nil, device.searchID == nil else { return nil }
+        return Scope(revision: device.work.revision, offset: offset, boundary: boundary)
+    }
+
+    private var calendarEnabled: Bool { scope != nil && displayed == scope }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if scope != nil {
+                    TimelineView(.everyMinute) { clock in schedule(at: clock.date) }
+                } else {
+                    schedule(at: .now)
+                }
+                PlanAttention(device: device, revision: scope?.revision)
+                if case .ready(let day) = agenda.state { sites(day).disabled(!calendarEnabled) }
+            }.padding(.horizontal, 18).padding(.bottom, 14)
+        }
+        .refreshable { device.work.revision += 1 }
+        .task(id: scope) {
+            guard let shown = scope else { return }
+            if displayed?.offset != shown.offset { agenda.invalidate() }
+            displayed = nil
+            let request = Request(action: "work", offset: shown.offset == 0 ? nil : shown.offset,
+                                  workSection: "today", includeCopilot: true)
+            await agenda.load(current: { scope == shown }) {
+                try await device.mobileRead(request, current: { scope == shown })
+            }
+            if !Task.isCancelled, scope == shown { displayed = shown }
+        }
         .sheet(item: $selected) { meeting in
             WorkSheet(device: device) { WorkDetail(device: device, item: meeting, canPlan: true) }
+        }
+    }
+
+    private func schedule(at now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if case .ready(let day) = agenda.state {
+                dateHeader(day.dateLabel, at: now)
+                    .onChange(of: day.refreshMinute(at: .now), initial: true) { _, minute in
+                        guard let minute, scope != nil, boundary != minute else { return }
+                        offset = 0
+                        boundary = minute
+                    }
+                if day.zone != TimeZone.current.identifier {
+                    note("Plan day in \(day.zone). Times in \(TimeZone.current.identifier).")
+                }
+                if day.coverage != "complete" {
+                    note(day.coverage == "partial" ? "Some calendars are missing. Check Plan on your Mac." :
+                         "Open Plan on your Mac to refresh today’s calendar.")
+                }
+                timeline(day.timeline(at: now)).disabled(!calendarEnabled)
+                WorkPaging(offset: $offset, more: day.more).disabled(!calendarEnabled)
+            } else {
+                dateHeader(now.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()), at: now)
+                switch agenda.state {
+                case .loading: ProgressView("Loading schedule…")
+                case .locked:
+                    DisclosureGroup {
+                        note(MobileWorkState.controlsInstructions + " Then refresh Plan.")
+                    } label: {
+                        Label("Show your Mac calendar", systemImage: "calendar.badge.plus").frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("plan.calendarAccess")
+                case .legacy: note("Update Orbit on your Mac to see your schedule.")
+                default:
+                    Button("Retry schedule", systemImage: "arrow.clockwise") { device.work.revision += 1 }
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+
+    private func dateHeader(_ title: String, at date: Date) -> some View {
+        let day = Text(verbatim: title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        let clock = Text(date, format: .dateTime.hour().minute().timeZone()).foregroundStyle(theme.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack { day; Spacer(); clock }
+            VStack(alignment: .leading) { day; clock }
+        }
+    }
+
+    @ViewBuilder private func timeline(_ day: PlanAgenda.Timeline) -> some View {
+        if !day.earlier.isEmpty {
+            DisclosureGroup("Earlier today (\(day.earlier.count))", isExpanded: $earlier) {
+                ForEach(day.earlier) { entry($0, marker: nil) }
+            }.font(.subheadline).padding(.vertical, 6)
+        } else if day.remaining.isEmpty {
+            note("No scheduled items to show.")
+        }
+        ForEach(day.remaining) { item in
+            entry(item, marker: item.id == day.current ? "Now" : item.id == day.next ? "Next" : nil)
+        }
+    }
+
+    @ViewBuilder private func entry(_ item: WorkPreview, marker: String?) -> some View {
+        let active = marker == "Now"
+        let row = HStack(spacing: 12) {
+            Capsule().fill(active ? theme.accent : theme.border).frame(width: 3)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    if let marker { Text(verbatim: marker).bold().foregroundStyle(theme.accent) }
+                    Text(verbatim: item.time ?? "").monospacedDigit().foregroundStyle(theme.secondary)
+                }.font(.subheadline)
+                Text(verbatim: item.title).font(active ? .title3.bold() : .headline).foregroundStyle(theme.primary)
+            }
+            Spacer(minLength: 0)
+            if item.address != nil {
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(theme.secondary)
+            }
+        }.padding(.vertical, 8).padding(.horizontal, 12)
+            .background(active ? theme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        if item.address != nil {
+            Button { selected = item } label: { row }.buttonStyle(.plain)
+        } else {
+            row.accessibilityElement(children: .combine)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.subheadline).foregroundStyle(theme.secondary)
+    }
+
+    @ViewBuilder private func sites(_ agenda: PlanAgenda) -> some View {
+        if !agenda.sites.isEmpty {
+            Label("Pinned sites", systemImage: "pin").font(.headline).padding(.top, 12)
+            ForEach(agenda.sites) { site in
+                if let url = URL(string: site.url), url.scheme == "https", let host = url.host,
+                   url.user == nil, url.password == nil {
+                    Link(destination: url) {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: site.title).foregroundStyle(theme.primary)
+                                Text(verbatim: host).font(.caption).foregroundStyle(theme.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                        }.frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PlanAttention: View {
+    let device: Device
+    let revision: Int?
+    @Environment(\.orbitTheme) private var theme
+    @State private var page: HomePage?
+    @State private var failed = false
+    @State private var expanded = Set<String>()
+    @State private var sideFilters: [Data: SideFilter] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let page {
+                let stacks = page.stacks()
+                ForEach(["Needs you", "Working", "Recent · Idle"], id: \.self) { lane in
+                    let families = stacks.filter { $0.section == lane }
+                    if !families.isEmpty {
+                        let style = homeLaneStyle(lane, theme: theme)
+                        Label(lane, systemImage: style.symbol).font(.headline).foregroundStyle(style.tint)
+                            .accessibilityAddTraits(.isHeader).padding(.top, 6)
+                        ForEach(families.prefix(expanded.contains(lane) ? families.count : 3), id: \.location) { stack in
+                            HomeDraftBadges(device: device, stack: stack) { badges in
+                                HomeFamilyCard(stack: stack, theme: theme,
+                                               selection: stack.primary == nil ? .constant(.all) : $sideFilters[stack.id],
+                                               showToggle: true, openDisabled: device.navigating || device.pendingStart != nil,
+                                               draftStatus: { badges[$0.id] }, open: { card in
+                                    Task { await device.openThread(card.session, fromWork: true) }
+                                }, compact: true)
+                            }
+                        }
+                        if families.count > 3 {
+                            Button(expanded.contains(lane) ? "Show fewer" : "Show \(families.count - 3) more") {
+                                if expanded.contains(lane) { expanded.remove(lane) } else { expanded.insert(lane) }
+                            }.frame(minHeight: 44)
+                        }
+                    }
+                }
+                if stacks.allSatisfy({ $0.section == "Previous work" }) {
+                    Text("No active or recent sessions").foregroundStyle(theme.secondary)
+                }
+                if page.nextOffset != nil {
+                    Button("See more on Home") {
+                        Task {
+                            let pinned = device.home?.pinnedOnly == true
+                            if await device.showPinned(false) {
+                                device.showDestination(.home, homeRefreshed: pinned)
+                            } else { device.work.notice = "Couldn’t load Home. Try again." }
+                        }
+                    }.frame(minHeight: 44).disabled(device.navigating)
+                }
+            } else if failed {
+                Button("Retry sessions", systemImage: "arrow.clockwise") { device.work.revision += 1 }
+            } else {
+                ProgressView("Loading sessions…")
+            }
+        }
+        .task(id: revision) {
+            guard let revision else { return }
+            do {
+                let latest = try await device.planSessions()
+                guard !Task.isCancelled, self.revision == revision else { return }
+                if page != latest { page = latest }
+                failed = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                page = nil
+                failed = true
+            }
         }
     }
 }

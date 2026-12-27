@@ -13,7 +13,6 @@ struct MobileWorkView<Settings: View>: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.orbitTheme) private var theme
     @State private var offset = 0
-    @State private var choseSection = false
     @State private var response: ResultPage?
     @State private var requestVersion = UUID()
     @State private var agentToRun: WorkAgent?
@@ -36,7 +35,14 @@ struct MobileWorkView<Settings: View>: View {
         @Bindable var work = device.work
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if tab == .plan {
+                    Button { select(.plan) } label: {
+                        Label("Plan", systemImage: "chevron.left").frame(minHeight: 44)
+                    }.disabled(device.session.busy)
+                    Text(section.rawValue.capitalized).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                } else {
+                    Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                }
                 Spacer()
                 if section == .agents {
                     Menu {
@@ -69,32 +75,21 @@ struct MobileWorkView<Settings: View>: View {
                 }.accessibilityLabel("Refresh \(tab.rawValue)").accessibilityIdentifier("work.refresh")
                 settings
             }.font(.title3).padding(.horizontal, 18)
-            Picker(tab.rawValue, selection: $section) {
-                if tab == .plan {
-                    Text("Today").tag(WorkSection.today)
-                    Text("Tasks").tag(WorkSection.tasks)
-                    Text("Reminders").tag(WorkSection.reminders)
-                } else {
+            if tab == .agents {
+                Picker(tab.rawValue, selection: $section) {
                     Text("Agents").tag(WorkSection.agents)
                     Text("Shifts").tag(WorkSection.shifts)
-                }
-            }.pickerStyle(.segmented).padding(.horizontal, 18)
-                .accessibilityIdentifier("work.segments")
-                .disabled(device.session.busy)
-                .onChange(of: section) {
-                    choseSection = true
-                    editing = false
-                    response = nil
-                    requestVersion = UUID()
-                    if device.work.pending == nil { device.work.notice = "" }
-                }
-            recovery
-            if section == .today {
-                MobileDayView(device: device) {
-                    // An older Work pairing can already use Tasks. Respect explicit taps on Today.
-                    if !choseSection && section == .today { section = .tasks }
-                }
-            } else if section == .reminders {
+                }.pickerStyle(.segmented).padding(.horizontal, 18)
+                    .accessibilityIdentifier("work.segments")
+                    .disabled(device.session.busy)
+                    .onChange(of: section) {
+                        response = nil
+                        requestVersion = UUID()
+                        if device.work.pending == nil { device.work.notice = "" }
+                    }
+            }
+            WorkRecovery(device: device)
+            if section == .reminders {
                 MobileRemindersView(device: device)
             } else {
                 ScrollView {
@@ -129,9 +124,6 @@ struct MobileWorkView<Settings: View>: View {
                         .disabled(device.session.busy)
                 }
             }
-        }
-        .onChange(of: section, initial: true) { _, next in
-            device.work.showingDay = next.readsDay
         }
         .task(id: readPage) {
             guard let shown = readPage else { return }
@@ -180,29 +172,9 @@ struct MobileWorkView<Settings: View>: View {
         }
     }
 
-    @ViewBuilder private var recovery: some View {
-        if !device.work.notice.isEmpty || device.work.pending != nil {
-            VStack(alignment: .leading, spacing: 4) {
-                if !device.work.notice.isEmpty {
-                    Text(verbatim: device.work.notice).font(.footnote).foregroundStyle(theme.secondary)
-                        .accessibilityIdentifier("work.notice")
-                }
-                if let pending = device.work.pending {
-                    Button("Check delivery") { Task { await device.submitWork(pending, checking: true) } }
-                        .accessibilityIdentifier("work.checkDelivery")
-                    if device.work.outcomeUnknown {
-                        Button("Dismiss after checking Mac") { device.work.pending = nil; device.work.notice = "" }
-                            .accessibilityIdentifier("work.dismissDelivery")
-                    }
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-                .disabled(device.session.busy)
-        }
-    }
-
     @ViewBuilder private func content(_ response: ResultPage) -> some View {
         switch section {
-        case .today, .reminders:
+        case .reminders:
             EmptyView()
         case .tasks:
             let tasks = response.tasks ?? []
@@ -471,6 +443,31 @@ struct MobileWorkView<Settings: View>: View {
         case "not_started": "Didn’t start"
         case "handed_off": "Handed off"
         default: value.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
+struct WorkRecovery: View {
+    let device: Device
+    @Environment(\.orbitTheme) private var theme
+
+    var body: some View {
+        if !device.work.notice.isEmpty || device.work.pending != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if !device.work.notice.isEmpty {
+                    Text(verbatim: device.work.notice).font(.footnote).foregroundStyle(theme.secondary)
+                        .accessibilityIdentifier("work.notice")
+                }
+                if let pending = device.work.pending {
+                    Button("Check delivery") { Task { await device.submitWork(pending, checking: true) } }
+                        .accessibilityIdentifier("work.checkDelivery")
+                    if device.work.outcomeUnknown {
+                        Button("Dismiss after checking Mac") { device.work.pending = nil; device.work.notice = "" }
+                            .accessibilityIdentifier("work.dismissDelivery")
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                .disabled(device.session.busy)
         }
     }
 }

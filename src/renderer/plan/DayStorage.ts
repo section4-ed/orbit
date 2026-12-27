@@ -41,6 +41,7 @@ export function writeDayLocal<T>(key: string, value: T): boolean {
     const json = JSON.stringify(value)
     localStorage.setItem(key, json)
     if (key === dayStorageKey) void window.orbit?.mobile?.updateWork?.('plan', json)
+    if (key === dayWorkingHoursKey) void window.orbit?.mobile?.updateWork?.('hours', json)
     return true
   } catch {
     return false

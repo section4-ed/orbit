@@ -9,7 +9,7 @@ export interface MobileSurface {
   mobile: {
     /** In-memory snapshots for Work. Only the paired Mac controls what the phone can request. */
     onLinksChanged?(handler: (urls: string[]) => void): void
-    updateWork?(kind: 'plan' | 'groups', json: string | null): Promise<void>
+    updateWork?(kind: 'plan' | 'groups' | 'hours', json: string | null): Promise<void>
     status(): Promise<MobileStatus>
     act(action: MobileAction, revision: number): Promise<void>
   }

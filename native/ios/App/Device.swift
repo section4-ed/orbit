@@ -13,6 +13,19 @@ enum HomeTab: String {
     case home = "Home", plan = "Plan", agents = "Agents"
 }
 
+enum WorkSection: String {
+    case tasks, reminders, shifts, agents
+
+    var tab: HomeTab {
+        switch self {
+        case .tasks, .reminders: .plan
+        case .agents, .shifts: .agents
+        }
+    }
+
+    var readsDay: Bool { self == .reminders }
+}
+
 enum SessionMode: Int, Codable {
     case pilot = 1
     case live = 2
@@ -262,6 +275,8 @@ struct StartSubmission {
     }
 
     private(set) var destination: HomeTab = .home
+    private(set) var planDetail: WorkSection?
+    @ObservationIgnored private var recoveredPlanPage: HomePage?
     private var submissionDestination = UUID()
     private var homeScope = UUID()
     private var wakeRequested = false
@@ -626,6 +641,7 @@ struct StartSubmission {
     }
 
     private func detachPhone() {
+        recoveredPlanPage = nil
         searchSupport = .current
         cancelReplyDraftTimer()
         replyDraftConnection = UUID()
@@ -667,13 +683,15 @@ struct StartSubmission {
             submissionForeground == context.foreground && sameGrant(as: context.credential) && permits(phone, sending: request)
     }
 
-    func showDestination(_ tab: HomeTab) {
-        guard destination != tab || searchID != nil else { return }
+    func showDestination(_ tab: HomeTab, planDetail detail: WorkSection? = nil, homeRefreshed: Bool = false) {
+        let detail = tab == .plan && detail?.tab == .plan ? detail : nil
+        guard destination != tab || planDetail != detail || searchID != nil else { return }
+        planDetail = detail
         let wasVisible = showsHome
         destination = tab
         searchID = nil
         if threadID == nil { submissionDestination = UUID() }
-        homeVisibilityChanged(wasVisible: wasVisible)
+        homeVisibilityChanged(wasVisible: wasVisible, refreshed: homeRefreshed)
     }
 
     func openSearch() {
@@ -705,10 +723,34 @@ struct StartSubmission {
         }
     }
 
+    // The day view needs only a snapshot of the first unfiltered families.
+    // Leave the Home list, its pinned filter and the start draft untouched.
+    func planSessions() async throws -> HomePage {
+        guard mode == .home, destination == .plan, planDetail == nil, searchID == nil, threadID == nil, online, !recovering,
+              let phone = session.phone, permits(phone), !Task.isCancelled else { throw PilotError.inactive }
+        if let page = recoveredPlanPage {
+            recoveredPlanPage = nil
+            return page
+        }
+        let scope = homeScope
+        do {
+            let page = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: scope, trackBoard: false)
+            try Task.checkCancellation()
+            guard permits(phone) else { throw PilotError.inactive }
+            return page
+        } catch {
+            if scope == homeScope && (Phone.isRecoverableReadFailure(error) || error as? PilotError == .denied) {
+                readFailed(error, via: phone)
+            }
+            throw error
+        }
+    }
+
     private func homeVisibilityChanged(wasVisible: Bool, refreshed: Bool = false) {
         // Retire in-flight reads when the selected screen is covered or replaced.
         if wasVisible && showsHome { return }
         homeScope = UUID()
+        recoveredPlanPage = nil
         if showsHome {
             guard !refreshed || homeLoadFailed else { return }
             wakeRequested = true
@@ -817,12 +859,15 @@ struct StartSubmission {
         if showsHome && !homeAlreadyRead {
             try await readHome(via: phone)
         } else if !showsHome && probeHidden && searchID == nil {
-            #if os(iOS)
-            if work.showingDay && destination == .plan { return }
-            #endif
-            // Establish that the selected destination is reachable without loading Home.
             let scope = homeScope
-            let probe = try await send(Request(action: "work", workSection: destination == .agents ? "agents" : "tasks"), via: phone)
+            // Reuse the recovery read when the day becomes visible. Detail
+            // screens must verify their own endpoint within the retry budget.
+            if destination == .plan, planDetail == nil {
+                recoveredPlanPage = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: scope, trackBoard: false)
+                return
+            }
+            let section = planDetail ?? .agents
+            let probe = try await send(Request(action: "work", workSection: section.rawValue), via: phone, boardScope: scope)
             guard scope == homeScope else { throw CancellationError() }
             if ["unsupported", "denied", "failed"].contains(probe.status) {
                 // A Mac predating Work can deny the action, or a destination
@@ -835,10 +880,11 @@ struct StartSubmission {
         }
     }
 
-    private func send(_ request: Request, via phone: any MobileConnection) async throws -> ResultPage {
+    private func send(_ request: Request, via phone: any MobileConnection, boardScope: UUID? = nil) async throws -> ResultPage {
         let grant = credential
         let result = try await phone.send(request) { [weak self] in
-            self?.sameGrant(as: grant) == true && self?.permits(phone, sending: request) == true
+            (boardScope == nil || self?.homeScope == boardScope) &&
+                self?.sameGrant(as: grant) == true && self?.permits(phone, sending: request) == true
         }
         try Task.checkCancellation()
         guard sameGrant(as: grant), permits(phone) else { throw PilotError.inactive }
@@ -995,14 +1041,15 @@ struct StartSubmission {
     #endif
 
     private func readHomeBatch(at offset: Int, via phone: any MobileConnection, pinnedOnly: Bool,
-                               previous: HomePage? = nil, scope: UUID? = nil, pagination: Bool = false) async throws -> HomePage {
+                               previous: HomePage? = nil, scope: UUID? = nil, pagination: Bool = false, trackBoard: Bool = true) async throws -> HomePage {
         if let scope, scope != homeScope { throw CancellationError() }
         if pagination && pollingHome && session.busy { throw SubmissionWaiting() }
         let prefix = offset == 0 && pinnedOnly == previous?.pinnedOnly ? previous?.prefix : nil
         do {
             let result = try await send(Request(action: "read", offset: offset == 0 ? nil : offset,
-                                                trackBoard: true, prefixLength: prefix?.length, prefixDigest: prefix?.digest,
-                                                pinnedOnly: pinnedOnly ? true : nil, includeDone: true, includeCopilot: true), via: phone)
+                                                trackBoard: trackBoard ? true : nil, prefixLength: prefix?.length, prefixDigest: prefix?.digest,
+                                                pinnedOnly: pinnedOnly ? true : nil, includeDone: true, includeCopilot: true),
+                                        via: phone, boardScope: scope)
             guard scope == nil || scope == homeScope else { throw CancellationError() }
             return try HomePage(result, deduplicate: offset == 0)
         } catch {
@@ -1349,6 +1396,7 @@ struct StartSubmission {
     }
 
     private func reconnectReads(via phone: any MobileConnection) async throws {
+        recoveredPlanPage = nil
         if pendingStart != nil { try await checkStartReceipt(via: phone) }
         try await checkThreadReceipt(via: phone)
         try await checkQueueReceipt(via: phone)

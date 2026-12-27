@@ -373,7 +373,7 @@ export interface IpcOptions {
   terminals?: Pick<TerminalManager, 'closeInside'> & Partial<Pick<TerminalManager, 'roots' | 'activity'>>
   /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
   commands?: Pick<CommandCatalog, 'list' | 'call'> & Partial<Pick<CommandCatalog, 'skillHint'>>
-  updateMobileWork?: (kind: 'plan' | 'groups', json: string | null) => void
+  updateMobileWork?: (kind: 'plan' | 'groups' | 'hours', json: string | null) => void
   mobile?: () => { status(): MobileStatus; act: OrbitBridge['mobile']['act'] } | undefined
   /**
    * Each provider's phone connection (Settings > Providers > Phone): its status, and Codex's paired phones and pairing
@@ -758,7 +758,7 @@ export function registerIpc(
     return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
   })
   handle('orbit:mobile:work', (_e, kind: unknown, json: unknown) => {
-    if (kind !== 'plan' && kind !== 'groups') throw new Error('Invalid mobile data')
+    if (kind !== 'plan' && kind !== 'groups' && kind !== 'hours') throw new Error('Invalid mobile data')
     if (json !== null && typeof json !== 'string') throw new Error('Invalid mobile snapshot')
     updateMobileWork?.(kind, json && json.length > 5_242_880 ? null : json)
   })

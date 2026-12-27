@@ -16,7 +16,6 @@ private struct PrimaryAction: ButtonStyle {
 }
 
 struct HomeBrowsing {
-    var planSection: WorkSection = .today
     var agentSection: WorkSection = .agents
     var agentFilter: WorkAgent.Activity?
     var expandedAgents = Set<String>()
@@ -151,11 +150,12 @@ struct MobileRoot: View {
             } else {
                 ProgressView("Loading Home…")
             }
-        case .plan, .agents:
-            MobileWorkView(device: device, section: device.destination == .agents ? $browsing.agentSection : $browsing.planSection,
+        case .plan:
+            MobilePlanView(device: device, select: selectTab, settings: settingsButton)
+        case .agents:
+            MobileWorkView(device: device, section: $browsing.agentSection,
                            filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
                            select: selectTab, settings: settingsButton)
-                .id(device.destination)
         }
     }
 
@@ -495,7 +495,7 @@ private struct GlobalSearch: View {
 
     private func closeSearch() {
         searching = false
-        device.showDestination(device.destination)
+        device.showDestination(device.destination, planDetail: device.planDetail)
     }
 }
 
@@ -808,7 +808,7 @@ private struct Board: View {
 
 // Keep each visible family's height while a conversation covers the list.
 // Reading the live drafts here would redraw hidden cards on delivery updates.
-private struct HomeDraftBadges<Content: View>: View {
+struct HomeDraftBadges<Content: View>: View {
     let device: Device
     let stack: HomeStack
     let content: ([Data: HomeDraftStatus]) -> Content
@@ -1217,7 +1217,7 @@ private struct StartComposer: View {
 
 #endif
 
-private func homeLaneStyle(_ section: String, theme: MobileTheme) -> (symbol: String, tint: Color) {
+func homeLaneStyle(_ section: String, theme: MobileTheme) -> (symbol: String, tint: Color) {
     switch section {
     case "Needs you": ("exclamationmark.triangle", theme.needsYou)
     case "Working": ("circle.dotted", theme.working)

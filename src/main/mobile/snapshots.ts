@@ -2,11 +2,19 @@ type Source = 'plan' | 'groups'
 
 // Only an authorized Work read needs the initial renderer value. Later local edits
 // update that value directly, including a clear while the first read is in flight.
-export function mobileSnapshots(read: (source: Source) => Promise<string | null | undefined>) {
+export function mobileSnapshots(read: (source: Source) => Promise<string | null | undefined | { plan: string | null; hours: string | null }>) {
   const cache = new Map<Source, string | null>()
   const loading = new Map<Source, Promise<void>>()
   let groups: unknown
-  function update(source: Source, text: string | null) {
+  let hours: unknown
+  let hoursKnown = false
+  function update(source: Source | 'hours', text: string | null) {
+    if (source === 'hours') {
+      hoursKnown = true
+      try { hours = text ? JSON.parse(text) : undefined }
+      catch { hours = undefined }
+      return
+    }
     if (cache.get(source) === text) return
     cache.set(source, text)
     if (source === 'groups') {
@@ -15,11 +23,17 @@ export function mobileSnapshots(read: (source: Source) => Promise<string | null 
     }
   }
   function ensure(source: Source) {
-    if (cache.has(source)) return
+    if (cache.has(source) && (source !== 'plan' || hoursKnown)) return
     const pending = loading.get(source)
     if (pending) return pending
     const next = read(source).then(text => {
-      if (text !== undefined && !cache.has(source)) update(source, text)
+      if (text && typeof text === 'object') {
+        if (!cache.has(source)) update(source, text.plan)
+        if (!hoursKnown) update('hours', text.hours)
+      } else if (text !== undefined) {
+        if (source === 'plan') hoursKnown = true
+        if (!cache.has(source)) update(source, text)
+      }
     }).catch(() => { /* A closed window can be retried on the next explicit read. */ })
       .finally(() => loading.delete(source))
     loading.set(source, next)
@@ -28,6 +42,7 @@ export function mobileSnapshots(read: (source: Source) => Promise<string | null 
   return {
     update,
     plan: async () => { await ensure('plan'); return cache.get('plan') ?? null },
+    hours: () => hours,
     ensureGroups: async () => { await ensure('groups') },
     agentGroups: () => groups,
   }

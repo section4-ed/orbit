@@ -57,6 +57,7 @@ import SwiftUI
         try await checkDisplayedResult()
         try checkHomeStacks()
         try await checkHomeLoading()
+        try await checkPlan()
         try await checkRefreshDestinations()
         try await checkGlobalSearch()
         try await checkStartDuringSearch()
@@ -1028,6 +1029,87 @@ import SwiftUI
         }
     }
 
+    @MainActor private static func checkPlan() async throws {
+        let day = """
+        {"day":"2026-06-01","zone":"UTC","coverage":"complete","sites":[],"more":false,
+         "meetings":[{"id":"all","title":"Holiday","kind":"meeting","allDay":true,"start":0,"end":5000},
+                     {"id":"past","title":"Review","kind":"meeting","start":0,"end":1000},
+                     {"id":"now","title":"Design","kind":"meeting","start":1000,"end":2000},
+                     {"id":"later","title":"Protected time","kind":"protected","start":3000,"end":4000}],
+         "blocks":[{"kind":"focus","title":"Focus","start":2000,"end":3000}]}
+        """
+        let agenda = try JSONDecoder().decode(PlanAgenda.self, from: Data(day.utf8))
+        let live = agenda.timeline(at: Date(timeIntervalSince1970: 1))
+        precondition(live.earlier.map(\.id) == ["past"] && live.current == "now")
+        precondition(live.remaining.map(\.title) == ["Holiday", "Design", "Focus", "Protected time"])
+        let focus = agenda.timeline(at: Date(timeIntervalSince1970: 2))
+        precondition(focus.current == live.next && focus.next == "later" && focus.remaining.last?.address == nil)
+        let legacy = try JSONDecoder().decode(PlanAgenda.self, from: Data(day.replacingOccurrences(of: "blocks", with: "unused").utf8))
+        precondition(legacy.timeline(at: Date(timeIntervalSince1970: 2)).current == nil)
+        let busy = day.replacingOccurrences(of: "blocks", with: "highlights")
+            .replacingOccurrences(of: #""more":false"#, with: #""more":true,"refreshAt":2000"#)
+        let paged = try JSONDecoder().decode(PlanAgenda.self, from: Data(busy.utf8))
+        let minutes = [1, 2, 3, 59, 60].map { paged.refreshMinute(at: Date(timeIntervalSince1970: Double($0))) }
+        precondition(minutes == [nil, 0, 0, 0, 1])
+        let midnight = ISO8601DateFormatter().date(from: "2026-06-02T00:00:00Z")!
+        precondition(legacy.refreshMinute(at: midnight.addingTimeInterval(-1)) == nil)
+        precondition(legacy.refreshMinute(at: midnight) != nil)
+
+        let overlaps = """
+        {"day":"2026-06-01","zone":"UTC","coverage":"complete","sites":[],"more":false,
+         "meetings":[{"id":"short","title":"First","kind":"meeting","start":-1000,"railStart":0,"end":1000},
+                     {"id":"long","title":"Second","kind":"meeting","start":-2000,"railStart":0,"end":2000},
+                     {"id":"late","title":"Quick chat","kind":"adhoc","start":3000,"end":4000}],
+         "blocks":[{"kind":"wrap","title":"Wrap-up","start":2000,"end":5000}]}
+        """
+        let evening = try JSONDecoder().decode(PlanAgenda.self, from: Data(overlaps.utf8))
+        precondition(evening.timeline(at: Date(timeIntervalSince1970: 0)).current == "short")
+        precondition(evening.timeline(at: Date(timeIntervalSince1970: 3)).current == "late")
+
+        let phone = FakePhone()
+        let device = Device()
+        device.credential = try credential()
+        device.session.phone = phone
+        device.online = true
+        var pinned = homeResult("pin")
+        pinned.pinnedOnly = true
+        try device.applyHome(HomePage(pinned))
+        device.showDestination(.plan)
+        phone.handler = { request in
+            if request.action == "work" {
+                precondition(request.workSection == "today")
+                return ResultPage(status: "locked")
+            }
+            precondition(request.pinnedOnly == nil && request.offset == nil && request.trackBoard == nil)
+            return homeResult("active")
+        }
+        let locked = try await device.mobileRead(Request(action: "work", workSection: "today", includeCopilot: true))
+        let sessions = try await device.planSessions()
+        precondition(locked.status == "locked" && device.destination == .plan)
+        precondition(sessions.stacks().first?.primary?.session == "active" && device.home?.pinnedOnly == true)
+        precondition(phone.requests.map(\.action) == ["work", "read"])
+        device.openSearch()
+        do { _ = try await device.planSessions(); preconditionFailure("Plan read behind Search") }
+        catch PilotError.inactive {}
+        precondition(phone.homeReads.count == 1)
+        device.showDestination(.plan)
+        phone.beforeWrite = { _ in device.openSearch() }
+        do { _ = try await device.planSessions(); preconditionFailure("Plan sent after Search opened") }
+        catch is CancellationError {}
+        phone.beforeWrite = nil
+        precondition(phone.homeReads.count == 1)
+        device.showDestination(.plan)
+        let held = HeldRead()
+        phone.handler = { _ in await held.read() }
+        let stale = Task { try await device.planSessions() }
+        await waitFor { held.waiting }
+        device.showDestination(.agents)
+        held.release(homeResult("late"))
+        do { _ = try await stale.value; preconditionFailure("Plan accepted a covered read") }
+        catch is CancellationError {}
+        precondition(phone.homeReads.count == 2 && device.home?.cards.first?.session == "pin")
+    }
+
     @MainActor private static func checkRefreshDestinations() async throws {
         let phone = FakePhone()
         let clock = Clock()
@@ -1201,11 +1283,11 @@ import SwiftUI
         initial.handler = { _ in throw TailcatError.closed }
         var held: CheckedContinuation<ResultPage, Never>?
         next.handler = { request in
-            if request.action == "read" || request.workSection == "agents" {
+            if next.requests.count == 1 || request.workSection == "agents" {
                 return await withCheckedContinuation { held = $0 }
             }
-            precondition(request.action == "work" && request.workSection == "tasks")
-            return ResultPage(status: "ok")
+            precondition(request.action == "read" && request.session == nil && request.trackBoard == nil)
+            return homeResult("plan")
         }
         await device.update()
         await waitFor { held != nil }
@@ -1217,7 +1299,25 @@ import SwiftUI
         held?.resume(returning: ResultPage(status: "failed"))
         await waitFor { !device.recovering }
         precondition(device.online && device.session.phone === next && device.home == nil && device.destination == .plan)
-        precondition(next.requests.map(\.action) == ["read", "work", "work"])
+        precondition(next.requests.map(\.action) == ["read", "work", "read"])
+        let restored = try await device.planSessions()
+        precondition(restored.cards.first?.session == "plan" && next.requests.count == 3)
+        _ = try await device.planSessions()
+        precondition(next.requests.count == 4)
+
+        for detail in [WorkSection.tasks, .reminders] {
+            let phone = FakePhone()
+            let plan = Device(connectPhone: { _ in phone })
+            plan.credential = try credential()
+            plan.showDestination(.plan, planDetail: detail)
+            phone.handler = { _ in ResultPage(status: "locked") }
+            await plan.reconnect()
+            precondition(plan.online && phone.requests.map(\.workSection) == [detail.rawValue])
+            do { _ = try await plan.planSessions(); preconditionFailure("Read Plan behind a detail") }
+            catch PilotError.inactive {}
+            plan.showDestination(.plan)
+            precondition(plan.planDetail == nil && phone.requests.count == 1)
+        }
     }
 
     @MainActor private static func checkReadRecovery() async throws {

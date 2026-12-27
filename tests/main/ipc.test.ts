@@ -4185,7 +4185,8 @@ describe('remote control channels', () => {
     await expect(snapshot('groups', {})).rejects.toThrow('Invalid mobile snapshot')
     await snapshot('groups', '[]')
     await snapshot('plan', 'x'.repeat(5_242_881))
-    expect(updateMobileWork.mock.calls).toEqual([['groups', '[]'], ['plan', null]])
+    await snapshot('hours', '{}')
+    expect(updateMobileWork.mock.calls).toEqual([['groups', '[]'], ['plan', null], ['hours', '{}']])
   })
 
   it('accepts only known actions for Mobile', async () => {

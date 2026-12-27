@@ -72,6 +72,9 @@ interface Agenda {
   zone: string
   coverage: string
   meetings: Meeting[]
+  highlights: Meeting[]
+  refreshAt?: number
+  blocks: { kind: string; start: number; end: number }[]
   sites: { id: string; title: string; url: string }[]
   more: boolean
 }
@@ -162,6 +165,28 @@ it('reads each saved view on demand once, preferring edits over late reads', asy
   expect(read).toHaveBeenCalledTimes(2)
 })
 
+it('reads local Plan hours with the saved day once and respects edits to either value', async () => {
+  const h = await setup()
+  const hours = { start: '08:15', end: '16:15' }
+  const read = vi.fn(async () => ({ plan: 'old', hours: JSON.stringify(hours) }))
+  const snapshots = mobileSnapshots(read)
+  snapshots.update('plan', JSON.stringify({ accounts: [], adHoc: [] }))
+  const api = h.connect({ ...h.deps, work: { ...h.deps.work, day: { ...h.deps.work.day, ...snapshots } } })
+  const firstBlock = async () => unpack<Agenda>(await api.read({ action: 'work', workSection: 'today' })).blocks[0]
+  expect((await firstBlock())?.start).toBe(at('09:00'))
+  // Clearing the schedule also clears its UTC zone. Exercise a meeting-free
+  // local day so a busy interval cannot displace the morning block.
+  setSetting(h.db, SCHEDULE_KEY, '')
+  const local = (time: string) => Date.parse(`${date}T${time}:00`)
+  vi.setSystemTime(local('12:00'))
+  expect((await firstBlock())?.start).toBe(local('08:15'))
+  snapshots.update('hours', JSON.stringify({ ...hours, start: '08:30' }))
+  expect((await firstBlock())?.start).toBe(local('08:30'))
+  snapshots.update('hours', 'invalid')
+  expect((await firstBlock())?.start).toBe(local('09:00'))
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
 it('resolves a Mac session group by its typed key only while the group is active', async () => {
   const h = await setup()
   const id = randomUUID()
@@ -194,6 +219,59 @@ it('starts a linked meeting follow-up once, refusing stale or changed meeting of
   expect(await send({ action: 'workReceipt', id: request.id })).toMatchObject({ status: 'missing' })
   h.extend(false)
   expect(await send({ ...request, id: randomUUID() })).toEqual({ status: 'stale' })
+})
+
+it('shares desktop work blocks without calendar details or an extra saved view read', async () => {
+  const h = await setup()
+  expect((await h.today()).blocks).toEqual([
+    { kind: 'morning', title: 'Morning work', start: at('09:00'), end: at('10:00') },
+    { kind: 'focus', title: 'Focus', start: at('10:45'), end: at('11:00') },
+    { kind: 'focus', title: 'Focus', start: at('11:30'), end: at('13:00') },
+    { kind: 'focus', title: 'Focus', start: at('13:30'), end: at('17:00') },
+    { kind: 'wrap', title: 'Wrap-up', start: at('17:00'), end: at('24:00') },
+  ])
+  expect(h.plan).toHaveBeenCalledTimes(1)
+  h.state.active = h.state.accounts[1]!.key
+  expect((await h.today()).blocks.map(block => block.kind)).toEqual(['morning', 'wrap'])
+  h.state.accounts[1]!.snapshots[0]!.workingHours = []
+  expect((await h.today()).blocks).toEqual([])
+  h.extend(false)
+  expect(await h.read('today')).toEqual({ status: 'locked' })
+  expect(h.plan).toHaveBeenCalledTimes(3)
+})
+
+it('keeps Now and Next on the first screen without changing meeting offsets or exposing protected details', async () => {
+  const h = await setup()
+  const template = h.state.adHoc[0]!
+  h.state.adHoc = Array.from({ length: 16 }, (_, i) => ({
+    ...template, id: 'early-' + i, start: at('08:00') + i * 60000, end: at('08:01') + i * 60000,
+  }))
+  vi.setSystemTime(at('10:12'))
+  const first = await h.today()
+  expect(first.meetings).toHaveLength(16)
+  expect(first.refreshAt).toBe(at('10:45'))
+  expect(first.more).toBe(true)
+  expect(first.highlights).toMatchObject([{ kind: 'protected', title: 'Protected time' }, { kind: 'focus' }])
+  expect(JSON.stringify(first)).not.toMatch(/private-id|Private appointment/)
+  expect(first.highlights[0]).not.toHaveProperty('address')
+  const second = unpack<Agenda>(await h.read('today', undefined, 16))
+  expect(second.meetings[0]).toEqual(first.highlights[0])
+  expect(second.highlights).toEqual([])
+  expect(second.more).toBe(false)
+  vi.setSystemTime(at('10:45'))
+  expect((await h.today()).highlights).toMatchObject([{ kind: 'focus' }, { address: meeting }])
+})
+
+it('rechecks the first page when an overlapping item on the next page takes over', async () => {
+  const h = await setup()
+  const template = h.state.adHoc[0]!
+  h.state.adHoc = Array.from({ length: 16 }, (_, i) => ({
+    ...template, id: 'overlap-' + i, start: at('09:00'), end: at('10:15'),
+  }))
+  vi.setSystemTime(at('10:12'))
+  expect(await h.today()).toMatchObject({ highlights: [{ kind: 'focus' }], refreshAt: at('10:15') })
+  vi.setSystemTime(at('10:15'))
+  expect((await h.today()).highlights[0]).toMatchObject({ kind: 'protected' })
 })
 
 it('reads only the active local agenda, protects private events and filters pinned shortcuts', async () => {

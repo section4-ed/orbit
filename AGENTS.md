@@ -268,6 +268,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   iPhone Search pauses the covered board and keeps Pinned separate from fallback search pages. Count Home reads and
   visible reminder deadlines in `tests/main/mobile/ReceiptTests.swift`, and eligible reminder rows and titles in
   `tests/main/mobile/day.test.ts`.
+  iPhone Plan reads one session page without replacing Home or reading behind Search. Count reads in
+  `tests/main/mobile/ReceiptTests.swift` and saved agenda reads in `tests/main/mobile/day.test.ts`.
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,

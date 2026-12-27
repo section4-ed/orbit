@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { isRecord, isUuid } from '../../shared/guards'
 import { desktopTarget, orbitUrl, type OrbitLink, type OrbitTarget } from '../../shared/orbitLinks'
-import { accountMeetings, dayRail, excludeDayCalendars, planDayAt, planSchedule, planTimeZone, type DayAccount, type DayMeeting } from '../../shared/planDay'
+import { accountMeetings, currentDayItem, dayRail, defaultDayWorkingHours, validDayWorkingHours, excludeDayCalendars, planDayAt, planSchedule, planTimeZone, type DayAccount, type DayMeeting, type DayRailItem, type DaySnapshot } from '../../shared/planDay'
 import { SCHEDULE_KEY } from '../../shared/schedule'
 import { CLOSED_LIST_MS } from '../../shared/todos'
 import type { Run } from '../../shared/types'
@@ -22,6 +22,7 @@ import { mobileTitle, selected, targetOf, type MobileDeps } from './run'
 
 export interface MobileDaySources {
   plan(): Promise<string | null> | string | null
+  hours?(): unknown
   sites: SitesHub
   linksChanged(from: string, to: string): void
 }
@@ -60,13 +61,13 @@ function siteAddress(value: string) {
 
 interface Plan {
   known: boolean
-  coverage: Map<string, 'complete' | 'partial'>
+  snapshots: Map<string, Pick<DaySnapshot, 'coverage' | 'workingHours'>>
   meetings: DayMeeting[]
   visible: Map<string, DayMeeting>
 }
 
 function savedPlan(text: string | null): Plan {
-  const plan: Plan = { known: text !== null, coverage: new Map(), meetings: [], visible: new Map() }
+  const plan: Plan = { known: text !== null, snapshots: new Map(), meetings: [], visible: new Map() }
   if (text === null) return plan
   const raw: unknown = JSON.parse(text)
   if (!isRecord(raw) || !Array.isArray(raw.accounts) || !Array.isArray(raw.adHoc)) throw new Error('Invalid saved Plan')
@@ -74,7 +75,7 @@ function savedPlan(text: string | null): Plan {
   // Apply the active account's saved exclusions, including older caches whose stored rows still have titles.
   for (const snapshot of account?.snapshots ?? []) {
     const key = JSON.stringify([snapshot.day, snapshot.zone])
-    if (!plan.coverage.has(key)) plan.coverage.set(key, snapshot.coverage)
+    if (!plan.snapshots.has(key)) plan.snapshots.set(key, { coverage: snapshot.coverage, workingHours: snapshot.workingHours })
   }
   const meetings = accountMeetings(account && excludeDayCalendars(account, new Set(account.excluded)))
   for (const { id, aliases, title, kind, start, end, allDay, busy } of [...meetings,
@@ -152,7 +153,6 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
     return target?.kind === 'session' ? byLink(target) : undefined
   }
 
-  const planZone = () => planTimeZone(planSchedule(getSetting(db, SCHEDULE_KEY))?.timeZone)
   const time = (meeting: DayMeeting) => ({
     start: meeting.start, end: meeting.end, allDay: meeting.allDay === true,
   })
@@ -225,19 +225,55 @@ export function mobileDay(deps: MobileDeps, cardId: (run: Run) => string) {
       const url = stillPinned.has(pin.pinKey) && siteAddress(pin.url)
       return url ? [{ id: digest(pin.pinKey), title: safeText(pin.title), url }] : []
     })
-    const zone = planZone()
-    const day = planDayAt(Date.now(), zone)
-    const coverage = local.coverage.get(JSON.stringify([day, zone])) ?? (local.known ? 'missing' : 'unavailable')
-    const agenda = dayRail(day, zone, local.meetings, false, []).flatMap(item => item.meeting ?? [])
-    const meetings = agenda.slice(offset, offset + pageSize).map(meeting => {
-      const fields = { title: safeText(meeting.title), kind: meeting.kind, ...time(meeting) }
-      // A protected interval has neither a resolvable address nor any stable calendar identifier on the phone.
+    const schedule = planSchedule(getSetting(db, SCHEDULE_KEY))
+    const zone = planTimeZone(schedule?.timeZone)
+    const now = Date.now()
+    const day = planDayAt(now, zone)
+    const snapshot = local.snapshots.get(JSON.stringify([day, zone]))
+    const coverage = snapshot?.coverage ?? (local.known ? 'missing' : 'unavailable')
+    const localHours = sources!.hours?.()
+    const hours = snapshot?.workingHours ?? schedule ?? (validDayWorkingHours(localHours) ? localHours : defaultDayWorkingHours)
+    const rail = dayRail(day, zone, local.meetings, coverage === 'complete', hours)
+    const entry = ({ meeting, kind, title, start, end }: DayRailItem) => {
+      if (!meeting) return { kind, title, start, end }
+      const fields = { title: safeText(meeting.title), kind: meeting.kind, ...time(meeting), railStart: start }
+      // Protected time has neither a resolvable address nor a stable calendar identifier.
       return meeting.kind === 'protected'
         ? { ...fields, id: digest([day, meeting.start, meeting.end, meeting.id, epoch]) }
         : { ...fields, id: meeting.id, address: meetingUrl(meeting.id), generation: generation(meeting) }
-    })
-    return wire({ day, zone, coverage, meetings,
-      sites: sites.slice(offset, offset + pageSize), more: Math.max(agenda.length, sites.length) > offset + pageSize })
+    }
+    // Older phones page by meeting count. Keep each work block with the following
+    // meeting, using the final page for any remaining blocks.
+    const count = rail.reduce((n, item) => n + Number(!!item.meeting), 0)
+    const liveItem = currentDayItem(rail, now)
+    const next = rail.find(item => !item.meeting?.allDay && item.start > now && item.end > item.start)
+    const meetings = [], blocks = [], highlights = []
+    let index = 0
+    let lastVisibleStart = 0
+    let firstHiddenStart = Infinity
+    for (const item of rail) {
+      const owner = Math.min(index, Math.max(0, count - 1))
+      if (item.meeting) index++
+      if (item.end <= item.start) continue
+      if (!offset && !item.meeting?.allDay) {
+        if (owner < pageSize) lastVisibleStart = item.start
+        else firstHiddenStart = Math.min(firstHiddenStart, item.start)
+      }
+      if (owner >= offset && owner < offset + pageSize) {
+        if (item.meeting) meetings.push(entry(item))
+        else blocks.push(entry(item))
+      } else if (!offset && (item === next || (item === liveItem && item.start <= now && now < item.end))) {
+        // The first screen still shows Now and Next after a busy morning.
+        highlights.push(entry(item))
+      }
+    }
+    // Local labels suffice until the last visible start. Once later items can
+    // overlap this page, either the current end or the next start can reveal one.
+    const refreshAt = firstHiddenStart === Infinity ? undefined
+      : firstHiddenStart > now && lastVisibleStart > now ? lastVisibleStart
+      : Math.min(liveItem && liveItem.end > now ? liveItem.end : Infinity, next?.start ?? Infinity)
+    return wire({ day, zone, coverage, meetings, blocks, highlights, refreshAt,
+      sites: sites.slice(offset, offset + pageSize), more: Math.max(count, sites.length) > offset + pageSize })
   }
 
   function* reminderCandidates(dueAt: number, rowid?: number) {

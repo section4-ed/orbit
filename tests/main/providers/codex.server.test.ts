@@ -1561,9 +1561,13 @@ describe('CodexAdapter dispose and activeThreads', () => {
 
 describe("Orbit's server around a quit and a stop", () => {
   beforeEach(() => {
-    // The first start in a fresh home cannot adopt a server. A machine-wide scan can wait on
-    // unrelated processes mid-exec before the quit test even reaches its own server's launch.
-    const scan = vi.spyOn(detached, 'processesMatching').mockResolvedValueOnce([])
+    // These tests start in a fresh home and retry only after a stop or a rejected
+    // socket. Check that no prior server survives on every start. A second scan
+    // of the whole machine can stall on unrelated processes mid-exec too.
+    const scan = vi.spyOn(detached, 'processesMatching').mockImplementation(async () => {
+      expect([...started].filter(alive)).toEqual([])
+      return []
+    })
     return () => scan.mockRestore()
   })
 

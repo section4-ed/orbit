@@ -30,6 +30,35 @@ const ids = () => {
 }
 
 describe('reviewed Plan calendar snapshots', () => {
+  it('keeps only explicit, current responses and removes them with private or excluded details', () => {
+    const source = read(response([
+      meeting('one', '09:00', '09:30', { uid: 'shared' }),
+      meeting('copy', '09:00', '09:30', { uid: 'shared', calendarId: 'mirror', rsvp: 'declined' }),
+      meeting('hidden', '11:00', '12:00', { private: true, rsvp: 'accepted' }),
+      meeting('unknown', '13:00', '14:00', { rsvp: 'busy' }),
+      meeting('free', '14:00', '15:00', { busy: false }),
+    ]))
+    const newId = ids()
+    const account = acceptDaySnapshot(undefined, source, new Set(), newId)
+    expect(accountMeetings(account).map(item => item.rsvp)).toEqual(['declined', undefined, undefined, undefined])
+    expect(JSON.stringify(excludeDayCalendars(account, new Set(['mirror'])))).not.toContain('"rsvp"')
+    const refreshed = acceptDaySnapshot(account, read(response([
+      meeting('one', '09:00', '09:30', { uid: 'shared' }),
+    ], { capturedAt: at('17:00'), coverage: 'partial' })), new Set(), newId)
+    expect(accountMeetings(refreshed)[0].rsvp).toBeUndefined()
+  })
+
+  it.each(['team', 'mirror'])('keeps conflicting replies neutral for a duplicate from %s in either order', calendarId => {
+    const entries = [
+      meeting('one', '09:00', '09:30', { uid: 'shared', rsvp: 'accepted' }),
+      meeting('one', '09:00', '09:30', { uid: 'shared', calendarId, rsvp: 'declined' }),
+    ]
+    for (const events of [entries, [...entries].reverse()]) {
+      const account = acceptDaySnapshot(undefined, read(response(events)), new Set(), ids())
+      expect(accountMeetings(account)[0].rsvp).toBeUndefined()
+    }
+  })
+
   it('requires empty evidence before private event redaction for scheduled reads', () => {
     const source = response([meeting('hidden', '10:00', '11:00', { private: true })], {
       evidence: [{ calendarId: 'team', eventId: 'hidden', match: 'confirmed' }],

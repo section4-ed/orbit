@@ -14,6 +14,12 @@ interface MeetingBrief {
   question?: string
 }
 
+type Rsvp = 'accepted' | 'declined' | 'tentative' | 'needsAction'
+
+function readRsvp(value: unknown): Rsvp | undefined {
+  return value === 'accepted' || value === 'declined' || value === 'tentative' || value === 'needsAction' ? value : undefined
+}
+
 interface DayOccurrence {
   calendarId: string
   eventId: string
@@ -23,6 +29,7 @@ interface DayOccurrence {
   end: number
   allDay: boolean
   busy: boolean
+  rsvp?: Rsvp
   cancelled: boolean
   observedAt?: number
   private: boolean
@@ -71,6 +78,7 @@ export interface DayMeeting {
   start: number
   end: number
   busy: boolean
+  rsvp?: Rsvp
   allDay: boolean
   kind: 'meeting' | 'protected' | 'adhoc'
   recurring?: boolean
@@ -202,6 +210,7 @@ function readSnapshot(text: string, scope: 'calendar' | 'review'): DaySnapshot {
     return {
       calendarId, eventId: word(event.eventId, 320), uid: optional(event.uid, 320), originalStart: originalStart(event.originalStart),
       start, end, allDay: !cancelled && flag(event.allDay), busy: !cancelled && flag(event.busy), cancelled, private: isPrivate,
+      rsvp: readDetails ? readRsvp(event.rsvp) : undefined,
       title: readDetails ? word(event.title, 240) : undefined,
       brief: readDetails ? {
         purpose: optional(brief.purpose, 1200), prior: optional(brief.prior, 1200),
@@ -273,7 +282,7 @@ function scrubCalendar(snapshot: DaySnapshot, excluded: ReadonlySet<string>): Da
   const hiddenAliases = new Set(snapshot.occurrences.flatMap(event => event.private && !event.cancelled ? aliasesFor(event) : []))
   const occurrences = snapshot.occurrences.map(event =>
     excluded.has(event.calendarId) || aliasesFor(event).some(alias => hiddenAliases.has(alias))
-      ? { ...event, title: undefined, brief: undefined }
+      ? { ...event, title: undefined, brief: undefined, rsvp: undefined }
       : event)
   const visible = new Set(occurrences.filter(event => event.title).map(sourceKey))
   return { ...snapshot, occurrences, evidence: snapshot.evidence.filter(item => visible.has(sourceKey(item))) }
@@ -362,8 +371,12 @@ const evidenceKey = (item: MeetingEvidence) => JSON.stringify([sourceKey(item), 
 export function accountMeetings(account: DayAccount | undefined): DayMeeting[] {
   if (!account) return []
   const identities = new Map(account.identities)
-  const byId = new Map<string, Map<string, { event: DayOccurrence; observedAt: number }>>()
-  const lastCancellation = new Map<string, number>()
+  const byId = new Map<string, {
+    copies: Map<string, { event: DayOccurrence; observedAt: number }>
+    cancelledAt: number
+    latest: number
+    rsvp?: Rsvp | null
+  }>()
   const aliasesById = new Map<string, string[]>()
   for (const [key, id] of account.identities) {
     if (!key.startsWith(redirectPrefix)) continue
@@ -381,15 +394,28 @@ export function accountMeetings(account: DayAccount | undefined): DayMeeting[] {
       const id = occurrenceId(identities, event)
       if (id === undefined) continue
       const observedAt = event.observedAt ?? snapshot.capturedAt
-      if (event.cancelled && observedAt > (lastCancellation.get(id) ?? -Infinity)) lastCancellation.set(id, observedAt)
-      const copies = byId.get(id) ?? new Map<string, { event: DayOccurrence; observedAt: number }>()
+      let group = byId.get(id)
+      if (!group) {
+        group = { copies: new Map(), cancelledAt: -Infinity, latest: -Infinity }
+        byId.set(id, group)
+      }
+      if (event.cancelled) group.cancelledAt = Math.max(group.cancelledAt, observedAt)
+      // Resolve replies before deduplication. Only the latest observation counts, and conflicting copies stay neutral.
+      if (observedAt > group.latest) {
+        group.latest = observedAt
+        group.rsvp = undefined
+      }
+      if (observedAt === group.latest && event.title && event.rsvp) {
+        if (group.rsvp === undefined) group.rsvp = event.rsvp
+        else if (group.rsvp !== event.rsvp) group.rsvp = null
+      }
+      const { copies } = group
       const key = sourceKey(event)
       const previous = copies.get(key)
       if (!previous || observedAt > previous.observedAt || (observedAt === previous.observedAt &&
         (event.cancelled || (!previous.event.cancelled && event.private)))) {
         copies.set(key, { event, observedAt })
       }
-      byId.set(id, copies)
     }
     for (const item of snapshot.evidence) {
       const occurrence = sourceKey(item)
@@ -399,8 +425,7 @@ export function accountMeetings(account: DayAccount | undefined): DayMeeting[] {
       evidence.set(occurrence, [...(evidence.get(occurrence) ?? []), item])
     }
   }
-  return [...byId].flatMap(([id, copies]): DayMeeting[] => {
-    const cancelledAt = lastCancellation.get(id) ?? -Infinity
+  return [...byId].flatMap(([id, { copies, cancelledAt, rsvp }]): DayMeeting[] => {
     const live = [...copies.values()].filter(copy => !copy.event.cancelled && copy.observedAt >= cancelledAt)
       .sort((a, b) => b.observedAt - a.observedAt).map(copy => copy.event)
     const mostRecent = live[0]
@@ -414,6 +439,7 @@ export function accountMeetings(account: DayAccount | undefined): DayMeeting[] {
     return [{
       id, ...(aliases?.length ? { aliases: aliases.sort() } : {}), title: first.title && !protectedTime ? first.title : 'Protected time', start: mostRecent.start, end: mostRecent.end,
       kind: visible.length ? 'meeting' : 'protected', busy, allDay: mostRecent.allDay,
+      rsvp: visible.length && rsvp ? rsvp : undefined,
       recurring: Boolean(first.originalStart), calendars: [...new Set(visible.flatMap(item => labels.get(item.calendarId) ?? []))],
       brief: visible.find(item => item.brief && Object.values(item.brief).some(Boolean))?.brief,
       evidence: visible.flatMap(item => evidence.get(sourceKey(item)) ?? []),
@@ -561,7 +587,7 @@ export function dayRail(
   ]
   if (!windows.length) return timed
 
-  const busy = timed.filter(item => item.meeting?.busy)
+  const busy = timed.filter(item => item.meeting?.busy && item.meeting.rsvp !== 'declined')
   const items = [...timed]
   let nextBusy = 0
   let cursor = windows[0].start
@@ -594,7 +620,7 @@ export function currentDayItem(items: readonly DayRailItem[], now: number): DayR
   const morning = items.find(item => item.kind === 'morning')
   // After a split, incomplete coverage cannot establish another focus interval.
   const pastFirstWindow = morning?.breaks && now >= morning.breaks[0].start
-  return items.find(item => item.kind === 'meeting' && !item.meeting?.allDay && item.start <= now && now < item.end) ??
+  return items.find(item => item.kind === 'meeting' && item.meeting?.rsvp !== 'declined' && !item.meeting?.allDay && item.start <= now && now < item.end) ??
     items.find(item => (item.kind === 'protected' || item.kind === 'adhoc') && !item.meeting?.allDay && item.start <= now && now < item.end) ??
     items.find(item => !item.meeting && item.start <= now && now < item.end) ??
     (wrap && now < wrap.start ? (pastFirstWindow ? undefined : morning) : wrap)

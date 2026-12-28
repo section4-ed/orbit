@@ -10,6 +10,12 @@ The strip above the schedule shows how the day fits together. Select a block the
 in the schedule to see its details. All-day events stay in the schedule. During a meeting, the
 header shows the time remaining. Use **My next steps** for private notes.
 
+When the calendar supplies your RSVP, a checkmark means you accepted. **Maybe** and **No reply**
+mark tentative and unanswered invitations. Declined meetings stay selectable with their titles
+in italics and struck through. They leave the time open and never become the current meeting.
+Select a meeting to see your response above the title. Older snapshots without a response stay
+unmarked until the Calendar Agent refreshes them.
+
 ## Prepare for a meeting
 
 Select a meeting and type “Find my emails and other context for this meeting. Summarize open

@@ -83,7 +83,7 @@ it('publishes an opaque private reference and applies it with one scoped attempt
   const notify = vi.fn()
   onPlanDayChanged(db, notify)
 
-  transaction(db, () => settle({ ...raw(), occurrences: raw().occurrences.map(item => ({ ...item, start: `${day}T11:15:00Z` })) }))
+  transaction(db, () => settle({ ...raw(), occurrences: raw().occurrences.map(item => ({ ...item, rsvp: 'declined', start: `${day}T11:15:00Z` })) }))
   message('user', 'Later manual prompt')
   message('assistant', JSON.stringify(raw('10:20')))
   const [delivery] = pending()
@@ -105,7 +105,8 @@ it('publishes an opaque private reference and applies it with one scoped attempt
   expect(plan.data.active).toBe(manual.key)
   expect(plan.data.adHoc).toEqual([adHoc])
   const visible = accountMeetings(plan.data.accounts[0]).find(meeting => meeting.kind === 'meeting')!
-  expect(visible).toMatchObject({ id: accountMeetings(manual)[0]!.id, title: 'Fixture review', start: at('11:15'), evidence: [{ reference: 'fixture-ref' }] })
+  expect(visible).toMatchObject({ id: accountMeetings(manual)[0]!.id, title: 'Fixture review', start: at('11:15'), rsvp: 'declined', evidence: [{ reference: 'fixture-ref' }] })
+  expect(plan.data.accounts[0].snapshots[0].occurrences.map(event => event.rsvp)).toEqual(['declined', undefined, undefined])
   expect(readPlanDayText(db)).not.toMatch(/Never store/)
 })
 

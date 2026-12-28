@@ -2479,6 +2479,8 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   expect(first.firstMessage).toContain('Plan date: 2026-12-18')
   expect(first.firstMessage).toContain('Use only existing read permissions')
   expect(first.firstMessage).toContain('workingHours')
+  expect(first.firstMessage).toContain('rsvp ("accepted", "declined", "tentative" or "needsAction")')
+  expect(first.firstMessage).toContain('verified account’s own explicit response')
   expect(first.firstMessage).toContain('Do not read notes or transcripts.')
   expect(calendarPlan.instructions).toContain('including every result page')
   expect(calendarPlan.instructions).toContain('do not mark coverage partial solely because the source does not establish whether it exposes unknown exceptions')

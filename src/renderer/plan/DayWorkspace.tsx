@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
 import { Button } from '@orbit/design-system'
 import { addDays, dayLabel } from '../../shared/dates'
 import { SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
@@ -13,7 +13,7 @@ import {
 } from '../../shared/planDay'
 import { QuickAdd } from '../foryou/QuickAdd'
 import { LinkActions } from '../links/LinkActions'
-import { DaySourceControls, DaySourceReview } from './DaySources'
+import { DaySourceControls, DaySourceReview, withRsvp } from './DaySources'
 import {
   alignDayAccount, dayNotesKey, dayWorkingHoursKey, readDayLocal, readDayScroll, usePlanStorage, writeDayLocal, writeDayScroll,
   type DaySelection, type DayStorage,
@@ -312,7 +312,7 @@ function DayWorkspaceBody({
           selectedId={selected?.id} liveId={live} onChoose={chooseItem} />
         <nav ref={scheduleRef} aria-label="Plan day schedule" className={styles.entries}>
           {rail.map(item => (
-            <button key={item.id} type="button" className={styles.entry} data-kind={item.kind}
+            <button key={item.id} type="button" className={styles.entry} data-kind={item.kind} data-rsvp={item.meeting?.rsvp}
               ref={selected?.id === item.id ? activeEntry : undefined}
               aria-pressed={selected?.id === item.id} aria-current={live === item.id ? 'time' : undefined}
               aria-description={railCaption(item)} title={`${item.title} · ${railCaption(item)}`}
@@ -320,7 +320,12 @@ function DayWorkspaceBody({
               <span className={styles.entryTime}>{item.meeting?.allDay ? 'All day' : time.format(item.start)}</span>
               <span className={styles.entryMarker} aria-hidden="true" />
               <span className={styles.entryTitle}>{item.title}</span>
-              {live === item.id && <span className={styles.entryNow} aria-hidden="true">Now</span>}
+              <span className={styles.entryStatus} aria-hidden="true">
+                {item.meeting?.rsvp === 'accepted' && <Check size={14} />}
+                {item.meeting?.rsvp === 'tentative' && 'Maybe'}
+                {item.meeting?.rsvp === 'needsAction' && 'No reply'}
+                {live === item.id && <span className={styles.entryNow}>Now</span>}
+              </span>
             </button>
           ))}
         </nav>
@@ -405,7 +410,7 @@ function DayStrip({ items, time, now, selectedId, liveId, onChoose }: {
       laneEnds[lane] = segmentEnd
       end = Math.max(end, segmentEnd)
       const timing = item.kind === 'wrap' ? time.format(item.start) : time.formatRange(item.start, item.end)
-      return [{ item, segmentEnd, lane, label: `${item.title} · ${timing}` }]
+      return [{ item, segmentEnd, lane, label: withRsvp(`${item.title} · ${timing}`, item.meeting?.rsvp) }]
     })
     return { segments, start: segments[0]?.item.start ?? 0, end }
   }, [items, time])
@@ -416,7 +421,7 @@ function DayStrip({ items, time, now, selectedId, liveId, onChoose }: {
     <div className={styles.strip} role="radiogroup" aria-label="Day strip">
       <div className={styles.stripTrack}>
         {segments.map(({ item, segmentEnd, lane, label }) => (
-          <label key={item.id} title={label} className={styles.segment} data-kind={item.kind}
+          <label key={item.id} title={label} className={styles.segment} data-kind={item.kind} data-rsvp={item.meeting?.rsvp}
             style={{ gridRow: lane + 1, marginInlineStart: percent(item.start - start), width: percent(segmentEnd - item.start) }}>
             <input type="radio" name={name} checked={selectedId === item.id} aria-label={label}
               aria-current={liveId === item.id ? 'time' : undefined}
@@ -471,7 +476,7 @@ function railCaption(item: DayRailItem): string {
   if (item.kind === 'focus') return `${Math.round((item.end - item.start) / 60_000)} min · Open time`
   if (item.kind === 'protected') return 'Busy'
   if (item.kind === 'adhoc') return 'Local meeting'
-  if (item.kind === 'meeting') return item.meeting?.calendars?.join(' · ') || 'Meeting'
+  if (item.kind === 'meeting') return withRsvp(item.meeting?.calendars?.join(' · ') || 'Meeting', item.meeting?.rsvp)
   return item.kind === 'morning' ? 'Start of day' : 'End of day'
 }
 
@@ -539,7 +544,7 @@ function DayBrief({ day, item, time, now, rail, notes, linkedItems, onFollowUp }
   const isMeeting = meeting && meeting.kind !== 'protected'
   const context = meeting?.brief
   const ended = Boolean(meeting && meeting.end <= now)
-  const elapsed = isMeeting && !meeting.allDay && item.start <= now && now < item.end
+  const elapsed = isMeeting && meeting.rsvp !== 'declined' && !meeting.allDay && item.start <= now && now < item.end
     ? (now - meeting.start) / (meeting.end - meeting.start) : undefined
   const question = isMeeting ? ended ? 'What should I follow up on?' : 'How should I prepare for this meeting?'
     : item.kind === 'morning' ? 'What needs my attention this morning?'
@@ -555,7 +560,7 @@ function DayBrief({ day, item, time, now, rail, notes, linkedItems, onFollowUp }
     <section className={styles.briefSection} aria-label="Day brief">
       <header className={styles.headline} data-kind={item.kind}>
         <div className={styles.headlineRow}>
-          <div className={styles.eyebrow}><Icon size={16} aria-hidden /><span>{metadata}</span></div>
+          <div className={styles.eyebrow}><Icon size={16} aria-hidden /><span>{withRsvp(metadata, meeting?.rsvp)}</span></div>
           {elapsed !== undefined && meeting && <div className={styles.elapsed}>
             <progress aria-label="Meeting time elapsed" value={elapsed} max={1} />
             <span>{Math.ceil((meeting.end - now) / 60_000)} min left</span>

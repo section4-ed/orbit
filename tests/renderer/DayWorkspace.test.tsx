@@ -65,6 +65,36 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('Plan day workspace', () => {
+  it('leaves declined invitations selectable without interrupting open time', () => {
+    const source = JSON.parse(snapshot())
+    source.occurrences[0].rsvp = 'declined'
+    source.occurrences[1].rsvp = 'accepted'
+    const props = { ...defaultProps(), now: at('11:00') }
+    const app = render(<DayWorkspace {...props} sourceText={JSON.stringify(source)} />)
+    expect(screen.getByRole('region', { name: 'Review day snapshot' })).toHaveTextContent('Declined')
+    click('Confirm and save snapshot')
+    app.rerender(<DayWorkspace {...props} />)
+    const invite = screen.getByRole('button', { name: /Studio briefing/ })
+    expect(invite).toHaveAttribute('data-rsvp', 'declined')
+    expect(invite).toHaveAccessibleDescription('Work calendar · Declined')
+    expect(screen.getByRole('button', { name: /Sensitive sample event/ })).toHaveAccessibleDescription('Other calendar · Accepted')
+    expect(screen.getByRole('button', { name: /Morning work/ })).toHaveAttribute('aria-current', 'time')
+    fireEvent.click(invite)
+    expect(screen.getByRole('radio', { name: /Studio briefing .*Declined/ })).toBeChecked()
+    expect(screen.getByRole('region', { name: 'Day brief' })).toHaveTextContent('Declined')
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+
+  it('distinguishes tentative and unanswered invitations in the schedule', () => {
+    const source = JSON.parse(snapshot())
+    source.occurrences[0].rsvp = 'tentative'
+    source.occurrences[1].rsvp = 'needsAction'
+    render(<DayWorkspace {...defaultProps()} sourceText={JSON.stringify(source)} />)
+    click('Confirm and save snapshot')
+    expect(screen.getByRole('button', { name: /Studio briefing/ })).toHaveTextContent('Maybe')
+    expect(screen.getByRole('button', { name: /Sensitive sample event/ })).toHaveTextContent('No reply')
+  })
+
   it('stages a question for the selected block and date only when requested', () => {
     const props = defaultProps()
     render(<DayWorkspace {...props} />)

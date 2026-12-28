@@ -127,6 +127,11 @@
   background: color-mix(in srgb, var(--fg-secondary) 62%, var(--bg-base));
 }
 
+.segment[data-rsvp='declined']::before {
+  background: none;
+  border: 1px dashed var(--fg-tertiary);
+}
+
 .segment:has(input:checked)::before { background: var(--fg-accent-blue); }
 .segment:is(:hover, :has(input:focus-visible))::before {
   outline: 1px solid var(--fg-primary);
@@ -242,7 +247,21 @@
 
 .entry[data-kind='focus'] .entryTitle { color: var(--fg-secondary); }
 .entry[aria-pressed='true'] .entryTitle { color: var(--fg-primary); font-weight: 600; }
-.entryNow { font-size: 12px; }
+.entry[data-rsvp='declined'] { --marker: var(--fg-tertiary); }
+.entry[data-rsvp='declined'] .entryTitle {
+  color: var(--fg-secondary);
+  font-style: italic;
+  text-decoration: line-through;
+}
+
+.entryStatus {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 .railControls {
   margin-block: 14px 5px;

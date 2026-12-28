@@ -2,11 +2,17 @@ import { useMemo, useState } from 'react'
 import { CalendarDays, FileText, RefreshCw } from 'lucide-react'
 import {
   dayAccountKey, parseDaySnapshot, reviewDaySnapshot,
-  type DayAccount, type DaySnapshot,
+  type DayAccount, type DayMeeting, type DaySnapshot,
 } from '../../shared/planDay'
 import { alignDayAccount, type DayStorage } from './DayStorage'
 import type { CalendarControl } from './useCalendarAgent'
 import styles from './DayWorkspace.module.css'
+
+const rsvpLabels = { accepted: 'Accepted', declined: 'Declined', tentative: 'Tentative', needsAction: 'No reply' }
+
+export function withRsvp(label: string, rsvp?: DayMeeting['rsvp']) {
+  return rsvp ? label + ' · ' + rsvpLabels[rsvp] : label
+}
 
 interface ReviewProps {
   sourceText: string
@@ -86,7 +92,7 @@ function SnapshotPreview({ snapshot, account, blocked, onCancel, onConfirm }: {
           {preview.occurrences.map((event, index) => (
             <li key={index}>
               <strong>{event.cancelled ? 'Cancelled occurrence' : event.title ?? 'Protected time'}</strong>
-              {!event.cancelled && <> · {format.formatRange(event.start, event.end)}</>}
+              {!event.cancelled && <> · {withRsvp(format.formatRange(event.start, event.end), event.rsvp)}</>}
               {event.brief && Object.values(event.brief).filter(Boolean).map((line, lineIndex) => <div key={lineIndex}>{line}</div>)}
             </li>
           ))}

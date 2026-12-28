@@ -67,7 +67,8 @@ export interface MobileDeps extends SessionsDeps {
   controlRevision?: () => number
   saveSessionDone?: (refs: SessionRef[], done: boolean) => void
   work?: {
-    managed: Pick<ManagedRuns, 'mobileList' | 'mobileDraft' | 'state' | 'runNow'>
+    managed: Pick<ManagedRuns, 'mobileList' | 'mobileDraft' | 'state' | 'runNow' | 'mobilePortfolio'>
+    assumptions?(): Promise<import('../../shared/agentWeekly').Assumptions>
     todosChanged(): void
     day?: import('./day').MobileDaySources
     agentGroups?(): unknown

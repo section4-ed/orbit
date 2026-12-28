@@ -212,6 +212,11 @@ struct MobileRoot: View {
     private func selectTab(_ tab: HomeTab) {
         guard !device.session.busy else { return }
         if device.work.pending == nil { device.work.notice = "" }
+        if tab == .agents {
+            browsing.agentSection = .agents
+            browsing.agentFilter = nil
+            device.work.agentGroupFilter = nil
+        }
         device.showDestination(tab)
     }
 
@@ -579,7 +584,6 @@ private struct Board: View {
     @Binding var viewedRecentExpanded: Bool
     @Binding var sideFilters: [Data: SideFilter]
     let select: (HomeTab) -> Void
-    @FocusState private var editingStart: Bool
     @State private var nearbyOffset: Int?
     @State private var restoredPosition = false
 
@@ -614,15 +618,7 @@ private struct Board: View {
                     if let position { proxy.scrollTo(position.id, anchor: position.anchor) }
                 }
             }.id(page.pinnedOnly)
-            if let draft = device.startDraft {
-                StartComposer(device: device, draft: draft, editing: $editingStart)
-                    .id(ObjectIdentifier(draft))
-                    .layoutPriority(1)
-            }
-            if !editingStart {
-                HomeNavigation(tab: .home, select: select, search: device.openSearch, pinFilter: pinFilter)
-                    .disabled(device.boardBusy)
-            }
+            StartDock(device: device, tab: .home, select: select, pinFilter: pinFilter)
         }
         .onChange(of: page, initial: true) { _, page in
             // A lane may be collapsed or off screen when its last match disappears.
@@ -907,6 +903,30 @@ struct HomeNavigation: View {
     }
 }
 
+struct StartDock: View {
+    let device: Device
+    let tab: HomeTab
+    let select: (HomeTab) -> Void
+    var pinFilter: Binding<Bool>?
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let pending = device.pendingStart, pending.tab != tab {
+                Button("Check delivery in \(pending.tab.rawValue)") { select(pending.tab) }
+                    .frame(minHeight: 44).disabled(device.boardBusy)
+            } else if let draft = device.tabDraft {
+                StartComposer(device: device, draft: draft, editing: $editing)
+                    .id(ObjectIdentifier(draft))
+            }
+            if !editing {
+                HomeNavigation(tab: tab, select: select, search: device.openSearch, pinFilter: pinFilter)
+                    .disabled(device.boardBusy)
+            }
+        }.layoutPriority(1)
+    }
+}
+
 private struct StartComposer: View {
     @Environment(\.orbitTheme) private var theme
     @Environment(\.dynamicTypeSize) private var type
@@ -957,7 +977,9 @@ private struct StartComposer: View {
                     }
                 }
             }
-            MessageComposer(draft: draft.message, prompt: "Start a session", sendLabel: "Start session",
+            MessageComposer(draft: draft.message,
+                            prompt: draft.tab == .agents ? "Describe an agent" : "Start a session",
+                            sendLabel: draft.tab == .agents ? "Start agent interview" : "Start session",
                             editing: $editing, locked: locked, supportsAttachments: draft.choices.attachments,
                             macTakesAttachments: draft.choices.attachments,
                             sendAllowed: draft.hasApprovedSelection, hasKeyboardDismiss: true) {
@@ -988,6 +1010,8 @@ private struct StartComposer: View {
                 recovery
             } else if device.starting {
                 ProgressView("Preparing to start…").font(.footnote)
+            } else if draft.tab == .agents && !draft.choices.interviews {
+                Text("Update Orbit on your Mac to start agent interviews.").font(.footnote).foregroundStyle(theme.warning)
             } else if !draft.hasApprovedSelection {
                 Text(draft.choices.projects.isEmpty || draft.choices.models.isEmpty
                      ? "No projects or models available. Check Orbit on your Mac."

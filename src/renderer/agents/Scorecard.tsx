@@ -1,3 +1,4 @@
+import { scorecard } from '../../shared/agentWeekly'
 import { compilePlan } from '../../shared/agentPlan'
 import { Button, Input, Table, Text } from '@orbit/design-system'
 import { ArrowDown, ArrowUp, ArrowUpDown, Clock3, Folder, SlidersHorizontal, Check, Circle } from 'lucide-react'
@@ -6,7 +7,7 @@ import { FailureDetails, type useInvestigation } from './FailureDetails'
 import { ManagedRunHistory } from './ManagedRunHistory'
 import { folderName } from '../../shared/folders'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
-import { activity, dollars, hours, outcomes, returnOnCost, type Controls, type Summary } from './weekly'
+import { activity, dollars, hours, outcomes, type Controls, type Summary } from './weekly'
 import styles from './Agents.module.css'
 
 const columns = { runtime: 'Agent hours', cost: 'Est. API cost', saved: 'Time saved', net: 'Net value', roi: 'ROI' }
@@ -18,11 +19,7 @@ const tone = (value: number | null) => value === null || value === 0 ? undefined
 
 export function Scorecard({ rows, select }: { rows: Summary[]; select(row: Summary): void }) {
   const [order, sort] = useState<{ by: Column; direction: number }>()
-  const included = rows.filter(row => row.net !== null)
-  const sum = (by: 'saved' | 'cost' | 'net') => included.length ? included.reduce((n, row) => n + row[by]!, 0) : null
-  const net = sum('net')
-  const cost = sum('cost')
-  const roi = returnOnCost(net, cost)
+  const { net, cost, roi, saved, count, useful } = scorecard(rows)
   const ordered = order ? [...rows].sort((a, b) => {
     const x = a[order.by], y = b[order.by]
     if (x === null || y === null) return Number(x === null) - Number(y === null)
@@ -33,14 +30,14 @@ export function Scorecard({ rows, select }: { rows: Summary[]; select(row: Summa
       <div className={styles.metrics}>
         <span>Estimated ROI<strong className={tone(roi)}>{formatROI(roi)}</strong></span>
         <span>Net value<strong>{dollars(net)}</strong></span>
-        <span>Time saved<strong>{hours(sum('saved'))}</strong></span>
+        <span>Time saved<strong>{hours(saved)}</strong></span>
         <span>Est. API cost<strong>{dollars(cost)}</strong></span>
       </div>
       <div className={styles.calculation}>
-        {included.length} of {rows.length} agents included
-        {included.length > 0 && ' · ' + outcomes(included.reduce((sum, row) => sum + row.useful, 0))}
+        {count} of {rows.length} agents included
+        {count > 0 && ' · ' + outcomes(useful)}
         {cost === 0 && ' · ROI needs a nonzero cost'}
-        {!included.length && ' · Check useful results and set minutes saved for priced runs.'}
+        {!count && ' · Check useful results and set minutes saved for priced runs.'}
       </div>
     </div>
     <Table className={styles.report} paddingY="padding-md" headerPaddingY="padding-sm" aria-label="Weekly agent value">

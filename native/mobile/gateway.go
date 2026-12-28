@@ -140,7 +140,7 @@ func readRequest(r io.Reader, paired bool) json.RawMessage {
 			return nil
 		}
 		switch header.Action {
-		case "reply", "start", "queue":
+		case "reply", "start", "startInterview", "queue":
 		case "saveDraft", "steer":
 			if len(data) > 256*1024 || header.DraftRevision == "" || header.Images != nil {
 				return nil

@@ -3,7 +3,7 @@ import SwiftUI
 
 @main struct ReceiptTests {
     @MainActor static func main() async throws {
-        for action in ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"] {
+        for action in ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"] {
             precondition(Request(action: action).needsAIConsent)
         }
         for action in ["read", "receipt", "saveDraft", "stop", "deny", "denyRequest", "work", "workReceipt", "workTaskAdd"] {
@@ -61,6 +61,7 @@ import SwiftUI
         try await checkRefreshDestinations()
         try await checkGlobalSearch()
         try await checkStartDuringSearch()
+        try await checkTabStarts()
         checkReminderDeadlines()
         try await checkSearchRecovery()
         try await checkSearchCompatibility()
@@ -951,6 +952,79 @@ import SwiftUI
         precondition(page.deadlines(after: now, visible: false).isEmpty)
         precondition(page.deadlines(after: now, visible: true) == [now.addingTimeInterval(1), now.addingTimeInterval(2)])
         precondition(page.deadlines(after: now.addingTimeInterval(2), visible: true).isEmpty)
+    }
+
+    @MainActor private static func checkTabStarts() async throws {
+        let phone = FakePhone()
+        let device = try composerDevice(phone)
+        let home = device.startDraft!
+        home.message.text = "Keep on Home"
+        device.showDestination(.agents)
+        let interview = device.tabDraft!
+        interview.message.text = "Design my daily briefing"
+        precondition(!interview.hasApprovedSelection && interview.submission(revision: "choices") == nil)
+        var page = startPage()
+        page.interviews = true
+        page.projects?.insert(.init(id: "project", label: "Example"), at: 0)
+        page.models?.append(.init(id: "other", label: "Other", efforts: [], effort: "", provider: "copilot"))
+        try device.applyHome(HomePage(page))
+        precondition(interview.choices.models.count == 1 && home.choices.models.count == 2)
+        precondition(interview.selectedProject?.id == "scratch")
+        device.showDestination(.plan)
+        let plan = device.tabDraft!
+        plan.message.text = "Plan my day"
+        precondition(plan.submission(revision: "choices")?.request.action == "start")
+        await device.startSession(interview, revision: "choices", retryID: nil)
+        precondition(phone.requests.isEmpty)
+        phone.handler = { request in
+            switch request.action {
+            case "startInterview": return ResultPage(status: "sending")
+            case "receipt": return ResultPage(status: "accepted", session: "design")
+            case "read": return threadResult("design")
+            default: preconditionFailure("Unexpected request")
+            }
+        }
+        device.showDestination(.agents)
+        await device.startSession(interview, revision: "choices", retryID: nil)
+        device.showDestination(.plan)
+        await device.update()
+        precondition(phone.requests.map(\.action) == ["startInterview", "receipt"])
+        precondition(device.threadID == nil && device.destination == .plan && device.pendingStart == nil)
+        precondition(device.tabDraft === plan && plan.message.text == "Plan my day")
+        precondition(device.startDraft === home && home.message.text == "Keep on Home")
+        device.showDestination(.agents)
+        precondition(device.tabDraft?.message.hasContent == false)
+        let next = device.tabDraft!
+        next.selectProject("project")
+        next.message.text = "Design the next briefing"
+        phone.requests.removeAll()
+        phone.handler = { request in
+            switch request.action {
+            case "work": return ResultPage(status: "ok")
+            case "read": return request.session == nil ? page : threadResult("new")
+            case "startInterview":
+                precondition(request.project == "project")
+                return ResultPage(status: "accepted", session: "new")
+            default: preconditionFailure("Unexpected request")
+            }
+        }
+        await device.reconnect()
+        precondition(phone.homeReads.isEmpty)
+        await device.startSession(next, revision: "choices", retryID: nil)
+        precondition(phone.requests.map(\.action) == ["work", "read", "startInterview", "read"])
+        precondition(device.threadID == "new" && phone.homeReads.count == 1)
+        device.selectThread(nil)
+        phone.requests.removeAll()
+        phone.handler = { request in
+            request.action == "startInterview" ? ResultPage(status: "sending") : ResultPage(status: "accepted", session: "later")
+        }
+        let later = device.tabDraft!
+        later.message.text = "Design a digest"
+        await device.startSession(later, revision: "choices", retryID: nil)
+        device.openSearch()
+        await device.update()
+        precondition(phone.requests.map(\.action) == ["startInterview", "receipt"])
+        precondition(device.pendingStart == nil && device.threadID == nil && device.searchID != nil)
     }
 
     @MainActor private static func checkStartDuringSearch() async throws {

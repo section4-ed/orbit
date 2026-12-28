@@ -1166,6 +1166,11 @@ export class ManagedRuns {
     return this.execute(ref, token, null, guard)
   }
 
+  mobilePortfolio(limit: number) {
+    const page = this.agents.displayPage(limit)
+    return { ...page, portfolio: this.listDetails(page.drafts).portfolio }
+  }
+
   mobileList(limit: number) {
     const page = this.agents.displayPage(limit)
     const models = this.models()

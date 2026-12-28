@@ -513,6 +513,26 @@ it('sends the desktop host and turn start for the live row without its step deta
   expect(waiting.unseen).toBeUndefined()
 })
 
+it('starts a desktop agent interview once and keeps definition review and ordinary starts separate', async () => {
+  const h = await setup('claude')
+  expect(h.page).toMatchObject({ interviews: true })
+  const interview = { ...h.start, action: 'startInterview' }
+  const starts = () => h.agent.callsOf('start')
+  const before = starts().length
+  expect(await h.send({ ...interview, text: '{"schemaVersion":2,"name":"Example"}' })).toEqual({ status: 'reviewOnMac' })
+  expect(await h.send({ ...interview, workTarget: 'meeting' })).toEqual({ status: 'invalid' })
+  expect(starts()).toHaveLength(before)
+  const result = await h.send(interview)
+  expect(result).toMatchObject({ status: 'accepted' })
+  expect(await h.send(interview)).toEqual(result)
+  expect(await h.send(h.start)).toEqual({ status: 'conflict' })
+  expect(starts()).toHaveLength(before + 1)
+  expect(starts().at(-1)!.firstMessage).toContain('Orbit agent interview.')
+  expect(starts().at(-1)!.firstMessage).toContain('Do not perform that work.')
+  expect(await h.send({ ...h.start, id: 'plan' })).toMatchObject({ status: 'accepted' })
+  expect(starts().at(-1)!.firstMessage).toBe(h.start.text)
+})
+
 it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s card across reconnects', async provider => {
   const h = await setup(provider)
   const bytes = Buffer.alloc(24_000, 42)

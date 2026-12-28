@@ -14,10 +14,11 @@ struct MobileWorkView<Settings: View>: View {
     @Environment(\.orbitTheme) private var theme
     @State private var offset = 0
     @State private var response: ResultPage?
-    @State private var requestVersion = UUID()
+    @State private var requestVersion: UUID?
     @State private var agentToRun: WorkAgent?
     @State private var confirmingRun = false
     @FocusState private var editing: Bool
+    @State private var taskSession = false
 
     private struct Page: Equatable {
         let section: WorkSection
@@ -26,10 +27,16 @@ struct MobileWorkView<Settings: View>: View {
     }
 
     private var page: Page { Page(section: section, offset: section == .tasks ? offset : 0, revision: device.work.revision) }
-    private var readPage: Page? { enabled && phase == .active && !section.readsDay ? page : nil }
+    private var readPage: Page? {
+        guard enabled, phase == .active, !section.readsDay, device.destination == tab,
+              device.searchID == nil, device.threadID == nil, device.online, !device.recovering else { return nil }
+        if (section == .templates || section == .roi) && device.session.busy { return nil }
+        return page
+    }
     private var locked: Bool { device.session.busy || device.work.pending != nil }
 
     private var tab: HomeTab { section.tab }
+    private var sectionTitle: String { section == .roi ? "ROI" : section.rawValue.capitalized }
 
     var body: some View {
         @Bindable var work = device.work
@@ -39,11 +46,17 @@ struct MobileWorkView<Settings: View>: View {
                     Button { select(.plan) } label: {
                         Label("Plan", systemImage: "chevron.left").frame(minHeight: 44)
                     }.disabled(device.session.busy)
-                    Text(section.rawValue.capitalized).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(sectionTitle).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 } else {
                     Text(tab.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
+                if tab == .agents && section != .shifts {
+                    Button { section = .shifts } label: {
+                        Image(systemName: "moon.stars").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Shifts")
+                        .accessibilityIdentifier("agents.shifts").disabled(device.session.busy)
+                }
                 if section == .agents {
                     Menu {
                         Picker("Activity", selection: $filter) {
@@ -75,18 +88,19 @@ struct MobileWorkView<Settings: View>: View {
                 }.accessibilityLabel("Refresh \(tab.rawValue)").accessibilityIdentifier("work.refresh")
                 settings
             }.font(.title3).padding(.horizontal, 18)
-            if tab == .agents {
-                Picker(tab.rawValue, selection: $section) {
-                    Text("Agents").tag(WorkSection.agents)
-                    Text("Shifts").tag(WorkSection.shifts)
+            if section == .shifts {
+                Button { section = .agents } label: {
+                    Label("Shifts", systemImage: "chevron.left").font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }.padding(.horizontal, 18).disabled(device.session.busy)
+            } else if tab == .agents {
+                Picker("Agents view", selection: $section) {
+                    Text("Overview").tag(WorkSection.agents)
+                    Text("Templates").tag(WorkSection.templates)
+                    Text("ROI").tag(WorkSection.roi)
                 }.pickerStyle(.segmented).padding(.horizontal, 18)
                     .accessibilityIdentifier("work.segments")
                     .disabled(device.session.busy)
-                    .onChange(of: section) {
-                        response = nil
-                        requestVersion = UUID()
-                        if device.work.pending == nil { device.work.notice = "" }
-                    }
             }
             WorkRecovery(device: device)
             if section == .reminders {
@@ -98,9 +112,11 @@ struct MobileWorkView<Settings: View>: View {
                             switch response.status {
                             case "ok": content(response)
                             case "locked":
-                                empty("\(section.rawValue.capitalized) access is limited", MobileWorkState.controlsInstructions, icon: "lock")
+                                empty("\(sectionTitle) access is limited", MobileWorkState.controlsInstructions, icon: "lock")
+                            case "invalid" where section == .templates || section == .roi:
+                                empty("Update Orbit on your Mac", "This view needs a newer Mac app.", icon: "laptopcomputer")
                             case "denied", "unsupported":
-                                empty("\(section.rawValue.capitalized) unavailable", "Update Orbit on your Mac.", icon: "laptopcomputer")
+                                empty("\(sectionTitle) unavailable", "Update Orbit on your Mac.", icon: "laptopcomputer")
                             default:
                                 empty("Couldn’t load \(tab.rawValue)", "Check your Mac connection and refresh.", icon: "exclamationmark.circle")
                             }
@@ -112,24 +128,42 @@ struct MobileWorkView<Settings: View>: View {
                     .refreshable { await read(page) }
             }
             VStack(spacing: 0) {
-                if response?.status == "ok", section == .tasks {
+                if response?.status == "ok", section == .tasks, device.pendingStart == nil {
+                    Picker("Compose", selection: $taskSession) {
+                        Text("Add task").tag(false)
+                        Text("Start session").tag(true)
+                    }.pickerStyle(.segmented).padding(.horizontal, 18).disabled(device.session.busy)
+                }
+                if response?.status == "ok", section == .tasks, !taskSession, device.pendingStart == nil {
                     MessageComposer(draft: device.work.draft, prompt: "Add a task", sendLabel: "Save task", editing: $editing,
                                     locked: locked, supportsAttachments: false, macTakesAttachments: true, sendAllowed: true) {
                         let request = Request(action: "workTaskAdd", id: UUID().uuidString, text: device.work.draft.text)
                         Task { await device.submitWork(request) }
                     }.padding(.horizontal, PromptLayout.margin)
-                }
-                if !editing {
-                    HomeNavigation(tab: tab, select: select, search: device.openSearch)
-                        .disabled(device.session.busy)
+                    if !editing {
+                        HomeNavigation(tab: tab, select: select, search: device.openSearch)
+                            .disabled(device.session.busy)
+                    }
+                } else {
+                    StartDock(device: device, tab: tab, select: select)
                 }
             }
         }
+        .onChange(of: section) {
+            response = nil
+            requestVersion = nil
+            if device.work.pending == nil { device.work.notice = "" }
+        }
         .task(id: readPage) {
-            guard let shown = readPage else { return }
+            guard let shown = readPage else {
+                if section == .roi { response = nil }
+                return
+            }
+            await read(shown)
+            if shown.section == .templates { return }
             while !Task.isCancelled {
-                await read(shown)
                 try? await Task.sleep(for: .seconds(3))
+                await read(shown, checking: true)
             }
         }
         .confirmationDialog("Run this agent now?", isPresented: $confirmingRun, titleVisibility: .visible,
@@ -154,18 +188,23 @@ struct MobileWorkView<Settings: View>: View {
         return active.isEmpty ? "All agents" : active
     }
 
-    private func read(_ shown: Page) async {
+    private func read(_ shown: Page, checking: Bool = false) async {
         guard !Task.isCancelled, shown == readPage, device.destination == tab, device.threadID == nil,
               !device.recovering, !device.session.busy else { return }
+        // A periodic grant check must never supersede a pull to refresh.
+        if checking && requestVersion != nil { return }
         let version = UUID()
         requestVersion = version
-        let request = Request(action: "work", offset: shown.offset == 0 ? nil : shown.offset, workSection: shown.section.rawValue)
+        defer { if requestVersion == version { requestVersion = nil } }
+        let generation = checking && shown.section == .roi ? response?.generation : nil
+        let request = Request(action: "work", generation: generation, offset: shown.offset == 0 ? nil : shown.offset,
+                              workSection: shown.section.rawValue)
         do {
             let result = try await device.mobileRead(request) {
                 requestVersion == version && readPage == shown && device.destination == tab && device.threadID == nil
             }
             guard requestVersion == version, readPage == shown else { return }
-            response = result
+            if result.status != "unchanged" { response = result }
         } catch {
             guard !Task.isCancelled, !device.recovering, requestVersion == version, readPage == shown else { return }
             response = ResultPage(status: "failed")
@@ -194,6 +233,19 @@ struct MobileWorkView<Settings: View>: View {
             if shifts.isEmpty { empty("No recent shifts", "Runs started on your Mac appear here.", icon: "moon.stars") }
             ForEach(shifts, content: shiftRow)
             if response.more == true { secondary("See older shifts on your Mac.") }
+        case .templates:
+            AgentTemplateList(device: device, templates: response.templates ?? [])
+        case .roi:
+            if let week = response.weekly {
+                if week.rows.isEmpty {
+                    empty("No agents to measure this week", "Saved agents on your Mac appear here.", icon: "chart.bar")
+                } else {
+                    AgentScorecard(week: week)
+                }
+                if response.incomplete == true || response.more == true {
+                    secondary("Only the agents shown on this phone are included. See the full list on your Mac.")
+                }
+            }
         case .agents:
             let agents = response.agents ?? []
             let selected = device.work.agentGroupFilter
@@ -204,7 +256,7 @@ struct MobileWorkView<Settings: View>: View {
             } else if agents.isEmpty && response.incomplete != true {
                 empty("No agents", "Saved agents on your Mac appear here.", icon: "cpu")
             }
-            if !shown.isEmpty { agentGroups(shown) }
+            if !shown.isEmpty { agentGroups(shown, layout: response.agentGroups ?? []) }
             if response.incomplete == true { secondary("Some agents couldn’t be read on your Mac.") }
             if response.more == true { secondary("See more agents on your Mac.") }
         }
@@ -284,39 +336,54 @@ struct MobileWorkView<Settings: View>: View {
         }
     }
 
-    @ViewBuilder private func agentGroups(_ agents: [WorkAgent]) -> some View {
+    @ViewBuilder private func agentGroups(_ agents: [WorkAgent], layout: [WorkAgentGroup]) -> some View {
         let now = Date()
         let monday = Calendar(identifier: .iso8601).dateInterval(of: .weekOfYear, for: now)?.start ?? now
-        let groups = Dictionary(grouping: agents) { $0.activity(thisWeek: monday...now) }
-        if let filter, groups[filter] == nil {
+        let recent = agents.sorted { ($0.attempts?.first?.at ?? 0) > ($1.attempts?.first?.at ?? 0) }
+        let groups = Dictionary(grouping: recent) { $0.activity(thisWeek: monday...now) }
+        let ordered = WorkAgent.Activity.allCases.filter { filter == nil || filter == $0 }
+            .flatMap { groups[$0] ?? [] }
+        let byGroup = Dictionary(grouping: ordered, by: \.groupId)
+        if let filter, ordered.isEmpty {
             Button("No agents in “\(filter.rawValue)”. Show all") { self.filter = nil }
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
-        ForEach(WorkAgent.Activity.allCases, id: \.self) { group in
-            if let rows = groups[group], filter == nil || filter == group {
-                let style = appearance(group)
-                HStack(spacing: 8) {
-                    Image(systemName: style.symbol).foregroundStyle(style.tint)
-                    Text(group.rawValue).font(.headline)
-                    Text(String(rows.count)).monospacedDigit().foregroundStyle(theme.secondary)
-                }
-                .padding(.top, 8).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        ForEach(layout) { group in
+            if let rows = byGroup[group.id] {
+                heading(group.label, count: rows.count, symbol: "folder", tint: theme.accent)
                 ForEach(rows) { agent in
-                    agentRow(agent, tint: style.tint)
+                    agentRow(agent, tint: appearance(agent.activity(thisWeek: monday...now)).tint)
                 }
             }
         }
+        ForEach(WorkAgent.Activity.allCases, id: \.self) { group in
+            let rows = groups[group]?.filter { $0.groupId == nil } ?? []
+            if !rows.isEmpty && (filter == nil || filter == group) {
+                let style = appearance(group)
+                heading(group.rawValue, count: rows.count, symbol: style.symbol, tint: style.tint)
+                ForEach(rows) { agent in agentRow(agent, tint: style.tint) }
+            }
+        }
+    }
+
+    private func heading(_ label: String, count: Int, symbol: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(verbatim: label).font(.headline)
+            Text(String(count)).monospacedDigit().foregroundStyle(theme.secondary)
+        }
+        .padding(.top, 8).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 
     private func agentRow(_ agent: WorkAgent, tint: Color) -> some View {
         let attempts = agent.attempts ?? []
         let open = expanded.contains(agent.id)
         return card(agent.title, tint: tint) {
-            if let project = agent.project {
-                Label(project, systemImage: "folder").font(.subheadline)
-            }
-            if let model = agent.model {
-                Label(model, systemImage: "cpu").font(.subheadline)
+            if agent.project != nil || agent.model != nil {
+                adaptiveRow {
+                    if let project = agent.project { Label(project, systemImage: "folder") }
+                    if let model = agent.model { Label(model, systemImage: "cpu") }
+                }.font(.subheadline)
             }
             if agent.scheduled == true {
                 Label("Scheduled", systemImage: "calendar.badge.clock").font(.subheadline)

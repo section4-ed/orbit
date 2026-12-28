@@ -165,7 +165,7 @@ struct MobilePlanView<Settings: View>: View {
                 }.font(.title3).padding(.horizontal, 18).disabled(device.session.busy)
                 WorkRecovery(device: device)
                 PlanDay(device: device)
-                HomeNavigation(tab: .plan, select: select, search: device.openSearch).disabled(device.session.busy)
+                StartDock(device: device, tab: .plan, select: select)
             }
         }
     }

@@ -1,4 +1,6 @@
-type Source = 'plan' | 'groups'
+import { readAssumptions } from '../../shared/agentWeekly'
+
+type Source = 'plan' | 'groups' | 'assumptions'
 
 // Only an authorized Work read needs the initial renderer value. Later local edits
 // update that value directly, including a clear while the first read is in flight.
@@ -45,5 +47,6 @@ export function mobileSnapshots(read: (source: Source) => Promise<string | null 
     hours: () => hours,
     ensureGroups: async () => { await ensure('groups') },
     agentGroups: () => groups,
+    assumptions: async () => { await ensure('assumptions'); return readAssumptions(cache.get('assumptions') ?? null) },
   }
 }

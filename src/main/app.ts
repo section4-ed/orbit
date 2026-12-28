@@ -108,6 +108,7 @@ import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
 import { guardWebContents, isOrbitPage, onAppReload, setOrbitPage } from './navigation'
 import { APP_ORIGIN, APP_PAGE_URL, APP_SCHEME, serveAppScheme } from './appScheme'
+import { assumptionsKey } from '../shared/agentWeekly'
 import { carriedMarker, carryOnce, carryToAppScheme, isAppWindow, legacyPageValue, readSavedView, type CarryOutcome } from './pageStorage'
 import { guardPermissions } from './permissions'
 import type { ClaudeLiveness } from './outside/liveness'
@@ -1456,8 +1457,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     return { value, absenceVerified: carry === 'complete' }
   })
   const savedViews = mobileSnapshots(async source => {
-    const script = source === 'plan' ? "localStorage.getItem('orbit.plan.hours.v1')" : "localStorage.getItem('orbit.agents.groups.v1')"
-    const { value } = await readSavedPage(script)
+    const key = { plan: 'orbit.plan.hours.v1', groups: 'orbit.agents.groups.v1', assumptions: assumptionsKey }[source]
+    const { value } = await readSavedPage(`localStorage.getItem(${JSON.stringify(key)})`)
     if (value === undefined) return
     const bounded = typeof value === 'string' && value.length <= 5_242_880 ? value : null
     return source === 'plan' ? { plan: null, hours: bounded } : bounded
@@ -1567,6 +1568,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             saveSessionDone: completion.save,
             work: {
               managed: managed.runs, todosChanged: notifyTodos, agentGroups: snapshots.agentGroups, ensureGroups: snapshots.ensureGroups,
+              assumptions: snapshots.assumptions,
               day: {
                 plan: snapshots.plan, hours: snapshots.hours,
                 sites: siteHub,

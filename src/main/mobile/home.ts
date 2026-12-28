@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
+import { submittedDefinition } from '../../shared/submittedDefinition'
 import { catalog, defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
 import { activityAt, familyMembers, isLive, markHolds, nextPlacementChange, rowTitle } from '../../shared/outside'
 import { backgroundSnapshot, isActive, NEEDS_YOU_LABEL } from '../../shared/status'
@@ -573,7 +574,7 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
       folderList = { runs: view.runs, saved, projects: offered, items: offered.map(({ id, label }) => ({ id, label })) }
     }
     const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: folderList.items,
-      models, revision: choicesRevision, permissions, pinnedOnly, cards: [] as Card[], more: false,
+      models, revision: choicesRevision, interviews: true, permissions, pinnedOnly, cards: [] as Card[], more: false,
       boardDigest: tracked?.boardDigest, prefixDigest: tracked?.prefixes[0],
       prefixUnchanged: matchedLength === undefined ? undefined : true,
       prefixMore: matchedLength === undefined ? undefined : matchedLength < cards.length }
@@ -664,11 +665,21 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
   const message = mobileMessage(text, raw.images)
   if (!message || typeof effort !== 'string') return { status: 'invalid' }
   const { workTarget, generation } = raw
+  const interview = raw.action === 'startInterview'
   const follow = workTarget !== undefined || generation !== undefined
   const hash = digest([text, model, project, effort, revision, ...attachmentHashInput(message.images),
-    ...(follow ? [{ workTarget, generation }] : [])])
+    ...(interview ? ['startInterview'] : []), ...(follow ? [{ workTarget, generation }] : [])])
   const prior = startReceipt(deps, id, hash, raw.pendingReceipt === true)
   if (prior) return prior
+  if (interview) {
+    if (follow) return { status: 'invalid' }
+    // Exported definitions belong in local review. Never send one to a provider as an interview.
+    if (!message.images.length) {
+      try {
+        if (submittedDefinition(message.text)) return { status: 'reviewOnMac' }
+      } catch { return { status: 'reviewOnMac' } }
+    }
+  }
   if (follow) {
     if (!isUuid(id) || (await day.withMeeting(workTarget, generation, active)).status !== 'ok') return { status: 'stale' }
     // A concurrent retry can have reserved this id while the agenda was loading.
@@ -680,6 +691,7 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
   const place = project === scratchProject.id ? scratchProject : typeof project === 'string' ? offered.get(project) : undefined
   if (!place || !option || currentChoices.revision !== revision ||
       (option.wire.effort !== effort && !option.wire.efforts.includes(effort))) return { status: 'stale' }
+  if (interview && option.provider === 'copilot') return { status: 'invalid' }
   if (option.provider === 'copilot' && deps.copilotHome?.() !== true) return denied
   const { db } = deps
   const key = startKey(id)
@@ -720,7 +732,7 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
     try {
       const run = await oneDiscoveryPerAction(() => startSession(deps, {
         provider: option.provider, model: option.model, fast: option.fast, effort: effort && effort !== 'Default' ? effort : null,
-        folder: place.folder, permissionProfile: 'auto', ...message,
+        folder: place.folder, permissionProfile: 'auto', ...message, ...(interview && { agentInterview: true }),
       }, async (_target, typed) => ({ ...typed, ...homeComposerFields(deps) }), run => {
         created = run
         guard()
@@ -954,7 +966,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
         return page
       }
       if (typeof id !== 'string' || !id || id.length > 80) return denied
-      if (action === 'start') return (requestsCopilot && copilotHome() ? withCopilot : legacy).start(raw, id)
+      if (action === 'start' || action === 'startInterview') return (requestsCopilot && copilotHome() ? withCopilot : legacy).start(raw, id)
       if (action === 'receipt') return startReceipt(deps, id) ?? { status: 'missing' }
       return denied
     }

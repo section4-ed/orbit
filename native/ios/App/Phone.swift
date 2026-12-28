@@ -48,7 +48,7 @@ struct Request: Codable, Sendable {
 
     func fitsWire(_ bytes: Int) -> Bool {
         if images?.isEmpty == false {
-            return ["start", "reply", "queue"].contains(action) && bytes <= 14 * 1024 * 1024
+            return ["start", "startInterview", "reply", "queue"].contains(action) && bytes <= 14 * 1024 * 1024
         }
         if carriesSharedReply { return bytes <= 256 * 1024 }
         return isControl ? bytes < 8192 : bytes <= 8192
@@ -61,7 +61,7 @@ struct Request: Codable, Sendable {
     }
 
     var needsAIConsent: Bool {
-        ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
+        ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
     }
 
     var isControl: Bool { ["sessionSetting", "queue", "steer", "stop", "allowOnce", "denyRequest", "answer"].contains(action) }
@@ -337,6 +337,7 @@ struct HomePage: Equatable {
         let permissions: String
         let revision: String
         let attachments: Bool
+        var interviews = false
     }
 
     private(set) var theme: MobileTheme?
@@ -371,7 +372,7 @@ struct HomePage: Equatable {
             self.cards = cards
         }
         self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
-                                         revision: revision, attachments: result.attachments == true)
+                                         revision: revision, attachments: result.attachments == true, interviews: result.interviews == true)
         self.pinFilter = result.pinnedOnly
         self.boardDigest = result.boardDigest
         self.prefixDigest = result.prefixDigest
@@ -594,6 +595,9 @@ struct ResultPage: Codable, Sendable {
     var reviewOnMac: Bool?
     var meetingLinked: Bool?
     var agentGroups: [WorkAgentGroup]?
+    var interviews: Bool?
+    var templates: [WorkTemplate]?
+    var weekly: WorkWeek?
     var toolProgress: MobileToolProgress?
     var resultSeenToken: String?
     var replyDraft: ReplyDraft?
@@ -615,6 +619,27 @@ struct WorkShift: Codable, Identifiable, Sendable {
     let id, title, state, startedAt: String
     let items: [Item]
     let more: Bool
+}
+
+struct WorkTemplate: Codable, Identifiable, Sendable {
+    let name, category, summary, scope: String
+    var id: String { name }
+    var prompt: String { "Design a \(name) agent. \(summary)\n\n\(scope)" }
+}
+
+struct WorkWeek: Codable, Sendable {
+    struct Totals: Codable, Sendable {
+        let count, useful: Int
+        let net, cost, saved, roi: Double?
+    }
+    struct Row: Codable, Identifiable, Sendable {
+        let id, title: String
+        let reason: String?
+        let runs, useful: Int?
+        let runtime, cost, saved, net, roi: Double?
+    }
+    let totals: Totals
+    let rows: [Row]
 }
 
 struct WorkAgent: Codable, Identifiable, Sendable {

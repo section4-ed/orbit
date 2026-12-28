@@ -1,10 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
+import { defaults, scorecard, summarize, type Summary } from '../../shared/agentWeekly'
+import { calendarTemplate } from '../../shared/calendarAgent'
+import { parseSchedule, SCHEDULE_KEY, weekBounds } from '../../shared/schedule'
+import library from '../../shared/templates.json'
+import { planTemplates } from '../../shared/workflowTemplates'
+import { getSetting } from '../store/settings'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
 import type { ManagedState } from '../../shared/managedRuns'
 import type { AgentDraft } from '../../shared/portableAgents'
-import type { Run, Todo } from '../../shared/types'
+import { CLI_PROVIDERS, type Run, type Todo } from '../../shared/types'
 import { hasManagedReview } from '../managedRequests'
 import { DeliveryCancelledError } from '../providers/types'
 import { heldOnBoard } from '../sessions'
@@ -151,6 +157,37 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     return { wire, binding, current, witnesses }
   }
 
+  const weeklyGrant = () => digest([revision(), deps.copilotHome?.(),
+    CLI_PROVIDERS.map(provider => deps.providerShown?.(provider) !== false)])
+
+  async function weeklyPage(source: WorkSource) {
+    if (!deps.extended?.()) return status('locked')
+    const grant = deps.controlRevision?.()
+    const values = await source.assumptions?.() ?? defaults()
+    if (!permitted() || !deps.extended() || deps.controlRevision?.() !== grant) return status('locked')
+    const now = Date.now()
+    const { start } = weekBounds(now, parseSchedule(getSetting(db, SCHEDULE_KEY)).timeZone)
+    const { drafts, more, incomplete, portfolio } = source.managed.mobilePortfolio(agentLimit)
+    const visible = new Map<string, boolean>()
+    const included: Summary[] = []
+    const rows = drafts.map(({ id, definition }) => {
+      const title = safeText(definition.name, 120)
+      const snapshot = portfolio[id]
+      const row = summarize({ id, name: title, snapshot }, start, now, values)
+      // A reconfigured agent may have history in a project this phone cannot open.
+      if (row.attempts.some(({ runId }) => {
+        if (!runId) return false
+        if (!visible.has(runId)) visible.set(runId, !!eligibleRun(runId, true))
+        return !visible.get(runId)
+      })) return { id, title, reason: 'Review history on your Mac' }
+      included.push(row)
+      const { runs, useful, cost, runtime, saved, net, roi, reason } = row
+      return { id, title, runs, useful, cost, runtime, saved, net, roi, reason }
+    })
+    const totals = scorecard(included)
+    return { status: 'ok', generation: weeklyGrant(), weekly: { rows, totals }, more, incomplete }
+  }
+
   let groupLayout: unknown
   let membership = new Map<string, AgentGroup>()
   function agentsPage(source: WorkSource) {
@@ -208,6 +245,16 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
             typeof start === 'number' && Number.isSafeInteger(start) && start >= 0) {
           const rows = openTodoPage(db, pageSize + 1, start)
           return { status: 'ok', tasks: rows.slice(0, pageSize).map(taskRow), more: rows.length > pageSize }
+        }
+        if (workSection === 'templates' && only('workSection')) {
+          const templates = [calendarTemplate, ...library, ...planTemplates].map(({ name, category, summary, scope }) =>
+            ({ name, category, summary, scope }))
+          return { status: 'ok', templates }
+        }
+        if (workSection === 'roi' && only('workSection', 'generation')) {
+          if (generation === undefined) return await weeklyPage(work)
+          // Recheck the displayed report's grant without rereading attempts or saved settings.
+          return status(deps.extended?.() && generation === weeklyGrant() ? 'unchanged' : 'locked')
         }
         if (workSection === 'shifts' && only('workSection')) return shiftPage()
         if (workSection === 'agents' && only('workSection')) return agentsPage(work)

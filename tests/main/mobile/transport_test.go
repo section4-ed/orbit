@@ -36,6 +36,8 @@ func TestRequestLimits(t *testing.T) {
 		{"small read", `{"action":"read"}`, false, true},
 		{"paired upload", upload, true, true},
 		{"bootstrap upload", upload, false, false},
+		{"paired interview", strings.Replace(upload, "reply", "startInterview", 1), true, true},
+		{"bootstrap interview", strings.Replace(upload, "reply", "startInterview", 1), false, false},
 		{"paired queued upload", queue, true, true},
 		{"bootstrap queued upload", queue, false, false},
 		{"large read", strings.Replace(upload, "reply", "read", 1), true, false},

@@ -173,6 +173,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count reads of failed turns and recent user prompts in `tests/main/store/runs.test.ts` and
   `tests/main/supervisor.test.ts`, search work in `tests/main/outside/sessionSearch.test.ts`, and appended
   lines in `tests/main/outside/thread/claude.test.ts` and `tests/main/outside/thread/codex.test.ts`.
+  iPhone Overview, Templates and repeat ROI access checks skip accounting. Count portfolio and assumption reads in
+  `tests/main/mobile/work.test.ts` and `tests/main/mobile/day.test.ts`. Count starts and receipt reads across
+  tab changes in `checkTabStarts` in `tests/main/mobile/ReceiptTests.swift`.
   iPhone Start checks the offered destination and validates each payload once. Count checks, reads and sends
   in `tests/main/mobile/home.test.ts`, `tests/main/mobile/controls.test.ts`, `tests/main/mobile/skills.test.ts`,
   `tests/main/mobile/strictSteer.test.ts`, `tests/main/mobile/reconnect.test.ts` and `tests/main/mobile/ReceiptTests.swift`.

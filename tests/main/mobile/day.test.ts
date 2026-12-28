@@ -118,7 +118,7 @@ async function setup() {
   const deps = {
     ...h.deps, claude: { currentRequest: () => undefined },
     extended: () => extended, interactive: () => controls, controlRevision: () => revision, providerShown: (provider: string) => !hidden.has(provider),
-    work: { day: { plan, sites, linksChanged }, todosChanged, managed: { mobileDraft, mobileList: vi.fn(), state: vi.fn(), runNow: vi.fn() } },
+    work: { day: { plan, sites, linksChanged }, todosChanged, managed: { mobileDraft, mobileList: vi.fn(), mobilePortfolio: vi.fn(), state: vi.fn(), runNow: vi.fn() } },
   }
   const connect = (from: MobileDeps = deps) => mobileDay(from, sessionCard)
   const api = connect()
@@ -164,6 +164,12 @@ it('reads each saved view on demand once, preferring edits over late reads', asy
   await views.ensureGroups()
   expect(views.agentGroups()).toBe(layout)
   expect(read).toHaveBeenCalledTimes(2)
+  const edited = { rate: 80, minutes: { example: 10 }, useful: {} }
+  const pending = views.assumptions()
+  views.update('assumptions', JSON.stringify(edited))
+  expect(await pending).toEqual(edited)
+  expect(await views.assumptions()).toEqual(edited)
+  expect(read).toHaveBeenCalledTimes(3)
 })
 
 it('reads local Plan hours with the saved day once and respects edits to either value', async () => {

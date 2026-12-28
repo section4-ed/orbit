@@ -9,17 +9,17 @@ import UIKit
 import AppKit
 #endif
 
-enum HomeTab: String {
+enum HomeTab: String, CaseIterable {
     case home = "Home", plan = "Plan", agents = "Agents"
 }
 
 enum WorkSection: String {
-    case tasks, reminders, shifts, agents
+    case tasks, reminders, shifts, agents, templates, roi
 
     var tab: HomeTab {
         switch self {
         case .tasks, .reminders: .plan
-        case .agents, .shifts: .agents
+        case .agents, .templates, .roi, .shifts: .agents
         }
     }
 
@@ -110,6 +110,7 @@ struct Credential: Codable {
 }
 
 struct StartSubmission {
+    let tab: HomeTab
     let request: Request
     let draftVersion: MobileDraft.Version
     let project: String
@@ -120,6 +121,8 @@ struct StartSubmission {
 }
 
 @MainActor @Observable final class StartDraft {
+    let tab: HomeTab
+    var notice = ""
     var meeting: MeetingDraft?
     private(set) var choices: HomePage.StartOptions
     let message: MobileDraft
@@ -128,14 +131,24 @@ struct StartSubmission {
     private(set) var model: String?
     private(set) var effort: String?
 
-    init(_ choices: HomePage.StartOptions, message: MobileDraft = MobileDraft()) {
-        self.choices = choices
+    init(_ choices: HomePage.StartOptions, tab: HomeTab = .home, message: MobileDraft = MobileDraft()) {
+        self.tab = tab
+        self.choices = Self.options(choices, for: tab)
         self.message = message
         useDefaults()
     }
 
+    private static func options(_ choices: HomePage.StartOptions, for tab: HomeTab) -> HomePage.StartOptions {
+        guard tab == .agents else { return choices }
+        return .init(projects: choices.projects, models: choices.models.filter { $0.provider != "copilot" },
+                     permissions: choices.permissions, revision: choices.revision,
+                     attachments: choices.attachments, interviews: choices.interviews)
+    }
+
+    private var action: String { tab == .agents ? "startInterview" : "start" }
+
     private func useDefaults() {
-        project = choices.projects.first?.id
+        project = tab == .agents ? choices.projects.first { $0.label == "Scratch" }?.id : choices.projects.first?.id
         model = choices.models.first?.id
         effort = choices.models.first?.effort
     }
@@ -149,7 +162,8 @@ struct StartSubmission {
     }
 
     private var selection: (project: HomeProject, model: HomeModel, effort: String)? {
-        guard let project = selectedProject, let model = selectedModel, let effort,
+        guard tab != .agents || choices.interviews,
+              let project = selectedProject, let model = selectedModel, let effort,
               effort == model.effort || model.efforts.contains(effort) else { return nil }
         return (project, model, effort)
     }
@@ -170,7 +184,8 @@ struct StartSubmission {
         effort = selectedModel?.effort
     }
 
-    func updateChoices(_ choices: HomePage.StartOptions) {
+    func updateChoices(_ offered: HomePage.StartOptions) {
+        let choices = Self.options(offered, for: tab)
         guard self.choices != choices else { return }
         self.choices = choices
         // The board can stay open across changes to the Mac defaults.
@@ -192,20 +207,20 @@ struct StartSubmission {
     func submission(revision: String) -> StartSubmission? {
         guard let selection, choices.revision == revision,
               message.canSend, choices.attachments || message.items.isEmpty else { return nil }
-        var request = Request(action: "start", id: UUID().uuidString, text: message.text,
+        var request = Request(action: action, id: UUID().uuidString, text: message.text,
                               project: selection.project.id, model: selection.model.id,
                               effort: selection.effort, revision: revision, images: message.images,
                               includeCopilot: true, pendingReceipt: true)
         request.workTarget = meeting?.address
         request.generation = meeting?.generation
-        return StartSubmission(request: request, draftVersion: message.version,
+        return StartSubmission(tab: tab, request: request, draftVersion: message.version,
                                project: selection.project.label, model: selection.model.label,
                                provider: selection.model.provider,
                                effort: selection.effort, permissions: permissions)
     }
 
     func matches(_ request: Request) -> Bool {
-        request.workTarget == meeting?.address && request.generation == meeting?.generation &&
+        request.action == action && request.workTarget == meeting?.address && request.generation == meeting?.generation &&
             hasApprovedSelection && request.revision == choices.revision &&
             request.project == project && request.model == model && request.effort == effort &&
             (choices.attachments || request.images == nil)
@@ -298,8 +313,16 @@ struct StartSubmission {
     @ObservationIgnored private var acknowledgedResult: String?
     private(set) var completionFeedback = CompletionFeedback()
     private(set) var homeNotice = ""
-    private(set) var startDraft: StartDraft?
-    private(set) var startNotice = ""
+    // Named projects are offered per connection. A reconnect can restore Work without reading Home.
+    @ObservationIgnored private var needsStartOffer = false
+    private var drafts: [HomeTab: StartDraft] = [:]
+    var startDraft: StartDraft? { drafts[.home] }
+    var tabDraft: StartDraft? { drafts[destination] }
+    private var showsComposer: Bool { threadID == nil && searchID == nil }
+    private(set) var startNotice: String {
+        get { drafts[pendingStart?.tab ?? destination]?.notice ?? "" }
+        set { drafts[pendingStart?.tab ?? destination]?.notice = newValue }
+    }
     private(set) var starting = false
     private(set) var pendingStart: StartSubmission?
     private(set) var startDelivery: StartDelivery = .unconfirmed
@@ -320,7 +343,7 @@ struct StartSubmission {
     var navigating: Bool { connecting || recovering || checking || session.busy }
     var canRetryStart: Bool {
         guard startDelivery == .missing, let pendingStart else { return false }
-        guard let draft = startDraft else { return false }
+        guard pendingStart.tab == destination, let draft = tabDraft else { return false }
         return draft.matches(pendingStart.request) && pendingStart.draftVersion.matches(draft.message)
     }
     var unavailable: String {
@@ -464,8 +487,8 @@ struct StartSubmission {
         let destination = submissionDestination
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
         guard foreground == attempt, submissionDestination == destination, online, !session.busy, !recovering else { return }
-        if showsHome && mode == .home {
-            guard let startDraft, draft === startDraft.message, startDraft.choices.attachments else { return }
+        if showsComposer && mode == .home {
+            guard let tabDraft, draft === tabDraft.message, tabDraft.choices.attachments else { return }
         } else {
             guard draft === session.composer, let page = session.page, page.attachments == true,
                   page.controls == nil || page.queueAttachments == true else { return }
@@ -724,12 +747,13 @@ struct StartSubmission {
     }
 
     // The day view needs only a snapshot of the first unfiltered families.
-    // Leave the Home list, its pinned filter and the start draft untouched.
+    // Refresh the offered options while leaving the Home list, pin filter and draft contents intact.
     func planSessions() async throws -> HomePage {
         guard mode == .home, destination == .plan, planDetail == nil, searchID == nil, threadID == nil, online, !recovering,
               let phone = session.phone, permits(phone), !Task.isCancelled else { throw PilotError.inactive }
         if let page = recoveredPlanPage {
             recoveredPlanPage = nil
+            updateStartOptions(page.startOptions)
             return page
         }
         let scope = homeScope
@@ -737,6 +761,7 @@ struct StartSubmission {
             let page = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: scope, trackBoard: false)
             try Task.checkCancellation()
             guard permits(phone) else { throw PilotError.inactive }
+            updateStartOptions(page.startOptions)
             return page
         } catch {
             if scope == homeScope && (Phone.isRecoverableReadFailure(error) || error as? PilotError == .denied) {
@@ -1002,7 +1027,7 @@ struct StartSubmission {
                 return false
             }
             draft.message.text = text
-            startNotice = "Review the task and session options before starting."
+            draft.notice = "Review the task and session options before starting."
             return true
         } catch {
             work.notice = "Couldn’t load the task from your Mac."
@@ -1094,10 +1119,15 @@ struct StartSubmission {
         if home != page { home = page }
         if page.nextOffset == nil { homeLoadFailed = false }
         session.macTheme = page.theme
-        if let startDraft {
-            startDraft.updateChoices(page.startOptions)
-        } else {
-            startDraft = StartDraft(page.startOptions)
+        updateStartOptions(page.startOptions)
+    }
+
+    private func updateStartOptions(_ choices: HomePage.StartOptions) {
+        needsStartOffer = false
+        guard startDraft?.choices != choices else { return }
+        for tab in HomeTab.allCases {
+            if let draft = drafts[tab] { draft.updateChoices(choices) }
+            else { drafts[tab] = StartDraft(choices, tab: tab) }
         }
     }
 
@@ -1301,7 +1331,7 @@ struct StartSubmission {
             if recovery.request.images != nil {
                 guard canPrefillHomeDraft, let draft = startDraft, !session.busy else { return }
                 draft.message.restoreIfEmpty(recovery.request)
-                startNotice = "Review the recovered draft and session options before starting."
+                draft.notice = "Review the recovered draft and session options before starting."
             } else if let text = recovery.request.text {
                 UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
             }
@@ -1396,6 +1426,7 @@ struct StartSubmission {
     }
 
     private func reconnectReads(via phone: any MobileConnection) async throws {
+        needsStartOffer = true
         recoveredPlanPage = nil
         if pendingStart != nil { try await checkStartReceipt(via: phone) }
         try await checkThreadReceipt(via: phone)
@@ -1750,9 +1781,9 @@ struct StartSubmission {
     }
 
     func discardDraft(_ draft: StartDraft) {
-        guard mode == .home, online, !session.busy, threadID == nil, startDraft === draft,
+        guard mode == .home, online, !session.busy, showsComposer, tabDraft === draft,
               pendingStart == nil, let phone = session.phone, permits(phone) else { return }
-        startDraft = StartDraft(draft.choices)
+        drafts[draft.tab] = StartDraft(draft.choices, tab: draft.tab)
         startNotice = ""
     }
 
@@ -1763,7 +1794,7 @@ struct StartSubmission {
     }
 
     func startSession(_ draft: StartDraft, revision: String, retryID: String?) async {
-        guard mode == .home, online, !connecting, !recovering, !session.busy, showsHome, startDraft === draft,
+        guard mode == .home, online, !connecting, !recovering, !session.busy, showsComposer, tabDraft === draft,
               let phone = session.phone, permits(phone) else { return }
         #if os(iOS)
         guard canSendToAgent() else { return }
@@ -1786,7 +1817,7 @@ struct StartSubmission {
         let request = submission.request
         let context = submissionContext
         @MainActor func current(_ device: Device) -> Bool {
-            device.permitsSubmission(context, via: phone, request: request) && device.startDraft === draft &&
+            device.permitsSubmission(context, via: phone, request: request) && device.tabDraft === draft &&
                 draft.matches(request) && submission.draftVersion.matches(draft.message) &&
                 !draft.message.loading && !draft.message.isDictating
         }
@@ -1800,8 +1831,18 @@ struct StartSubmission {
         // Keep the tapped request fixed while a board read finishes. It may invalidate the destination.
         await poll?.value
         let unsent = "Session start canceled. Review your draft and options before trying again."
+        if needsStartOffer && current(self) {
+            do {
+                let page = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: homeScope, trackBoard: false)
+                updateStartOptions(page.startOptions)
+            } catch {
+                draft.notice = unsent
+                readFailed(error, via: phone)
+                return
+            }
+        }
         guard current(self), pendingStart?.request.id == previous?.request.id else {
-            if startDraft === draft { startNotice = unsent }
+            if drafts[draft.tab] === draft { draft.notice = unsent }
             return
         }
         startNotice = ""
@@ -1855,6 +1896,7 @@ struct StartSubmission {
             startDelivery = .sending
             startNotice = "Starting session…"
             return
+        case "reviewOnMac": startNotice = "Paste the agent definition into Agents on your Mac to review it."
         case "invalid": startNotice = "The Mac rejected the message or its attachments."
         case "failed": startNotice = "The Mac couldn’t start the session."
         case "stale": startNotice = optionsChanged
@@ -1867,7 +1909,15 @@ struct StartSubmission {
             return
         }
         pendingStart = nil
-        if result.status == "stale" || result.status == "failed" { await refreshAfterStart(via: phone) }
+        if result.status == "stale" || result.status == "failed" {
+            if showsHome { await refreshAfterStart(via: phone) }
+            else {
+                do {
+                    let page = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: homeScope, trackBoard: false)
+                    if permits(phone) { updateStartOptions(page.startOptions) }
+                } catch { readFailed(error, via: phone) }
+            }
+        }
     }
 
     func checkStartDelivery() async {
@@ -1904,9 +1954,9 @@ struct StartSubmission {
             startDelivery = .unknown
             startNotice = "The Mac couldn’t confirm delivery. Check Home on your Mac before editing or starting again."
         case "failed", "invalid", "stale":
+            startNotice = "The Mac couldn’t start the session."
             self.pendingStart = nil
             startDelivery = .unconfirmed
-            startNotice = "The Mac couldn’t start the session."
         default:
             if startDelivery != .unknown && startDelivery != .sending {
                 startDelivery = .unconfirmed
@@ -1926,15 +1976,23 @@ struct StartSubmission {
 
     private func acceptStart(_ result: ResultPage) -> Bool {
         guard result.status == "accepted", let id = result.session, !id.isEmpty else { return false }
+        // An interview opens only while Agents is still in front. Ordinary Home starts retain Search's return path.
+        let openHere = pendingStart?.tab == destination && (destination != .agents || searchID == nil)
         let checkLink = pendingStart?.request.workTarget != nil && result.meetingLinked != true
-        if let pendingStart, let draft = startDraft, pendingStart.draftVersion.matches(draft.message) {
-            startDraft = home.map { StartDraft($0.startOptions) }
+        if let pendingStart, let draft = drafts[pendingStart.tab] {
+            draft.notice = ""
+            if pendingStart.draftVersion.matches(draft.message) {
+                drafts[draft.tab] = StartDraft(draft.choices, tab: draft.tab)
+            }
         }
         pendingStart = nil
         startDelivery = .unconfirmed
-        startNotice = ""
+        guard openHere else {
+            if checkLink { homeNotice = "Session started. Check the meeting link on your Mac." }
+            return true
+        }
         homeNotice = ""
-        selectThread(id)
+        selectThread(id, fromWork: destination != .home)
         if checkLink { session.notice = "Session started. Check the meeting link on your Mac." }
         return true
     }
@@ -2276,8 +2334,7 @@ struct StartSubmission {
         session.macTheme = nil
         homeLoadFailed = false
         homeNotice = ""
-        startDraft = nil
-        startNotice = ""
+        drafts.removeAll()
         pendingStart = nil
         startDelivery = .unconfirmed
         #if os(iOS)

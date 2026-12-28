@@ -36,7 +36,7 @@ export async function discoverConnectors(
   const operation = typeof args.operation === 'string' ? args.operation : undefined
   const blocked = (note: string) => JSON.stringify({ provider, access: note === REFUSAL ? 'denied' : 'unverified', matches: [], note })
   const before = list ? undefined : connectorRestriction(db, session, runId, folder)
-  if (before?.blocks(requested, operation)) return blocked(before.note)
+  if (before?.blocks(requested, operation)) return blocked(before.discoveryNote(requested, operation))
   const hints = await snapshot(runId, provider).catch(() => undefined)
   signal?.throwIfAborted()
   const current = caller()
@@ -44,7 +44,7 @@ export async function discoverConnectors(
     throw new Error('Session changed during discovery.')
   }
   const restriction = connectorRestriction(db, session, runId, folder)
-  if (!list && restriction?.blocks(requested, operation)) return blocked(restriction.note)
+  if (!list && restriction?.blocks(requested, operation)) return blocked(restriction.discoveryNote(requested, operation))
   const grouped = new Map<string, ConnectorHint | null>()
   for (const hint of hints ?? []) {
     const name = key(hint.name)

@@ -7,7 +7,6 @@ import { reviewer } from '../reviewer'
 import type { SessionsDeps } from '../sessions'
 import { getRun } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
-import { runTrackerGuidance } from '../tickets/policy'
 import { projectApproval } from '../tickets/projectApproval'
 import { sessionCapabilities, type DiscoverySources } from './capabilities'
 import { discoverConnectors } from './connectorDiscovery'
@@ -60,7 +59,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     cost: (runId) => ready.then(() => tools.cost(runId)),
     preferences: request && ((id, args, signal) => ready.then(() => request(id, args, signal))),
     projectApproval: (runId, args, signal) => ready.then(() => approveProject(runId, args, signal)),
-    trackerPolicy: (runId) => runTrackerGuidance(db, runId),
+    trackerPolicy: tools.trackerPolicy,
     draft: (runId, args, kind) => ready.then(() => {
       if (!getRun(db, runId)) throw new Error('Unknown session.')
       const draft = kind === 'plan'

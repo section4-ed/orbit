@@ -3,7 +3,8 @@ import { isRecord, isUuid } from '../../shared/guards'
 // Only these categories can leave an adapter or be read back into provider context.
 // Never persist a connector label, argument, account, error message or raw tool name.
 const operations = ['ticket creation', 'ticket change', 'ticket save', 'ticket deletion', 'project creation', 'project change',
-  'project deletion', 'comment', 'tracker approval', 'cost disclosure'] as const
+  'project deletion', 'project edit', 'milestone creation', 'milestone edit', 'milestone deletion',
+  'project update posting', 'project update edit', 'project update deletion', 'comment', 'tracker approval', 'cost disclosure'] as const
 export type TrackerWrite = typeof operations[number]
 export const verifiedOperation = (value: string | null) => operations.find(operation => operation === value)
 
@@ -53,7 +54,15 @@ export function trackerWrite(name: unknown, context: { server?: unknown; connect
   if (linear.test(namespace)) {
     if (compact.endsWith('createproject')) return 'project creation'
     if (compact.endsWith('deleteproject')) return 'project deletion'
-    if (/(?:update|save|restore)project$|(?:create|update|delete)project(?:milestone|update)$/.test(compact)) return 'project change'
+    // Older rows combined all of these as "project change". Keep that category readable.
+    if (compact.endsWith('updateproject')) return 'project edit'
+    if (/(?:save|restore)project$/.test(compact)) return 'project change'
+    if (compact.endsWith('createprojectmilestone')) return 'milestone creation'
+    if (compact.endsWith('updateprojectmilestone')) return 'milestone edit'
+    if (compact.endsWith('deleteprojectmilestone')) return 'milestone deletion'
+    if (compact.endsWith('createprojectupdate')) return 'project update posting'
+    if (compact.endsWith('updateprojectupdate')) return 'project update edit'
+    if (compact.endsWith('deleteprojectupdate')) return 'project update deletion'
   }
   if (/(?:create|add)(?:issue|ticket|task)$/.test(compact)) return 'ticket creation'
   if (/delete(?:issue|ticket|task)$/.test(compact)) return 'ticket deletion'

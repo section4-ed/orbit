@@ -586,7 +586,7 @@ describe('CodexAdapter', () => {
       } })
     }
     await waitFor(() => trackerRefused.mock.calls.length === 2)
-    expect(trackerRefused).toHaveBeenLastCalledWith(fixtureThreadId('simple'), 'project change')
+    expect(trackerRefused).toHaveBeenLastCalledWith(fixtureThreadId('simple'), 'project edit')
   })
 
   it('keeps tracker destinations out of tool-less prompts', async () => {

@@ -84,6 +84,39 @@ const setStatus = (id: string, status: Run['status']) => db.prepare('UPDATE runs
 const live = (run: Run) => liveUnder(db, topOf(db, run))
 const liveCount = (run: Run) => live(run).length
 
+it('points an explicit tracker check only to readable project refusal sources', async () => {
+  const { projectIdentity, saveTrackerPolicy, queuedTrackerGuidance, runTrackerGuidance } = await import('../../../src/main/tickets/policy')
+  const source = await session()
+  const target = await session()
+  const key = 'claude:' + source.nativeRef
+  const link = sessionLink('claude', source.nativeRef!)
+  db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(key, 'project change')
+  db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(target.id, key, source.id, 1)
+  saveTrackerPolicy(db, { folder }, { destination: { kind: 'Linear', name: 'Demo' }, rules: {} }, projectIdentity(folder)!)
+  setSetting(db, 'tickets.mode', 'automatic')
+  const check = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).trackerPolicy!
+  expect(check(target.id)).toContain(link)
+  expect(check(target.id)).not.toContain('no readable source')
+  const hidden = await session()
+  const hiddenKey = 'claude:' + hidden.nativeRef
+  db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(hiddenKey, '|project change')
+  db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(source.id, hiddenKey, hidden.id, 1)
+  db.prepare('UPDATE runs SET folder=? WHERE id=?').run(join(root, 'private'), hidden.id)
+  const partial = check(target.id)
+  expect(partial).toContain(link)
+  expect(partial).not.toContain(hidden.nativeRef!)
+  expect(partial).toContain('no readable source')
+  expect(partial).toContain('pending until every decision is verified')
+  expect(runTrackerGuidance(db, target.id)).not.toContain(link)
+  expect(queuedTrackerGuidance(check(target.id))).not.toContain(link)
+  setSetting(db, 'tickets.mode', 'off')
+  expect(check(target.id)).not.toContain(link)
+  setSetting(db, 'tickets.mode', 'automatic')
+  db.prepare('UPDATE runs SET folder=? WHERE id=?').run(join(root, 'elsewhere'), source.id)
+  expect(check(target.id)).not.toContain(link)
+  expect(check(target.id)).toContain('verify every original provider decision')
+})
+
 describe('start_side_session', () => {
   it('starts a side session under the calling run, on its settings and permissions, with only the prompt, and links it', async () => {
     const parent = await session({ permissionProfile: 'full', fast: true })

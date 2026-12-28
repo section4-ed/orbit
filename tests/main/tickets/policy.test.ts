@@ -118,7 +118,9 @@ describe('Tracker policy', () => {
     const reply = runTrackerGuidance(db, resumed.id)
     expect(reply).toContain('Recorded operation: project change')
     expect(connectorRestriction(db, OWN, resumed.id)?.blocks('linear', 'read')).toBe(false)
-    expect(reply).toContain('Continue independent ticket tracking only')
+    expect(reply).toContain('verify every original provider decision')
+    expect(reply).toContain('Post project updates')
+    expect(reply).toContain('Organize issues')
     expect(reply).toContain('Create tickets, Update tickets, Comment on tickets, Complete tickets.')
     expect(reply).toContain('verify it shipped')
     expect(reply).toContain('Never repeat a refused action or disclosure')
@@ -174,7 +176,16 @@ describe('Tracker policy', () => {
     await expect(projectApproval(db, () => true, confirm)(resumed.id, {})).rejects.toThrow('provider declined')
     expect(confirm).not.toHaveBeenCalled()
     const hint = connectorRestriction(db, target, resumed.id)
-    expect(hint?.blocks('linear', 'updateproject')).toBe(true)
+    expect(hint?.blocks('linear', 'updateproject')).toBe(first === 'project change')
+    expect(guidance).toContain('Only for the existing Linear project')
+    expect(guidance).toContain('Post project updates')
+    expect(guidance).toContain('Organize issues')
+    expect(guidance).toContain('Never create or delete a project')
+    expect(queued).not.toMatch(/Organize issues|Post project updates|Create milestones/)
+    if (first === 'project change') {
+      expect(guidance).toContain('verify every original provider decision')
+      expect(guidance).toContain('If its scope is unclear, leave that action pending')
+    }
     expect(hint?.blocks('linear', 'createissue')).toBe(false)
     expect(hint?.blocks('linear', 'updateissue')).toBe(false)
 
@@ -218,6 +229,76 @@ describe('Tracker policy', () => {
     expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
     recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'comment')
     expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
+  })
+
+  it.each([
+    ['UpdateProject', 'project edit', 'Change project details', 'Post project updates'],
+    ['create_project_milestone', 'milestone creation', 'Create milestones', 'Change project details'],
+    ['updateprojectmilestone', 'milestone edit', 'Edit milestones', 'Create milestones'],
+    ['createprojectupdate', 'project update posting', 'Post project updates', 'Edit project updates'],
+    ['updateprojectupdate', 'project update edit', 'Edit project updates', 'Post project updates'],
+  ])('separates an independent project action from a refused %s', (tool, category, blocked, available) => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const operation = trackerWrite(tool, { connector: 'Linear' })
+    expect(operation).toBe(category)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, operation)
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain(available)
+    expect(guidance).not.toContain(blocked)
+    expect(guidance).not.toMatch(/Share conversation|Delete milestones|request_project_tracker_approval/)
+    expect(queuedTrackerGuidance(guidance)).not.toContain(available)
+    const hint = connectorRestriction(db, OWN, run.id)
+    for (const denied of [tool, 'createproject', 'deleteproject', 'save_project', 'deleteprojectmilestone', 'deleteprojectupdate']) {
+      expect(hint?.blocks('linear', denied)).toBe(true)
+    }
+  })
+
+  it('keeps exact project denials and completion restrictions across an older project handoff', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const source = sessionRefKey(OWN.provider, OWN.nativeRef)
+    db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(source, 'project change')
+    const target = { provider: 'codex', nativeRef: 'limited' } as const
+    const child = fixtureRun(target, FOLDER, source)
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'project edit')
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'project update posting')
+    const narrowed = () => runTrackerGuidance(db, child.id)
+    expect(narrowed()).not.toMatch(/Change project details|Complete the project|Post project updates/)
+    expect(narrowed()).toContain('Complete milestones')
+    saveTrackerPolicy(db, OWN, { rules: { update: 'deny', create: 'ask' } })
+    setSetting(db, 'tickets.completion', 'open')
+    expect(narrowed()).not.toMatch(/Organize issues|Create milestones|Edit milestones|Complete milestones|Edit project updates/)
+    saveTrackerPolicy(db, OWN, { rules: {} })
+    setSetting(db, 'tickets.mode', 'requested')
+    expect(narrowed()).not.toMatch(/Organize issues|Create milestones/)
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('UPDATE tracker_run_folders SET directory=NULL WHERE run_id=?').run(child.id)
+    expect(narrowed()).not.toMatch(/remaining permissions|Organize issues|Create milestones/)
+  })
+
+  it('separates a refused issue edit from project actions even when all ticket writes stop', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project edit')
+    const target = { provider: 'codex', nativeRef: 'independent-milestones' } as const
+    const child = fixtureRun(target, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'ticket change')
+    const guidance = () => runTrackerGuidance(db, child.id)
+    expect(guidance()).not.toMatch(/Update tickets|Complete tickets|Organize issues|Change project details|Complete the project/)
+    expect(guidance()).toContain('Edit milestones')
+    expect(guidance()).toContain('Edit project updates')
+    expect(guidance()).toContain('Complete milestones')
+    expect(guidance()).toContain('verify it shipped')
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'ticket creation')
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'comment')
+    expect(guidance()).toContain('No ticket writes')
+    expect(guidance()).toContain('Edit milestones')
+    expect(queuedTrackerGuidance(guidance())).not.toContain('Edit milestones')
+    saveTrackerPolicy(db, OWN, { rules: { update: 'deny', close: 'ask' } })
+    expect(guidance()).not.toMatch(/Edit milestones|Complete milestones|Edit project updates/)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef)
+    expect(guidance()).not.toMatch(/Create milestones|Post project updates/)
   })
 
   it('never revives restricted actions or ambiguous issue saves after a refusal', () => {
@@ -376,8 +457,9 @@ describe('Tracker policy', () => {
     const child = fixtureRun({ provider: 'gemini', nativeRef: 'project-child' }, FOLDER, sessionRefKey(parent.provider, parent.nativeRef))
     const stopped = runTrackerGuidance(db, child.id)
     expect(stopped).toContain('Recorded operation: project creation')
-    expect(stopped).toContain('Continue independent ticket tracking only')
-    expect(stopped).not.toContain('Linear project')
+    expect(stopped).toContain('Only for the existing Linear project')
+    expect(stopped).toContain('Never create or delete a project')
+    expect(stopped).not.toContain('Before proposing or creating')
   })
 
   it('applies inherited restrictions and completion choices to managed project actions independently', () => {

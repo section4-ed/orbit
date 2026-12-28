@@ -138,7 +138,7 @@ export const folderHolds = (root: string, folder: string, homes: readonly string
   homes.some((home) => tooBroad(root, home)) ? resolve(root) === resolve(folder) : isInside(root, folder)
 
 /** Whether `scope` may read the board session `ref`. */
-function mayRead(db: SessionsDeps['db'], scope: ReadScope, ref: SessionRef): boolean {
+export function mayRead(db: SessionsDeps['db'], scope: ReadScope, ref: SessionRef): boolean {
   const resolved = resolveSession(db, ref)
   if ('run' in resolved && resolved.run.id === scope.runId) return true
   const session = 'run' in resolved ? resolved.run : resolved.outside

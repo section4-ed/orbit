@@ -81,7 +81,9 @@ it('keeps independent Linear issue checks available without advertising a refuse
   recordTrackerRefusal(db, 'codex', 'parent', 'project change')
   const source = vi.fn<ConnectorSource>(async () => [{ name: 'Linear', tools: ['updateissue', 'updateproject', 'listissues'] }])
   const lookup = async (operation: string) => JSON.parse(await discoverConnectors(db, child, { service: 'Linear', operation }, source))
-  expect((await lookup('updateproject')).access).toBe('denied')
+  const legacy = await lookup('updateproject')
+  expect(legacy).toMatchObject({ access: 'unverified', matches: [] })
+  expect(legacy.note).toContain('verify every original provider decision')
   expect((await lookup('linear.save_project')).access).toBe('denied')
   expect(source).not.toHaveBeenCalled()
   expect((await lookup('listissues')).matches[0].operation).toBe('listed')
@@ -94,8 +96,25 @@ it('keeps independent Linear issue checks available without advertising a refuse
   })
   expect((await lookup('updateissue')).access).toBe('denied')
   expect((await lookup('save_issue')).access).toBe('denied')
+  recordTrackerRefusal(db, 'claude', 'child', 'project edit')
   expect((await lookup('updateproject')).access).toBe('denied')
   expect(source).toHaveBeenCalledTimes(3)
+})
+
+it('checks exact project operations before and after discovery without exposing a refused edit', async () => {
+  recordTrackerRefusal(db, 'codex', 'parent', 'project edit')
+  const source = vi.fn<ConnectorSource>(async () => [{ name: 'Linear', tools: ['createprojectupdate'] }])
+  const lookup = async (operation: string) => JSON.parse(await discoverConnectors(db, child, { service: 'Linear', operation }, source))
+  expect((await lookup('updateproject')).access).toBe('denied')
+  expect((await lookup('save_project')).access).toBe('denied')
+  expect(source).not.toHaveBeenCalled()
+  expect((await lookup('createprojectupdate')).matches[0]).toMatchObject({ operation: 'listed', access: 'unverified' })
+  source.mockImplementationOnce(async () => {
+    recordTrackerRefusal(db, 'claude', 'child', 'project update posting')
+    return [{ name: 'Linear', tools: ['createprojectupdate'] }]
+  })
+  expect((await lookup('createprojectupdate')).access).toBe('denied')
+  expect(source).toHaveBeenCalledTimes(2)
 })
 
 it('stops a known tracker before loading custom project labels', async () => {

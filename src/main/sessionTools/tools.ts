@@ -9,7 +9,8 @@ import { realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { retiredTrackerTool } from '../tickets/trackerWrite'
-import { connectorRestriction, REFUSAL, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
+import { resolveLink } from '../deepLink'
+import { connectorRestriction, REFUSAL, runTrackerGuidance, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { assertEffort, choiceForModel, findModel, geminiEffort, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
@@ -38,7 +39,7 @@ import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
 import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, REPLY_CHARS, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
-import { folderHolds, parseReadArgs, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
+import { folderHolds, mayRead, parseReadArgs, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
@@ -1062,6 +1063,19 @@ export function sessionToolHandlers(
     },
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
+    trackerPolicy: (runId) => runTrackerGuidance(deps.db, runId, keys => {
+      const run = getRun(deps.db, runId)
+      if (!run) return []
+      const scope = readScope(deps.db, deps.home, run)
+      return keys.flatMap(key => {
+        const source = parseCardKey(key)
+        if (source?.kind !== 'session') return []
+        const address = { kind: 'session', provider: source.provider, ref: source.nativeRef } as const
+        const link = orbitUrl(address)
+        const ref = link && resolveLink(deps.db, address)
+        return link && ref && mayRead(deps.db, scope, ref) ? [link] : []
+      })
+    }),
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
     // Every provider's call comes here, whatever its permission mode allowed (Antigravity's Auto allows Orbit's tools
     // unasked), so the scope holds for all of them.

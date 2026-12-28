@@ -1,7 +1,7 @@
 // Review the subject and outcome vocabulary before adding a topic. Only exact catalog keys are routable.
 export type EventName<Subject extends string> = `${Subject}.${'ready' | 'failed' | 'completed' | 'required' | 'changed'}`
-type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'session.attention' | 'project'
-type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'run'
+type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'shift.night' | 'session.attention' | 'project'
+type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'night' | 'run'
 
 /** Public contracts. A topic describes evidence, never permission to emit or consume it. */
 export const EVENT_ACTIONS = {
@@ -18,6 +18,7 @@ export const PUBLIC_EVENTS = {
   'task.completed': { sourceKind: 'task', publisher: 'Tasks', evidence: 'Task completed', reference: 'Task ID', actions: both },
   'shift.completed': { sourceKind: 'shift', publisher: 'Shifts', evidence: 'Shift completed', reference: 'Shift ID', actions: both },
   'shift.item.completed': { sourceKind: 'shift-item', publisher: 'Shifts', evidence: 'Shift item completed', reference: 'Shift item ID', actions: both },
+  'shift.night.completed': { sourceKind: 'night', publisher: 'Night shift', evidence: 'Scheduled Night shift succeeded', reference: 'Reviewed schedule and single-project run', actions: both },
   'session.attention.required': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Open question or approval', reference: 'Run ID', actions: bell },
   'project.changed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Project session folders changed', reference: 'Run ID', actions: bell },
 } as const satisfies Partial<Record<EventName<PublicSubject>, {
@@ -41,10 +42,22 @@ export const automationCatalog = {
     matching: 'Use an exact listed name and a source from list_event_sources. No wildcards.',
   },
   events: PUBLIC_EVENTS, actions: EVENT_ACTIONS,
+  workflows: {
+    reports: 'For agent.output.ready to agent.run, set reports with 1–8 ordered source IDs including source first, days (0 Sunday), deadline HH:MM and timeZone. Wait for all on the same local date. One local notice if no attempt by the deadline. Revoke any member to cancel the whole group.',
+    night: 'Use shift.night.completed with night:schedule for future scheduled runs and a local missed notice. shift.completed covers a single run.',
+  },
   examples: ['After Research publishes a successful report, send it to Briefing.', 'Notify me in Orbit when Briefing finishes.'],
 }
 
+export interface ReportWindow {
+  sources: string[]
+  deadline: string
+  days: number[]
+  timeZone: string
+}
+
 export interface EventIntent {
+  reports?: ReportWindow
   topic: PublicTopic
   source: string
   action: EventAction

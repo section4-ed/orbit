@@ -23,6 +23,32 @@ Search returns reviewed descriptions even when a session cannot act. The session
 
 Revoke through **Agents → Manage agent → Manage triggers** or request the same connection with `enabled` set to false. Revocation cancels pending rows. Prompts already sent stay in their conversations. A plan revision removes affected links. Review the impact, reread each changed agent and request fresh connections individually. A new approval only covers future work.
 
+## Wait for reports or a scheduled Night shift
+
+> On weekdays, start Briefing when both Market Scan and Support Digest are ready. If Briefing hasn’t started by 8 AM New York time, let me know in Orbit.
+
+Propose **one** `agent.output.ready` → `agent.run` connection with `reports`. Separate connections
+would start Briefing independently. Put the first source ID in `source` and all 1–8 distinct IDs in
+`reports.sources`, in reading order. Use `days: [1, 2, 3, 4, 5]` (Sunday is 0), `deadline: "08:00"`
+(after midnight) and `timeZone: "America/New_York"`. All agents need approval in the same project.
+
+Orbit uses the latest eligible report per source. Runs must start and publish after approval on
+the same selected local date, before the cutoff. Orbit claims all reports with one receiving attempt.
+If there is no attempt by the cutoff, Orbit saves one local notice for that window. It never sends a
+partial briefing. An attempt can still fail, so check Recent runs. Revoking any member removes the
+whole group. A separate clock on Briefing can still start it unless paused.
+
+> After each successful scheduled Night shift, have Release Review check the project’s test results.
+
+Enable scheduled starts first. Select `shift.night.completed` with `night:schedule`. Approval covers
+future slots only. All items must succeed in the approved project before the next workday starts
+(or within 12 hours when there are no workdays). Manual, stopped and mixed-project runs cannot
+start Release Review. The receiver gets a run ID. It must find any test results in its approved
+project. A missed slot can produce one local notice per subscription. Changing the schedule or
+workday timing retires the approval. Review a new connection to follow the changed schedule.
+
+Orbit checks overdue deadlines when running again. Notices stay on this Mac.
+
 ## Find a source and explain a missed run
 
 Ask “Which agents can send a report to Briefing?” in the project session. Read `orbit_events` for
@@ -30,7 +56,7 @@ the allowed responses, then call `list_event_sources` with `topic` set to `agent
 Each call checks up to 24 candidates. Follow `nextCursor` as `cursor` until null, even on an empty page.
 Agent names are data. Other sources return typed IDs only, keeping task text and prompts private.
 Confirm the ID if there are several plausible matches. Candidates can change before review.
-A shift ID refers to one run. It cannot subscribe to future runs of a schedule.
+A shift ID refers to one run. Choose the separate Night shift source to follow the schedule.
 
 For “Why didn’t Briefing run?”, find the saved link with `list_event_subscriptions` and pass its
 `subscriptionId` to `explain_event_subscription` in the same project. Read eligibility first.
@@ -56,6 +82,7 @@ managed schedule review for changes. Report incomplete results if the list was t
 | `agent.run.failed` | Approved agent ID | Follow up on a confirmed failed turn or notify locally |
 | `task.completed` | `task:<id>` | Follow up or notify when a project task is marked done |
 | `shift.completed` | `shift:<run-id>` | Follow up or notify when a single-project shift finishes without being stopped |
+| `shift.night.completed` | `night:schedule` | Follow up or notify on a successful scheduled Night shift in one project |
 | `shift.item.completed` | `shift-item:<id>` | Follow up or notify when that item reaches done |
 | `session.attention.required` | `run:<id>` | Notify on a new question or approval in a session with a verified launch folder |
 | `project.changed` | `run:<id>` | Notify when the session's extra project folders change |
@@ -90,7 +117,7 @@ after restart. Live UI signals and transport messages stay with their owners.
 
 [SQLite delivery](../packages/events/index.ts) commits the event and fan-out in the source transaction. A matching subscription includes scope, source, topic and destination. Agent runs also snapshot subscribers when the attempt starts. The report must be nonempty and end with `Run complete.` alone on its last line. Orbit checks the settled turn, pending requests, child work and answer digest. The receiving prompt treats the report as untrusted data.
 
-[The dispatcher](../src/main/agents/eventDelivery.ts) wakes after commit and on startup or resume, reads 16 due rows at a time and schedules one deadline. The receiver rechecks approval, current folder identity and source. A cycle or duplicate edge is rejected. Busy receivers retry after one, two and four minutes. A failed private intake retries after one, two and four seconds. Each startup can recover up to 100 exhausted, unclaimed receipts per private route within the original seven-day window. It prioritizes the fewest previous retries. A failed Tasks receipt expires with its event. A claim and its destination write commit together. Once a provider send might have happened, inspect the attempt instead of replaying it. History returns the latest 20 rows per subscription and ages out after seven days in bounded batches.
+[The dispatcher](../src/main/agents/eventDelivery.ts) wakes after commit and on startup or resume, reads 16 due rows at a time and schedules one deadline. The receiver rechecks approval, current folder identity and source. A cycle or duplicate edge is rejected. Busy receivers retry after one, two and four minutes. A report group keeps retrying every four minutes until its cutoff and wakes when the receiving agent’s turn ends. A failed private intake retries after one, two and four seconds. Each startup can recover up to 100 exhausted, unclaimed receipts per private route within the original seven-day window. It prioritizes the fewest previous retries. A failed Tasks receipt expires with its event. A claim and its destination write commit together. Once a provider send might have happened, inspect the attempt instead of replaying it. History returns the latest 20 rows per subscription and ages out after seven days in bounded batches.
 
 [Private routes](../src/main/automation/privateRegistry.ts) never appear in session discovery. Tasks stores a provider-qualified receipt alongside a live completion or outside observation. It prepares a bounded history read when needed and commits queue insertion and receipt removal with the claim. Off-mode marks advance without backfill. Calendar settlement retains an attempt reference and digest. Plan checks the current binding, day, active account, exclusions, revocation and freshness before merging into the saved day. Manual meetings, identities and notes survive. Mac and authorized phone reads use the same saved projection. Existing reviewed plugin card changes remain live, scoped to the approved activation. They cannot create agent triggers.
 

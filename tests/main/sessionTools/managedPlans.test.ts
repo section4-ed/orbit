@@ -321,3 +321,43 @@ it('distinguishes an active independent clock from coincident schedules without 
   expect(info.independentClock).toMatchObject({ time: '09:00', timeZone: expect.any(String) })
   expect(changes()).toBe(before)
 })
+
+it('reviews the entire ordered report group, verifies both inputs and revokes from either member', async () => {
+  db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
+  const a = configured('Research')
+  const b = configured('Analytics')
+  const target = configured('Briefing')
+  const reports = { sources: [a.id, b.id], days: [1, 2, 3, 4, 5], deadline: '08:00', timeZone: 'America/New_York' }
+  for (const invalid of [{ sources: [a.id, a.id] }, { days: [] }, { timeZone: 'Not a zone' }, { deadline: '28:10' }, { extra: true }])
+    await expect(connect(a, target, { reports: { ...reports, ...invalid } })).rejects.toThrow()
+  const { result, review } = await connect(a, target, { reports })
+  expect(review.event).toMatchObject({ reports, sourceLabel: expect.stringMatching(/Research.*Analytics/) })
+  expect(JSON.parse(await call('list_event_subscriptions', {})).entries).toHaveLength(0)
+  await chat.answer(caller, review.id, true)
+  await result
+  const { entries } = JSON.parse(await call('list_event_subscriptions', {}))
+  expect(entries).toHaveLength(2)
+  for (const { subscriptionId } of entries)
+    expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
+      .toMatchObject([{ eligible: true, reports, nextDeadline: expect.any(Number) }])
+  const revoke = await connect(b, target, { enabled: false })
+  expect(revoke.review.event?.reports).toEqual(reports)
+  await chat.answer(caller, revoke.review.id, true)
+  await revoke.result
+  expect(JSON.parse(await call('list_event_subscriptions', {})).entries).toHaveLength(0)
+})
+
+it('discovers and approves a recurring Night shift separately from an exact run', async () => {
+  db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
+  const target = configured('Morning review')
+  const topic = 'shift.night.completed'
+  const source = 'night:schedule'
+  expect(JSON.parse(await call('list_event_sources', { topic })).entries).toMatchObject([{ source }])
+  const proposal = await connect(target, target, { topic, source })
+  expect(proposal.review.event).toMatchObject({ topic, source, sourceVersion: expect.any(String) })
+  await chat.answer(caller, proposal.review.id, true)
+  await proposal.result
+  const [{ subscriptionId }] = JSON.parse(await call('list_event_subscriptions', {})).entries
+  expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
+    .toMatchObject([{ eligible: true, topic, source }])
+})

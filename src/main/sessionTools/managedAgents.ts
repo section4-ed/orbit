@@ -278,7 +278,7 @@ export class ManagedAgentConversation {
     const { models, binding, ...state } = this.managed.state(draft, caller)
     const bindingVersion = binding?.token ?? null
     if (tool === 'request_event_subscription') {
-      only(args, [...REF, 'projectFolder', 'topic', 'source', 'action', 'enabled', 'pauseSchedule'])
+      only(args, [...REF, 'projectFolder', 'topic', 'source', 'action', 'enabled', 'pauseSchedule', 'reports'])
       if (!caller || !project || run.ended || !binding || binding.token !== args.bindingVersion)
         throw new Error('Read the approved agent in a started project session again.')
       if (typeof args.enabled !== 'boolean' || (args.pauseSchedule !== undefined && typeof args.pauseSchedule !== 'boolean'))

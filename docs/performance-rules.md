@@ -46,6 +46,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Searching for an inbox reply session reads the projection only on input. Count reads in
   `tests/renderer/Workflows.test.tsx`. Calendar setup rechecks only its unbound proposals on configuration
   changes and skips them on pause and hourly runs (`tests/renderer/Agents.test.tsx`).
+  Count composer intervals with “keeps one agent example timer only while visible and idle” in
+  `tests/renderer/AgentWorkflowExample.test.tsx`. Focus, hover and reduced motion also pause rotation.
   The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
   A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
@@ -98,7 +100,14 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/plugins/updates.test.ts`, `tests/renderer/quietUpdates.test.tsx`, `tests/main/tickets/refresh.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
 - **Local event delivery follows subscriptions.** Match the project, source and topic by index. Keep one deadline
-  for pending retries and no recurring event timer. Count scoped wakes, claims, exhausted intake retries and payload cleanup in
+  across pending retries, report windows and scheduled Night shifts. Cache the earliest recurring deadline
+  between changes and drain indexed batches when due. See “seeks indexed deadlines and processes a bounded
+  batch regardless of future groups” in `tests/main/automation/reportGroups.test.ts` and “Bounds overdue
+  Night shift recovery to indexed due slots” in `tests/main/automation/night.test.ts`. Count busy group
+  retries with “keeps one pending retry when a report receiver stays busy beyond ordinary delivery retries”
+  and “wakes only the busy report receiver when it settles seconds before the cutoff” in
+  `tests/main/managedRuns.test.ts`.
+  Count scoped wakes, claims, exhausted intake retries and payload cleanup in
   `tests/main/automation/dispatch.test.ts`. Count zero writes and wakes for rejected topics in
   `tests/main/automation/namespace.test.ts`, one wake across duplicate receipts in
   `tests/main/automation/candidatePublishers.test.ts`, terminal occurrences in

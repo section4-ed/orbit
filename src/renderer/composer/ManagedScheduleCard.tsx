@@ -1,3 +1,4 @@
+import { DAY_SHORT } from '../../shared/schedule'
 import { PUBLIC_EVENTS } from '../../shared/automation'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
@@ -37,7 +38,9 @@ function reviewCopy(request: ManagedRequest) {
   const { event } = request
   if (event) {
     const notice = event.action === 'notification.create'
-    const effect = !event.enabled ? 'Cancel pending deliveries. Work already handed off stays in its conversation.'
+    const effect = !event.enabled ? (event.reports ? 'Cancel the entire report group and its missed notices. ' : '') +
+      'Cancel pending deliveries. Work already handed off stays in its conversation.'
+      : event.reports ? 'Share all same-day reports with the receiving provider and start one run. If no run starts before the deadline, save a local notice instead.'
       : notice ? 'Save a notice in the Orbit bell. No report will be sent to a provider.'
         : event.topic === 'agent.output.ready' ? 'Send the successful report to this agent’s provider and start a run.'
           : 'Start this agent with the event type and source ID only.'
@@ -241,6 +244,9 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
             {request.event && <Text variant="body-sm">
               <strong>{PUBLIC_EVENTS[request.event.topic].evidence}</strong> · {request.event.sourceLabel} → {request.event.action === 'notification.create'
                 ? 'Orbit bell' : request.draft.definition.name + ' · ' + request.config?.provider + ' · ' + request.config?.model}
+            </Text>}
+            {request.event?.reports && <Text variant="body-sm">
+              {request.event.reports.days.map(day => DAY_SHORT[day]).join(', ')} before {request.event.reports.deadline} ({request.event.reports.timeZone})
             </Text>}
             {!!request.disconnected?.length && <div>
               <Text variant="body-emphasis-sm">These connections will be removed. Review each one again to restore it.</Text>

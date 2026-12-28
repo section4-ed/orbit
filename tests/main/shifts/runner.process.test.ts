@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,9 @@ import { dirname, join } from 'node:path'
 import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createEventBus } from '../../../packages/events'
+import { approveNight, initializeNight, nightSource } from '../../../src/main/automation/night'
+import { folderIdentity } from '../../../src/main/automation/sources'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { sessionToolHandlers } from '../../../src/main/sessionTools/tools'
@@ -18,14 +22,14 @@ import type { CheckResult, runCheck } from '../../../src/main/shifts/check'
 import { shiftMessage, ShiftRunner, waitingForAccess } from '../../../src/main/shifts/runner'
 import { workspaceRoot, workspacesDir } from '../../../src/main/shifts/workspace'
 import { jobsText, setOwnRecord } from '../../../src/main/store/external'
-import { openDb } from '../../../src/main/store/db'
+import { afterCommit, openDb, transaction } from '../../../src/main/store/db'
 import { createRun as createSessionRun, getRun as getSession, listChildRuns, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { addItem, createRun as createShiftRun, getRun, groupItems, runItem, shiftsState } from '../../../src/main/store/shifts'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { sessionLink } from '../../../src/shared/orbitLinks'
-import type { WorkSchedule } from '../../../src/shared/schedule'
-import { DEFAULT_SHIFT_SETTINGS, NIGHT_GROUP_ID, type NewShiftItem, type ShiftRunItem, type ShiftSettings } from '../../../src/shared/shifts'
+import { SCHEDULE_KEY, type WorkSchedule } from '../../../src/shared/schedule'
+import { DEFAULT_SHIFT_SETTINGS, NIGHT_GROUP_ID, SHIFT_SETTINGS_KEY, type NewShiftItem, type ShiftRunItem, type ShiftSettings } from '../../../src/shared/shifts'
 import type { Run } from '../../../src/shared/types'
 import { shortOrbitHome, waitUntil } from '../../processes'
 import { finishedShiftItem } from './fixtures'
@@ -876,6 +880,30 @@ describe('ShiftRunner', () => {
       await waitUntil(() => expect(started()).toHaveLength(1))
       expect(getSetting(db, 'shifts.nightSlot')).toBe(String(at(1)))
       expect(db.prepare('SELECT count(*) AS n FROM shift_runs').get()).toEqual({ n: 1 })
+    })
+
+    it('binds its Night subscription only when the scheduled slot and run commit together', async () => {
+      const bus = createEventBus({ db, transaction, afterCommit, wake: () => {}, now: () => clock! })
+      initializeNight(db)
+      setSetting(db, SCHEDULE_KEY, JSON.stringify(schedule))
+      setSetting(db, SHIFT_SETTINGS_KEY, JSON.stringify(settings))
+      const sub = randomUUID()
+      transaction(db, () => {
+        bus.subscribe({ id: sub, scope: folderIdentity(repo)!, topic: 'shift.night.completed', source: 'night:schedule', target: randomUUID() })
+        approveNight(db, sub, nightSource(db).sourceVersion, at(1) - 1, repo)
+      })
+      const item = add()
+      clock = at(3)
+      db.exec(`CREATE TRIGGER fail_night_slot BEFORE INSERT ON settings WHEN NEW.key = 'shifts.nightSlot'
+        BEGIN SELECT RAISE(ABORT, 'slot write failed'); END`)
+      await runner.reconcile()
+      const bindings = () => db.prepare('SELECT sub, starts, runId FROM night_launches').all()
+      expect(bindings()).toEqual([])
+      expect(shiftsState(db).active).toEqual([])
+      db.exec('DROP TRIGGER fail_night_slot')
+      await runner.reconcile()
+      await waitForStart(item.id)
+      expect(bindings()).toEqual([{ sub, starts: at(1), runId: rowOf(item.id).shiftRunId }])
     })
 
     it('uses up a slot that came while Night shift was empty: work added after it waits for the next night', async () => {

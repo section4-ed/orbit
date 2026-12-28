@@ -3,6 +3,8 @@ import type { Delivery } from '../../../packages/events'
 import { consume, eventBus, listen, route } from '../automation/dispatch'
 import { consumeTurn, prepareTurn } from '../foryou/queue'
 import { consumeCalendar } from '../automation/calendar'
+import { drainNight, initializeNight, nextNightDeadline } from '../automation/night'
+import { drainReports, initializeReports, nextReportDeadline, wakeReportReceiver } from '../automation/reportGroups'
 import { owner } from '../automation/subscriptions'
 
 const INTAKE_FAILURE = 'Local intake failed.'
@@ -13,6 +15,7 @@ export class EventDelivery {
   readonly bus
   private timer?: ReturnType<typeof setTimeout>
   private active = false
+  private deadline = Infinity
   private draining = false
 
   constructor(
@@ -24,8 +27,13 @@ export class EventDelivery {
     private readonly changed: (target: string) => void,
     private readonly readHistory: Parameters<typeof prepareTurn>[2],
     private readonly prepareCalendar: () => Promise<void> | undefined,
+    private readonly missed?: (sub: string) => void,
   ) {
     this.bus = eventBus(db, now)
+    if (missed) {
+      initializeReports(db)
+      initializeNight(db)
+    }
   }
 
   private unsubscribe?: () => void
@@ -36,7 +44,7 @@ export class EventDelivery {
     for (const topic of ['session.turn.completed', 'calendar.snapshot.ready'])
       this.bus.recoverUnclaimed('internal:' + topic, INTAKE_FAILURE)
     this.active = true
-    this.wake()
+    this.deadlinesChanged()
   }
 
   stop() {
@@ -45,11 +53,22 @@ export class EventDelivery {
     clearTimeout(this.timer)
   }
 
+  // An ordinary delivery wake only needs the indexed bus lookup. Recompute the two
+  // recurring cursors on approval, cancellation, startup and when a deadline fires.
+  deadlinesChanged() {
+    if (this.missed) this.deadline = Math.min(nextReportDeadline(this.db) ?? Infinity, nextNightDeadline(this.db) ?? Infinity)
+    this.wake()
+  }
+
+  receiverSettled(runId: string) {
+    if (Number.isFinite(this.deadline) && wakeReportReceiver(this.db, runId, this.now())) this.wake()
+  }
+
   wake() {
     if (!this.active || this.draining || this.quitting()) return
     clearTimeout(this.timer)
-    const due = this.bus.nextDue()
-    if (due === null) return
+    const due = Math.min(this.bus.nextDue() ?? Infinity, this.deadline)
+    if (!Number.isFinite(due)) return
     this.timer = setTimeout(() => void this.drain(), Math.max(0, Math.min(due - this.now(), 2 ** 31 - 1)))
     this.timer.unref()
   }
@@ -58,6 +77,16 @@ export class EventDelivery {
     if (!this.active || this.quitting()) return
     this.draining = true
     try {
+      if (this.missed && this.deadline <= this.now()) {
+        try {
+          drainReports(this.db, this.now(), this.missed)
+          drainNight(this.db, this.now(), this.missed)
+          this.deadlinesChanged()
+        } catch (error) {
+          console.warn('[orbit] could not settle automation deadlines', error)
+          this.deadline = this.now() + 60_000
+        }
+      }
       for (const delivery of this.bus.pending(16)) {
         if (!this.active || this.quitting()) break
         try {

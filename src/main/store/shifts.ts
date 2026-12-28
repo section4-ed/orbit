@@ -28,6 +28,7 @@ import {
   type ShiftsState,
 } from '../../shared/shifts'
 import { publishLocal } from '../automation/dispatch'
+import { finishNightRun, suppressNightRun } from '../automation/night'
 import { sourceFolder } from '../automation/sources'
 import { isInside, realOrResolved } from '../paths'
 import { ACTIVE_STATUSES } from '../../shared/status'
@@ -514,6 +515,7 @@ export function finishSettledRuns(db: DatabaseSync, now = Date.now()): string[] 
       const source = `shift:${id}`
       const folder = sourceFolder(db, 'shift.completed', source)
       if (folder) publishLocal(db, 'shift.completed', folder, source, `${source}:${now}`)
+      finishNightRun(db, id, now)
     }
     return rows.map(({ id }) => id)
   })
@@ -527,6 +529,7 @@ export function finishSettledRuns(db: DatabaseSync, now = Date.now()): string[] 
 export function stopRun(db: DatabaseSync, shiftRunId: string, now = Date.now()): boolean {
   return transaction(db, () => {
     if (stmt(db, 'UPDATE shift_runs SET stopped_at = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL').run(now, now, shiftRunId).changes !== 1) return false
+    suppressNightRun(db, shiftRunId)
     stmt(db, `UPDATE shift_items SET phase = 'stopped', phase_detail = NULL WHERE shift_run_id = ? AND phase IN ('waiting', ${ACTIVE_SQL})`).run(shiftRunId)
     return true
   })

@@ -27,7 +27,7 @@ export const isTime = (v: unknown): v is string => typeof v === 'string' && TIME
 /** Minutes past midnight of an "HH:MM" time. */
 export const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
 
-function isTimeZone(v: unknown): v is string {
+export function isTimeZone(v: unknown): v is string {
   if (typeof v !== 'string' || v === '') return false
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: v })

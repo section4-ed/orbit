@@ -158,7 +158,7 @@ export interface ManagedBinding extends ManagedConfig {
 }
 
 export interface AgentTriggers {
-  sources: Array<Revision & { name: string; enabled: boolean }>
+  sources: Array<Revision & { name: string; enabled: boolean; grouped?: boolean }>
   additional?: Array<EventIntent & { id: string }>
   history: Array<{ source: string; topic?: string; bell?: boolean; state: 'pending' | 'claimed' | 'failed'; reason: string | null }>
 }

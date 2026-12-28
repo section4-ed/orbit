@@ -987,6 +987,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         if (run.provider === 'copilot' && run.nativeRef) readCopilotUsage(run.nativeRef)
         turnWaits.turnEnded(run)
         shifts.turnEnded(run)
+        managed.runs.receiverSettled(run.id)
       },
       onThreadChanged: (run) => broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: run.id }) }),
       // A run Orbit started or resumed found its folder there; a stat can work without macOS's grant, so a guarded folder

@@ -81,7 +81,9 @@ function openEngine() {
   db = openDb(join(root, 'orbit.db'))
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {}, {
+  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {
+    onTurnEnded: run => managed.receiverSettled(run.id),
+  }, {
     onManagedTurn: (id, runId, turn) => {
       onManagedTurn(id, runId)
       managed.turnSettled(id, runId, turn)
@@ -3077,4 +3079,127 @@ it('runs a failure follow-up with the source ID only and never discloses failure
   const prompt = provider.callsOf('start')[1]!.firstMessage
   expect(prompt).toContain('agent.run.failed')
   expect(prompt).not.toContain('private diagnostic')
+})
+
+function connectBriefing() {
+  clock = local(18, 6)
+  const research = approve(false, { ...PLAN, name: 'Research' })
+  const analysis = approve(false, { ...PLAN, name: 'Analysis' })
+  const target = agents.save(MORNING_BRIEF)
+  managed.configure(target, null, { ...config, provider: 'codex', model: CODEX_MODEL })
+  const reports = { sources: [research.id, analysis.id], days: [1, 2, 3, 4, 5],
+    deadline: '08:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+  const review = managed.reviewEvent(target, { source: research.id, topic: 'agent.output.ready',
+    action: 'agent.run', reports }, true, false)
+  managed.applyEvent(target, token(target), review)
+  const project = projectFolder(config.folder)
+  return { research, analysis, target, project, reports }
+}
+
+it('combines same-day reports once in approval order after restart, even when the last listed source finishes first', async () => {
+  const { research, analysis, target, project, reports } = connectBriefing()
+  const [group] = managed.eventTriggers(target).additional!
+  expect(group.reports).toEqual(reports)
+  expect(managed.state(target).binding?.triggerCount).toBe(1)
+  expect(managed.explain(project, group.id)).toMatchObject({ reports, nextDeadline: local(18, 8) })
+  clock = local(18, 7)
+  managed.start()
+  await managed.runNow(analysis, token(analysis))
+  completeReport(managed.state(analysis).runId!, 'Analysis result\nRun complete.')
+  await vi.waitFor(() => expect(eventBus(db).history(target.id)).toMatchObject([{ state: 'pending', due: local(18, 8) }]))
+  expect(codex.callsOf('start')).toHaveLength(0)
+  managed.dispose()
+  db.close()
+  openEngine()
+  managed.start()
+  await managed.runNow(research, token(research))
+  completeReport(managed.state(research).runId!, 'Research result\nRun complete.')
+  await vi.waitFor(() => expect(codex.callsOf('start')).toHaveLength(1))
+  const prompt = codex.callsOf('start')[0].firstMessage
+  expect(prompt).toMatch(/Research result[\s\S]+Analysis result/)
+  const rows = eventBus(db).history(target.id)
+  expect(rows).toHaveLength(2)
+  expect(rows.every(row => row.state === 'claimed' && row.attempt === rows[0].attempt)).toBe(true)
+  expect(managed.state(target).history).toHaveLength(1)
+  expect(managed.explain(project, group.id)).toMatchObject({ nextDeadline: local(21, 8) })
+})
+
+it('keeps one pending retry when a report receiver stays busy beyond ordinary delivery retries', async () => {
+  const { research, analysis, target } = connectBriefing()
+  clock = local(18, 7)
+  await managed.runNow(target, token(target))
+  const receiver = managed.state(target).runId!
+  for (const input of [research, analysis]) {
+    await managed.runNow(input, token(input))
+    completeReport(managed.state(input).runId!)
+  }
+  managed.start()
+  for (const [minute, next] of [[0, 1], [1, 3], [3, 7], [7, 11]]) {
+    clock = local(18, 7, minute)
+    managed.wakeEvents()
+    await vi.waitFor(() => {
+      const rows = eventBus(db).history(target.id)
+      expect(rows.filter(row => row.state === 'pending').map(row => row.due).sort())
+        .toEqual([local(18, 7, next), local(18, 8)])
+    })
+  }
+  expect(codex.callsOf('send')).toHaveLength(0)
+  clock = local(18, 7, 10)
+  codex.emit(receiver, { type: 'turn.completed' })
+  clock = local(18, 7, 11)
+  managed.wakeEvents()
+  await vi.waitFor(() => expect(codex.callsOf('send')).toHaveLength(1))
+  expect(eventBus(db).history(target.id).every(row => row.state === 'claimed')).toBe(true)
+})
+
+it.each(['managed', 'personal'])('wakes only the busy report receiver when it settles seconds before the cutoff (%s)', async turn => {
+  const { research, analysis, target } = connectBriefing()
+  clock = local(18, 7, 59) + 15_000
+  await managed.runNow(target, token(target))
+  const receiver = managed.state(target).runId!
+  if (turn === 'personal') {
+    codex.emit(receiver, { type: 'turn.completed' })
+    await supervisor.continueRun(receiver, { text: 'Explain the last briefing', images: [] })
+  }
+  const sends = codex.callsOf('send').length
+  for (const input of [research, analysis]) {
+    await managed.runNow(input, token(input))
+    completeReport(managed.state(input).runId!)
+  }
+  managed.start()
+  const rows = () => eventBus(db).history(target.id)
+  await vi.waitFor(() => expect(rows().map(row => row.due)).toEqual([local(18, 8), local(18, 8)]))
+  clock += 15_000
+  codex.emit(receiver, { type: 'turn.completed' })
+  await vi.waitFor(() => expect(codex.callsOf('send')).toHaveLength(sends + 1))
+  expect(rows().filter(row => row.due === clock)).toHaveLength(1)
+  expect(rows().every(row => row.state === 'claimed')).toBe(true)
+})
+
+it('saves one local missed notice across wakes and revokes all report members together', async () => {
+  const { research, target, project } = connectBriefing()
+  const [group] = managed.eventTriggers(target).additional!
+  clock = local(18, 8)
+  managed.start()
+  const count = () => db.prepare('SELECT count(*) AS n FROM session_notices').get()!.n
+  await vi.waitFor(() => expect(count()).toBe(1))
+  managed.wakeEvents()
+  expect(managed.explain(project, group.id)).toMatchObject({ nextDeadline: local(21, 8) })
+  expect(() => managed.setEventTrigger(target, token(target), research, false)).toThrow(/whole report group/)
+  managed.setEventTrigger(target, token(target), { id: 'subscription:' + group.id, revision: 0 }, false)
+  expect(managed.subscriptions(project)).toMatchObject({ entries: [] })
+  expect(count()).toBe(1)
+  expect(codex.callsOf('start')).toHaveLength(0)
+})
+
+it('disconnects the entire window on an upstream revision including the parked contribution', async () => {
+  const { research, analysis, target } = connectBriefing()
+  managed.start()
+  await managed.runNow(analysis, token(analysis))
+  completeReport(managed.state(analysis).runId!)
+  await vi.waitFor(() => expect(eventBus(db).history(target.id)).toMatchObject([{ state: 'pending', due: local(18, 8) }]))
+  managed.revise(research, { ...PLAN, name: 'New Research' })
+  expect(eventBus(db).subscriptions(target.id)).toHaveLength(0)
+  expect(eventBus(db).history(target.id)).toMatchObject([{ state: 'failed' }])
+  expect(codex.callsOf('start')).toHaveLength(0)
 })

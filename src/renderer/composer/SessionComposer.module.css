@@ -115,7 +115,8 @@
    editing, including selection, composition and undo. */
 .input,
 .markdownDraft,
-.suggestion {
+.suggestion,
+.workflowExample {
   padding: var(--padding-xs);
   font-family: var(--font-font-family-body);
   font-size: var(--type-body-md-size);
@@ -230,6 +231,40 @@
 }
 
 .input::placeholder {
+  color: var(--fg-placeholder);
+}
+
+.editor[data-agent-design] {
+  container-type: inline-size;
+}
+
+.editor[data-agent-design] > .input {
+  min-height: calc(2lh + 2 * var(--padding-xs));
+}
+
+@container (width < 700px) {
+  .editor[data-agent-design] > .input { min-height: calc(3lh + 2 * var(--padding-xs)); }
+}
+
+@container (width < 500px) {
+  .editor[data-agent-design] > .input { min-height: calc(4lh + 2 * var(--padding-xs)); }
+}
+
+@container (width < 370px) {
+  .editor[data-agent-design] > .input { min-height: calc(5lh + 2 * var(--padding-xs)); }
+}
+
+.editor:has(> .workflowExample) > .input::placeholder {
+  color: transparent;
+}
+
+.workflowExample {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
   color: var(--fg-placeholder);
 }
 

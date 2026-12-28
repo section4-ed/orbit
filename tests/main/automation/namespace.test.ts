@@ -11,7 +11,7 @@ it('keeps stable public facts, host facts and action verbs in disjoint namespace
   const actions = Object.keys(EVENT_ACTIONS)
   expect(topics.sort()).toEqual([
     'agent.output.ready', 'agent.run.failed', 'project.changed', 'session.attention.required',
-    'shift.completed', 'shift.item.completed', 'task.completed',
+    'shift.completed', 'shift.item.completed', 'shift.night.completed', 'task.completed',
   ])
   expect(hidden.sort()).toEqual(['calendar.snapshot.ready', 'plugin.cards.changed', 'session.turn.completed'])
   expect(actions.sort()).toEqual(['agent.run', 'notification.create'])
@@ -23,7 +23,7 @@ it('keeps stable public facts, host facts and action verbs in disjoint namespace
 
 it('routes every catalog entry only to its declared actions and source kind', () => {
   for (const [topic, entry] of Object.entries(PUBLIC_EVENTS)) {
-    const source = entry.sourceKind === 'agent' ? 'example' : entry.sourceKind + ':example'
+    const source = entry.sourceKind === 'agent' ? 'example' : entry.sourceKind === 'night' ? 'night:schedule' : entry.sourceKind + ':example'
     const edge = { topic, source, scope: 'project', sub: 'test' }
     for (const [action, target] of [['agent.run', 'receiver'], ['notification.create', 'bell:receiver']] as const) {
       const resolve = () => route({ ...edge, target })

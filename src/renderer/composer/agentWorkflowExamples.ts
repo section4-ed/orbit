@@ -1,0 +1,17 @@
+export const agentWorkflowExamples = [
+  'Each weekday, wait for Market Scan and Support Digest until 8 AM local time. Brief me when both finish, or send a local Orbit notice if either misses the cutoff.',
+  'After each scheduled Night shift succeeds, have Release Review check the test results. Notify me in Orbit if the shift misses its deadline.',
+  'Every Friday at 3 PM, summarize open onboarding tasks in Studio and flag anything that has been waiting more than a week.',
+  'When the Website launch checklist task closes, have Launch Review check the release notes and list any missing owner or date.',
+  'When the Accessibility check finishes in Night shift, ask Release Review to summarize the remaining keyboard issues.',
+  'When this Maintenance shift finishes, notify me in Orbit so I can review its results.',
+  'If Support Digest fails, notify me in Orbit so I can investigate before the team meeting.',
+  'Every Monday at 9 AM, read the approved product notes and list three decisions that need an owner this week.',
+  'After Market Scan finishes, have Positioning Review compare its findings with our launch notes and draft three talking points.',
+  'Create a manual agent to compare the Atlas setup guide with a fresh install and list any steps the guide is missing.',
+  'On the first of each month, summarize recurring themes in the feedback folder and cite one example for each theme.',
+  'Each Friday, run Weekly Brief when Sales Digest is ready. Let me know if Weekly Brief hasn’t started by 3 PM.',
+  'Update Release Notes to group changes by what customers can do. Show me the revised draft before I approve it.',
+  'Pause the Friday Metrics schedule while we migrate dashboards. Keep the agent available for manual runs.',
+  'Every weekday at 4 PM, collect unanswered questions from the approved support notes. Draft replies for my review.',
+] as const

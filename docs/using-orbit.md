@@ -188,6 +188,14 @@ Select a recent run to see its details, or **View all** for the available histor
 
 Ask your provider in Orbit, “Run competitive research every weekday morning. Have Briefing wait for the report instead of running at 8 AM. Notify me when Briefing finishes.” Review the draft plans and providers. Approve the research schedule, the report handoff and the Orbit bell notification separately. In the handoff review, check whether the old schedule will pause. Ask Orbit to verify both schedules and the saved connections.
 
+The empty Agents composer cycles through workflow examples every 12 seconds. Hover or focus to
+hold one still. With Reduce Motion on, the example stays still. The examples never enter your draft.
+
+Try “Wait for Market Scan and Support Digest each weekday. Brief me when both are ready or
+notify me in Orbit if the briefing hasn’t started by 8 AM local time.” Review the sources together
+as one group. You can also follow future successful scheduled Night shifts. See
+[deadlines and Night shift](automation.md#wait-for-reports-or-a-scheduled-night-shift) for coverage.
+
 You can also ask for follow-ups when a project task, shift or shift item finishes, or an agent fails. Open **Manage triggers** to inspect the history and revoke a connection. After editing a plan, ask to restore each connection you still want and review the new proposal. See [events, actions and subscriptions](automation.md) for the four registries, supported sources and recovery steps.
 
 In **Agents**, open **Manage agent** on the receiving agent, choose **Manage triggers** and switch on a source. Both agents need approved plans in the same project. Future successful source runs share their final answer with the receiving agent’s provider. The private Calendar Agent stays separate. A receiving agent with Slack screening needs its scheduled check.

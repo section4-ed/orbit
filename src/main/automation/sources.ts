@@ -32,6 +32,7 @@ function taskFolder(db: DatabaseSync, id: string): string | undefined {
 // One wire format per source kind. The owner still verifies the live identity and approval.
 export function sourceId(topic: PublicTopic, source: string) {
   const kind = PUBLIC_EVENTS[topic].sourceKind
+  if (kind === 'night') return source === 'night:schedule' ? 'schedule' : undefined
   const prefix = kind === 'agent' ? '' : kind + ':'
   if (!source.startsWith(prefix)) return
   const id = source.slice(prefix.length)

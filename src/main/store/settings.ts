@@ -1,8 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { DetectedAgents } from '../../shared/agents'
 import { FOR_YOU_MODE_KEY } from '../../shared/foryou'
+import { SCHEDULE_KEY } from '../../shared/schedule'
 import { SENDING, sendingsOf, setupDone } from '../../shared/sending'
 import type { SettingKey } from '../../shared/settingKeys'
+import { SHIFT_SETTINGS_KEY } from '../../shared/shifts'
+import { invalidateNightSchedule } from '../automation/night'
 import { recordIntakeModeChange } from '../foryou/intakeSettings'
 import { afterCommit, stmt, transaction } from './sqlite'
 import { keepNotice } from './sessionNotices'
@@ -35,6 +38,13 @@ export function onSendingNotice(db: DatabaseSync, notice: () => void, detected: 
  */
 export function setSetting(db: DatabaseSync, key: SettingKey, value: string): void {
   const write = () => stmt(db, 'INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+  if (key === SHIFT_SETTINGS_KEY || key === SCHEDULE_KEY) {
+    transaction(db, () => {
+      write()
+      invalidateNightSchedule(db)
+    })
+    return
+  }
   const ids = sendingsOf(key)
   if (ids.length === 0) {
     write()

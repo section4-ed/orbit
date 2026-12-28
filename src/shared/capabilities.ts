@@ -33,11 +33,11 @@ export const CAPABILITIES = [
     'Compare with the last completed check in this managed conversation.', 'Use the same managed conversation and comparable evidence.',
     'A first or detached run may have no baseline. Check again after changing folder or model. Say when evidence is missing.', 'scope', ['managed-schedule', READ_TOOL, 'managed-triggers'], 2),
   feature('managed-triggers', 'Orbit', 'Run after another agent',
-    'agent trigger|agent dependency|dependent agent|schedule dependency|agent output ready', 'agents',
-    'Start a managed agent after a successful run of another agent, using its final answer.',
-    `In Agents, open Manage triggers on the receiving agent. In a session, use ${EVENT_TOOLS.request} if listed and review the proposal in the composer. Both agents need approved plans in the same project.`,
+    'agent trigger|agent dependency|dependent agent|schedule dependency|agent output ready|report group|wait for both reports|scheduled Night shift follow-up', 'agents',
+    'Start an agent after a successful report, a group of same-day reports or a scheduled Night shift.',
+    `In Agents, open Manage triggers on the receiving agent. In a session, use ${EVENT_TOOLS.request} if listed and review the proposal in the composer. Agents need approved plans in the same project. For several reports, propose one group with a deadline and a local missed notice.`,
     'The final answer goes to the receiving provider. Existing schedules run independently unless you review and pause them.',
-    'review', [EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule', 'managed-history', EVENT_TOOLS.list, EVENT_TOOLS.history, EVENT_TOOLS.sources, EVENT_TOOLS.explain], 3),
+    'review', [EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule', 'managed-history', EVENT_TOOLS.list, EVENT_TOOLS.history, EVENT_TOOLS.sources, EVENT_TOOLS.explain], 4),
   feature('managed-schedule', 'Orbit', 'Schedule recurring checks', 'weekly checks daily routine weekday morning briefing repeat scheduled reports automation', 'agents',
     'Use a local Orbit Managed schedule and its conversation for recurring work.', agent,
     'Review the schedule before enabling it. Orbit must be running on this Mac.', 'review', ['managed-triggers', PLAN_TOOL, 'managed-history', REMINDER_TOOL], 2),
@@ -101,11 +101,11 @@ export const CAPABILITIES = [
     'List existing event subscriptions within the caller’s managed-agent scope.', running,
     'A saved subscription provides configuration evidence. Check its current setup and delivery separately.',
     'scope', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.verify, EVENT_TOOLS.history]),
-  feature(EVENT_TOOLS.request, tool, 'Request an event subscription', 'subscribe|subscribe to events|new event subscription|set up a trigger|create subscription|configure trigger|change subscription|remove subscription|replace schedule', 'agents',
-    'Propose an approved local event subscription change for review in the requesting conversation’s composer.',
+  feature(EVENT_TOOLS.request, tool, 'Request an event subscription', 'subscribe|subscribe to events|new event subscription|set up a trigger|create subscription|configure trigger|change subscription|remove subscription|replace schedule|wait for all reports|report deadline|recurring night shift|missed run notice', 'agents',
+    'Propose a local subscription for review in the requesting conversation’s composer. A report group or recurring Night shift can include a missed deadline notice.',
     'Use the listed request tool with an eligible source and action in the same verified project. Review the exact change, including any requested schedule pause, in the composer.',
     'The request only proposes the change. The user applies it in Orbit.',
-    'review', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.list, EVENT_TOOLS.verify]),
+    'review', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.list, EVENT_TOOLS.verify], 2),
   feature(EVENT_TOOLS.verify, tool, 'Verify an event subscription', 'verify subscription|check subscription|confirm trigger|check trigger|verify dependency|trigger status', 'agents',
     'Check saved local setup and current eligibility for a subscription in the caller’s managed-agent scope.', running,
     'Use recorded delivery history for evidence of an actual delivery.',
@@ -241,6 +241,9 @@ function automationIntent(query: string): string | undefined {
     return EVENT_TOOLS.explain
 
   if (/\b(?:dont|do not|never) (?:notify|alert|tell|wait|start|launch|run|chain|use|send)\b/i.test(text)) return
+
+  if (/\bwait for (?:(?:both|all|multiple) (?:the )?report\b|(?:[\w-]+ ){1,5}and (?:[\w-]+ ){1,5}(?:until|by)\b)/i.test(text) ||
+      /\b(?:after|when) (?:each |every |the )?(?:scheduled|recurring) night shift\b/i.test(text)) return 'managed-triggers'
 
   const [before, after] = text.split(condition, 2).map(clause => clause.trim())
   if (after) {

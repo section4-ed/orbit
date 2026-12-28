@@ -575,3 +575,20 @@ it('shows the proposed data flow and schedule impact before a subscription can b
   fireEvent.click(dialog.getByRole('button', { name: 'Approve subscription' }))
   await waitFor(() => expect(api.answer).toHaveBeenCalledWith('run', 'connection', true))
 })
+
+it('shows the report sources, delivery deadline and fallback before the user grants access', async () => {
+  const { api, conversation, update } = mount()
+  conversation.request = {
+    id: 'group', action: 'configure', config, draft, timeZone: 'UTC',
+    event: { source: 'first', topic: 'agent.output.ready', sourceLabel: 'Research + Analysis', action: 'agent.run',
+      reports: { sources: ['first', 'second'], days: [1, 2], timeZone: 'America/New_York', deadline: '08:00' },
+      existingId: null, enabled: true, pauseSchedule: false },
+  }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Approve subscription' }))
+  expect(dialog.getByText(/Research \+ Analysis → Release check/)).toBeVisible()
+  expect(dialog.getByText(/Mon, Tue before 08:00 \(America\/New_York\)/)).toBeVisible()
+  expect(dialog.getByText(/save a local notice/)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+})

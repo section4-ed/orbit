@@ -382,3 +382,18 @@ it('does no repeat requirements work for unchanged or hidden inputs', async () =
     visibility.mockRestore()
   }
 })
+
+it('keeps grouped sources out of individual toggles and offers one group revocation', async () => {
+  const group: AgentTriggers = {
+    ...triggers, sources: triggers.sources.map(source => ({ ...source, grouped: true })),
+    additional: [{ id: 'window', topic: 'agent.output.ready', action: 'agent.run', source: buildRef.id,
+      reports: { sources: [buildRef.id, notesRef.id], days: [1, 2], timeZone: 'UTC', deadline: '08:00' } }],
+  }
+  const setEventTrigger = vi.fn()
+  setup('Assemble a report.', configured, { eventTriggers: async () => group, setEventTrigger })
+  const panel = await openTriggers()
+  expect(await panel.findByRole('switch', { name: /Build check/ })).toBeDisabled()
+  expect(panel.getByText(/Wait for Build check \+ Collect notes.*08:00/)).toBeVisible()
+  fireEvent.click(panel.getByRole('button', { name: 'Revoke group' }))
+  expect(setEventTrigger).toHaveBeenCalledWith(targetRef, 'saved', { id: 'subscription:window', revision: 0 }, false)
+})

@@ -91,6 +91,31 @@ describe('SessionComposer', () => {
     expect(draft.delegation).toBe('balanced')
   })
 
+  it('shows a visual agent example without making it part of the draft or its keyboard actions', async () => {
+    const mode = startMode({ interview: true })
+    render(<SessionComposer mode={mode} placeholder="Describe the work you want to hand off" />)
+    await screen.findByRole('button', { name: 'Folder: Scratch' })
+    const input = box() as HTMLTextAreaElement
+    const example = screen.getByText(/wait for Market Scan and Support Digest/)
+    expect(example).toHaveAttribute('aria-hidden', 'true')
+    expect(input).toHaveAccessibleDescription(/Describe the work you want to hand off.*8 AM local time/)
+    expect(input).toHaveValue('')
+    expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(true)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mode.onStart).not.toHaveBeenCalled()
+
+    act(() => input.focus())
+    type('Check Atlas on Fridays')
+    input.setSelectionRange(6, 11)
+    expect(input).toHaveFocus()
+    expect(input.selectionStart).toBe(6)
+    expect(input.selectionEnd).toBe(11)
+    expect(example).not.toBeInTheDocument()
+    expect(input).toHaveAccessibleDescription(/Describe the work you want to hand off.*8 AM local time/)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Check Atlas on Fridays' })))
+  })
+
   it('keeps the latest edit on Home and sends it immediately from the button', async () => {
     const draft = newDraft()
     const mode = startMode()

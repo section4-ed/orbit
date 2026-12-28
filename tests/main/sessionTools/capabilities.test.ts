@@ -60,6 +60,9 @@ describe('capability registry', () => {
 
   it.each([
     ['Have the briefing wait for the research report', 'managed-triggers'],
+    ['Wait for Market Scan and Support Digest until 8 AM local time', 'managed-triggers'],
+    ['Have my briefing wait for both reports', 'managed-triggers'],
+    ['After each scheduled Night shift succeeds, have Release Review check the test results', 'managed-triggers'],
     ['when my research finishes start my morning briefing', 'managed-triggers'],
     ['replace the 8 AM schedule with a dependency on research', 'managed-triggers'],
     ['When our research completes, then start the briefing', 'managed-triggers'],

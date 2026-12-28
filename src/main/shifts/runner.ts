@@ -15,7 +15,7 @@ import { errorMessage } from '../../shared/errors'
 import { runLink } from '../../shared/orbitLinks'
 import { homeRelative } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { nextWorkdayStart, previousWorkdayStart, type WorkSchedule } from '../../shared/schedule'
+import { previousWorkdayStart, type WorkSchedule } from '../../shared/schedule'
 import {
   ACTIVE_PHASES,
   assertShiftProvider,
@@ -31,6 +31,7 @@ import {
 } from '../../shared/shifts'
 import { isActive, type PendingKind, runWorking } from '../../shared/status'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
+import { bindNightRun, nightCutoff } from '../automation/night'
 import { heldBackUnder, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { gitDataMayBeTouched } from '../git/progress'
 import { coalesced, joinInFlight, serialByKey } from '../serial'
@@ -68,8 +69,6 @@ const WORKER_JOBS_RECHECK_MS = 60_000
 const MAX_TIMER_MS = 2 ** 31 - 1
 /** The last Night shift slot looked at (epoch ms), kept across launches: each is looked at once (nightDue). */
 const NIGHT_SLOT_KEY = 'shifts.nightSlot'
-/** A Night shift's cutoff when Settings > Shifts & schedule has no work day: this long after it starts. */
-const NO_WORKDAY_CUTOFF_MS = 12 * 3_600_000
 /** How much of a failed check's output the repair message carries. */
 const REPAIR_TAIL_CHARS = 4_000
 
@@ -243,7 +242,7 @@ export class ShiftRunner {
    */
   start(groupId: string): ShiftRun {
     const now = this.now()
-    const run = createRun(this.db, groupId, groupId === NIGHT_GROUP_ID ? this.cutoffAfter(now) : null, now)
+    const run = createRun(this.db, groupId, groupId === NIGHT_GROUP_ID ? nightCutoff(this.deps.schedule(), now) : null, now)
     this.deps.changed()
     void this.pump()
     return run
@@ -751,11 +750,6 @@ export class ShiftRunner {
     void this.perItem(itemId, fn).catch((err: unknown) => this.log(`[orbit] shift item ${itemId}: ${errorMessage(err)}`))
   }
 
-  /** A run that starts at `at` stops starting items at the next workday start, else 12 hours on. */
-  private cutoffAfter(at: number): number {
-    return nextWorkdayStart(this.deps.schedule(), at) ?? at + NO_WORKDAY_CUTOFF_MS
-  }
-
   /**
    * Starts Night shift for the latest slot that came (Settings > Shifts), once, while its cutoff has not passed: the
    * scheduled start, or a catch-up for one Orbit was not running or awake for. True when it started a run; an empty
@@ -771,11 +765,12 @@ export class ShiftRunner {
     try {
       return transaction(this.db, () => {
         if (slot <= Number(getSetting(this.db, NIGHT_SLOT_KEY))) return false
-        const cutoff = this.cutoffAfter(slot)
+        const cutoff = nightCutoff(this.deps.schedule(), slot)
         let started = false
         if (now < cutoff) {
           try {
-            createRun(this.db, NIGHT_GROUP_ID, cutoff, now)
+            const run = createRun(this.db, NIGHT_GROUP_ID, cutoff, now)
+            bindNightRun(this.db, run, slot, cutoff, now)
             started = true
           } catch (err) {
             if (!(err instanceof EmptyShiftGroupError)) throw err

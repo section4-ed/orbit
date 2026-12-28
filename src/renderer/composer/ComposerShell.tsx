@@ -13,6 +13,8 @@ import { ShiftAdded, useAddToShift, type ShiftAdd } from '../shifts/ShiftLinks'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useVoiceFor } from '../voice/VoiceProvider'
+import { AgentWorkflowExample } from './AgentWorkflowExample'
+import { agentWorkflowExamples } from './agentWorkflowExamples'
 import { AttachmentProblem, AttachmentStrip } from './Attachments'
 import { ComposerDecorations, DraftPreviews } from './ComposerDecorations'
 import { ComposerMarkdown, type DraftLink } from './composerMarkdown'
@@ -62,6 +64,8 @@ export interface ComposerShellProps extends ShellProps {
   lead?: ReactNode | ((confirm: ConfirmSubmission) => ReactNode)
   /** When a send needs explicit confirmation, require the named button instead of Enter in the box. */
   confirmSend?: string
+  /** Agent design has example requests instead of the ordinary empty-state text. */
+  agentDesign?: boolean
   /** A reply's session cost, at the row's right end. */
   cost?: ReactNode
   /**
@@ -118,6 +122,7 @@ export function ComposerShell({
   commands,
   lead = null,
   confirmSend,
+  agentDesign = false,
   cost = null,
   onSend,
   onShell,
@@ -300,6 +305,8 @@ export function ComposerShell({
           prompts={prompts}
           placeholder={placeholder}
           suggestion={empty && readyToSend && !voice.on && suggestion?.id !== dismissed ? suggestion : null}
+          agentDesign={agentDesign}
+          showWorkflowExample={agentDesign && empty && !sending && !voice.on}
           label={label}
           canSend={canSend}
           typingShell={typingShell}
@@ -395,7 +402,8 @@ interface InputActions {
 }
 
 function ComposerInput({
-  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, confirmSend, deliver, clearShift,
+  actions, draft, commands, prompts, placeholder, suggestion, agentDesign, showWorkflowExample,
+  label, canSend, typingShell, confirmSend, deliver, clearShift,
 }: {
   actions: RefObject<InputActions>
   draft: Draft
@@ -403,6 +411,8 @@ function ComposerInput({
   prompts: () => readonly string[]
   placeholder: string
   suggestion: ComposerShellProps['suggestion']
+  agentDesign: boolean
+  showWorkflowExample: boolean
   label?: string
   canSend: boolean
   typingShell: boolean
@@ -411,6 +421,8 @@ function ComposerInput({
   clearShift?: () => void
 }) {
   const [text, setText] = useDraft(draft)
+  const [focused, setFocused] = useState(false)
+  const [hovered, setHovered] = useState(false)
   const slash = useSlashMenu({
     text,
     setText,
@@ -509,7 +521,12 @@ function ComposerInput({
   return (
     <>
       <SlashMenu menu={slash} />
-      <div className={styles.editor}>
+      <div
+        className={styles.editor}
+        data-agent-design={agentDesign || undefined}
+        onPointerEnter={agentDesign ? () => setHovered(true) : undefined}
+        onPointerLeave={agentDesign ? () => setHovered(false) : undefined}
+      >
         {nativeGeometry && !typingShell && <ComposerDecorations boxRef={boxRef} markdown={markdown} text={text} />}
         {mirror && (
           <div ref={decorations} className={styles.markdownDraft} aria-hidden>
@@ -524,12 +541,16 @@ function ComposerInput({
           rows={1}
           className={styles.input}
           placeholder={hint ? '' : placeholder}
-          aria-description={hint ? `Suggested reply. ${hint.text} Press Tab or Right Arrow to edit, Enter to send, or Escape to dismiss.` : undefined}
+          aria-description={hint ? `Suggested reply. ${hint.text} Press Tab or Right Arrow to edit, Enter to send, or Escape to dismiss.`
+            : agentDesign ? `${placeholder}. For example, “${agentWorkflowExamples[0]}”` : undefined}
+          onFocus={agentDesign ? () => setFocused(true) : undefined}
+          onBlur={agentDesign ? () => { setFocused(false); slash.boxProps.onBlur() } : slash.boxProps.onBlur}
           onKeyDown={onKeyDown}
           onScroll={nativeGeometry ? undefined : ({ currentTarget }) => scrollDecorations(currentTarget)}
         />
         {mirror && <DraftPreviews links={mirror.links} />}
         {hint && <div className={styles.suggestion} aria-hidden>{hint.text}</div>}
+        {agentDesign && <AgentWorkflowExample visible={showWorkflowExample && !text && !hint} paused={focused || hovered} />}
       </div>
     </>
   )

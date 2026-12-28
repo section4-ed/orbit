@@ -139,6 +139,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   return (
     <ComposerShell
       {...shell}
+      agentDesign={mode.interview}
       confirmSend={mode.pluginDraft ? 'Send with context' : undefined}
       draft={kept}
       action={action}

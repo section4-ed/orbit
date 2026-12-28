@@ -1,3 +1,4 @@
+import { DAY_SHORT } from '../../shared/schedule'
 import { PUBLIC_EVENTS } from '../../shared/automation'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Text } from '@orbit/design-system'
@@ -93,18 +94,19 @@ function TriggerSettings({ draft: { id, revision }, onChange, read, save, disabl
           disabled={disabled} onClick={() => void refresh()} />
       </div>
       {loaded.data.sources.length ? <ul className={styles.triggerList} aria-label="Source agents">
-        {loaded.data.sources.map(({ id, revision, name, enabled }) => <li key={id}>
+        {loaded.data.sources.map(({ id, revision, name, enabled, grouped }) => <li key={id}>
           <Button hierarchy="ghost" role="switch" aria-checked={enabled} aria-describedby={hintId}
-            endIcon={enabled ? <ToggleRight /> : <ToggleLeft />} disabled={disabled}
-            onClick={() => save({ id, revision }, !enabled, refresh)}>{name}</Button>
+            endIcon={enabled ? <ToggleRight /> : <ToggleLeft />} disabled={disabled || grouped}
+            onClick={() => save({ id, revision }, !enabled, refresh)}>{name}{grouped && ' · In report group'}</Button>
         </li>)}
       </ul> : <Text variant="body-sm" tone="secondary">No approved source agents are available in this project.</Text>}
       {!!loaded.data.additional?.length && <>
         <Text variant="body-emphasis-sm" as="h3">Other subscriptions</Text>
         <ul className={styles.triggerList}>{loaded.data.additional.map(link => <li key={link.id}>
-          {PUBLIC_EVENTS[link.topic].evidence} · {loaded.sourceNames.get(link.source) ?? link.source} → {link.action === 'agent.run' ? 'Run agent' : 'Orbit bell'}
+          {link.reports ? <>Wait for {link.reports.sources.map(id => loaded.sourceNames.get(id) ?? id).join(' + ')} · {link.reports.days.map(day => DAY_SHORT[day]).join(', ')} before {link.reports.deadline} ({link.reports.timeZone}) · Notify if missed</>
+            : <>{PUBLIC_EVENTS[link.topic].evidence} · {loaded.sourceNames.get(link.source) ?? link.source}</>} → {link.action === 'agent.run' ? 'Run agent' : 'Orbit bell'}
           <Button hierarchy="ghost" size="xs" disabled={disabled}
-            onClick={() => save({ id: 'subscription:' + link.id, revision: 0 }, false, refresh)}>Revoke</Button>
+            onClick={() => save({ id: 'subscription:' + link.id, revision: 0 }, false, refresh)}>{link.reports ? 'Revoke group' : 'Revoke'}</Button>
         </li>)}</ul>
       </>}
       <Text variant="body-emphasis-sm" as="h3">Trigger history</Text>

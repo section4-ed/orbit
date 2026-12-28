@@ -4,6 +4,7 @@ import { PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
 import type { ManagedAttempt, ManagedProject } from '../../shared/managedRuns'
 import { attemptOutcome } from '../store/managedAttempts'
 import { stmt } from '../store/sqlite'
+import { nightSource } from './night'
 import { agentSource, intentOf, localSource, owner } from './subscriptions'
 
 // Bound candidates before resolving folder identity or reading an approved draft.
@@ -21,6 +22,14 @@ const queries = {
 export function eventSources(db: DatabaseSync, project: ManagedProject, topic: PublicTopic, cursor: number,
   approvedName: (id: string) => string | undefined) {
   const kind = PUBLIC_EVENTS[topic].sourceKind
+  if (kind === 'night') {
+    const entries = []
+    if (cursor > 1) {
+      try { entries.push({ source: 'night:schedule', name: nightSource(db).sourceLabel }) }
+      catch { /* No active Night shift schedule. */ }
+    }
+    return { topic, actions: PUBLIC_EVENTS[topic].actions, entries, nextCursor: null }
+  }
   const scope = kind === 'agent' || kind === 'run' ? project.folderId : project.folder
   const rows = stmt(db, queries[kind] + ' AND cursor < ? ORDER BY cursor DESC LIMIT ?')
     .all(scope, cursor, PAGE + 1) as { source: string; cursor: number }[]

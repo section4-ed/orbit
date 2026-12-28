@@ -2,6 +2,8 @@ import { publishCalendarSnapshot } from './automation/calendar'
 import { eventSources, explainDelivery } from './automation/inspection'
 import { PUBLIC_EVENTS, type PublicTopic, type EventIntent, type EventReview } from '../shared/automation'
 import { agentSource, destination, intentOf, localSource, owner, parseIntent } from './automation/subscriptions'
+import { approveNight, nightCurrent, nightSource } from './automation/night'
+import { approveReports, claimReports, deferReports, prepareReports, RECEIVER_BUSY, reportGroup } from './automation/reportGroups'
 import { consume } from './automation/dispatch'
 import { keepNotice } from './store/sessionNotices'
 import type { Delivery, Subscription } from '../../packages/events'
@@ -206,7 +208,8 @@ export class ManagedRuns {
   ) {
     this.events = new EventDelivery(sessions.db, now, quitting, delivery => this.deliverEvent(delivery), delivery => this.notifyEvent(delivery),
       agentId => this.changed({ kind: 'managed', agentId, triggers: true }),
-      (provider, ref, through) => sessions.supervisor.readHistory(provider, ref, undefined, through), () => this.prepareCalendar?.())
+      (provider, ref, through) => sessions.supervisor.readHistory(provider, ref, undefined, through), () => this.prepareCalendar?.(),
+      sub => this.missedDeadline(sub))
   }
 
   start() {
@@ -598,18 +601,31 @@ export class ManagedRuns {
     afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }))
   }
 
+  // The supervisor calls this after commit for every turn, including personal follow-ups.
+  receiverSettled(runId: string) {
+    this.events.receiverSettled(runId)
+  }
+
   wakeEvents() {
     this.events.wake()
+  }
+
+  private unsubscribe(id: string) {
+    const { db } = this.sessions
+    transaction(db, () => {
+      const group = reportGroup(db, id)
+      for (const sub of group?.subs ?? [id]) this.events.bus.unsubscribe(sub)
+    })
   }
 
   private disconnect(id: string) {
     const { db } = this.sessions
     transaction(db, () => {
       for (const link of this.links(id)) {
-        this.events.bus.unsubscribe(link.id)
+        this.unsubscribe(link.id)
         if (owner(link.target) !== id) afterCommit(db, () => this.changed({ kind: 'managed-preference', agentId: owner(link.target) }))
       }
-      afterCommit(db, () => this.events.wake())
+      afterCommit(db, () => this.events.deadlinesChanged())
     })
   }
 
@@ -637,13 +653,24 @@ export class ManagedRuns {
     return this.links(id).map(link => {
       const intent = intentOf(link)
       const target = owner(link.target)
-      return { ...intent, id: target, subscriptionId: link.id,
-        sourceName: agentSource(intent.topic) ? name(link.source) : link.source, targetName: name(target) }
+      const { reports } = this.workflow(link)
+      const sourceName = reports ? reports.sources.map(name).join(' + ') + ' (entire group)' :
+        agentSource(intent.topic) ? name(link.source) : link.source
+      return { ...intent, id: target, subscriptionId: link.id, sourceName, targetName: name(target) }
     })
   }
 
-  private validateSource(intent: EventIntent, binding: LocalRun) {
+  private validateSource(intent: EventIntent, binding: LocalRun): { sourceLabel: string; sourceVersion?: string } {
     checkProjectFolder(binding)
+    if (intent.topic === 'shift.night.completed') {
+      if (intent.source !== 'night:schedule') throw new Error('Choose the recurring Night shift schedule.')
+      return nightSource(this.sessions.db)
+    }
+    if (intent.reports) {
+      const inputs = intent.reports.sources.map(source => this.validateSource({ topic: OUTPUT_READY, action: 'agent.run', source }, binding))
+      return { sourceLabel: inputs.map(input => input.sourceLabel).join(' + '),
+        sourceVersion: JSON.stringify(inputs.map(input => input.sourceVersion)) }
+    }
     if (!agentSource(intent.topic)) {
       if (localSource(this.sessions.db, intent.topic, intent.source) !== binding.folder)
         throw new Error('Choose a source in this project.')
@@ -659,8 +686,22 @@ export class ManagedRuns {
   reviewEvent(ref: Revision, intent: EventIntent, enabled: boolean, pauseSchedule: boolean): EventReview {
     const { binding } = this.triggerAgent(ref, this.read(ref.id), !enabled)
     const target = destination(ref.id, intent)
-    const existing = this.events.bus.subscriptions(target).find(s => s.target === target && s.scope === binding.folderId &&
-      s.source === intent.source && s.topic === intent.topic)
+    const links = this.events.bus.subscriptions(target).filter(s => s.target === target &&
+      s.scope === binding.folderId && s.topic === intent.topic)
+    const existing = links.find(s => s.source === intent.source)
+    if (enabled && intent.reports && (intent.reports.sources.includes(ref.id) ||
+        links.some(s => intent.reports!.sources.includes(s.source))))
+      throw new Error('Choose distinct sources without existing report connections to this receiver.')
+    if (!enabled && existing) {
+      // Revoke the complete approved rule even when the request names its second input.
+      const group = reportGroup(this.sessions.db, existing.id)
+      if (group) {
+        if (pauseSchedule) throw new Error('Revocation cannot pause a schedule.')
+        return { ...intent, source: group.rule.sources[0], reports: group.rule, existingId: group.subs[0],
+          enabled, pauseSchedule, sourceLabel: group.rule.sources.join(' + ') }
+      }
+      if (intent.reports) throw new Error('This subscription has no report window.')
+    }
     if (enabled === !!existing) throw new Error('This subscription already has the requested state. Verify it again.')
     if (pauseSchedule && (!enabled || intent.action !== 'agent.run' || binding.enabledAt === null))
       throw new Error('Only replace an active schedule with a new agent trigger.')
@@ -678,12 +719,20 @@ export class ManagedRuns {
       const current = this.reviewEvent(ref, intent, review.enabled, review.pauseSchedule)
       if (current.sourceVersion !== review.sourceVersion || current.existingId !== review.existingId)
         throw new Error('The source or subscription changed. Review it again.')
-      if (current.existingId) this.events.bus.unsubscribe(current.existingId)
-      else this.events.bus.subscribe({ id: randomUUID(), scope: binding.folderId!, topic: intent.topic,
-        source: intent.source, target: destination(ref.id, intent) })
+      if (current.existingId) this.unsubscribe(current.existingId)
+      else {
+        const subs = (intent.reports?.sources ?? [intent.source]).map(source => {
+          const id = randomUUID()
+          this.events.bus.subscribe({ id, scope: binding.folderId!, topic: intent.topic,
+            source, target: destination(ref.id, intent) })
+          return id
+        })
+        if (intent.reports) approveReports(db, subs, intent.reports, this.now())
+        if (intent.topic === 'shift.night.completed') approveNight(db, subs[0], current.sourceVersion!, this.now(), binding.folder)
+      }
       if (current.pauseSchedule) this.schedule(ref, token, false)
       afterCommit(db, () => {
-        this.events.wake()
+        this.events.deadlinesChanged()
         this.changed({ kind: 'managed-preference', agentId: ref.id })
       })
     })
@@ -699,13 +748,19 @@ export class ManagedRuns {
     })
   }
 
+  private workflow(link: Subscription) {
+    const group = link.topic === OUTPUT_READY && reportGroup(this.sessions.db, link.id)
+    return group ? { reports: group.rule, nextDeadline: group.due, subscriptions: group.subs } : {}
+  }
+
   private eligibility(project: ManagedProject, link: Subscription) {
-    const intent = intentOf(link)
+    const intent = { ...intentOf(link), ...this.workflow(link) }
     const target = owner(link.target)
     try {
       const b = this.read(target)
       if (b && b.folder === project.folder && b.folderId === project.folderId && !b.slackCheck) {
         this.triggerAgent({ id: target, revision: b.revision }, b)
+        if (link.topic === 'shift.night.completed' && !nightCurrent(this.sessions.db, link.id)) return { eligible: false }
         this.validateSource(intent, b)
         if (intent.action === 'agent.run') this.checkModel(b)
         const { time, cadence, days, cron } = b
@@ -725,7 +780,7 @@ export class ManagedRuns {
     const status = this.eligibility(project, link)
     if (!status.eligible) return { subscription: 'ineligible' }
     const history = bus.subscriptionHistory(project.folderId, id)
-    return { subscription: 'eligible', independentClock: status.independentClock,
+    return { subscription: 'eligible', ...this.workflow(link), independentClock: status.independentClock,
       ...explainDelivery(this.sessions.db, project, link, history, this.preparing) }
   }
 
@@ -738,11 +793,39 @@ export class ManagedRuns {
     const entries = list.slice(0, 100).map(link => {
       const intent = intentOf(link)
       const target = owner(link.target)
-      const entry = { subscriptionId: link.id, ...intent, id: target }
+      const entry = { subscriptionId: link.id, ...intent, ...this.workflow(link), id: target }
       if (!id) return entry
       return { ...entry, ...this.eligibility(project, link) }
     })
     return { version: 1, entries, truncated: list.length > 100 }
+  }
+
+  // Deadline drains commit the local notice with the occurrence. A stale approval stays silent.
+  private missedDeadline(sub: string) {
+    const { db } = this.sessions
+    const link = stmt(db, 'SELECT id, scope, target, topic, source FROM local_event_subscriptions WHERE id = ?')
+      .get(sub) as unknown as Subscription | undefined
+    if (!link) return
+    const id = owner(link.target)
+    const binding = this.read(id)
+    if (!binding || binding.folderId !== link.scope || binding.slackCheck) return
+    let name: string
+    try {
+      checkProjectFolder(binding)
+      name = this.triggerAgent({ id, revision: binding.revision }, binding).name
+    } catch { return }
+    const night = link.topic === 'shift.night.completed'
+    keepNotice(db, { title: night ? 'Night shift missed its deadline' : 'Report deadline missed',
+      body: night ? 'No successful scheduled Night shift was recorded in time.' : 'The reports did not start a combined run in time.',
+      session: name, link: orbitUrl({ kind: 'agent', id })!, at: this.now() })
+    afterCommit(db, () => this.changed({ kind: 'notifications' }))
+  }
+
+  private eventSource(delivery: Delivery, binding: LocalRun, fallback = delivery.source) {
+    if (delivery.topic !== 'shift.night.completed') return fallback
+    if (localSource(this.sessions.db, 'shift.completed', delivery.resultRef) !== binding.folder)
+      throw new Error('Night shift project changed.')
+    return delivery.resultRef
   }
 
   private notifyEvent(delivery: Delivery) {
@@ -751,11 +834,14 @@ export class ManagedRuns {
     if (!binding || binding.folderId !== delivery.scope) throw new Error('Invalid notice scope.')
     const { name } = this.triggerAgent({ id, revision: binding.revision }, binding)
     const intent = intentOf(delivery)
+    if (intent.topic === 'shift.night.completed' && !nightCurrent(this.sessions.db, delivery.sub))
+      throw new Error('Night shift schedule changed.')
     const { sourceLabel } = this.validateSource(intent, binding)
+    const body = this.eventSource(delivery, binding, sourceLabel)
     if (delivery.topic === OUTPUT_READY && !this.verifiedReport(delivery)) return
     const { db } = this.sessions
     consume(db, delivery, 'notification.create', () => {
-      keepNotice(db, { title: PUBLIC_EVENTS[intent.topic].evidence, body: sourceLabel, session: name,
+      keepNotice(db, { title: PUBLIC_EVENTS[intent.topic].evidence, body, session: name,
         link: orbitUrl({ kind: 'agent', id })!, at: this.now() })
       afterCommit(db, () => this.changed({ kind: 'notifications' }))
     })
@@ -766,7 +852,21 @@ export class ManagedRuns {
     if (binding.slackCheck) throw new Error('Slack screening requires a schedule.')
     const { bus } = this.events
     const links = this.links(ref.id)
-    const enabled = new Set(links.filter(link => link.target === ref.id && link.topic === OUTPUT_READY).map(link => link.source))
+    const grouped = new Set<string>()
+    const enabled = new Set<string>()
+    const additional: NonNullable<AgentTriggers['additional']> = []
+    for (const link of links) {
+      if (owner(link.target) !== ref.id) continue
+      const { reports } = this.workflow(link)
+      if (reports) {
+        grouped.add(link.source)
+        if (reports.sources[0] !== link.source) continue
+      } else if (link.target === ref.id && link.topic === OUTPUT_READY) {
+        enabled.add(link.source)
+        continue
+      }
+      additional.push({ id: link.id, ...intentOf(link), ...(reports && { reports }) })
+    }
     const sources: AgentTriggers['sources'] = []
     let revokeOnly = binding.pausedByFolder
     try { checkProjectFolder(binding) } catch { revokeOnly = true }
@@ -778,7 +878,7 @@ export class ManagedRuns {
         const { revision } = candidate
         const { name } = this.triggerAgent({ id, revision }, candidate)
         if (candidate.folder !== binding.folder) continue
-        sources.push({ id, revision, name, enabled: enabled.has(id) })
+        sources.push({ id, revision, name, enabled: enabled.has(id), ...(grouped.has(id) && { grouped: true }) })
       } catch { /* Imported or unapproved drafts cannot publish. */ }
     }
     // An unavailable source must remain revocable even when its draft cannot be read.
@@ -786,11 +886,9 @@ export class ManagedRuns {
     for (const id of enabled) if (!visible.has(id))
       sources.push({ id, revision: 0, name: 'Unavailable source ' + id.slice(0, 8), enabled: true })
     sources.sort((a, b) => a.name.localeCompare(b.name))
-    const additional = links.filter(link => owner(link.target) === ref.id &&
-      (link.topic !== OUTPUT_READY || link.target !== ref.id))
     const history = [...bus.history(ref.id, 10), ...bus.history('bell:' + ref.id, 10)]
       .filter(row => row.scope === binding.folderId).sort((a, b) => b.rowId - a.rowId).slice(0, 10)
-    return { sources, additional: additional.map(link => ({ id: link.id, ...intentOf(link) })),
+    return { sources, additional,
       history: history.map(({ source, state, reason, topic, target }) => ({ source, state, reason, topic, bell: target !== ref.id })) }
   }
 
@@ -801,13 +899,15 @@ export class ManagedRuns {
     if (!enabled && source.id.startsWith('subscription:')) {
       const link = bus.subscription(binding.folderId!, source.id.slice('subscription:'.length))
       if (!link || owner(link.target) !== ref.id) throw new Error('Subscription changed.')
-      bus.unsubscribe(link.id)
-      this.events.wake()
+      this.unsubscribe(link.id)
+      this.events.deadlinesChanged()
       return
     }
     const existing = bus.subscriptions(ref.id).find(link => link.topic === OUTPUT_READY && link.target === ref.id && link.source === source.id)
+    if (existing && reportGroup(this.sessions.db, existing.id))
+      throw new Error('Revoke the whole report group before changing an individual source.')
     if (!enabled) {
-      if (existing) bus.unsubscribe(existing.id)
+      if (existing) this.unsubscribe(existing.id)
     } else {
       this.triggerAgent(ref)
       const from = this.triggerAgent(source).binding
@@ -819,7 +919,7 @@ export class ManagedRuns {
         id: randomUUID(), scope: binding.folderId!, source: source.id, topic: OUTPUT_READY, target: ref.id,
       })
     }
-    this.events.wake()
+    this.events.deadlinesChanged()
   }
 
   private async deliverEvent(delivery: Delivery) {
@@ -828,16 +928,23 @@ export class ManagedRuns {
     const binding = this.read(target)
     if (!binding || binding.folderId !== scope || binding.slackCheck) throw new Error('Invalid target.')
     const ref = { id: target, revision: binding.revision }
-    const intent = intentOf(delivery)
+    const db = this.sessions.db
+    const group = delivery.topic === OUTPUT_READY ? reportGroup(db, delivery.sub) : undefined
+    const intent = { ...intentOf(delivery), reports: group?.rule }
     const guard = () => {
-      if (!bus.subscribed(delivery.sub)) throw new DeliveryCancelledError('The agent trigger changed.')
+      if (!bus.subscribed(delivery.sub) || group?.subs.some(sub => !bus.subscribed(sub)) ||
+          (intent.topic === 'shift.night.completed' && !nightCurrent(db, delivery.sub)))
+        throw new DeliveryCancelledError('The agent trigger changed.')
       this.triggerAgent(ref)
       this.validateSource(intent, binding)
     }
     guard()
+    const inputs = group ? prepareReports(db, delivery, this.now()) : [delivery]
+    if (!inputs) return false
     const run = binding.runId && getRun(this.sessions.db, binding.runId)
     if (this.preparing.has(target) || (run && this.runBusy(run))) {
-      bus.defer(delivery, 'Receiving agent is busy.', 60_000 * 2 ** delivery.retries)
+      if (group) deferReports(db, delivery, group.due, this.now(), RECEIVER_BUSY)
+      else bus.defer(delivery, RECEIVER_BUSY, 60_000 * 2 ** delivery.retries)
       return false
     }
     this.checkModel(binding)
@@ -846,13 +953,17 @@ export class ManagedRuns {
       await this.execute(ref, binding.token, null, guard, { delivery })
       return true
     }
-    const report = this.verifiedReport(delivery)
-    if (!report) return false
-    await this.execute(ref, binding.token, null, guard, { delivery, report })
+    const reports = []
+    for (const input of inputs) {
+      const text = this.verifiedReport(input, delivery, group?.due)
+      if (!text) return false
+      reports.push(group ? this.agents.get(input.source).definition.name + '\n' + text : text)
+    }
+    await this.execute(ref, binding.token, null, guard, { delivery, report: reports.join('\n\n'), inputs: group ? inputs : undefined })
     return true
   }
 
-  private verifiedReport(delivery: Delivery) {
+  private verifiedReport(delivery: Delivery, pending = delivery, deadline?: number) {
     const { bus } = this.events
     const { runId, afterSeq, children, hash } = JSON.parse(delivery.resultRef)
     const origin = children && getRun(this.sessions.db, runId)
@@ -864,12 +975,14 @@ export class ManagedRuns {
       return !stmt(this.sessions.db, `SELECT 1 FROM events WHERE run_id = ? AND type IN ('turn.completed', 'run.failed')
         AND seq > ? LIMIT 1`).get(child.id, children[child.id])
     })) {
-      bus.defer(delivery, 'Source side sessions are still working.', 60_000 * 2 ** delivery.retries)
+      const reason = 'Source side sessions are still working.'
+      if (deadline !== undefined) deferReports(this.sessions.db, pending, deadline, this.now(), reason)
+      else bus.defer(pending, reason, 60_000 * 2 ** pending.retries)
       return
     }
     const answer = finalAnswerSince(this.sessions.db, runId, afterSeq, true)?.trim()
     if (!answer || createHash('sha256').update(answer).digest('hex') !== hash) {
-      bus.fail(delivery, 'The original answer is no longer available.')
+      bus.fail(pending, 'The original answer is no longer available.')
       return
     }
     return answer.slice(0, -SUCCESS_LINE.length).trim()
@@ -941,7 +1054,7 @@ export class ManagedRuns {
         const children = active.length ? Object.fromEntries(active.map(child => [child.id, lastEventSeq(db, child.id)])) : undefined
         this.events.bus.publish({
           id: turn.id, scope: binding.folderId, source: id, topic: OUTPUT_READY,
-          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash }),
+          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now() }),
         }, audience)
       }
       if (turn.latest && (answer !== SUCCESS_LINE && !answer?.endsWith('\n' + SUCCESS_LINE))) return
@@ -1086,7 +1199,9 @@ export class ManagedRuns {
       const binding: ManagedBinding = { ...configOf(b), autoDone: this.autoDone(ref.id, b), token: b.token, revision: b.revision, approved: isApproved, enabled }
       if (!displayed && project === undefined && (isApproved || folderError) && !b.slackCheck) {
         if (ref.id === getSetting(this.sessions.db, CALENDAR_KEY)) binding.triggersUnavailable = true
-        else binding.triggerCount = this.events.bus.incoming(ref.id) + this.events.bus.incoming('bell:' + ref.id)
+        else binding.triggerCount = stmt(this.sessions.db, `SELECT count(*) AS n FROM local_event_subscriptions s
+          LEFT JOIN report_group_members m ON m.sub = s.id WHERE s.target IN (?, ?) AND (m.position IS NULL OR m.position = 0)`)
+          .get(ref.id, 'bell:' + ref.id)!.n as number
       }
       const run = b.runId ? getRun(this.sessions.db, b.runId) : null
       const scope: ManagedEditorScope | undefined = observe && b.runId ? {
@@ -1189,7 +1304,7 @@ export class ManagedRuns {
   }
 
   private async execute(ref: Revision, token: unknown, trigger: ScheduledTrigger | null, callerGuard?: DeliveryGuard,
-    event?: { delivery: Delivery; report?: string }) {
+    event?: { delivery: Delivery; report?: string; inputs?: Delivery[] }) {
     const day = trigger?.day
     let checked: ReturnType<ManagedRuns['checked']>
     try {
@@ -1234,7 +1349,8 @@ export class ManagedRuns {
     const reportRequested = outgoing.some(s => s.topic === OUTPUT_READY)
     const attempt: LocalRun = { ...binding, ...(trigger && { lastDay: trigger.day, lastTime: trigger.time }), last: { at, state: 'preparing' } }
     transaction(this.sessions.db, () => {
-      if (event && !this.events.bus.claim(event.delivery, attemptId))
+      if (event?.inputs) claimReports(this.sessions.db, event.inputs, attemptId, at)
+      else if (event && !this.events.bus.claim(event.delivery, attemptId))
         throw new DeliveryCancelledError('The event was already handled or withdrawn.')
       this.write(ref.id, attempt)
       claimManagedAttempt(this.sessions.db, ref.id, binding, {
@@ -1295,8 +1411,9 @@ export class ManagedRuns {
       // Keep this guidance in the recorded prompt: providers can strip Orbit context from history used for recovery.
       const text = [
         'Orbit Managed check for “' + plan.name + '” (revision ' + ref.revision + ').',
-        event ? event.report ? 'Another approved agent in this project completed a report.'
-          : 'Approved local event ' + event.delivery.topic + ' for ' + event.delivery.source + '. No source text is attached.' : trigger ? `This is a scheduled ${binding.cron || binding.cadence === 'custom' ? '' : binding.cadence === 'weekdays' ? 'weekday ' : 'daily '}check set for ${trigger.time} (${trigger.zone}).` : 'This check was started manually with Run now.',
+        event?.inputs ? 'The approved agents supplied the following reports in the reviewed order.'
+          : event ? event.report ? 'Another approved agent in this project completed a report.'
+          : 'Approved local event ' + event.delivery.topic + ' for ' + this.eventSource(event.delivery, binding) + '. No source text is attached.' : trigger ? `This is a scheduled ${binding.cron || binding.cadence === 'custom' ? '' : binding.cadence === 'weekdays' ? 'weekday ' : 'daily '}check set for ${trigger.time} (${trigger.zone}).` : 'This check was started manually with Run now.',
         run
           ? 'This check continues the same managed session. Compare with the last comparable completed check when available.'
           : 'This check starts a new managed session. A first run or a run after a detach or a model or folder change may have no earlier result. Use scoped Orbit tools for attempt status, leave Orbit and provider storage files alone, and report a fresh baseline if no comparable result is available.',

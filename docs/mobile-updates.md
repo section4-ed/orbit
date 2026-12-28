@@ -8,10 +8,10 @@ Turn on **Smart Notifications** and allow notifications when iOS asks. The first
 
 Alerts for finished sessions and requests for input automatically include saved or generated session titles when available. Grouped completions show up to two titles. Missing titles, older builds and large summaries can give you generic alerts. Orbit never substitutes the first message. Titles can contain sensitive information and appear in Lock Screen previews. A Mac configured for push shares them with Apple when it sends a request for input.
 
-- A new request for input, a stopped session or a completion can trigger an alert. Orbit skips the conversation you're viewing or opening and remembers events across launches.
+- Only top-level sessions send completion alerts. Side sessions still count in Live Activity and can alert you if they need input or stop unexpectedly. Orbit skips the conversation you're viewing or opening and remembers events across launches.
 - An agent that needs input can have its own alert. If it needs review of a managed-agent or session-start proposal, open the conversation on the Mac to review it.
 - With expanded access, Orbit can alert you about a reminder the Mac delivered in the past hour for an eligible session. The alert says **A reminder is due** and opens the linked session after you unlock and reconnect if it is still available. The first check stays quiet. Earlier deliveries and reminders for the conversation you’re viewing or opening stay quiet.
-- Sessions that finish in the same check share one alert. A single-session alert opens that card after you unlock and reconnect, provided it's still available. A grouped alert returns to Home. Orbit removes resolved requests for input on the next successful check.
+- Top-level sessions that finish in the same check share one alert. A single-session alert opens that card after you unlock and reconnect, provided it's still available. A grouped alert returns to Home. Orbit removes resolved requests for input on the next successful check.
 - Orbit tracks up to 200 eligible cards, prioritizing active sessions. A timestamped completion or failure can alert you even if a session started and finished between checks. Orbit skips completions and failures older than an hour. When the Mac has no event time, the card must have been present at the previous check within the last hour. A new outstanding request for input can still alert you.
 - If notification access is denied, allow it in iPhone Settings. Turning off Smart Notifications clears delivered alerts and alert history.
 

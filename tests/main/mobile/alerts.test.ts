@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { sessionRefKey } from '../../../src/shared/board'
 import { runLink } from '../../../src/shared/orbitLinks'
 import { boardProjection } from '../../../src/main/boardProjection'
 import { answerStartProposal, managedRequests, onComposerRequests, proposeStart, startProposals, type Pending } from '../../../src/main/managedRequests'
@@ -122,6 +123,66 @@ it('uses only sanitized stored titles and reuses them on unchanged foreground an
   expect(read(alerts.summary(subscription))).toEqual(baseline)
   expect(read(alerts.foreground({ ...enable, notificationTitles: false }))).toEqual(baseline)
   expect(read(alerts.summary(subscription))).toEqual(baseline)
+})
+
+function addOlderSessions(db: DatabaseSync, folder: string, at: number) {
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 210)
+    INSERT INTO runs(id, instruction, provider, native_ref, status, folder, permission_profile, started_at)
+    SELECT 'sample-' || i, 'Example', 'codex', 'ref-' || i, 'idle', ?, 'auto', ? - i FROM n`).run(folder, at)
+}
+
+it('alerts only for top-level completions while keeping child attention, reminders and Live Activity counts', async () => {
+  const h = await setup()
+  const { db, supervisor } = h.deps
+  const parent = getRun(db, h.runId)!
+  const start = (parentRef: string) => supervisor.startRun('codex', { text: 'Review', images: [] }, { folder: h.root, parentRef })
+  const child = await start(sessionRefKey(parent.provider, parent.nativeRef!))
+  const nested = await start(sessionRefKey(child.provider, child.nativeRef!))
+  h.agent.emit(parent.id, { type: 'turn.started' })
+  setGeneratedTitle(db, parent.id, 'Weekly review')
+  setGeneratedTitle(db, child.id, 'Check totals')
+  const board = boardProjection(db, () => ({}))
+  let revision = 0
+  const alerts = mobileAlerts({ ...h.deps, displayBoard: board }, 'phone', undefined, () => revision)
+  const options = { pushSubscription: registration.pushSubscription, notificationTitles: true }
+  const initial = JSON.parse(alerts.foreground(options).explore)
+  expect(initial.working).toBe(3)
+  const read = () => JSON.parse(alerts.summary(options.pushSubscription).explore)
+
+  h.codex.emit(child.id, { type: 'turn.completed' })
+  h.codex.emit(nested.id, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId: 'question' })
+  board.changed({ kind: 'sessions', runIds: [child.id, nested.id] })
+  const waiting = read()
+  expect(waiting).toMatchObject({ working: 1, completed: 1, needsYou: 1 })
+  expect(waiting.items.map((item: { state: string }) => item.state).sort()).toEqual(['needsYou', 'working', 'working'])
+
+  h.codex.emit(nested.id, { type: 'request.closed', providerRequestId: 'question' })
+  h.codex.emit(nested.id, { type: 'turn.completed' })
+  h.agent.emit(parent.id, { type: 'turn.completed' })
+  reminderFixture(db).run(runLink(child)!, Date.now(), 'child-reminder')
+  revision++
+  board.changed({ kind: 'sessions', runIds: [parent.id, nested.id] })
+  const finished = read()
+  expect(finished).toMatchObject({ working: 0, completed: 3, needsYou: 0 })
+  expect(finished.items.filter((item: { state: string }) => item.state !== 'working')).toMatchObject([
+    { state: 'idle', title: 'Weekly review' },
+  ])
+  expect(finished.reminders).toHaveLength(1)
+  const session = finished.reminders[0].session
+  expect(alerts.foreground({ ...options, session }).session?.split(':')[0]).toBe(child.id)
+  expect(JSON.parse(alerts.foreground(options).explore)).toEqual(finished)
+
+  // A follow-up interrupted between polls has no event timestamp. iOS needs the previous key to alert.
+  const visible = { key: session, state: 'working', event: expect.stringMatching(hex) }
+  expect(finished.items).toContainEqual(visible)
+  // A recent side session must keep its place even when older sessions fill the alert limit.
+  addOlderSessions(db, h.root, Date.parse(parent.startedAt))
+  const busy = h.read()
+  expect(busy.items).toHaveLength(200)
+  expect(busy.items).toContainEqual(visible)
+  setRunStatus(db, child.id, 'running', { allowTerminal: true })
+  setRunStatus(db, child.id, 'interrupted')
+  expect(h.read().items).toContainEqual({ key: session, state: 'failed', event: expect.stringMatching(hex) })
 })
 
 it('advances events across an unseen complete turn and consecutive questions', async () => {
@@ -431,9 +492,7 @@ it('reads only the changed event or newly selected item across foreground and ba
   const { db } = h.deps
   // The replay below targets the first alert. Keep every filler older even if setup yielded.
   const at = Date.parse(getRun(db, h.runId)!.startedAt)
-  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 210)
-    INSERT INTO runs(id, instruction, provider, native_ref, status, folder, permission_profile, started_at)
-    SELECT 'sample-' || i, 'Example', 'codex', 'ref-' || i, 'idle', ?, 'auto', ? - i FROM n`).run(h.root, at)
+  addOlderSessions(db, h.root, at)
   const projection = boardProjection(db, () => ({}))
   let revision = 1
   const deps = { ...h.deps, displayBoard: projection, controlRevision: () => revision }

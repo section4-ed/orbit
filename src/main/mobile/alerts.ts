@@ -136,6 +136,9 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     const before = identities.get(session)
     if (before?.entry === entry) return before
     const key = before?.item.key ?? link(session)
+    // The phone uses working items only to remember visible keys for later untimed failures.
+    // Keep that history for idle side sessions without announcing completion or changing Live Activity counts.
+    if (entry.parentRef && state === 'idle') state = 'working'
     const { identity, at, open } = summaryEvent(deps, entry.run.id, state, reviewIds)
     // Closing a subset of requests keeps the event the phone already saw.
     const observed = before?.open

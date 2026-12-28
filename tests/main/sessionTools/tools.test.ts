@@ -108,7 +108,7 @@ it('points an explicit tracker check only to readable project refusal sources', 
   expect(partial).toContain('no readable source')
   expect(partial).toContain('pending until every decision is verified')
   expect(runTrackerGuidance(db, target.id)).not.toContain(link)
-  expect(queuedTrackerGuidance(check(target.id))).not.toContain(link)
+  expect(queuedTrackerGuidance(await check(target.id))).not.toContain(link)
   setSetting(db, 'tickets.mode', 'off')
   expect(check(target.id)).not.toContain(link)
   setSetting(db, 'tickets.mode', 'automatic')

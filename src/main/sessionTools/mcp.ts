@@ -41,7 +41,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string, longReplies?: boolean): Promise<string>
   cost(runId: string): Promise<string>
-  trackerPolicy?(runId: string, linearIssueIds?: unknown): string
+  trackerPolicy?(runId: string, linearIssueIds?: unknown): string | Promise<string>
   preferences?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>

@@ -153,6 +153,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count calls and duplicate suppression in the direct handoff tests below.
   Only an explicit parent retry checks the preceding message. Only an unmarked opening message needs a phone receipt lookup.
   `tests/main/sessionTools/handoffs.test.ts`.
+  Only an explicit permission check reads a prior Codex bulk decision. Count one record open across concurrent
+  checks and none during startup guidance in `tests/main/providers/ticketDecision.test.ts`.
   Count one refusal per denied review and correlate only live Linear calls by item, turn and tool
   in `tests/main/providers/codex.test.ts`.
   Live Codex Linear results update only the affected ticket owners. Count notifications and provider calls

@@ -10,6 +10,7 @@ import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { retiredTrackerTool } from '../tickets/trackerWrite'
 import { resolveLink } from '../deepLink'
+import { checkPriorTicketDecision } from '../providers/codex/ticketDecision'
 import { connectorRestriction, REFUSAL, runTrackerGuidance, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { assertEffort, choiceForModel, findModel, geminiEffort, type ModelInfo, startingChoice } from '../../shared/models'
@@ -1063,19 +1064,23 @@ export function sessionToolHandlers(
     },
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
-    trackerPolicy: (runId, linearIssueIds) => runTrackerGuidance(deps.db, runId, keys => {
-      const run = getRun(deps.db, runId)
-      if (!run) return []
-      const scope = readScope(deps.db, deps.home, run)
-      return keys.flatMap(key => {
-        const source = parseCardKey(key)
-        if (source?.kind !== 'session') return []
-        const address = { kind: 'session', provider: source.provider, ref: source.nativeRef } as const
-        const link = orbitUrl(address)
-        const ref = link && resolveLink(deps.db, address)
-        return link && ref && mayRead(deps.db, scope, ref) ? [link] : []
-      })
-    }, linearIssueIds),
+    trackerPolicy: (runId, linearIssueIds) => {
+      const read = () => runTrackerGuidance(deps.db, runId, keys => {
+        const run = getRun(deps.db, runId)
+        if (!run) return []
+        const scope = readScope(deps.db, deps.home, run)
+        return keys.flatMap(key => {
+          const source = parseCardKey(key)
+          if (source?.kind !== 'session') return []
+          const address = { kind: 'session', provider: source.provider, ref: source.nativeRef } as const
+          const link = orbitUrl(address)
+          const ref = link && resolveLink(deps.db, address)
+          return link && ref && mayRead(deps.db, scope, ref) ? [link] : []
+        })
+      }, linearIssueIds)
+      const check = checkPriorTicketDecision(deps.db, runId)
+      return check ? check.then(read) : read()
+    },
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
     // Every provider's call comes here, whatever its permission mode allowed (Antigravity's Auto allows Orbit's tools
     // unasked), so the scope holds for all of them.

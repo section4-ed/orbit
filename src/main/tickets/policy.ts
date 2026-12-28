@@ -13,6 +13,7 @@ import { isCliProvider, type CliProvider } from '../../shared/types'
 import { stmt } from '../store/db'
 import { directoryIdentity } from '../paths'
 import { getRun, newestRunOf, parentOf } from '../store/runs'
+import { priorTicketDecision, invalidateTicketDecision } from '../providers/codex/ticketDecision'
 import { getSetting } from '../store/settings'
 
 // Resolving '..' lexically could cross a symlink into a different project.
@@ -230,8 +231,9 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
     if (ancestry.refusal !== null) {
       // Old rows start with one bare category. Only a known project operation is
       // distinct from issue work. Later, delimited denials still apply individually.
-      const legacy = !ancestry.refusal.startsWith('|')
-      const values = ancestry.refusal.slice(legacy ? 0 : 1).split('|')
+      const refusal = priorTicketDecision(db, key, ancestry.refusal)
+      const legacy = !refusal.startsWith('|')
+      const values = refusal.slice(legacy ? 0 : 1).split('|')
       for (const [index, value] of values.entries()) {
         const scoped = !legacy || index > 0 ? scopedWrite(value) : undefined
         if (scoped) {
@@ -432,6 +434,7 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
 
 export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, nativeRef: string, operation?: TrackerWrite): void {
   // Preserve single-category rows. NULL always wins, including legacy unscoped refusals.
+  if (provider === 'codex') invalidateTicketDecision(db, sessionRefKey(provider, nativeRef))
   const category = operation && scopedWrite(operation) ? operation : verifiedOperation(operation ?? null)
   stmt(db, `INSERT INTO tracker_provider_refusals (session_key, operation) VALUES (?, ?)
     ON CONFLICT(session_key) DO UPDATE SET operation = nullif(operation, '') || excluded.operation
@@ -547,6 +550,7 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
       'Report a refusal once. Do not ask again. Never repeat a refused action or disclosure, even in a different field, tool or session. Honor broader restrictions.',
       'Verify the account and destination with this session’s connector. For this work only at',
       destination.kind, JSON.stringify(destination.name) + '.',
+      policy.refusedOperations.has('ticket change') && 'For an older Codex bulk refusal, check tracker_permissions in the original session. Only a verified match can distinguish independent changes. Never retry the refused action.',
       (edits || completions) && 'Before any write, verify every original provider decision, including inherited decisions. If any scope is unclear or broader, keep affected changes pending.',
       (edits || completions) && (checked
         ? 'Edit, organization and completion permissions apply only to the exact Linear issue UUIDs just checked. Recheck any different set.'

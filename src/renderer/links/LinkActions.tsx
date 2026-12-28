@@ -1,6 +1,8 @@
-import { Link2 } from 'lucide-react'
+import { Waypoints } from 'lucide-react'
 import type { NonSessionKind } from '../../shared/linkedWork'
 import styles from './Links.module.css'
+
+export const RelatedWorkIcon = Waypoints
 
 export type Address = { kind: NonSessionKind; objectKey: string } | { url: string }
 export const CANCEL_LINK = 'orbit-cancel-link'
@@ -20,6 +22,6 @@ export const showLinks = (address: Address, title?: string, candidates?: string[
 export function LinkActions(props: Address) {
   return <button type="button" className={styles.trigger} title="Related work" aria-label="Related work"
     onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); showLinks(props) }}>
-    <Link2 size={15} aria-hidden="true" />
+    <RelatedWorkIcon size={15} aria-hidden="true" />
   </button>
 }

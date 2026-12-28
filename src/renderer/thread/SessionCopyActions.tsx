@@ -1,8 +1,8 @@
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
-import { Check, ClipboardCopy, Copy, Link2, type LucideIcon } from 'lucide-react'
+import { Check, ClipboardCopy, Link2, type LucideIcon } from 'lucide-react'
 import type { SessionThread } from '../../shared/thread'
 import { replyLinks } from '../links/related'
-import { showLinks } from '../links/LinkActions'
+import { RelatedWorkIcon, showLinks } from '../links/LinkActions'
 import { useCopy } from '../state/useCopy'
 import styles from './ThreadView.module.css'
 
@@ -15,9 +15,9 @@ export function SessionCopyActions({ data }: { data: SessionThread }) {
     <div className={styles.copyActions}>
       {sessionLink && (
         <>
-          <CopyAction label="Copy session ID" hint="Copy session ID as an Orbit link" icon={Copy}
+          <CopyAction label="Copy session link" hint="Copy the Orbit link to this session" icon={Link2}
             value={sessionLink} />
-          <Button hierarchy="ghost" size="xs" iconOnly aria-label="Related work" title="Related work" startIcon={<Link2 />}
+          <Button hierarchy="ghost" size="xs" iconOnly aria-label="Related work" title="Related work" startIcon={<RelatedWorkIcon />}
             onClick={() => {
               const last = !data.working && data.answerComplete !== false
                 ? data.thread?.items.findLast(item => item.kind === 'assistant' || item.kind === 'user') : undefined

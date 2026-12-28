@@ -191,7 +191,7 @@ it.each([true, false])('returns keyboard focus to the fixed bar when the agent r
   await act(async () => { f.emit({ kind: 'managed-request', runId: 'r1' }) })
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(shortcut).not.toBeInTheDocument()
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Copy session ID' })).toHaveFocus())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Copy session link' })).toHaveFocus())
 })
 
 it('keeps pointer focus on the transcript quiet through Shift and restores keyboard focus styling', async () => {
@@ -2688,13 +2688,13 @@ describe('ThreadView', () => {
   it('copies the provider link for a run or an outside session, never the local row ID', async () => {
     const { writeText } = mockClipboard()
     const { view } = show(thread({ sessionLink: 'orbit://session/claude/native-1' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Copy session ID' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy session link' }))
     expect(await screen.findByText('Copied')).toBeVisible()
     expect(writeText).toHaveBeenCalledWith('orbit://session/claude/native-1')
     view.unmount()
     show(thread({ ref: OUTSIDE_REF, run: null, provider: 'codex', sessionLink: 'orbit://session/codex/native-two', resumeCommand: null }))
     writeText.mockRejectedValueOnce(new Error('Unavailable'))
-    const button = await screen.findByRole('button', { name: 'Copy session ID' })
+    const button = await screen.findByRole('button', { name: 'Copy session link' })
     fireEvent.click(button)
     expect(await screen.findByText('Could not copy')).toBeVisible()
     fireEvent.click(button)
@@ -2702,10 +2702,10 @@ describe('ThreadView', () => {
     expect(writeText).toHaveBeenLastCalledWith('orbit://session/codex/native-two')
   })
 
-  it('omits Copy session ID until a provider session exists', async () => {
+  it('omits Copy session link until a provider session exists', async () => {
     show(thread({ run: run({ id: 'r1', provider: 'claude', nativeRef: null }) }))
     await screen.findByRole('heading', { name: 'Tidy the release script' })
-    expect(screen.queryByRole('button', { name: 'Copy session ID' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Copy session link' })).toBeNull()
   })
 
   it('the out-arrow opens the session in its app; the resume command copies', async () => {

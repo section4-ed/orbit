@@ -759,7 +759,7 @@
 
 .homeTask.homeTask {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   padding: var(--padding-sm);
 }

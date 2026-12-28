@@ -749,6 +749,50 @@ describe('App', () => {
     expect(folders).toHaveBeenCalledTimes(1)
   })
 
+  it('drafts tasks from the Home drawer and starts one session only when sent', async () => {
+    const agentTask = 'Check the invoice totals\n\nFlag discrepancies'
+    const bridge = createFixtureBridge({
+      ...sampleSeed(),
+      settings: { ...SETTLED, [OPEN_STARTED_KEY]: STAY },
+      todos: [
+        todo({ id: 'agent', kind: 'agent', text: agentTask }),
+        todo({ id: 'check', kind: 'check', text: 'Check the logs' }),
+      ],
+    })
+    const pending = deferred()
+    const launch = bridge.sessions.start
+    const start = vi.spyOn(bridge.sessions, 'start').mockImplementation(async input => {
+      await pending.promise
+      return launch(input)
+    })
+    const list = vi.spyOn(bridge.todos, 'list')
+    await renderHome(bridge)
+    const box = homeBox()
+    fireEvent.change(box, { target: { value: 'Review together' } })
+    const reads = list.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'Show Tasks' }))
+    fireEvent.click(screen.getByRole('button', { name: /Agent backlog 1/ }))
+    const play = screen.getByRole('button', { name: /Start a session on Check the invoice totals/ })
+    play.focus()
+    fireEvent.click(play, { detail: 0 })
+    await waitFor(() => expect(box).toHaveFocus())
+    expect(box).toHaveValue(`Review together\n\n${agentTask}`)
+    fireEvent.click(screen.getByRole('button', { name: /Checks 1/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Check the logs' }))
+    fireEvent.click(play)
+    const text = `Review together\n\n${agentTask}\n\nCheck the logs`
+    expect(box).toHaveValue(text)
+    expect(list).toHaveBeenCalledTimes(reads)
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ text }))
+    expect(play).toBeDisabled()
+    await act(async () => pending.resolve())
+    await waitFor(() => expect(play).toBeEnabled())
+    expect(box).toHaveValue('')
+  })
+
   it("Tasks has its own prompt box; a task's play button puts its text there, after what is typed, and focuses it", async () => {
     await renderHome()
     fireEvent.change(homeBox(), { target: { value: 'Home draft' } })

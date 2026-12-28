@@ -4,7 +4,9 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dueLabel, isDue } from '../../shared/dates'
 import { kindTodos, type openTaskCounts, sectionOpenTodos } from '../../shared/todos'
 import type { Todo, TaskGroup } from '../../shared/types'
+import { type Draft, useDraftValue } from '../composer/drafts'
 import { Disclosure, KIND_WORDS } from '../foryou/TaskSections'
+import { StartTaskButton } from '../foryou/TodoRow'
 import { useAction } from '../state/useAction'
 import { DoneCheck } from './status'
 import styles from './Board.module.css'
@@ -15,11 +17,14 @@ interface HomeTasksProps {
   groups: TaskGroup[]
   today: string
   onOpen(id: string): void
+  draft: Draft
+  onStart(text: string): void
   onClose(id: string): Promise<unknown>
 }
 
 /** Home uses the same due list as the navigation count, including tasks inside groups. */
-export const HomeTasks = memo(function HomeTasks({ counts, todos, groups, today, onOpen, onClose }: HomeTasksProps) {
+export const HomeTasks = memo(function HomeTasks({ counts, todos, groups, today, onOpen, draft, onStart, onClose }: HomeTasksProps) {
+  const sending = useDraftValue(draft, 'sending')
   const [showAgent, setShowAgent] = useState(false)
   const [showChecks, setShowChecks] = useState(false)
   const sections = useMemo(() => sectionOpenTodos(todos, today), [todos, today])
@@ -29,7 +34,15 @@ export const HomeTasks = memo(function HomeTasks({ counts, todos, groups, today,
   const list = (items: Todo[]) => (
     <ul className={styles.cards}>
       {items.map(todo => (
-        <HomeTask key={todo.id} todo={todo} group={todo.groupId ? names.get(todo.groupId) : undefined} today={today} onOpen={onOpen} onClose={onClose} />
+        <HomeTask
+          key={todo.id}
+          todo={todo}
+          group={todo.groupId ? names.get(todo.groupId) : undefined}
+          today={today}
+          onOpen={onOpen}
+          onStart={sending ? undefined : onStart}
+          onClose={onClose}
+        />
       ))}
     </ul>
   )
@@ -64,7 +77,8 @@ export const HomeTasks = memo(function HomeTasks({ counts, todos, groups, today,
   )
 })
 
-const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onClose }: Pick<HomeTasksProps, 'today' | 'onOpen' | 'onClose'> & {
+const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onStart, onClose }: Pick<HomeTasksProps, 'today' | 'onOpen' | 'onClose'> & {
+  onStart?: HomeTasksProps['onStart']
   todo: Todo
   group: string | undefined
 }) {
@@ -111,6 +125,7 @@ const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onClose }:
         {todo.dueOn && <Text id={dateId} variant="body-xs" as="span" tone="secondary" className={isDue(todo.dueOn, today) ? styles.taskDue : undefined}>{dueLabel(todo.dueOn, today)}</Text>}
         {context && <Text id={contextId} variant="body-xs" tone="tertiary" as="span" title={context}>{context}</Text>}
       </button>
+      <StartTaskButton text={todo.text} onStart={onStart} />
       {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
     </li>
   )

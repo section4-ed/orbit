@@ -162,7 +162,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
 - **Composer work follows the edit and the destination.** Count Markdown lines, visible decorations and file
   completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and
-  `tests/renderer/SlashMenu.test.tsx`. Recheck draft ownership and start acknowledgements in
+  `tests/renderer/SlashMenu.test.tsx`. Count task reads and session starts from the Home drawer in
+  `tests/renderer/App.test.tsx`. Recheck draft ownership and start acknowledgements in
   `tests/renderer/FolderCheck.test.tsx` and `tests/renderer/ComposerStart.test.tsx`. Preference reads in
   `tests/renderer/useOrbit.test.tsx` follow Settings changes. Folder checks reuse
   unaffected histories (`tests/main/folderMatch.test.ts`). A new provider id patches identified rows

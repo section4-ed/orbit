@@ -214,6 +214,19 @@ function focusDock(dock: RefObject<HTMLDivElement>) {
   })
 }
 
+/** Play adds a new paragraph to this page's draft and leaves the prompt ready for review. */
+function useTaskStarter(draft: Draft, dock: RefObject<HTMLDivElement>) {
+  return useCallback((text: string) => {
+    if (draft.sending) return
+    // Compare whole paragraphs, including tasks that span more than one.
+    const block = (value: string) => ['', ...value.split(/\n\s*\n/).map(part => part.trim()), ''].join('\n\n')
+    if (!block(draft.text).includes(block(text))) {
+      updateDraft(draft, { text: joinParagraphs(draft.text.trimEnd(), text) })
+    }
+    focusDock(dock)
+  }, [draft, dock])
+}
+
 const Tasks = memo(ForYou)
 
 /** Keep the covered list mounted at its scroll position. Only derive details for a visible revision. */
@@ -288,6 +301,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
+  const homeDock = useRef<HTMLDivElement>(null)
+  const startHomeTask = useTaskStarter(homeDraft, homeDock)
   const [planDraft] = useState(newDraft)
   const planRequest = useRef<{ text: string; destination: ReplyTarget }>()
   const planDock = useRef<HTMLDivElement>(null)
@@ -310,17 +325,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // The Tasks tab's prompt box's, likewise; a task's play button puts its text here.
   const [tasksDraft] = useState(newDraft)
   const tasksDock = useRef<HTMLDivElement>(null)
-  // A task's play button: its text into the Tasks prompt box (after what is there, as a paragraph of its own, unless one
-  // of the box's paragraphs already is it), then the box takes focus with the caret at the end, ready to send or add to.
-  const startTask = useCallback(
-    (text: string) => {
-      const before = tasksDraft.text
-      const held = before.split(/\n\s*\n/).some((paragraph) => paragraph.trim() === text.trim())
-      if (!held) updateDraft(tasksDraft, { text: before.trim() ? `${before.trimEnd()}\n\n${text}` : text })
-      focusDock(tasksDock)
-    },
-    [tasksDraft],
-  )
+  const startTask = useTaskStarter(tasksDraft, tasksDock)
   // Each session's unsent reply, likewise, for a return from another session, card or page.
   const threadDrafts = useDrafts()
   const discovery = useReplyDraftDiscovery(threadDrafts, bridge)
@@ -1254,7 +1259,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'session' ? (
                     sessionPane
                   ) : (
-                    <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
+                    <StartDock key="board" mode={startMode} draft={homeDraft} dockRef={homeDock} voice={bridge}>
                       <Board
                         {...sessionCards}
                         clockAt={projection.clockAt}
@@ -1271,6 +1276,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               groups={orbit.taskGroups}
                               today={today}
                               onOpen={openTask}
+                              draft={homeDraft}
+                              onStart={startHomeTask}
                               onClose={orbit.closeTodo}
                             />
                           ),

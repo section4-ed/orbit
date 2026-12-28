@@ -202,17 +202,7 @@ export function TodoRow({
           )}
           {open && onStart && (
             <span className={styles.more}>
-              <HoverTooltip content="Start a session" focusable={false}>
-                <Button
-                  hierarchy="ghost"
-                  size="xs"
-                  iconOnly
-                  startIcon={<Play />}
-                  className={styles.moreButton}
-                  aria-label={`Start a session on ${todo.text}`}
-                  onClick={() => onStart(todo.text)}
-                />
-              </HoverTooltip>
+              <StartTaskButton text={todo.text} onStart={onStart} />
             </span>
           )}
           <LinkActions kind="task" objectKey={todo.id} />
@@ -262,6 +252,23 @@ export function TodoRow({
         </Text>
       )}
     </li>
+  )
+}
+
+export function StartTaskButton({ text, onStart }: { text: string; onStart?(text: string): void }) {
+  return (
+    <HoverTooltip content="Start a session" focusable={false}>
+      <Button
+        hierarchy="ghost"
+        size="xs"
+        iconOnly
+        startIcon={<Play />}
+        className={styles.moreButton}
+        aria-label={`Start a session on ${text}`}
+        disabled={!onStart}
+        onClick={() => onStart?.(text)}
+      />
+    </HoverTooltip>
   )
 }
 

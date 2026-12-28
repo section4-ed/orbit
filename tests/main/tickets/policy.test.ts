@@ -150,7 +150,45 @@ describe('Tracker policy', () => {
     expect(runTrackerGuidance(db, child.id)).toContain('pending tracker changes in this session')
   })
 
-  it.each(['ticket change', 'project change'])('does not infer other permissions from the first legacy refusal (%s)', first => {
+  it.each(['project change', 'project creation', 'project deletion'])('keeps independent issues available across an older %s refusal and a resumed handoff', async first => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const source = sessionRefKey(OWN.provider, OWN.nativeRef)
+    db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(source, first)
+    const target = { provider: 'codex', nativeRef: 'independent' } as const
+    const handoff = fixtureRun(target)
+    db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(handoff.id, source, run.id, 1)
+    const resumed = fixtureRun(target)
+    const guidance = codexTrackerGuidance(db, target.nativeRef, resumed.id)
+    expect(guidance).toBe(runTrackerGuidance(db, run.id))
+    expect(guidance).toBe(runTrackerGuidance(db, handoff.id))
+    expect(guidance).toContain('Check uncertain results before another write')
+    expect(guidance).toContain('Recorded operation: ' + first)
+    expect(guidance).toContain('Create tickets, Update tickets, Comment on tickets, Complete tickets.')
+    expect(guidance).toContain('verify it shipped')
+    expect(guidance).not.toMatch(/Edit project details|Delete tickets|Share conversation content|request_project_tracker_approval/)
+    const queued = queuedTrackerGuidance(guidance)
+    expect(queued).toContain('separate from every prior refusal')
+    expect(queued).not.toMatch(/Demo team|remaining permissions|Complete tickets/)
+    const confirm = vi.fn(async () => true)
+    await expect(projectApproval(db, () => true, confirm)(resumed.id, {})).rejects.toThrow('provider declined')
+    expect(confirm).not.toHaveBeenCalled()
+    const hint = connectorRestriction(db, target, resumed.id)
+    expect(hint?.blocks('linear', 'updateproject')).toBe(true)
+    expect(hint?.blocks('linear', 'createissue')).toBe(false)
+    expect(hint?.blocks('linear', 'updateissue')).toBe(false)
+
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'comment')
+    recordTrackerRefusal(db, target.provider, target.nativeRef, 'ticket change')
+    const limited = runTrackerGuidance(db, resumed.id)
+    expect(limited).toContain('Recorded operation: ' + first)
+    expect(limited).toContain('remaining permissions are Create tickets.')
+    expect(connectorRestriction(db, target, resumed.id)?.blocks('linear', 'updateissue')).toBe(true)
+    saveTrackerPolicy(db, OWN, { rules: { create: 'deny' } })
+    expect(runTrackerGuidance(db, resumed.id)).not.toContain('remaining permissions')
+  })
+
+  it.each(['ticket change', 'ticket creation', 'comment', 'tracker approval', 'cost disclosure'])('does not infer other permissions from the first legacy refusal (%s)', first => {
     saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
     setSetting(db, 'tickets.mode', 'automatic')
     db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(sessionRefKey(OWN.provider, OWN.nativeRef), first)
@@ -162,6 +200,15 @@ describe('Tracker policy', () => {
     expect(hint?.blocks('linear', 'createissue')).toBe(true)
     expect(hint?.blocks('linear', 'updateissue')).toBe(true)
     expect(hint?.blocks('linear', 'read')).toBe(true)
+  })
+
+  it.each(['project change|unknown', 'project change|', 'unknown|project change', null])('blocks incomplete project refusal history (%s)', first => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(sessionRefKey(OWN.provider, OWN.nativeRef), first)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'comment')
+    expect(runTrackerGuidance(db, run.id)).not.toMatch(/unknown|remaining permissions/)
+    expect(connectorRestriction(db, OWN, run.id)?.blocks('linear', 'createissue')).toBe(true)
   })
 
   it('does not coerce a malformed refusal to an actionable text category', () => {

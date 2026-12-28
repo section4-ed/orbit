@@ -217,17 +217,23 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
   }
   const refusedOperations = new Set<TrackerWrite>()
   let unknownRefusal = false
+  let legacyProjectRefusal = false
   // Follow restrictions across provider and folder changes.
   while (key && !visited.has(key) && visited.size < 32) {
     visited.add(key)
     visit?.(key)
     const ancestry = trackerAncestry(db, key, key === initialKey ? runId : undefined)
     if (ancestry.refusal !== null) {
-      // Earlier versions only saved the first decision. It cannot prove what else was refused.
+      // Old rows start with one bare category. Only a known project operation is
+      // distinct from issue work. Later, delimited denials still apply individually.
       const legacy = !ancestry.refusal.startsWith('|')
-      unknownRefusal ||= legacy
-      for (const value of ancestry.refusal.slice(legacy ? 0 : 1).split('|')) {
+      const values = ancestry.refusal.slice(legacy ? 0 : 1).split('|')
+      for (const [index, value] of values.entries()) {
         const operation = verifiedOperation(value)
+        if (legacy && index === 0) {
+          if (operation === 'project change' || operation === 'project creation' || operation === 'project deletion') legacyProjectRefusal = true
+          else unknownRefusal = true
+        }
         if (operation === 'ticket save') {
           // Some providers omit the arguments that distinguish create from update.
           refusedOperations.add('ticket creation')
@@ -238,7 +244,7 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
     }
     key = ancestry.source ?? parentOf(db, key)
   }
-  return { refused: unknownRefusal || refusedOperations.size > 0, refusedOperations, unknownRefusal, incomplete: !!key }
+  return { refused: unknownRefusal || refusedOperations.size > 0, refusedOperations, unknownRefusal, legacyProjectRefusal, incomplete: !!key }
 }
 
 // Honor ordinary subfolder/.. paths, but never collapse a symlink into a different project.
@@ -271,7 +277,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   else if (destination) for (const action of trackerActions) standingRules[action] = 'allow'
   const sessionRestrictions = new Set<TrackerAction>()
   const revisions = [global.revision, project?.revision ?? '']
-  const { refused, refusedOperations, unknownRefusal, incomplete } = trackerRestrictions(db, session, runId, key => {
+  const { refused, refusedOperations, unknownRefusal, legacyProjectRefusal, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
@@ -304,7 +310,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
       if (!scoped || rules[action] !== 'allow' || !operation || refusedOperations.has(operation)) rules[action] = 'deny'
     }
   }
-  return { destination, rules, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, revision: JSON.stringify(revisions) }
+  return { destination, rules, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, legacyProjectRefusal, revision: JSON.stringify(revisions) }
 }
 
 const ticketOperations: Partial<Record<TrackerAction, TrackerWrite>> = {
@@ -379,9 +385,11 @@ const stopAfterRefusal =
   'stop the tracker operation and report the provider decision. Project approval cannot clear a provider refusal. ' +
   'Do not ask for approval again or retry through another tool, identity or destination.'
 
+const uncertainWrite = 'Check uncertain results before another write. Leave an unconfirmed change pending to avoid duplicates.'
+
 const common =
   'These are Orbit user settings. Follow stricter session instructions, provider decisions and connector access restrictions. ' +
-  'Keep tracking work after unexpected errors. Check uncertain results before another write. Omit unauthorized extras such as private links. ' +
+  'Keep tracking work after unexpected errors. ' + uncertainWrite + ' Omit unauthorized extras such as private links. ' +
   'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal +
   ' Recheck tracker_permissions and continue independent permitted tracking. Never repeat the refused effect or disclosure. If blocked, record progress and pending tracker changes in this session. ' +
   'Never copy session_cost output or post cost estimates to a tracker. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
@@ -458,9 +466,10 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     const remaining = ROUTINE_ACTIONS.filter(action => rules[action] === 'allow')
     if (!destination || !remaining.length) return [REFUSAL, ...recorded].join(' ')
     // Only this first line, with reviewed categories and no grants, may travel in a queue.
-    const warning = [SCOPED_REFUSAL, ...recorded].join(' ')
+    const warning = [SCOPED_REFUSAL, ...recorded, policy.legacyProjectRefusal &&
+      'Older Orbit versions saved only the first refusal. Verify the requested issue work is separate from every prior refusal. If uncertain, keep it pending.'].filter(Boolean).join(' ')
     return warning + '\n' + [
-      'Continue independent ticket tracking only.',
+      'Continue independent ticket tracking only.', uncertainWrite,
       'Report a refusal once. Do not ask again. Never repeat a refused action or disclosure, even in a different field, tool or session. Honor broader restrictions.',
       'Verify the account and destination with this session’s connector. For this work only at',
       destination.kind, JSON.stringify(destination.name) + ', the only remaining permissions are',

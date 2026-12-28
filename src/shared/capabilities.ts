@@ -113,7 +113,7 @@ export const CAPABILITIES = [
     'Requires confirmation on this Mac. Automatic ticket management allows all six actions, including sharing conversation content and deleting tickets, and covers assigned Linear projects.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL], 3),
   feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket Linear project matching', 'behavior',
     'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on managing assigned Linear projects, matching existing projects and optional Linear issue estimates.',
-    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 8),
+    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 9),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'behavior',
     'Confirm the project destination in automatic mode or request routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL], 2),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',

@@ -124,7 +124,7 @@ Use **Choose project folder** to set or change a folder’s tracker and destinat
 
 Use the shield beside a session’s title to restrict that session and its children. A replaced folder needs new approval. The provider still checks its own permissions. Project approval cannot clear a provider refusal.
 
-If an update fails, the session should check what changed and keep tracking the rest of the work. For example, if the provider declines a Linear project change, the session can still update and close issues at the verified destination when permitted. The declined operation and disclosure stay blocked across resumes and handoffs. If the refusal covers the tracker, its scope is unknown or an older version saved an incomplete refusal history, the session keeps progress and pending changes in the conversation.
+If an update fails, the session should check what changed and keep tracking the rest of the work. For example, if the provider declines a Linear project change, the session can still update and close issues at the verified destination when permitted. The declined operation and disclosure stay blocked across resumes and handoffs. This also applies when an older session recorded a project refusal. Older versions saved only the first refusal, so the session keeps any uncertain changes in the conversation. A tracker-wide or unidentified refusal still stops external tracking.
 
 Orbit no longer uses a Linear API key or posts cost estimates to tickets. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
 

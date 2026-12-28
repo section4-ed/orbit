@@ -129,7 +129,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   in `tests/main/providers/codex.test.ts`.
   A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
-  only the affected cards (`tests/renderer/Agents.test.tsx`).
+  only the affected cards (`tests/renderer/Agents.test.tsx`). The breadcrumb reuses the named session
+  row when a ticket changes (`tests/renderer/SessionBreadcrumb.test.tsx`).
   iPhone Search pauses the covered board and keeps Pinned separate from fallback search pages. Count Home reads and
   visible reminder deadlines in `tests/main/mobile/ReceiptTests.swift`, and eligible reminder rows and titles in
   `tests/main/mobile/day.test.ts`.

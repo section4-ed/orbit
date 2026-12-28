@@ -1,5 +1,6 @@
 /* Give the whole remaining row to the path. */
 .crumbs {
+  container: breadcrumb / inline-size;
   display: flex;
   align-items: center;
   gap: var(--gap-sm);
@@ -35,4 +36,15 @@
 .crumbs .link:first-child {
   flex-shrink: 0;
   max-width: 30%;
+}
+
+/* Leave room for the session controls even beside a fully expanded navigation rail. */
+@container breadcrumb (width < 180px) {
+  .crumbs .link:first-child {
+    flex-shrink: 1;
+  }
+
+  .separator {
+    width: 6px;
+  }
 }

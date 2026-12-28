@@ -89,3 +89,10 @@
 .menu .item {
   white-space: normal;
 }
+
+/* Keep the status button, accessible ticket name and hover details when the path is tight. */
+@container breadcrumb (width < 280px) {
+  .chip .id {
+    display: none;
+  }
+}

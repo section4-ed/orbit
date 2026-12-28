@@ -28,7 +28,7 @@ Choose **Bookmark** to mark the whole response. Open **Pins → Bookmarks** to r
 
 Scroll in a conversation to reveal **Go to beginning**, **Previous prompt** and **Go to last response**. The controls disappear when you stop scrolling.
 
-The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. When you collapse the panel, the parent session’s status icon stays first, followed by its side sessions. Hover over an icon or focus it with Tab to see the task and its status. Click it or press Return to switch without expanding the panel.
+The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. A Linear badge before a session name shows the same status as its card. Click it to open the issue or choose from multiple issues. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. When you collapse the panel, the parent session’s status icon stays first, followed by its side sessions. Hover over an icon or focus it with Tab to see the task and its status. Click it or press Return to switch without expanding the panel.
 
 Use **←** and **→** beside Pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 

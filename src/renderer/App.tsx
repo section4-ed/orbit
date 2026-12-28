@@ -9,6 +9,7 @@ import { PluginSurface } from './plugins/PluginSurface'
 import { createSessionExtensions } from './plugins/SessionExtensions'
 import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { errorMessage } from '../shared/errors'
+import { TicketChip } from './board/TicketChip'
 import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold, type BoardProps } from './board/Board'
 import { PreviousPosition } from './board/PreviousWork'
@@ -772,10 +773,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const from = backToSource
       ? { label: backToSource.name, onOpen: () => void orbit.select(backToSource.destination) }
       : { label: 'Home', onOpen: () => void orbit.select(BOARD) }
-    const here = { label: sessionTitle ?? 'Session' }
+    const here = { label: sessionTitle ?? 'Session', prefix: <TicketChip tickets={viewedRow?.tickets} /> }
     if (!family || viewedId === family.row.id) return [from, here]
     const top = family.row
-    return [from, { label: rowTitle(top), onOpen: () => viewRow(top) }, here]
+    return [from, { label: rowTitle(top), prefix: <TicketChip tickets={top.tickets} />, onOpen: () => viewRow(top) }, here]
   }
   // An item's session (always a run Orbit drives) from its run's line or brief.
   const openShiftSession = (shiftRunId: string, name: string, runId: string) => {

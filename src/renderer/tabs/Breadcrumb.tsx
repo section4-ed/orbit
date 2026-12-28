@@ -1,11 +1,12 @@
 import { Button, Text } from '@orbit/design-system'
 import { ChevronRight } from 'lucide-react'
-import { Fragment } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import styles from './Breadcrumb.module.css'
 
 /** One level of a breadcrumb: its name, as written, and a way there (the last level, the one on screen, needs none). */
 export interface Crumb {
   label: string
+  prefix?: ReactNode
   onOpen?(): void
 }
 
@@ -17,9 +18,10 @@ export interface Crumb {
 export function Breadcrumb({ levels }: { levels: readonly Crumb[] }) {
   return (
     <nav aria-label="Breadcrumb" className={styles.crumbs}>
-      {levels.map(({ label, onOpen }, i) => (
+      {levels.map(({ label, prefix, onOpen }, i) => (
         <Fragment key={i}>
           {i > 0 && <ChevronRight size={12} aria-hidden className={styles.separator} />}
+          {prefix}
           {i === levels.length - 1 ? (
             <Text variant="body-sm" tone="tertiary" as="span" aria-current="page" title={label} className={styles.current}>
               {label}

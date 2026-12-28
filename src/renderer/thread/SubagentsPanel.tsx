@@ -246,10 +246,11 @@ export function SessionSubagents({
   const name = panelName(hasSides, hasAgents)
   const named = name.toLowerCase()
   // A subagent open goes one level further: the session it opened over closes it.
-  const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { label: breadcrumb.levels.at(-1)!.label, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
+  const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { ...breadcrumb.levels.at(-1)!, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
     <div className={styles.layout} data-panel={shown ? 'open' : any ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
-      {breadcrumb?.into && crumbs && createPortal(<Breadcrumb levels={crumbs} />, breadcrumb.into)}
+      {/* A keyboard visit can change sessions while a shared parent's ticket menu still has focus. */}
+      {breadcrumb?.into && crumbs && createPortal(<Breadcrumb levels={crumbs} />, breadcrumb.into, sessionKey(session))}
       <div className={styles.conversation}>
         {/* Hidden, not unmounted, while a subagent is open: it keeps its scroll and draft, and does not count as seen. */}
         <div ref={sessionRef} className={styles.session} hidden={open !== undefined} {...inertWhen(open !== undefined)}>

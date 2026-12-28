@@ -41,7 +41,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string, longReplies?: boolean): Promise<string>
   cost(runId: string): Promise<string>
-  trackerPolicy?(runId: string): string
+  trackerPolicy?(runId: string, linearIssueIds?: unknown): string
   preferences?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
@@ -594,9 +594,12 @@ const TOOLS = [
     name: TRACKER_POLICY_TOOL,
     title: 'Read tracker permissions',
     description: 'Read this session’s workflow, permissions and destination before proposing a Linear project, writing to a tracker or reporting tracked work complete. Follow stricter user and provider restrictions.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: { type: 'object', properties: {
+      linearIssueIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100,
+        description: 'After a scoped refusal, check all verified Linear issue UUIDs for a proposed independent edit or closure.' },
+    }, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, (policy, { runId }) => policy(runId)),
+  }, (policy, { runId, args }) => args.linearIssueIds === undefined ? policy(runId) : policy(runId, args.linearIssueIds)),
   sessionTool('preferences', {
     name: PREFERENCES_TOOL,
     title: 'Propose changes to Orbit preferences',

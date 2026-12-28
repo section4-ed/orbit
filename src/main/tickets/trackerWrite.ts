@@ -1,11 +1,49 @@
+import { createHash } from 'node:crypto'
 import { isRecord, isUuid } from '../../shared/guards'
 
-// Only these categories can leave an adapter or be read back into provider context.
+// Only reviewed categories may enter provider context. Scoped decisions also
+// carry one-way issue fingerprints locally for matching explicit permission checks.
 // Never persist a connector label, argument, account, error message or raw tool name.
 const operations = ['ticket creation', 'ticket change', 'ticket save', 'ticket deletion', 'project creation', 'project change',
   'project deletion', 'project edit', 'milestone creation', 'milestone edit', 'milestone deletion',
   'project update posting', 'project update edit', 'project update deletion', 'comment', 'tracker approval', 'cost disclosure'] as const
-export type TrackerWrite = typeof operations[number]
+type TicketEffect = 'ticket edit' | 'ticket status change'
+export type ScopedWrite = `${TicketEffect}:${string}`
+export type TrackerWrite = typeof operations[number] | ScopedWrite
+const issueLimit = 100
+
+export function issueHashes(ids: unknown) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > issueLimit || !ids.every(isUuid)) return
+  return new Set(ids.map(id => createHash('sha256').update(id.toLowerCase()).digest('hex')))
+}
+
+export function scopedWrite(value: string) {
+  const [effect, hashes, extra] = value.split(':')
+  if ((effect !== 'ticket edit' && effect !== 'ticket status change') || !hashes || extra !== undefined) return
+  const targets = hashes.split(',')
+  if (targets.length <= issueLimit && targets.every(hash => /^[a-f0-9]{64}$/.test(hash))) return { effect, targets } as const
+}
+
+// Names are not workflow types. Block every status transition, including closure,
+// for the affected issues. Mixed writes keep the broader restriction.
+function linearUpdate(tool: string, input: unknown): ScopedWrite | undefined {
+  const match = /^(?:mcp__codex_apps__linear_|linear[._])?(bulk)?update_?issue$/i.exec(tool)
+  if (!match || !isRecord(input)) return
+  const field = match[1] ? 'issues' : 'issue'
+  const issues = match[1] ? input.issues : [input.issue]
+  if (!Array.isArray(issues) || issues.length > issueLimit) return
+  const hashes = issueHashes(issues.map(issue => isRecord(issue) && Object.keys(issue).length === 1 && issue.id))
+  if (!hashes) return
+  const keys = Object.keys(input).filter(key => key !== field)
+  const state = input.state
+  const ids = [...hashes].sort().join(',')
+  if (keys.length === 1 && keys[0] === 'state' && isRecord(state) && Object.keys(state).length === 1 &&
+      (state.type === 'completed' || (typeof state.name === 'string' && state.name.trim() !== ''))) return `ticket status change:${ids}`
+  if (keys.length && keys.every(key => ['title', 'description', 'priority', 'assignee', 'labels', 'dueDate', 'milestone', 'project'].includes(key))) {
+    return `ticket edit:${ids}`
+  }
+}
+
 export const verifiedOperation = (value: string | null) => operations.find(operation => operation === value)
 
 const tracker = /(?:^|[ _/.-])(?:linear|jira|notion|github|gitlab|asana)(?:[ _/.-]|$)/
@@ -52,6 +90,8 @@ export function trackerWrite(name: unknown, context: { server?: unknown; connect
     return typeof input.id === 'string' && input.id ? 'ticket change' : 'ticket creation'
   }
   if (linear.test(namespace)) {
+    const scoped = input !== undefined && linearUpdate(name, input)
+    if (scoped) return scoped
     if (compact.endsWith('createproject')) return 'project creation'
     if (compact.endsWith('deleteproject')) return 'project deletion'
     // Older rows combined all of these as "project change". Keep that category readable.

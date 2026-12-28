@@ -1,4 +1,4 @@
-import { codeReviewOperation, trackerWrite, verifiedOperation, type TrackerWrite } from './trackerWrite'
+import { codeReviewOperation, issueHashes, scopedWrite, trackerWrite, verifiedOperation, type TrackerWrite } from './trackerWrite'
 import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -216,9 +216,12 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
     if (typeof launch?.source === 'string') key = launch.source
   }
   const refusedOperations = new Set<TrackerWrite>()
+  const edits = new Set<string>()
+  const completions = new Set<string>()
   let unknownRefusal = false
   let legacyProjectRefusal = false
   const inheritedProjectChanges: string[] = []
+  const inheritedTicketChanges = new Set<string>()
   // Follow restrictions across provider and folder changes.
   while (key && !visited.has(key) && visited.size < 32) {
     visited.add(key)
@@ -230,6 +233,13 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
       const legacy = !ancestry.refusal.startsWith('|')
       const values = ancestry.refusal.slice(legacy ? 0 : 1).split('|')
       for (const [index, value] of values.entries()) {
+        const scoped = !legacy || index > 0 ? scopedWrite(value) : undefined
+        if (scoped) {
+          if (key !== initialKey) inheritedTicketChanges.add(key)
+          const denied = scoped.effect === 'ticket edit' ? edits : completions
+          for (const hash of scoped.targets) denied.add(hash)
+          continue
+        }
         const operation = verifiedOperation(value)
         if (legacy && index === 0) {
           if (operation === 'project change' || operation === 'project creation' || operation === 'project deletion') legacyProjectRefusal = true
@@ -246,7 +256,7 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
     }
     key = ancestry.source ?? parentOf(db, key)
   }
-  return { refused: unknownRefusal || refusedOperations.size > 0, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedProjectChanges, incomplete: !!key }
+  return { refused: unknownRefusal || refusedOperations.size > 0 || edits.size > 0 || completions.size > 0, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete: !!key }
 }
 
 // Honor ordinary subfolder/.. paths, but never collapse a symlink into a different project.
@@ -260,7 +270,7 @@ function trackerFolder(folder: string | null): string | null {
   }
 }
 
-export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, session: TrackerScope, runId?: string) {
+export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, session: TrackerScope, runId?: string, linearIssueIds?: unknown) {
   const folder = trackerFolder(path)
   const ambiguous = path !== null && folder === null
   const savedMode = getSetting(db, 'tickets.mode')
@@ -279,7 +289,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   else if (destination) for (const action of trackerActions) standingRules[action] = 'allow'
   const sessionRestrictions = new Set<TrackerAction>()
   const revisions = [global.revision, project?.revision ?? '']
-  const { refused, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedProjectChanges, incomplete } = trackerRestrictions(db, session, runId, key => {
+  const { refused, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
@@ -306,20 +316,30 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   // Filter both sets against the session rules before ticket-specific denials
   // narrow them. Refusing an issue edit cannot decide a milestone edit.
   const managed: string[] = []
+  const checked = issueHashes(linearIssueIds)
+  const overlaps = (denied: Set<string>) => denied.size > 0 && (!checked || [...checked].some(hash => denied.has(hash)))
+  const editBlocked = overlaps(edits)
+  const completionBlocked = overlaps(completions)
+  let canCheckIssues = false
   if (refused) {
     const scoped = !unknownRefusal && !scopeBlocked && destination?.kind === 'Linear' && !!project?.identity && !project.restricted
     if (scoped && automatic) {
       for (const [operation, action, label] of managedWrites) {
         if (rules[action] === 'allow' && !refusedOperations.has(operation)) managed.push(label)
       }
-      if (rules.update === 'allow' && !refusedOperations.has('ticket change')) managed.push('Organize issues')
+      if (rules.update === 'allow' && !editBlocked && !refusedOperations.has('ticket change')) managed.push('Organize issues')
     }
+    canCheckIssues = scoped && !refusedOperations.has('ticket change') &&
+      ((editBlocked && rules.update === 'allow') || (completionBlocked && rules.close === 'allow'))
+    if (editBlocked) rules.update = 'deny'
+    if (completionBlocked) rules.close = 'deny'
     for (const action of trackerActions) {
       const operation = ticketOperations[action]
       if (!scoped || rules[action] !== 'allow' || !operation || refusedOperations.has(operation)) rules[action] = 'deny'
     }
   }
-  return { destination, rules, managed, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, legacyProjectRefusal, inheritedProjectChanges, revision: JSON.stringify(revisions) }
+  const ticketScope = { canCheckIssues, edits: !!edits.size, completions: !!completions.size, checked: !!checked, editBlocked, completionBlocked }
+  return { destination, rules, managed, ticketScope, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, revision: JSON.stringify(revisions) }
 }
 
 const ticketOperations: Partial<Record<TrackerAction, TrackerWrite>> = {
@@ -370,13 +390,15 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
     }
     return custom
   }
+  const ticketScope = restrictions.edits.size || restrictions.completions.size
   const guidance = !unknownRefusal && !incomplete ? SCOPED_REFUSAL : note
   return { note, guidance, discoveryNote(service: string, operation?: string) {
     // Do not advertise a potentially refused tool or claim the provider denied
     // every operation that once shared its category. Delegation stays blocked.
-    if (guidance === SCOPED_REFUSAL && labelKey(service) === 'linear' && refusedOperations.has('project change')) {
+    if (guidance === SCOPED_REFUSAL && labelKey(service) === 'linear') {
       const write = trackerWrite(operation, { server: 'linear' })
-      if (write && !refusedOperations.has(write) && managedWrites.some(([op]) => op === write)) {
+      if (ticketScope && write === 'ticket change' && !refusedOperations.has(write)) return SCOPED_REFUSAL + ' ' + issueCheck
+      if (refusedOperations.has('project change') && write && !refusedOperations.has(write) && managedWrites.some(([op]) => op === write)) {
         return SCOPED_REFUSAL + ' ' + broadProjectWarning
       }
     }
@@ -388,6 +410,7 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
       // Discovery is evidence only. The live policy still decides which actions are permitted.
       if (!operation || operation === 'read') return false
       const write = trackerWrite(operation, { server: name })
+      if ((write === 'ticket save' || write === 'ticket change') && ticketScope) return true
       if (write === 'ticket save') return refusedOperations.has('ticket creation') || refusedOperations.has('ticket change')
       if (write && managedWrites.some(([operation]) => operation === write)) {
         // Broad older records cannot establish the exact operation for a worker.
@@ -409,7 +432,7 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
 
 export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, nativeRef: string, operation?: TrackerWrite): void {
   // Preserve single-category rows. NULL always wins, including legacy unscoped refusals.
-  const category = verifiedOperation(operation ?? null)
+  const category = operation && scopedWrite(operation) ? operation : verifiedOperation(operation ?? null)
   stmt(db, `INSERT INTO tracker_provider_refusals (session_key, operation) VALUES (?, ?)
     ON CONFLICT(session_key) DO UPDATE SET operation = nullif(operation, '') || excluded.operation
     WHERE typeof(operation) = 'text' AND (excluded.operation IS NULL OR instr('|' || operation || '|', excluded.operation || '|') = 0)`)
@@ -422,12 +445,16 @@ const stopAfterRefusal =
 
 const uncertainWrite = 'Check uncertain results before another write. Leave an unconfirmed change pending to avoid duplicates.'
 
+const issueCheck = 'For independent edits, organization or closures, check tracker_permissions with linearIssueIds containing every proposed Linear issue UUID. Never retry a refused effect.'
+
+const bulkEvidence = 'Before any bulk closure, show evidence for each ticket’s acceptance criteria and required shipping. Leave partial or unverified tickets open.'
+
 const common =
   'These are Orbit user settings. Follow stricter session instructions, provider decisions and connector access restrictions. ' +
   'Keep tracking work after unexpected errors. ' + uncertainWrite + ' Omit unauthorized extras such as private links. ' +
   'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal +
   ' Recheck tracker_permissions and continue independent permitted tracking. Never repeat the refused effect or disclosure. If blocked, record progress and pending tracker changes in this session. ' +
-  TICKET_COST_GUIDANCE + ' A ticket template can request a cost before closing. Keep costs out of other trackers. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
+  bulkEvidence + ' ' + TICKET_COST_GUIDANCE + ' A ticket template can request a cost before closing. Keep costs out of other trackers. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
 
 export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
   stopAfterRefusal + ' Keep progress and pending tracker changes in this session when blocked.'
@@ -498,13 +525,20 @@ function actionGroups({ rules, destination }: ReturnType<typeof effectiveTracker
   })
 }
 
-export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>): string {
-  const { rules, destination, mode, completion } = policy
+export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>, sourcesReadable = false): string {
+  const { rules, destination, mode, completion, managed } = policy
   if (policy.refused) {
+    // An inherited decision may cover more than the requested change. Do not
+    // expose even membership in the denied batch without source access.
+    if (policy.inheritedTicketChanges.size && !sourcesReadable) {
+      return REFUSAL + ' Keep all writes pending. Check tracker_permissions for access to the original decisions.'
+    }
     const recorded = [...policy.refusedOperations].map(operation => 'Recorded operation: ' + operation + '.')
+    const { edits, completions, checked, editBlocked, completionBlocked } = policy.ticketScope
+    if (edits) recorded.push('Recorded operation: ticket edit.')
+    if (completions) recorded.push('Recorded operation: ticket status change.')
     const remaining = ROUTINE_ACTIONS.filter(action => rules[action] === 'allow')
-    const { managed } = policy
-    if (!destination || (!remaining.length && !managed.length)) return [REFUSAL, ...recorded].join(' ')
+    if (!destination || (!remaining.length && !managed.length && !policy.ticketScope.canCheckIssues)) return [REFUSAL, ...recorded].join(' ')
     // Only this first line, with reviewed categories and no grants, may travel in a queue.
     const warning = [SCOPED_REFUSAL, ...recorded, policy.legacyProjectRefusal &&
       'Older Orbit versions saved only the first refusal. Verify the requested work is separate from every prior refusal. If uncertain, keep it pending.'].filter(Boolean).join(' ')
@@ -513,12 +547,19 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
       'Report a refusal once. Do not ask again. Never repeat a refused action or disclosure, even in a different field, tool or session. Honor broader restrictions.',
       'Verify the account and destination with this session’s connector. For this work only at',
       destination.kind, JSON.stringify(destination.name) + '.',
+      (edits || completions) && 'Before any write, verify every original provider decision, including inherited decisions. If any scope is unclear or broader, keep affected changes pending.',
+      (edits || completions) && (checked
+        ? 'Edit, organization and completion permissions apply only to the exact Linear issue UUIDs just checked. Recheck any different set.'
+        : issueCheck),
+      completionBlocked && 'Do not change ticket status or complete tickets in this scope. Permitted edits must leave status unchanged.',
+      editBlocked && 'Do not edit or move tickets in this scope. Any permitted closure must change only status.',
       remaining.length ? 'For tickets the remaining permissions are ' + remaining.map(action => TRACKER_ACTIONS[action]).join(', ') + '.' : 'No ticket writes.',
       managed.length && 'Verify the workspace, team and project identity. Only for the existing Linear project you manage for this work, continue these independent actions under the same completion rules as tickets.',
       managed.length && policy.refusedOperations.has('project change') && broadProjectWarning,
       managed.length && 'The only eligible independent project actions are ' + managed.join(', ') + '. Never create or delete a project, delete items or include private links.',
       'Never share conversation content, private material or costs. Keep any blocked changes in the session.',
       remaining.length && mode && modeGuidance[mode],
+      rules.close === 'allow' && bulkEvidence,
       rules.close === 'allow' && completion && completionGuidance[completion],
       managed.length && rules.close !== 'allow' && completion === 'verified' &&
         'For any permitted completion, verify the work is complete and, when required, verify it shipped. Check the resulting status.',
@@ -561,17 +602,24 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
   return common + context + [...groups, ...behavior, 'Check this session’s provider connector before writing. Unverified discovery alone is inconclusive. Use permitted read-only checks for account and scope. A read cannot authorize a write or clear a refusal.'].join(' ')
 }
 
-export function runTrackerGuidance(db: DatabaseSync, runId: string, readableSources?: (keys: string[]) => string[]): string {
+export function runTrackerGuidance(db: DatabaseSync, runId: string, readableSources?: (keys: string[]) => string[], linearIssueIds?: unknown): string {
   const row = stmt(db, 'SELECT provider, folder, native_ref FROM runs WHERE id = ?').get(runId)
   if (!row || !isCliProvider(row.provider)) return DEFAULT_TRACKER_GUIDANCE
   const session = typeof row.native_ref === 'string' ? { provider: row.provider, nativeRef: row.native_ref } : null
-  const policy = effectiveTrackerPolicy(db, typeof row.folder === 'string' ? row.folder : null, session, runId)
-  const guidance = trackerGuidance(policy)
-  // Only an explicit permissions check can point to a readable source. Never
-  // put a session address in provider startup guidance, discovery or a queue.
-  if (!readableSources || !policy.managed.length || !policy.inheritedProjectChanges.length) return guidance
-  const links = readableSources(policy.inheritedProjectChanges)
-  const missing = links.length < policy.inheritedProjectChanges.length
+  const policy = effectiveTrackerPolicy(db, typeof row.folder === 'string' ? row.folder : null, session, runId, linearIssueIds)
+  // Only explicit checks may point to readable sources. Never put a session
+  // address in startup guidance, discovery or a queue.
+  if (!readableSources) return trackerGuidance(policy)
+  const sources = new Set(policy.inheritedTicketChanges)
+  if (policy.managed.length) for (const key of policy.inheritedProjectChanges) sources.add(key)
+  if (!sources.size) return trackerGuidance(policy)
+  const links = readableSources([...sources])
+  const missing = links.length < sources.size
+  if (missing && policy.inheritedTicketChanges.size) {
+    return REFUSAL + ' Some inherited decisions have no readable source here. Keep all writes pending.'
+  }
+  const guidance = trackerGuidance(policy, true)
+  if (guidance.startsWith(REFUSAL)) return guidance
   return [
     guidance,
     missing && 'Some inherited decisions have no readable source here. Keep affected project actions pending until every decision is verified.',

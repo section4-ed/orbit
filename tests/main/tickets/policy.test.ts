@@ -56,6 +56,64 @@ describe('Tracker policy', () => {
     expect(trackerWrite(name)).toBeUndefined()
   })
 
+  it('checks all proposed issues against inherited completion and edit refusals without disclosing targets', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(runTrackerGuidance(db, run.id)).toContain('show evidence for each ticket’s acceptance criteria and required shipping')
+    const issues = Array.from({ length: 31 }, () => ({ id: randomUUID() }))
+    const denied = trackerWrite('linear.bulkupdateissue', { input: { issues, state: { name: 'Done' } } })
+    expect(denied).toMatch(/^ticket status change:/)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, denied)
+    const ref = { provider: 'codex', nativeRef: 'child' } as const
+    const child = fixtureRun(ref, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    const check = (ids?: unknown) => runTrackerGuidance(db, child.id, () => ['readable-source'], ids)
+    const other = randomUUID()
+    expect(check()).toContain('linearIssueIds')
+    expect(check()).toContain('Update tickets')
+    expect(check()).not.toContain('Complete tickets')
+    expect(codexTrackerGuidance(db, ref.nativeRef, child.id)).not.toMatch(/readable-source|Update tickets|Complete tickets/)
+    expect(check()).toContain('readable-source')
+    const hidden = runTrackerGuidance(db, child.id, () => [], [other])
+    expect(hidden).toContain('no readable source')
+    expect(hidden).not.toMatch(/Create tickets|Comment on tickets|Update tickets|Complete tickets|Organize issues|Create milestones|sample-parent/)
+    expect(runTrackerGuidance(db, child.id, () => [], [issues[0]!.id])).toBe(hidden)
+    expect(queuedTrackerGuidance(check([other]))).not.toMatch(/Complete tickets|[a-f0-9]{64}|Demo team/)
+    expect(check([other])).toContain('Complete tickets')
+    expect(check([other])).toContain('only to the exact Linear issue UUIDs')
+    for (const ids of [[], [other, 'DEMO-1'], [other, issues[30]!.id.toUpperCase()], [issues[0]!.id], Array(101).fill(other)]) {
+      expect(check(ids)).not.toContain('Complete tickets')
+    }
+    expect(check([other])).not.toMatch(/[0-9a-f]{64}|[0-9a-f]{8}-/)
+    expect(db.prepare('SELECT operation FROM tracker_provider_refusals').get()?.operation).not.toContain(issues[0]!.id)
+    const restriction = connectorRestriction(db, ref, child.id)
+    expect(restriction?.blocks('linear', 'updateissue')).toBe(true)
+    expect(restriction?.discoveryNote('linear', 'updateissue')).toContain('linearIssueIds')
+    const edit = trackerWrite('linear.updateissue', { input: { issue: { id: other }, title: 'Demo' } })
+    recordTrackerRefusal(db, ref.provider, ref.nativeRef, edit)
+    expect(check([other])).not.toMatch(/Update tickets|Organize issues/)
+    expect(check([other])).toContain('Complete tickets')
+    expect(check([issues[0]!.id])).toContain('Update tickets')
+    expect(check([other, issues[0]!.id])).not.toMatch(/Complete tickets|Update tickets/)
+    setSetting(db, 'tickets.completion', 'open')
+    expect(check([other])).not.toContain('Complete tickets')
+    recordTrackerRefusal(db, ref.provider, ref.nativeRef, 'ticket change')
+    expect(check([randomUUID()])).not.toMatch(/Update tickets|Complete tickets/)
+    recordTrackerRefusal(db, ref.provider, ref.nativeRef)
+    expect(check()).toContain('The provider declined a tracker action')
+    expect(queuedTrackerGuidance(check())).not.toContain('readable-source')
+  })
+
+  it('keeps ambiguous and mixed updates broad', () => {
+    const issue = { id: randomUUID() }
+    const state = { name: 'Done' }
+    for (const input of [undefined, { issue, state, title: 'Example' }, { issue, state: { id: randomUUID() } },
+      { issue, state: { name: 'Done', type: 'started' } }, { issue: { id: 'EX-1' }, state }]) {
+      expect(trackerWrite('linear.updateissue', { input })).toBe('ticket change')
+    }
+    expect(trackerWrite('linear.bulkupdateissue', { input: { issues: [issue, {}], state } })).toBe('ticket change')
+    expect(trackerWrite('jira.updateissue', { input: { issue, state } })).toBe('ticket change')
+  })
+
   it('directs incompatible first-destination grants to settings without suggesting a blocked approval', () => {
     saveTrackerPolicy(db, null, { rules: { close: 'allow' } })
     setSetting(db, 'tickets.completion', 'open')

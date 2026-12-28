@@ -428,6 +428,7 @@ interface Session {
   approvalDisabled: boolean
   activeTurnId: string | null
   resumingMcp?: McpProgress
+  linearReviews?: Map<string, { turn: string; server: string; tool: string; write: TrackerWrite }>
   /** Stop can take over a resume's lookup when it still needs the turn ID to interrupt. */
   resumeTurnLookup?: { cancel: AbortController; result: Promise<string | undefined> }
   /** A phone Stop awaiting its acknowledgement. Its events must not settle a successor. */
@@ -3087,8 +3088,13 @@ export class CodexAdapter implements ProviderAdapter {
       case 'item/autoApprovalReview/completed': {
         if (this.conn !== conn) return
         const { threadId, turnId, review, action } = n.params
-        if (this.threadToRun.has(threadId) && review?.status === 'denied' && action?.type === 'mcpToolCall') {
-          const operation = trackerWrite(action.toolName, { server: action.server, connector: action.connectorName })
+        const runId = this.threadToRun.get(threadId)
+        if (runId && review?.status === 'denied' && action?.type === 'mcpToolCall') {
+          const target = n.params.targetItemId
+          const pending = target && this.sessions.get(runId)?.linearReviews?.get(target)
+          const matched = pending && pending.turn === turnId && pending.server === action.server &&
+            pending.tool === action.toolName && (!action.connectorName || action.connectorName === 'Linear')
+          const operation = matched ? pending.write : trackerWrite(action.toolName, { server: action.server, connector: action.connectorName })
           if (operation) this.opts.trackerRefused?.(threadId, operation)
         }
         // An aborted review can arrive after Stop has marked its turn interrupted.
@@ -3145,6 +3151,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (s?.activeTurnId === turn.id) {
           this.opts.mcpProgress?.clear(s.runId)
           s.activeTurnId = null
+          delete s.linearReviews
         }
         live?.terminalLandings?.delete(turn.id)
         // The retry of an apply that failed while the turn ran (each is sent at once, turn or no turn).
@@ -3167,6 +3174,17 @@ export class CodexAdapter implements ProviderAdapter {
         const foreign =
           item.type === 'userMessage' && !this.spentOwn(s, item) && (this.terminalThreads.has(n.params.threadId) || this.terminalTurns.has(n.params.threadId))
         if (item.type === 'mcpToolCall') {
+          // The review omits arguments. Retain only the classified operation for
+          // the live item. Conflicting starts cannot establish a narrower denial.
+          if (this.conn === conn && item.status === 'inProgress' && item.id && typeof item.tool === 'string' &&
+              /update_?issue$/i.test(item.tool) && (item.server === 'linear' ||
+                (item.server === 'codex_apps' && (item.tool.startsWith('linear.') || item.appContext?.appName === 'Linear')))) {
+            const reviews = s.linearReviews ??= new Map()
+            const write = trackerWrite(item.tool, { server: 'linear', input: item.arguments }) ?? 'ticket change'
+            const previous = reviews.get(item.id)
+            reviews.set(item.id, { turn: n.params.turnId, server: item.server, tool: item.tool,
+              write: previous && previous.write !== write ? 'ticket change' : write })
+          }
           this.mcpForTurn(s, n.params.turnId)?.start(s.runId, item.id, mcpName(item), n.params.turnId)
         }
         const e = startedEvent(item, foreign)
@@ -3194,6 +3212,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (!s) return
         const item = n.params.item
         if (item.type === 'mcpToolCall') {
+          s.linearReviews?.delete(item.id)
           this.mcpForTurn(s, n.params.turnId)?.finish(s.runId, item.id, n.params.turnId)
           if (s.activeTurnId === n.params.turnId) this.linearCompletion(n.params.threadId, item, n.params.completedAtMs)
         }

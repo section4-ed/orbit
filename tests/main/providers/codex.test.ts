@@ -589,6 +589,38 @@ describe('CodexAdapter', () => {
     expect(trackerRefused).toHaveBeenLastCalledWith(fixtureThreadId('simple'), 'project edit')
   })
 
+  it('correlates a denied Linear closure only to its live call and records one decision per denial', async () => {
+    const trackerRefused = vi.fn()
+    const { adapter, server, waitFor, types } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' }, undefined, { trackerRefused })
+    await adapter.start(cfg(), msg('Review a batch'))
+    await waitFor(() => types().includes('turn.started'))
+    const ids = { threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple') }
+    const tool = 'linear.BulkUpdateIssue'
+    const item = { id: 'batch', type: 'mcpToolCall', server: 'codex_apps', tool, status: 'inProgress',
+      arguments: { issues: [{ id: uuidV7() }], state: { name: 'Done' } } }
+    const emit = (method: string) => server().emitLine({ method, params: { ...ids, item } })
+    const deny = (targetItemId: string, toolName = tool, turnId = ids.turnId) => server().emitLine({
+      method: 'item/autoApprovalReview/completed', params: { ...ids, turnId, targetItemId, reviewId: targetItemId + toolName + turnId,
+        review: { status: 'denied' }, action: { type: 'mcpToolCall', server: item.server, toolName, connectorName: 'Linear' } },
+    })
+    emit('item/started')
+    deny('different')
+    deny(item.id, 'linear.UpdateIssue')
+    deny(item.id, tool, 'other-turn')
+    deny(item.id)
+    emit('item/completed')
+    deny(item.id)
+    const bare = { ...item, id: 'bare', tool: 'BulkUpdateIssue', appContext: { appName: 'Linear' } }
+    server().emitLine({ method: 'item/started', params: { ...ids, item: bare } })
+    server().emitLine({ method: 'item/autoApprovalReview/completed', params: { ...ids, targetItemId: bare.id, reviewId: 'bare-review',
+      review: { status: 'denied' }, action: { type: 'mcpToolCall', server: bare.server, toolName: bare.tool, connectorName: null } } })
+    await waitFor(() => trackerRefused.mock.calls.length === 6)
+    expect(trackerRefused.mock.calls.map(([, value]) => value)).toEqual([
+      'ticket change', 'ticket change', 'ticket change', expect.stringMatching(/^ticket status change:[a-f0-9]{64}$/), 'ticket change',
+      trackerRefused.mock.calls[3]![1],
+    ])
+  })
+
   it('keeps tracker destinations out of tool-less prompts', async () => {
     const trackerGuidance = vi.fn(() => 'Example private tracker')
     const { adapter, server } = setup('simple', {}, (s) => {

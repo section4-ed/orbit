@@ -1063,7 +1063,7 @@ export function sessionToolHandlers(
     },
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
-    trackerPolicy: (runId) => runTrackerGuidance(deps.db, runId, keys => {
+    trackerPolicy: (runId, linearIssueIds) => runTrackerGuidance(deps.db, runId, keys => {
       const run = getRun(deps.db, runId)
       if (!run) return []
       const scope = readScope(deps.db, deps.home, run)
@@ -1075,7 +1075,7 @@ export function sessionToolHandlers(
         const ref = link && resolveLink(deps.db, address)
         return link && ref && mayRead(deps.db, scope, ref) ? [link] : []
       })
-    }),
+    }, linearIssueIds),
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
     // Every provider's call comes here, whatever its permission mode allowed (Antigravity's Auto allows Orbit's tools
     // unasked), so the scope holds for all of them.

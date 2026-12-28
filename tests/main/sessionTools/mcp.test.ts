@@ -170,6 +170,9 @@ describe('the orbit MCP server', () => {
     expect(reminder).toHaveBeenCalledWith('run-1', { action: 'list' })
     expect(await ask(callTool(TRACKER_POLICY_TOOL), tools)).toMatchObject({ result: { content: [{ text: '' }] } })
     expect(trackerPolicy).toHaveBeenCalledWith('run-1')
+    const linearIssueIds = [crypto.randomUUID()]
+    await ask(callTool(TRACKER_POLICY_TOOL, { linearIssueIds }), tools)
+    expect(trackerPolicy).toHaveBeenLastCalledWith('run-1', linearIssueIds)
   })
 
   it.each([

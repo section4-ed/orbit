@@ -28,8 +28,8 @@ export function ManageButton({ label = 'Manage agent', onClick }: { label?: stri
   </HoverTooltip>
 }
 
-export const ManagedCard = memo(function ManagedCard({ cards, review, row, controls, now, timeZone, schedule, selected, open, onGoTo, edit, group, sessions }: {
-  review?: boolean; cards: AgentCards; row: Summary; controls: Controls; now: number; timeZone: string; schedule: string; selected: boolean
+export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now, timeZone, schedule, selected, open, onGoTo, edit, group, sessions }: {
+  cards: AgentCards; row: Summary; controls: Controls; now: number; timeZone: string; schedule: string; selected: boolean
   open(row: Summary): void; onGoTo(target: { ref: SessionRef }): void; edit(draft: AgentDraft): void
   group: Group; sessions: RecentSession[]
 }) {
@@ -81,9 +81,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, review, row, contr
         </button> : <span className={styles.signal} title={when !== undefined ? result + ' · ' + managedDate(when, timeZone) : undefined}>
           {signal}
         </span>}
-        {review ? <button className={styles.latest} onClick={() => edit(draft)}>
-          Review plan <ArrowRight size={13} />
-        </button> : snapshot.needsApproval ? <button className={styles.latest} onClick={() => edit(draft)}>
+        {snapshot.needsApproval ? <button className={styles.latest} onClick={() => edit(draft)}>
           Review revision <ArrowRight size={13} />
         </button> : row.partial ? <span>Partial history</span> : row.runs > 0 && <Headline row={row} controls={controls} />}
       </div>

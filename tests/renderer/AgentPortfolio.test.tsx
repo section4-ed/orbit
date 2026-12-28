@@ -411,6 +411,18 @@ it('sends Review session to the waiting child and clears the alert when the chil
   expect(screen.getByText('Latest session')).toBeVisible()
 })
 
+it('keeps the headline metric and Manage action on cards with a pending plan review', async () => {
+  const { data, emit } = mount()
+  await screen.findByText('Reviewer')
+  data.planReviews = { a: true }
+  await emit({ kind: 'portable' })
+  const card = within(screen.getByRole('listitem', { name: 'Reviewer' }))
+  expect(card.queryByText('Review plan')).toBeNull()
+  expect(card.getByRole('button', { name: /Headline metric for Reviewer/ })).toBeVisible()
+  fireEvent.click(card.getByRole('button', { name: 'Manage Reviewer' }))
+  expect(screen.getByLabelText('Name')).toHaveValue('Reviewer')
+})
+
 it('keeps the headline menu available when a session starts waiting for approval', async () => {
   const { byRun, boardChange } = mount()
   await screen.findByText('Reviewer')

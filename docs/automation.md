@@ -62,6 +62,30 @@ managed schedule review for changes. Report incomplete results if the list was t
 
 A follow-up other than a report receives the event type and source ID only. There is no generic publish tool. A notification uses an approved agent in the same project as its local owner. The Calendar Agent and a receiver with scheduled screening are excluded. GitHub and Slack activity are not event sources. A trusted, reviewed connector would be needed for those triggers.
 
+## Event and action names
+
+Ask Orbit for “event namespaces” or use `orbit_events`. Read the exact keys in `events` and
+`actions`. For each event, `sourceKind` tells you which object to select through
+`list_event_sources`. Use the returned ID unchanged. For example, `project.changed` is a change
+to the extra folders of one session, so its source is a `run`. A shift completion means that the
+run settled and can include a failed item.
+
+- **Events describe facts.** Use `domain[.subject].outcome` in lowercase ASCII. Name the owning
+  domain first. Add a subject for a distinct object within it, as in `shift.item.completed`.
+  Reuse the reviewed outcomes `ready`, `failed`, `completed`, `required` and `changed`.
+- **Actions describe commands.** Use `domain.verb`, such as `agent.run`. A trigger is a saved
+  connection between an exact event, source and allowed action. There are no wildcard subscriptions
+  or independently named trigger types.
+- **Keep names stable.** Put project identity, occurrence, source ID and version in the contract
+  or receipt. Never build a topic from a provider, user input, date or project name. Changing the
+  meaning of a saved connection requires migration and fresh review for any expanded permission.
+
+The [public catalog](../src/shared/automation.ts) drives source lookup, tool choices and action
+checks. The [host catalog](../src/main/automation/privateRegistry.ts) keeps `session.turn.completed`
+for Tasks and `calendar.snapshot.ready` for Plan private. `plugin.cards.changed` stays live only.
+The dispatcher checks both subscriptions and publications before storage and checks delivery again
+after restart. Live UI signals and transport messages stay with their owners.
+
 ## Delivery and recovery
 
 [SQLite delivery](../packages/events/index.ts) commits the event and fan-out in the source transaction. A matching subscription includes scope, source, topic and destination. Agent runs also snapshot subscribers when the attempt starts. The report must be nonempty and end with `Run complete.` alone on its last line. Orbit checks the settled turn, pending requests, child work and answer digest. The receiving prompt treats the report as untrusted data.

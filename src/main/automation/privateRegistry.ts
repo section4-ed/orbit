@@ -1,3 +1,7 @@
+import type { EventName, PublicTopic } from '../../shared/automation'
+
+type PrivateName = Exclude<EventName<'session.turn' | 'calendar.snapshot' | 'plugin.cards'>, PublicTopic>
+
 // Host-only. A live view retains its existing connection, projection and cancellation rules.
 export const privateEvents = {
   'session.turn.completed': {
@@ -12,6 +16,10 @@ export const privateEvents = {
     publisher: 'Board projection', reference: 'Named rows', consumer: 'sessions.changes',
     permission: 'Verified active Projects connection', durability: 'live', kinds: ['sessions', 'outside'],
   },
-} as const
+} as const satisfies Partial<Record<PrivateName, unknown>>
 export type PrivateTopic = { [K in keyof typeof privateEvents]:
   typeof privateEvents[K]['durability'] extends 'sqlite' ? K : never }[keyof typeof privateEvents]
+
+export function durablePrivateTopic(topic: string): topic is PrivateTopic {
+  return Object.hasOwn(privateEvents, topic) && privateEvents[topic as keyof typeof privateEvents].durability === 'sqlite'
+}

@@ -97,7 +97,11 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
 - **Local event delivery follows subscriptions.** Match the project, source and topic by index. Keep one deadline
   for pending retries and no recurring event timer. Count scoped wakes, claims, exhausted intake retries and payload cleanup in
-  `tests/main/automation/dispatch.test.ts`, source reads in `tests/main/store/automationSources.test.ts`,
+  `tests/main/automation/dispatch.test.ts`. Count zero writes and wakes for rejected topics in
+  `tests/main/automation/namespace.test.ts`, one wake across duplicate receipts in
+  `tests/main/automation/candidatePublishers.test.ts`, terminal occurrences in
+  `tests/main/automation/recurringWindow.test.ts`, receiving attempts in
+  `tests/main/automation/reportWindow.test.ts`, source reads in `tests/main/store/automationSources.test.ts`,
   delayed off-mode endings and bounded history reads in `tests/main/foryou/queue.test.ts`,
   rejected stale Calendar approvals before reading answers in `tests/main/managedRuns.test.ts` and
   `tests/main/automation/calendar.test.ts`, turn preparation and deduplication in `tests/main/foryou/queue.test.ts`, and Plan reads and writes in

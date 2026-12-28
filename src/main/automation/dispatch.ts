@@ -1,10 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { createEventBus, type Delivery } from '../../../packages/events/index'
-import { publicTopic, PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
-import { folderIdentity, sessionSource } from './sources'
+import { publicTopic, PUBLIC_EVENTS, type TopicFor } from '../../shared/automation'
+import { SESSION_ID } from '../../shared/orbitLinks'
+import { owner } from './subscriptions'
+import { folderIdentity, sessionSource, sourceId } from './sources'
 import { afterCommit, onRollback, transaction } from '../store/sqlite'
 
-import { privateEvents, type PrivateTopic } from './privateRegistry'
+import { durablePrivateTopic, privateEvents, type PrivateTopic } from './privateRegistry'
 
 type Bus = ReturnType<typeof createEventBus>
 const buses = new WeakMap<DatabaseSync, Bus>()
@@ -13,7 +15,19 @@ const listeners = new WeakMap<DatabaseSync, () => void>()
 export function eventBus(db: DatabaseSync, now = Date.now) {
   const current = buses.get(db)
   if (current) return current
-  const bus = createEventBus({ db, transaction, afterCommit, now, wake: () => listeners.get(db)?.() })
+  const storage = createEventBus({ db, transaction, afterCommit, now, wake: () => listeners.get(db)?.() })
+  // Keep Orbit's namespace policy at the host boundary, including writes without subscribers.
+  const bus: Bus = {
+    ...storage,
+    subscribe(edge) {
+      route({ ...edge, sub: edge.id })
+      storage.subscribe(edge)
+    },
+    publish(event, audience) {
+      checkPublisher(event)
+      return storage.publish(event, audience)
+    },
+  }
   // A terminally failed intake keeps its private receipt only until the event expires.
   db.exec(`CREATE TRIGGER IF NOT EXISTS prune_task_turn_result AFTER DELETE ON local_events
     WHEN OLD.scope = 'internal' AND OLD.topic = 'session.turn.completed'
@@ -38,8 +52,7 @@ export function publishPrivate(db: DatabaseSync, topic: PrivateTopic, id: string
   })
 }
 
-type SessionTopic = 'session.attention.required' | 'project.changed'
-export function publishSession(db: DatabaseSync, topic: SessionTopic, runId: string, id: string) {
+export function publishSession(db: DatabaseSync, topic: TopicFor<'run'>, runId: string, id: string) {
   const bus = eventBus(db)
   const source = 'run:' + runId
   if (!bus.hasSource(source, topic)) return
@@ -47,7 +60,7 @@ export function publishSession(db: DatabaseSync, topic: SessionTopic, runId: str
   if (session) bus.publish({ id: JSON.stringify([topic, source, id]), topic, scope: session.scope, source, resultRef: source })
 }
 
-export function publishLocal(db: DatabaseSync, topic: Exclude<PublicTopic, 'agent.output.ready' | 'agent.run.failed' | SessionTopic>,
+export function publishLocal(db: DatabaseSync, topic: TopicFor<'task' | 'shift' | 'shift-item'>,
   folder: string, source: string, id: string) {
   const bus = eventBus(db)
   if (!bus.hasSource(source, topic)) return
@@ -55,14 +68,25 @@ export function publishLocal(db: DatabaseSync, topic: Exclude<PublicTopic, 'agen
   if (scope) bus.publish({ id: JSON.stringify([topic, source, id]), topic, scope, source, resultRef: source })
 }
 
-export function route(delivery: Delivery) {
-  const { topic, target, source, scope, sub } = delivery
-  if (Object.hasOwn(privateEvents, topic) && topic !== 'plugin.cards.changed') {
-    const consumer = privateEvents[topic as PrivateTopic].consumer
-    if (scope === 'internal' && source === topic && sub === 'internal:' + topic && target === consumer) return consumer
-  } else if (publicTopic(topic) && scope !== 'internal') {
+type Publisher = Pick<Delivery, 'topic' | 'scope' | 'source'>
+
+function checkPublisher({ topic, scope, source }: Publisher) {
+  if (scope === 'internal') {
+    if (durablePrivateTopic(topic) && source === topic) return topic
+  } else if (scope && publicTopic(topic) && sourceId(topic, source)) return topic
+  throw new Error('Unrecognized event publisher.')
+}
+
+export function route(delivery: Publisher & Pick<Delivery, 'target' | 'sub'>) {
+  const topic = checkPublisher(delivery)
+  const { target, sub } = delivery
+  if (publicTopic(topic)) {
     const action = target.startsWith('bell:') ? 'notification.create' : 'agent.run'
-    if (PUBLIC_EVENTS[topic].actions.some(id => id === action)) return action
+    if (!sub.startsWith('internal:') && SESSION_ID.test(owner(target)) &&
+        PUBLIC_EVENTS[topic].actions.some(id => id === action)) return action
+  } else {
+    const { consumer } = privateEvents[topic]
+    if (sub === 'internal:' + topic && target === consumer) return consumer
   }
   throw new Error('Unrecognized event route.')
 }

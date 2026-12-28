@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { EVENT_ACTIONS, EVENT_TOOLS, PUBLIC_EVENTS } from '../../../src/shared/automation'
 import { describe, expect, it, vi } from 'vitest'
 import {
   answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS,
@@ -86,6 +87,10 @@ describe('the orbit MCP server', () => {
     expect(res.result.tools.map((t) => t.name)).toEqual([...baseTools, ...optionalTools, PARENT_TOOL, ...trackerAndDiscovery])
     expect(exposedToolNames(tools)).toEqual(res.result.tools.map((t) => t.name))
     expect(res.result.tools.find(t => t.name === TRACKER_POLICY_TOOL)?.description).toContain('before proposing a Linear project')
+    const schema = (name: string) => res.result.tools.find(t => t.name === name)?.inputSchema['properties']
+    for (const name of [EVENT_TOOLS.sources, EVENT_TOOLS.request])
+      expect(schema(name)).toMatchObject({ topic: { enum: Object.keys(PUBLIC_EVENTS) } })
+    expect(schema(EVENT_TOOLS.request)).toMatchObject({ action: { enum: Object.keys(EVENT_ACTIONS) } })
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
       expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })

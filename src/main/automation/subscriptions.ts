@@ -2,11 +2,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Subscription } from '../../../packages/events'
 import { publicTopic, PUBLIC_EVENTS, type EventIntent, type PublicTopic } from '../../shared/automation'
 import { isUuid } from '../../shared/guards'
-import { sessionSource, sourceFolder } from './sources'
+import { sessionSource, sourceFolder, sourceId } from './sources'
 
 export const owner = (target: string) => target.replace(/^bell:/, '')
 export const destination = (id: string, intent: EventIntent) => intent.action === 'agent.run' ? id : 'bell:' + id
-export const agentSource = (topic: PublicTopic) => topic === 'agent.output.ready' || topic === 'agent.run.failed'
+export const agentSource = (topic: PublicTopic) => PUBLIC_EVENTS[topic].sourceKind === 'agent'
 
 export function intentOf({ topic, source, target }: Pick<Subscription, 'topic' | 'source' | 'target'>): EventIntent {
   if (!publicTopic(topic)) throw new Error('Unavailable event.')
@@ -14,9 +14,10 @@ export function intentOf({ topic, source, target }: Pick<Subscription, 'topic' |
 }
 
 export function localSource(db: DatabaseSync, topic: PublicTopic, source: string) {
-  if (topic === 'session.attention.required' || topic === 'project.changed') {
-    if (!source.startsWith('run:') || !isUuid(source.slice(4))) return
-    return sessionSource(db, source.slice(4))?.folder
+  if (PUBLIC_EVENTS[topic].sourceKind === 'run') {
+    const id = sourceId(topic, source)
+    if (isUuid(id)) return sessionSource(db, id)?.folder
+    return
   }
   return sourceFolder(db, topic, source)
 }

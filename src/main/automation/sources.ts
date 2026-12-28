@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { directoryIdentity } from '../paths'
 import { taskProjects } from '../store/eventSourceIndex'
@@ -28,19 +29,27 @@ function taskFolder(db: DatabaseSync, id: string): string | undefined {
   return projectFolder(row?.folder)
 }
 
-/** The current explicit project for a typed source. The source may be selected before it completes. */
-export function sourceFolder(db: DatabaseSync, topic: string, source: string): string | undefined {
-  const colon = source.indexOf(':')
-  const kind = source.slice(0, colon)
-  const id = source.slice(colon + 1)
-  if (colon <= 0 || !SESSION_ID.test(id)) return undefined
+// One wire format per source kind. The owner still verifies the live identity and approval.
+export function sourceId(topic: PublicTopic, source: string) {
+  const kind = PUBLIC_EVENTS[topic].sourceKind
+  const prefix = kind === 'agent' ? '' : kind + ':'
+  if (!source.startsWith(prefix)) return
+  const id = source.slice(prefix.length)
+  return SESSION_ID.test(id) ? id : undefined
+}
 
-  if (topic === 'task.completed' && kind === 'task') return taskFolder(db, id)
-  if (topic === 'shift.item.completed' && kind === 'shift-item') {
+/** The current explicit project for a typed source. The source may be selected before it completes. */
+export function sourceFolder(db: DatabaseSync, topic: PublicTopic, source: string): string | undefined {
+  const kind = PUBLIC_EVENTS[topic].sourceKind
+  const id = sourceId(topic, source)
+  if (!id) return
+
+  if (kind === 'task') return taskFolder(db, id)
+  if (kind === 'shift-item') {
     const row = stmt(db, 'SELECT folder FROM shift_items WHERE id = ? AND removed_at IS NULL').get(id) as { folder: string } | undefined
     return projectFolder(row?.folder)
   }
-  if (topic === 'shift.completed' && kind === 'shift') {
+  if (kind === 'shift') {
     const row = stmt(db, `SELECT min(folder) AS folder FROM shift_items
       WHERE shift_run_id = ? AND removed_at IS NULL HAVING min(folder) = max(folder)`).get(id) as { folder: string } | undefined
     return projectFolder(row?.folder)

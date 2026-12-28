@@ -1,27 +1,45 @@
+// Review the subject and outcome vocabulary before adding a topic. Only exact catalog keys are routable.
+export type EventName<Subject extends string> = `${Subject}.${'ready' | 'failed' | 'completed' | 'required' | 'changed'}`
+type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'session.attention' | 'project'
+type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'run'
+
 /** Public contracts. A topic describes evidence, never permission to emit or consume it. */
 export const EVENT_ACTIONS = {
   'agent.run': { consumer: 'Managed agents', permission: 'Approved revision and provider in the same project', durability: 'Claim with attempt before sending' },
   'notification.create': { consumer: 'Orbit bell', permission: 'Local notification only', durability: 'Claim with saved notice' },
-} as const
+} as const satisfies Record<'agent.run' | 'notification.create', unknown>
 export type EventAction = keyof typeof EVENT_ACTIONS
 const both = ['agent.run', 'notification.create'] as const
 const bell = ['notification.create'] as const
 
 export const PUBLIC_EVENTS = {
-  'agent.output.ready': { publisher: 'Managed agents', evidence: 'Successful final report', reference: 'Attempt, message boundary and digest', actions: both },
-  'agent.run.failed': { publisher: 'Managed agents', evidence: 'Confirmed failed turn', reference: 'Attempt ID', actions: both },
-  'task.completed': { publisher: 'Tasks', evidence: 'Task completed', reference: 'Task ID', actions: both },
-  'shift.completed': { publisher: 'Shifts', evidence: 'Shift completed', reference: 'Shift ID', actions: both },
-  'shift.item.completed': { publisher: 'Shifts', evidence: 'Shift item completed', reference: 'Shift item ID', actions: both },
-  'session.attention.required': { publisher: 'Orbit sessions', evidence: 'Open question or approval', reference: 'Run ID', actions: bell },
-  'project.changed': { publisher: 'Orbit sessions', evidence: 'Project session folders changed', reference: 'Run ID', actions: bell },
-} as const
+  'agent.output.ready': { sourceKind: 'agent', publisher: 'Managed agents', evidence: 'Successful final report', reference: 'Attempt, message boundary and digest', actions: both },
+  'agent.run.failed': { sourceKind: 'agent', publisher: 'Managed agents', evidence: 'Confirmed failed turn', reference: 'Attempt ID', actions: both },
+  'task.completed': { sourceKind: 'task', publisher: 'Tasks', evidence: 'Task completed', reference: 'Task ID', actions: both },
+  'shift.completed': { sourceKind: 'shift', publisher: 'Shifts', evidence: 'Shift completed', reference: 'Shift ID', actions: both },
+  'shift.item.completed': { sourceKind: 'shift-item', publisher: 'Shifts', evidence: 'Shift item completed', reference: 'Shift item ID', actions: both },
+  'session.attention.required': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Open question or approval', reference: 'Run ID', actions: bell },
+  'project.changed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Project session folders changed', reference: 'Run ID', actions: bell },
+} as const satisfies Partial<Record<EventName<PublicSubject>, {
+  sourceKind: SourceKind
+  publisher: string
+  evidence: string
+  reference: string
+  actions: readonly EventAction[]
+}>>
 export type PublicTopic = keyof typeof PUBLIC_EVENTS
+export type TopicFor<Kind extends SourceKind> = {
+  [K in PublicTopic]: typeof PUBLIC_EVENTS[K]['sourceKind'] extends Kind ? K : never
+}[PublicTopic]
 export function publicTopic(topic: string): topic is PublicTopic {
   return Object.hasOwn(PUBLIC_EVENTS, topic)
 }
 export const automationCatalog = {
   version: 1, visibility: 'local', scope: 'verified project', review: 'Mac composer or Agents',
+  naming: {
+    topic: 'domain[.subject].outcome', action: 'domain.verb',
+    matching: 'Use an exact listed name and a source from list_event_sources. No wildcards.',
+  },
   events: PUBLIC_EVENTS, actions: EVENT_ACTIONS,
   examples: ['After Research publishes a successful report, send it to Briefing.', 'Notify me in Orbit when Briefing finishes.'],
 }

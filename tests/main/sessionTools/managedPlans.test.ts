@@ -203,7 +203,13 @@ async function connect(source: Revision, target: Revision, fields: Record<string
 
 it('discovers public actions, reviews a schedule replacement and verifies and revokes the saved connection', async () => {
   const catalog = await call('orbit_events', {})
-  expect(JSON.parse(catalog).events['agent.output.ready'].actions).toEqual(['agent.run', 'notification.create'])
+  expect(JSON.parse(catalog)).toMatchObject({
+    naming: { topic: 'domain[.subject].outcome', action: 'domain.verb' },
+    events: {
+      'agent.output.ready': { sourceKind: 'agent', actions: ['agent.run', 'notification.create'] },
+      'project.changed': { sourceKind: 'run', actions: ['notification.create'] },
+    },
+  })
   expect(catalog).not.toMatch(/session.turn.completed|calendar.snapshot.ready|publish_event/)
   db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
   const source = configured('Research')

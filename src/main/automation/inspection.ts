@@ -13,16 +13,15 @@ const queries = {
   agent: "SELECT rowid AS cursor, agent_id AS source FROM managed_runs WHERE json_extract(binding, '$.folderId') = ?",
   task: "SELECT rowid AS cursor, 'task:' || id AS source FROM active_event_sources WHERE kind = 'task' AND folder = ?",
   shift: "SELECT rowid AS cursor, 'shift:' || id AS source FROM active_event_sources WHERE kind = 'shift' AND folder = ?",
-  item: `SELECT rowid AS cursor, 'shift-item:' || id AS source FROM shift_items
+  'shift-item': `SELECT rowid AS cursor, 'shift-item:' || id AS source FROM shift_items
     WHERE folder = ? AND removed_at IS NULL AND (phase IS NULL OR phase IN ('waiting','working','needs_you','checking'))`,
-  session: "SELECT rowid AS cursor, 'run:' || run_id AS source FROM tracker_run_folders WHERE directory = ?",
+  run: "SELECT rowid AS cursor, 'run:' || run_id AS source FROM tracker_run_folders WHERE directory = ?",
 }
 
 export function eventSources(db: DatabaseSync, project: ManagedProject, topic: PublicTopic, cursor: number,
   approvedName: (id: string) => string | undefined) {
-  const kind = agentSource(topic) ? 'agent' : topic === 'task.completed' ? 'task' : topic === 'shift.completed' ? 'shift'
-    : topic === 'shift.item.completed' ? 'item' : 'session'
-  const scope = kind === 'agent' || kind === 'session' ? project.folderId : project.folder
+  const kind = PUBLIC_EVENTS[topic].sourceKind
+  const scope = kind === 'agent' || kind === 'run' ? project.folderId : project.folder
   const rows = stmt(db, queries[kind] + ' AND cursor < ? ORDER BY cursor DESC LIMIT ?')
     .all(scope, cursor, PAGE + 1) as { source: string; cursor: number }[]
   const entries: { source: string; name?: string }[] = []

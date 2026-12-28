@@ -76,6 +76,7 @@ describe('capability registry', () => {
     ['tell me when night shift finishes', EVENT_TOOLS.request], ['Once a project task is completed, let me know', EVENT_TOOLS.request],
     ['let me know when the briefing succeeds', EVENT_TOOLS.request],
     ['why did briefing not run', EVENT_TOOLS.explain], ['Why didn’t the inventory agent start?', EVENT_TOOLS.explain],
+    ['event namespaces', EVENT_TOOLS.catalog], ['event topics', EVENT_TOOLS.catalog],
     ['Events', EVENT_TOOLS.catalog], ['event actions', EVENT_TOOLS.catalog],
     ['agent.output.ready', EVENT_TOOLS.catalog], ['notification.create', EVENT_TOOLS.catalog],
     ['subscribe', EVENT_TOOLS.request], ['subscribing', EVENT_TOOLS.request], ['subscribe to events', EVENT_TOOLS.request],

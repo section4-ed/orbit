@@ -8,6 +8,7 @@ import { createHousekeeper } from './housekeeping'
 import type { Housekeeper, HousekeepingBackend } from './housekeeping'
 import { HousekeepingOffError, type TitleOutput } from './housekeeping/types'
 import { ContextualReplies } from './housekeeping/contextualReplies'
+import { recordContributions } from './store/workTopics'
 import { assessWaiting } from './housekeeping/waiting'
 import { fitsRunTitle, getRun, hasNewerTurnActivity, listEventsForRun, previousTurnEndSeq, reportsToAgent, runInstruction, setGeneratedTitle, setWaitsOnYou } from './store/runs'
 import { getSetting } from './store/settings'
@@ -247,6 +248,11 @@ export class HousekeeperJobs implements RunHooks {
         const assessment = await assessWaiting(hk, answer, request, { current, suggest })
         if (!current()) return false
         const changed = assessment.waiting && setWaitsOnYou(this.db, run.id, true)
+        if (assessment.work && !hasNewerTurnActivity(this.db, run.id, endSeq)) {
+          // Suggestions never hold up a reply or invalidate a completed waiting assessment.
+          try { recordContributions(this.db, run.id, endSeq, assessment.work) }
+          catch { this.log('Could not save related work for this turn.') }
+        }
         if (!assessment.reply || !suggest()) return changed
         this.replies.keep({ type: 'run', id: run.id }, { endSeq, endedAt: run.lastEventAt }, answer, assessment.reply)
         return true

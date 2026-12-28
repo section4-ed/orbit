@@ -11,7 +11,7 @@ import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
 import { isRecord, SERVICE_LABEL } from '../../shared/guards'
 import {
-  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LIST_TOOL, MANAGED_TOOLS,
+  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
@@ -39,6 +39,7 @@ export interface SessionToolHandlers {
   send(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   wait(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   read(runId: string, args: Record<string, unknown>): Promise<string>
+  findRelatedWork?(runId: string, query: string, limit: number, signal?: AbortSignal): string | Promise<string>
   list(runId: string, longReplies?: boolean): Promise<string>
   cost(runId: string): Promise<string>
   trackerPolicy?(runId: string, linearIssueIds?: unknown): string | Promise<string>
@@ -250,6 +251,24 @@ function capabilityArgs(input: unknown): Record<string, unknown> {
   return input
 }
 
+const RELATED_QUERY_MAX = 160
+const RELATED_LIMIT_MAX = 10
+const RELATED_LIMIT_DEFAULT = 5
+
+function relatedWorkArgs(args: Record<string, unknown>) {
+  const { query, limit = RELATED_LIMIT_DEFAULT, ...extra } = args
+  if (Object.keys(extra).length) throw new Error('Expected only query and optional limit.')
+  if (typeof query !== 'string' || query.length > RELATED_QUERY_MAX * 2 || [...query].length > RELATED_QUERY_MAX ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(query) || query.split(/[/→>]/u).length > 4 ||
+      query.split(/[/→>]/u).some(name => !/[\p{L}\p{N}]/u.test(name))) {
+    throw new Error(`Give plain outcome terms in a query of up to ${RELATED_QUERY_MAX} characters.`)
+  }
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > RELATED_LIMIT_MAX) {
+    throw new Error(`limit must be an integer from 1 to ${RELATED_LIMIT_MAX}.`)
+  }
+  return { query: query.trim(), limit }
+}
+
 const TOOLS = [
   sessionTool('start', {
     name: START_TOOL,
@@ -338,6 +357,24 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (read, { runId, args }) => read(runId, args)),
+  sessionTool('findRelatedWork', {
+    name: FIND_RELATED_WORK_TOOL,
+    title: 'Find related work',
+    description: 'Search linked contributions by outcome in this session’s verified launch folder. Returns only permitted session URLs on the same provider and brief reasons as a JSON list. Results may be incomplete.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: RELATED_QUERY_MAX, description: 'Exact topic name, such as Invoice export. Separate intersecting names with /, for example Editor / Winter audit.' },
+        limit: { type: 'integer', minimum: 1, maximum: RELATED_LIMIT_MAX, default: RELATED_LIMIT_DEFAULT },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (find, { runId, args, signal }) => {
+    const { query, limit } = relatedWorkArgs(args)
+    return find(runId, query, limit, signal)
+  }),
   sessionTool('list', {
     name: LIST_TOOL,
     title: 'List side sessions',

@@ -68,6 +68,12 @@
 .related svg { margin-right: 5px; vertical-align: middle; }
 .panel .description { margin: 6px 0 0; color: var(--fg-secondary); line-height: 1.45; }
 .panel .hint { margin: 0; line-height: 1.45; }
+.workTopics { margin-top: 14px; }
+.workTopics h3, .workTopics h4 { margin: 6px 0; font-size: 13px; }
+.workTopics h4 { margin-top: 12px; }
+.topicWhy { display: block; padding-left: 6px; line-height: 1.4; }
+.topicWhy span { text-transform: capitalize; }
+.topicReason { max-width: 52%; }
 .footer {
   margin-top: 18px;
   padding-top: 8px;

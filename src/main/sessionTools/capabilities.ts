@@ -7,7 +7,7 @@ import {
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
-import { MANAGED_TOOLS, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
+import { FIND_RELATED_WORK_TOOL, MANAGED_TOOLS, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
 import { isCliProvider } from '../../shared/types'
 import type { CommandCatalog } from '../skills/catalog'
 import type { SitesHub } from '../sites'
@@ -16,7 +16,7 @@ import { inShift } from '../store/shifts'
 import { parentOf } from '../store/runs'
 import { isDelegatedWorker } from './delegation'
 import { getSetting } from '../store/settings'
-import { REFUSAL, SCOPED_REFUSAL, trackerBlock } from '../tickets/policy'
+import { launchDirectory, REFUSAL, SCOPED_REFUSAL, trackerBlock } from '../tickets/policy'
 
 const LIMIT = 5
 
@@ -97,6 +97,14 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
         if (child) return { access: 'denied', guidance: 'Only a top-level session can make this request.' }
       }
       switch (id) {
+        case FIND_RELATED_WORK_TOOL:
+          if (!exposed.includes(id)) break
+          worker ??= isDelegatedWorker(db, runId)
+          if (worker) return { access: 'denied', guidance: 'Delegated workers cannot search for related work.' }
+          if (!session || !folder || !launchDirectory(db, runId)) {
+            return { access: 'unverified', guidance: 'Use an Orbit session with a verified launch folder.' }
+          }
+          break
         case MANAGED_TOOLS.repair:
           return stmt(db, 'SELECT 1 FROM managed_investigations WHERE run_id = ? AND scratch_id IS NOT NULL').get(runId)
             ? { access: 'unverified', guidance: 'Recheck the failed agent and destination at review.' }

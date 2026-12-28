@@ -16,3 +16,11 @@ export interface WorkRelation {
 }
 
 export type WorkNeighbor = LinkedWork | WorkRelation
+
+export const topicKinds = ['product', 'area', 'project', 'problem'] as const
+export type TopicKind = typeof topicKinds[number]
+export interface WorkTopics {
+  topics: { id: string; name: string; kind: TopicKind; reason: string }[]
+  items: { url: string; reason: string }[]
+  more: boolean
+}

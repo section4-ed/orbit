@@ -877,3 +877,16 @@ describe('HousekeeperJobs: quit and concurrency', () => {
     expect(peak).toBe(2)
   })
 })
+
+it('indexes evidence from the existing assessment with no second call, transcript scan or new board broadcast', async () => {
+  const hk = new FakeHousekeeper({ waiting: {
+    waiting: false, contributions: [{ role: 'changed', area: 'Editor', project: 'Winter Audit', product: 'Invented' }],
+  } })
+  const { jobs, sup } = setup(hk)
+  const run = await sup.startRun('claude', msg('Review the Editor'), { folder: root })
+  finishTurn(run.id, 'Changed the Editor as part of the Winter Audit.')
+  await jobs.idle()
+  expect(hk.calls.map(c => c.task)).toEqual(['waiting'])
+  expect(jobBroadcasts()).toBe(0)
+  expect(db.prepare('SELECT name FROM work_topics ORDER BY name').all()).toEqual([{ name: 'Editor' }, { name: 'Winter Audit' }])
+})

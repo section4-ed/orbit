@@ -11,16 +11,17 @@ import type { DatabaseSync } from 'node:sqlite'
 import { retiredTrackerTool } from '../tickets/trackerWrite'
 import { resolveLink } from '../deepLink'
 import { checkPriorTicketDecision } from '../providers/codex/ticketDecision'
-import { connectorRestriction, REFUSAL, runTrackerGuidance, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
+import { connectorRestriction, launchDirectory, REFUSAL, runTrackerGuidance, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
+import { sessionSource } from '../automation/sources'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { assertEffort, choiceForModel, findModel, geminiEffort, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { isActive, openKinds, runWorking } from '../../shared/status'
+import { isActive, isTerminal, openKinds, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { type CliProvider, isCliProvider, type Provider, type Run } from '../../shared/types'
-import { type OrbitLink, orbitUrl, runLink, sessionLink } from '../../shared/orbitLinks'
+import { type OrbitLink, orbitUrl, parseOrbitUrl, runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
 import { clippedPrefix } from '../../shared/untrusted'
 import { errorMessage } from '../../shared/errors'
@@ -33,10 +34,11 @@ import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
 import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
-import { savedAgentDefault } from '../agents'
+import { readHidden, savedAgentDefault } from '../agents'
 import { noteShiftWorker } from '../store/shifts'
 import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds, parentOf } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
+import { findWork } from '../store/workTopics'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
 import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, REPLY_CHARS, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
@@ -181,6 +183,19 @@ function foldersOf(db: DatabaseSync, key: string): string[] {
   return outside?.folder ? [outside.folder] : []
 }
 
+/** A side session's choice of folder never widens the reach granted by the top session. */
+function readFolders(db: DatabaseSync, run: Run, homes: readonly string[], top: string | undefined): string[] {
+  const folders = [run.folder, ...run.extraFolders]
+  if (!run.nativeRef) {
+    // A side session without a provider session has no card to check its folders against.
+    return stmt(db, 'SELECT parent_ref FROM runs WHERE id = ?').get(run.id)?.parent_ref ? [] : folders
+  }
+  if (!top || top === sessionRefKey(run.provider, run.nativeRef)) return folders
+  // Orbit resolves a side session's folder through symlinks when it starts one.
+  const chosen = foldersOf(db, top).flatMap((root) => [root, ...(mayTouchInBackground(root) ? [realOrSelf(root)] : [])])
+  return folders.filter((folder) => chosen.some((root) => folderHolds(root, folder, homes)))
+}
+
 /**
  * What `run` may read with read_session on its own (ReadScope): the sessions on its card, the thread a shift item was
  * added from (the user linked the two by adding it), the sessions in its folders, and those named in the user's own
@@ -189,26 +204,64 @@ function foldersOf(db: DatabaseSync, key: string): string[] {
 function readScope(db: DatabaseSync, home: string, run: Run): ReadScope {
   const homes = [home, realOrSelf(home)]
   const sessions = new Set<string>()
-  let folders = [run.folder, ...run.extraFolders]
-  if (run.nativeRef) {
-    const top = topOf(db, run)
+  const top = run.nativeRef ? topOf(db, run) : undefined
+  const folders = readFolders(db, run, homes, top)
+  if (run.nativeRef && top) {
     for (const key of sessionsUnder(db, top).keys) sessions.add(key)
-    // A side session's folder is the agent's choice, not the user's: of its folders, only those its card's top session
-    // holds (the one the user started) count, so starting a side session elsewhere never widens what it reads.
-    if (top !== sessionRefKey(run.provider, run.nativeRef)) {
-      // As written and resolved: Orbit resolves a side session's folder through symlinks when it starts one.
-      const chosen = foldersOf(db, top).flatMap((root) => [root, ...(mayTouchInBackground(root) ? [realOrSelf(root)] : [])])
-      folders = folders.filter((folder) => chosen.some((root) => folderHolds(root, folder, homes)))
-    }
     const sources = stmt(db, `SELECT s.provider, s.native_ref FROM shift_items i JOIN runs w ON w.id = i.run_id
       JOIN runs s ON s.id = i.source_run_id WHERE w.provider = ? AND w.native_ref = ? AND s.native_ref IS NOT NULL`)
       .all(run.provider, run.nativeRef) as { provider: Provider; native_ref: string }[]
     for (const s of sources) sessions.add(sessionRefKey(s.provider, s.native_ref))
-  } else if ((stmt(db, 'SELECT parent_ref FROM runs WHERE id = ?').get(run.id) as { parent_ref: string | null } | undefined)?.parent_ref) {
-    folders = [] // A side session with no provider session yet has no card to check its folders against.
   }
   const said = userWords(db, run)?.texts[0]
   return { runId: run.id, sessions, folders, homes, ...(said ? { said } : {}) }
+}
+
+const RELATED_CANDIDATES = 30
+const RELATED_REASON_CHARS = 160
+
+function findRelatedWork(deps: SessionsDeps, runId: string, query: string, limit: number, signal?: AbortSignal): string {
+  signal?.throwIfAborted()
+  const { db, home } = deps
+  const run = getRun(db, runId)
+  if (!run?.nativeRef || !isCliProvider(run.provider) || run.stopping || isTerminal(run.status) ||
+      newestRunOf(db, run.provider, run.nativeRef)?.id !== runId ||
+      deps.providerShown?.(run.provider) === false || readHidden(db).includes(run.provider)) {
+    throw new Error('Related work requires a current Orbit session.')
+  }
+  if (isDelegatedWorker(db, runId)) throw new Error('Delegated workers cannot search for related work.')
+  // Use only read_session's folder grant. Family links and current user messages cannot expand discovery.
+  const homes = [home, realOrSelf(home)]
+  if (!readFolders(db, run, homes, topOf(db, run)).includes(run.folder) || !mayTouchInBackground(run.folder)) {
+    throw new Error('The current session’s launch folder is unavailable for related work.')
+  }
+  const launch = sessionSource(db, runId)
+  if (!launch || launch.folder !== run.folder) throw new Error('The current session’s launch folder is unavailable for related work.')
+
+  const matches = new Map<string, string>()
+  for (const { url, reason } of findWork(db, launch.folder, query, RELATED_CANDIDATES, run.provider)) {
+    const link = parseOrbitUrl(url)
+    if (!link || link.provider !== run.provider || link.ref === run.nativeRef ||
+        url !== sessionLink(link.provider, link.ref) || matches.has(url)) continue
+    const ref = resolveLink(db, link)
+    if (!ref) continue
+    const target = ref.type === 'run' ? getRun(db, ref.id) : newestRunOf(db, link.provider, link.ref)
+    if (!target || target.origin !== 'orbit' || runLink(target) !== url ||
+        target.folder !== launch.folder || launchDirectory(db, target.id) !== launch.scope) continue
+    // A filed address must still point to the current run. Never discover an outside-only or dismissed address.
+    if (ref.type === 'outside' && !stmt(db, "SELECT 1 FROM external_sessions WHERE id = ? AND state = 'filed' AND run_id = ?")
+      .get(ref.id, target.id)) continue
+    const summary = reason.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
+    if (!summary) continue
+    matches.set(url, Array.from(summary).slice(0, RELATED_REASON_CHARS).join(''))
+    if (matches.size === limit) break
+  }
+  // Recheck the shared path once for the whole batch in case it changed during lookup.
+  const current = sessionSource(db, runId)
+  if (!current || current.scope !== launch.scope || current.folder !== launch.folder) {
+    throw new Error('The current session’s launch folder is unavailable for related work.')
+  }
+  return JSON.stringify(Array.from(matches, ([url, reason]) => ({ url, reason })))
 }
 
 /**
@@ -1090,6 +1143,7 @@ export function sessionToolHandlers(
       const request = parseReadArgs(args)
       return readSessionText(deps, readScope(deps.db, deps.home, run), request)
     },
+    findRelatedWork: (runId, query, limit, signal) => findRelatedWork(deps, runId, query, limit, signal),
     list: async (runId, longReplies) => {
       const caller = callingRun(deps.db, runId)
       const results = new Map<string, ScratchResult>()

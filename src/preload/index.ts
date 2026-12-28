@@ -7,6 +7,8 @@ import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
   links: {
+    topics: (url, path, offset) => ipcRenderer.invoke('orbit:links:topics', url, path, offset),
+    dismissTopic: (url, id) => ipcRenderer.invoke('orbit:links:dismissTopic', url, id),
     address: (kind, key) => ipcRenderer.invoke('orbit:links:address', kind, key),
     key: url => ipcRenderer.invoke('orbit:links:key', url),
     task: id => ipcRenderer.invoke('orbit:links:task', id),

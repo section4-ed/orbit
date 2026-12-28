@@ -182,6 +182,11 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   surviving message rows, receipt writes, reads behind the camera and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
   `SmartAlertsTests.swift` and `ControlsTests.swift`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
+  Related work indexes only contributions from the existing completed-turn check.
+  Count requests in `tests/main/housekeeper-jobs.test.ts`, indexed writes, replay and lookup
+  reads in `tests/main/store/workTopics.test.ts`, bounded candidates and zero transcript reads
+  in `tests/main/sessionTools/relatedWork.test.ts`, and on-demand topic reads in
+  `tests/renderer/WorkTopics.test.tsx`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Count impact reads only on Save draft in `tests/renderer/ManagedAgents.test.tsx`.
   Count at most 24 candidate checks per source page in `tests/main/sessionTools/managedPlans.test.ts`

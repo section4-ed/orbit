@@ -65,6 +65,7 @@ import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
 import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
+import { delegationRelations, dismissTopic, workTopics } from './store/workTopics'
 import { workRelations } from './store/workRelations'
 import { objectUrl, objectKey, linkedWork, linkWork, unlinkWork } from './store/linkedWork'
 import type { NonSessionKind } from '../shared/linkedWork'
@@ -534,8 +535,11 @@ export function registerIpc(
     const title = linkedSiteTitle(db, checked, sites())
     return title === null ? null : { key: checked, title }
   })
+  handle('orbit:links:topics', (_e, url: string, path: string[], offset: number) =>
+    workTopics(db, url, path, offset, () => siteRelations(db, url, sites())))
+  handle('orbit:links:dismissTopic', (_e, url: string, id: string) => dismissTopic(db, url, id))
   handle('orbit:links:list', (_e, url: string) => [
-    ...linkedWork(db, url), ...workRelations(db, url), ...siteRelations(db, url, sites()),
+    ...linkedWork(db, url), ...workRelations(db, url), ...delegationRelations(db, url), ...siteRelations(db, url, sites()),
   ])
   handle('orbit:links:change', (_e, from: string, to: string, action: unknown) => {
     if (action === 'link') {

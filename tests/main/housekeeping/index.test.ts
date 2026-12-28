@@ -405,8 +405,18 @@ describe('judgeWaiting', () => {
   it('uses a required nullable reply field for strict providers and accepts old waiting results', () => {
     expect(TASKS.waiting.schema).toEqual({
       type: 'object',
-      properties: { waiting: { type: 'boolean' }, reply: { type: ['string', 'null'] } },
-      required: ['waiting', 'reply'],
+      properties: {
+        waiting: { type: 'boolean' }, reply: { type: ['string', 'null'] },
+        contributions: { type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          required: ['role', 'product', 'area', 'project', 'problem'],
+          properties: {
+            role: { type: 'string', enum: ['investigated', 'changed', 'verified', 'created', 'planned'] },
+            ...Object.fromEntries(['product', 'area', 'project', 'problem'].map(k => [k, { type: ['string', 'null'] }])),
+          },
+        } },
+      },
+      required: ['waiting', 'reply', 'contributions'],
       additionalProperties: false,
     })
     expect(validate('waiting', { waiting: true })).toBe(true)
@@ -540,4 +550,13 @@ describe('judgeWaiting', () => {
     const failing: Housekeeper = { run: async () => Promise.reject(new Error('housekeeping waiting: timed out')) }
     await expect(judgeWaiting(failing, 'Q?')).rejects.toThrow(/timed out/)
   })
+})
+
+it('never persists a private block whose opening tag was outside the oversized tail', async () => {
+  const run = vi.fn(async () => ({
+    value: { waiting: false, contributions: [{ area: 'Synthetic Cedar', role: 'changed' }] } as never,
+    model: 'fixture', backend: 'codex' as const, ms: 1,
+  }))
+  const result = await assessWaiting({run}, '<tool_output>' + 'x'.repeat(70000) + ' Synthetic Cedar</tool_output>')
+  expect(result.work).toBeUndefined()
 })

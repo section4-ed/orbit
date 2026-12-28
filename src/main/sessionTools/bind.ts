@@ -10,6 +10,7 @@ import type { RunSupervisor } from '../supervisor'
 import { projectApproval } from '../tickets/projectApproval'
 import { sessionCapabilities, type DiscoverySources } from './capabilities'
 import { discoverConnectors } from './connectorDiscovery'
+import { NOT_LIVE } from './mcp'
 import { preferenceRequest, type PreferenceReview } from './preferences'
 import type { SessionToolsServer } from './server'
 import { orbitUpdateHandler, sessionToolHandlers, type OrbitUpdateTools, type ReadUsage } from './tools'
@@ -45,6 +46,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const tools = sessionToolHandlers(sessions, options.readUsage, options.waits, options.showNotice, options.reminders)
   const update = options.updates && orbitUpdateHandler(db, options.updates)
   const reminder = tools.reminder
+  const findRelatedWork = tools.findRelatedWork
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
   const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), options.confirmProjectApproval, options.projectApproved)
   options.server.bind({
@@ -55,6 +57,10 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
     wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
     read: (runId, args) => ready.then(() => tools.read(runId, args)),
+    findRelatedWork: findRelatedWork && ((runId, query, limit, signal) => ready.then(() => {
+      if (!supervisor.agentLive(runId)) throw new Error(NOT_LIVE)
+      return findRelatedWork(runId, query, limit, signal)
+    })),
     list: (...args) => ready.then(() => tools.list(...args)),
     cost: (runId) => ready.then(() => tools.cost(runId)),
     preferences: request && ((id, args, signal) => ready.then(() => request(id, args, signal))),

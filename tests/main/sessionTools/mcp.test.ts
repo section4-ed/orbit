@@ -2,7 +2,7 @@
 import { EVENT_ACTIONS, EVENT_TOOLS, PUBLIC_EVENTS } from '../../../src/shared/automation'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS,
+  answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, FIND_RELATED_WORK_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES,
   LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
   SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
   type SessionToolHandlers, type ToolCalls,
@@ -46,6 +46,39 @@ const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
 })
 
 describe('the orbit MCP server', () => {
+  it('lists related work only with its read-only binding and leaves Gemini Auto permissions unchanged', async () => {
+    const findRelatedWork = vi.fn(() => '[]')
+    const tools = handlers({ findRelatedWork })
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
+    expect(listing.result.tools.find(tool => tool.name === FIND_RELATED_WORK_TOOL)).toMatchObject({
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object', required: ['query'], additionalProperties: false,
+        properties: { query: { type: 'string', maxLength: 160 }, limit: { type: 'integer', minimum: 1, maximum: 10 } },
+      },
+    })
+    expect(exposedToolNames(handlers())).not.toContain(FIND_RELATED_WORK_TOOL)
+    expect(LOCAL_TOOL_NAMES).not.toContain(FIND_RELATED_WORK_TOOL)
+    expect(await ask(callTool(FIND_RELATED_WORK_TOOL, { query: ' invoice export ' }), tools))
+      .toMatchObject({ result: { content: [{ text: '[]' }] } })
+    expect(findRelatedWork).toHaveBeenCalledWith('run-1', 'invoice export', 5, undefined)
+    for (const query of ['billing → export', 'billing / export', 'billing > export']) {
+      await ask(callTool(FIND_RELATED_WORK_TOOL, { query }), tools)
+      expect(findRelatedWork).toHaveBeenLastCalledWith('run-1', query, 5, undefined)
+    }
+  })
+
+  it.each([
+    null, [], {}, { query: '  ' }, { query: 'x'.repeat(161) }, { query: 'two\nlines' },
+    { query: 'billing → ' }, { query: 'billing // export' }, { query: 'a>b>c>d>e' },
+    { query: 'invoice export', folder: '/other' }, { query: 'invoice export', provider: 'codex' },
+    { query: 'invoice export', limit: 0 }, { query: 'invoice export', limit: 11 }, { query: 'invoice export', limit: 1.5 },
+  ].map(args => [args] as const))('rejects invalid related work arguments %j before invoking the binding', async args => {
+    const findRelatedWork = vi.fn(() => '[]')
+    expect(await ask(callTool(FIND_RELATED_WORK_TOOL, args), handlers({ findRelatedWork }))).toMatchObject({ result: { isError: true } })
+    expect(findRelatedWork).not.toHaveBeenCalled()
+  })
+
   it('initialize echoes a protocol version it knows, else answers its latest, with tools, its name and instructions', async () => {
     const known = (await ask({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26' } })) as { result: Record<string, unknown> }
     expect(known).toMatchObject({ jsonrpc: '2.0', id: 0 })

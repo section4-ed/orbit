@@ -5,7 +5,7 @@ import {
 } from '../../../src/shared/capabilities'
 import { CLI_PROVIDERS } from '../../../src/shared/types'
 import { discoveryAnswer, sessionCapabilities, type DiscoverySources } from '../../../src/main/sessionTools/capabilities'
-import { answerMcp, exposedToolNames, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
@@ -14,6 +14,7 @@ import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
+  findRelatedWork: unexpected,
   trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
@@ -46,6 +47,7 @@ describe('capability registry', () => {
     ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
+    ['Find related work', FIND_RELATED_WORK_TOOL],
     ['automatically mark successful runs as done', 'managed-auto-done'],
     ['inline link previews', 'linked-work'],
     ['failed agent run', 'managed-failure'], ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['agent triggers', 'managed-triggers'], ['linked work', 'linear-projects'],
@@ -56,6 +58,25 @@ describe('capability registry', () => {
     ['browse Linear projects', 'linear-projects'], ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it('reports related work only from its actual binding and saved launch evidence', () => {
+    const db = openDb(':memory:')
+    try {
+      const fixture = { provider: 'codex', folder: '/fixture-project', model: 'fixture-model', instruction: 'Fixture instructions',
+        permissionProfile: 'auto', effort: null } as const
+      const { id } = createRun(db, { ...fixture, nativeRef: 'fixture-ref' })
+      const discover = (names: readonly string[]) => JSON.parse(sessionCapabilities(db, id, { id: FIND_RELATED_WORK_TOOL }, names, {})).matches[0]
+      expect(discover([])).toMatchObject({ exposure: 'absent', access: 'setup' })
+      expect(discover(exposed)).toMatchObject({ exposure: 'listed', access: 'unverified' })
+      db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(id, 'fixture-identity')
+      expect(discover(exposed)).toMatchObject({ exposure: 'listed', access: 'available', approval: 'scope' })
+      const lead = createRun(db, { ...fixture, nativeRef: 'fixture-lead' })
+      db.prepare("INSERT INTO delegation_workers (run_id, lead_id, seq, role) VALUES (?, ?, 1, 'execute')").run(id, lead.id)
+      expect(discover(exposed)).toMatchObject({ exposure: 'listed', access: 'denied' })
+    } finally {
+      db.close()
+    }
   })
 
   it.each([

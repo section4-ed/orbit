@@ -1,3 +1,4 @@
+import { contributions, type Contribution } from './contributions'
 import { parseFileLines } from '../../shared/attachments'
 import { CONTEXTUAL_REPLY_MAX, contextualReplyText, maskCredentials } from '../../shared/contextualReply'
 import { splitShellBlocks } from '../../shared/shell'
@@ -26,6 +27,7 @@ function transcriptText(text: string): string {
 }
 
 export interface TurnAssessment {
+  work?: Contribution[]
   waiting: boolean
   reply: string | null
 }
@@ -66,7 +68,9 @@ export async function assessWaiting(
     const reply = !value.waiting && wantsReply && suggest() ? contextualReplyText(value.reply) : null
     const key = reply ? words(reply) : ''
     const repeated = key && [user, answerText].some((message) => message && message.length <= CONTEXTUAL_REPLY_MAX * 4 && key === words(message))
-    return { waiting: value.waiting, reply: repeated ? null : reply }
+    const excerpt = answer.replace(/^<agent_message>\n|\n<\/agent_message>$/g, '')
+    const work = oversized ? [] : contributions(value.contributions, wantsReply && suggest() && user ? user + '\n' + excerpt : excerpt)
+    return { waiting: value.waiting, reply: repeated ? null : reply, ...(work.length && { work }) }
   }
   return once().catch((err: unknown) => {
     if (err instanceof HousekeepingOffError) throw err

@@ -114,6 +114,9 @@ export function rekeySessionLinks(db: DatabaseSync, provider: Provider, previous
   const replacement = orbitUrl({ kind: 'session', provider, ref: replacementRef })
   if (!previous || !replacement) return
 
+  stmt(db, 'INSERT OR IGNORE INTO work_exclusions SELECT ?, topic FROM work_exclusions WHERE url = ?')
+    .run(replacement, previous)
+  stmt(db, 'DELETE FROM work_exclusions WHERE url = ?').run(previous)
   const removed = stmt(db, `DELETE FROM linked_work WHERE first_url = ? OR second_url = ?
     RETURNING first_url, second_url, source, dismissed`).all(previous, previous) as unknown as {
     first_url: string; second_url: string; source: LinkedWorkSource; dismissed: number

@@ -22,6 +22,13 @@ Scheduled agents use the connections enabled in their provider. Hiding a calenda
 
 Other optional features can contact your git remote, site hosts, ChatGPT Sites, ChatGPT dot, cloud agents and remote control services. Mac dictation uses on-device recognition. Live Codex voice sends audio to OpenAI. See [the hosts named by the app](../tests/main/contactedHosts.ts) for network details.
 
+[Related work](linked-work.md) can use the existing housekeeping check on a completed turn
+to identify topics in the same excerpt. Orbit stores short names, roles, turn references,
+folder identity and dismissed associations in its local database. This adds no separate
+model request. Turning off housekeeping stops new classifications. Previously saved topics
+remain local. A session with access to the lookup tool can receive matching links and reasons
+in its own provider and folder. The lookup does not return conversation text.
+
 ## Connections and timing
 
 | Service | What is sent or requested | When |

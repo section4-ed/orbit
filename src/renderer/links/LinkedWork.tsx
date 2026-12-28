@@ -10,6 +10,7 @@ import { DialogPortal } from '../DialogPortal'
 import { useCopy } from '../state/useCopy'
 import { CANCEL_LINK, OPEN_LINK, SHOW_LINKS, type Address, type LinkRequest } from './LinkActions'
 import { addressOf, directory, keyOf, lookup, urlOf, type Directory, type Choice, type LinkAPI } from './directory'
+import { WorkTopicBrowser } from './WorkTopics'
 import styles from './Links.module.css'
 
 export { LINKS_CHANGED } from './changeLink'
@@ -45,6 +46,7 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   const latest = useRef({ data, navigate })
   latest.current = { data, navigate }
   const [panel, setPanel] = useState<Snapshot>()
+  const [request, setRequest] = useState<LinkRequest>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const version = useRef(0)
@@ -68,10 +70,13 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
     }
   }
 
-  const show = (request: LinkRequest) => run(async (api, context) => {
-    const next = await snapshot(api, context, request)
-    return () => setPanel(next)
-  })
+  const show = (request: LinkRequest) => {
+    setRequest(request)
+    return run(async (api, context) => {
+      const next = await snapshot(api, context, request)
+      return () => setPanel(next)
+    })
+  }
   const open = (url: string) => run(async (api, context, current) => {
     const address = await addressOf(api, url)
     if (!current()) return
@@ -178,18 +183,20 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
           <Dialog.Close aria-label="Close related work"><X size={16}/></Dialog.Close>
         </div>
         {error && (panel ? <p role="alert">{error}</p> : <Dialog.Description role="alert">{error}</Dialog.Description>)}
-        {panel && <Picker search={search} load={() => directory(latest.current.data)} key={panel.url} panel={panel} busy={busy} change={change} open={open} />}
+        {panel && <Picker search={search} load={() => directory(latest.current.data)} key={panel.url}
+          panel={panel} busy={busy} change={change} open={open} context={panel.request === request ? data : undefined} />}
       </Dialog.Content>
     </DialogPortal>
   </Dialog.Root>
 }
 
-function Picker({ panel, busy, change, open, load, search }: {
+function Picker({ panel, busy, change, open, load, search, context }: {
   search: Ref<HTMLInputElement>
   load(): Promise<Map<string, Choice>>
   panel: Snapshot; busy: boolean
   change(address: Address, action: 'link' | 'unlink'): void
   open(url: string): void
+  context?: Directory
 }) {
   const { item, entries, url } = panel
   const session = 'url' in item.address
@@ -209,6 +216,13 @@ function Picker({ panel, busy, change, open, load, search }: {
     if (matches.length === 12) break
   }
   const add = (address: Address) => { change(address, 'link'); setQuery('') }
+  const api = context?.bridge.links
+  const empty = !q && !entries.length && !panel.suggestions.length && <>
+    <h3>Nothing connected yet</h3>
+    <p className={styles.hint}>{session
+      ? 'Try connecting the session where you first discussed this idea.'
+      : 'Try connecting a session with notes or decisions you’ll want to revisit.'}</p>
+  </>
   return <>
     <strong>{item.name}</strong>
     {item.detail && <p>{item.detail}</p>}
@@ -244,12 +258,6 @@ function Picker({ panel, busy, change, open, load, search }: {
       {panel.suggestions.map(m => <button key={keyOf(m.address)} className={styles.result} disabled={busy}
         onClick={() => add(m.address)}><Plus size={14}/> Link {kindOf(m.address)} · {m.name}</button>)}
     </>}
-    {!q && !entries.length && !panel.suggestions.length && <>
-      <h3>Nothing connected yet</h3>
-      <p className={styles.hint}>{session
-        ? 'Try connecting the session where you first discussed this idea.'
-        : 'Try connecting a session with notes or decisions you’ll want to revisit.'}</p>
-    </>}
     {Array.from(groupEntries(entries), ([label, rows]) => <section key={label}>
       <h3>{label} · {rows.length}</h3>
       {rows.map(e => <div className={styles.bar} key={e.url}>
@@ -261,6 +269,8 @@ function Picker({ panel, busy, change, open, load, search }: {
           onClick={() => change({ url: e.url }, 'unlink')}><Link2Off size={14}/></button>}
       </div>)}
     </section>)}
+    {context && api?.topics ? <WorkTopicBrowser api={api} data={context} url={url}
+      origin={item.address} busy={busy} open={open} empty={empty} /> : empty}
     <div className={styles.footer}>
       <button onClick={copy}><Copy size={14}/>{copied === 'yes' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy Orbit Link'}</button>
     </div>

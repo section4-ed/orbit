@@ -1210,3 +1210,34 @@ CREATE TABLE IF NOT EXISTS plan_day (
   revision INTEGER NOT NULL,
   data TEXT NOT NULL
 );
+
+-- Inferred topics are suggestions, separate from confirmed links. Never expand one
+-- contribution into an edge between each pair of sessions sharing a broad topic.
+CREATE TABLE IF NOT EXISTS work_topics (
+  id TEXT PRIMARY KEY,
+  directory TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  normalized TEXT NOT NULL,
+  product_key TEXT NOT NULL,
+  UNIQUE(directory, normalized, kind, product_key)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS work_evidence (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  topic TEXT NOT NULL REFERENCES work_topics(id),
+  role TEXT NOT NULL,
+  id INTEGER PRIMARY KEY,
+  facets TEXT NOT NULL,
+  UNIQUE (run_id, facets, role, topic),
+  UNIQUE (run_id, seq, part, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_work_topic ON work_evidence(topic, id DESC);
+
+CREATE TABLE IF NOT EXISTS work_exclusions (
+  url TEXT NOT NULL,
+  topic TEXT NOT NULL REFERENCES work_topics(id),
+  PRIMARY KEY (url, topic)
+) WITHOUT ROWID;

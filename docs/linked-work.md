@@ -4,6 +4,31 @@ On a session card, choose **⋮ → Related work**. Search by name or paste an O
 select **+** beside a result. For example, connect a task to the session where you discussed it.
 You can now open the task from the session or return to the conversation from the task.
 
+## Follow a project from a session
+
+Open **Related work** and look under **Topics**. Select a product, area, project or problem.
+For example, open **Winter Performance Audit** to see the effort across different screens.
+Choose **Editor** to narrow it to work that actually involved the editor in that audit.
+You can also start with **Editor** and then select the audit. The order of the choices
+doesn't affect which contributions qualify. Use **Back** to widen the view.
+
+A topic can appear after the existing housekeeping check on a completed Orbit turn.
+The label beside each result describes what the session did. These are suggestions.
+Use **Keep separate** beside a starting topic to hide its association with this item
+across restarts. Your explicit links and the other sessions stay in place.
+Tasks, sites and other supported objects can offer topics from their direct source sessions.
+**Delegated to** and **Delegated by** connect a session with its workers even when
+housekeeping is off. Each session keeps its own topics.
+
+There is no setup or scan of older conversations. Results depend on what was named in the
+excerpt. Different spellings, missing product names or different launch folders can split
+related work. Identical names under the same product can still coincide. Include a release
+or other distinguishing name when you need to separate two efforts.
+
+Eligible sessions can call `find_related_work` with exact names, such as
+`Trail Map / Editor / Winter Performance Audit`. This returns up to ten session links and
+reasons within the same provider and verified folder. It grants no new access to messages.
+
 ## How connections work
 
 The local store keeps one relationship between two canonical Orbit addresses. Either endpoint can list the

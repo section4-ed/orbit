@@ -93,6 +93,7 @@ export interface TitleOutput {
   title: string
 }
 export interface WaitingOutput {
+  contributions?: unknown
   waiting: boolean
   /** Older responses may omit the hint. It is validated separately from waiting. */
   reply?: unknown

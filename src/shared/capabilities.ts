@@ -1,5 +1,5 @@
 import {
-  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LIST_TOOL, MANAGED_TOOLS,
+  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
@@ -51,6 +51,9 @@ export const CAPABILITIES = [
   feature(READ_TOOL, tool, 'Read a previous session', 'conversation transcript latest answer past sessions chat history', 'export',
     'Read a reply or transcript range by session link or title.', 'Use a session on this card or in scope, or one the user explicitly names this turn.',
     'A title match alone cannot expand access.', 'scope', ['managed-history', LIST_TOOL], 2),
+  feature(FIND_RELATED_WORK_TOOL, tool, 'Find related work', 'find past work|reuse prior work|search linked outcomes|find related contributions', 'plan',
+    'Find linked contributions by outcome and return local session links with brief reasons.', 'Use an active Orbit session with a verified launch folder.',
+    'Only eligible sessions on the same provider in the exact launch folder can appear. Delegated workers cannot use this lookup.', 'scope', ['linked-work', READ_TOOL]),
   feature(START_TOOL, tool, 'Delegate a task', 'delegate parallel start worker side session independent review', 'delegation',
     'Start a worker with its own instructions.', 'Use an eligible provider, model and folder. Declare required commands and capabilities.',
     'Delegation limits and project permissions apply. Browser sign-in must be verified separately.', 'scope', [LIST_TOOL, 'browser']),

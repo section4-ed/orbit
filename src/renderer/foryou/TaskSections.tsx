@@ -46,7 +46,7 @@ export function Disclosure({
         count={count}
         expanded={expanded}
         onToggle={onToggle}
-        className={styles.disclosure}
+        className={`${styles.sectionHeading} ${styles.disclosure}`}
       />
       {expanded && children()}
     </section>

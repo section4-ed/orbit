@@ -357,6 +357,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     settings: bridge.settings,
     shift: shiftTarget,
   } satisfies ComposerMode), [startSession, folders, chooseFolder, checkFolder, bridge.settings, shiftTarget])
+  const taskSession = useCallback((active: boolean) => (
+    <div ref={tasksDock}>
+      <SessionComposer mode={{ ...startMode, active }} draft={tasksDraft} voice={bridge} placeholder="Start a new session" />
+    </div>
+  ), [startMode, tasksDraft, bridge])
   const interviewMode = useMemo(() => ({
     kind: 'start',
     interview: true,
@@ -1129,58 +1134,57 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} onTaskError={setPlanError} />
                     </StartDock>
                   ) : view.kind === 'for-you' ? (
-                    <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
-                      <Tasks
-                        briefing={bridge.dot?.briefing}
-                        reminders={reminders}
-                        counts={taskCounts}
-                        todos={orbit.todos}
-                        suggestions={orbit.suggestions}
-                        today={today}
-                        onCreate={orbit.createTodo}
-                        onUpdate={orbit.updateTodo}
-                        onClose={orbit.closeTodo}
-                        onReopen={orbit.reopenTodo}
-                        onUndo={orbit.undoTodo}
-                        onOpenSource={orbit.openTodoSource}
-                        onAccept={orbit.acceptSuggestion}
-                        onDismiss={orbit.dismissSuggestion}
-                        onDismissTodo={dismissTodo}
-                        onDeleteTodo={orbit.removeTodo}
-                        paused={orbit.forYouPaused}
-                        onTell={orbit.tellForYou}
-                        voice={bridge}
-                        onResume={orbit.resumeForYou}
-                        taskGroups={orbit.taskGroups}
-                        passRate={orbit.passRate}
-                        onCreateGroup={orbit.createTaskGroup}
-                        onRenameGroup={orbit.renameTaskGroup}
-                        onSetGroupFolder={orbit.setTaskGroupFolder}
-                        onSetGroupExtraFolders={orbit.setTaskGroupExtraFolders}
-                        onReloadGroups={orbit.reloadTaskGroups}
-                        extraFolderDefaults={orbit.taskExtraFolderDefaults}
-                        onSetExtraFolderDefaults={orbit.setTaskExtraFolderDefaults}
-                        onDissolveGroup={orbit.dissolveTaskGroup}
-                        onMove={orbit.moveTodo}
-                        onGroupSimilar={orbit.groupSimilar}
-                        onUndoBatch={orbit.undoTaskBatch}
-                        onScreen={orbit.screenTaskGroup}
-                        onPreviewSend={orbit.previewTaskSend}
-                        onSend={orbit.sendTaskGroup}
-                        sendChoice={startChoice}
-                        readPermission={readSendPermission}
-                        readFolder={readSendFolder}
-                        folders={bridge.sessions.folders}
-                        chooseFolder={bridge.sessions.chooseFolder}
-                        shift={taskShift}
-                        runTitle={runTitle}
-                        onOpenRun={openRun}
-                        onStartTask={startTask}
-                        onOpenOnHome={openOnHome}
-                        focus={orbit.listsReady ? landingOn('for-you') : null}
-                        onFocused={clearLanding}
-                      />
-                    </StartDock>
+                    <Tasks
+                      session={taskSession}
+                      briefing={bridge.dot?.briefing}
+                      reminders={reminders}
+                      counts={taskCounts}
+                      todos={orbit.todos}
+                      suggestions={orbit.suggestions}
+                      today={today}
+                      onCreate={orbit.createTodo}
+                      onUpdate={orbit.updateTodo}
+                      onClose={orbit.closeTodo}
+                      onReopen={orbit.reopenTodo}
+                      onUndo={orbit.undoTodo}
+                      onOpenSource={orbit.openTodoSource}
+                      onAccept={orbit.acceptSuggestion}
+                      onDismiss={orbit.dismissSuggestion}
+                      onDismissTodo={dismissTodo}
+                      onDeleteTodo={orbit.removeTodo}
+                      paused={orbit.forYouPaused}
+                      onTell={orbit.tellForYou}
+                      voice={bridge}
+                      onResume={orbit.resumeForYou}
+                      taskGroups={orbit.taskGroups}
+                      passRate={orbit.passRate}
+                      onCreateGroup={orbit.createTaskGroup}
+                      onRenameGroup={orbit.renameTaskGroup}
+                      onSetGroupFolder={orbit.setTaskGroupFolder}
+                      onSetGroupExtraFolders={orbit.setTaskGroupExtraFolders}
+                      onReloadGroups={orbit.reloadTaskGroups}
+                      extraFolderDefaults={orbit.taskExtraFolderDefaults}
+                      onSetExtraFolderDefaults={orbit.setTaskExtraFolderDefaults}
+                      onDissolveGroup={orbit.dissolveTaskGroup}
+                      onMove={orbit.moveTodo}
+                      onGroupSimilar={orbit.groupSimilar}
+                      onUndoBatch={orbit.undoTaskBatch}
+                      onScreen={orbit.screenTaskGroup}
+                      onPreviewSend={orbit.previewTaskSend}
+                      onSend={orbit.sendTaskGroup}
+                      sendChoice={startChoice}
+                      readPermission={readSendPermission}
+                      readFolder={readSendFolder}
+                      folders={bridge.sessions.folders}
+                      chooseFolder={bridge.sessions.chooseFolder}
+                      shift={taskShift}
+                      runTitle={runTitle}
+                      onOpenRun={openRun}
+                      onStartTask={startTask}
+                      onOpenOnHome={openOnHome}
+                      focus={orbit.listsReady ? landingOn('for-you') : null}
+                      onFocused={clearLanding}
+                    />
                   ) : view.kind === 'agents' ? (
                     <StartDock
                       key="agents"

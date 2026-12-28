@@ -30,7 +30,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/useOrbit.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/store/taskCleanup.test.ts` and `tests/main/reminders.test.ts`.
   Dot briefings read choices on open and only selected threads at preview and send. Count those reads in
   `tests/main/dot/briefing.test.ts` and `tests/renderer/DotBriefing.test.tsx`.
-  Plan reuses the board projection. Count changed child renders, side list age checks, visible schedule reads, selected meeting
+  Switching Tasks inputs and editing drafts leave rows and folder reads alone. Count both in
+  `tests/renderer/ForYou.test.tsx` and `tests/renderer/App.test.tsx`.
+  Plan reuses the board projection. Count changed child renders, side list age checks,
+  schedule reads during clock and day strip changes, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
   and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
   Count indexed relationship lookups, session ID replacements and on-demand reads in

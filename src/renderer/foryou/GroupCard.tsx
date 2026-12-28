@@ -88,7 +88,7 @@ export function TaskGroupCard({
             </Button>
           )}
           {unsent && (
-            <Button hierarchy="primary" size="xs" className={styles.footAction} disabled={card.busy} onClick={() => onScreenAndSend(group)}>
+            <Button hierarchy="ghost" size="xs" className={styles.footAction} disabled={card.busy} onClick={() => onScreenAndSend(group)}>
               Screen and send
             </Button>
           )}
@@ -130,7 +130,7 @@ export function GroupCardFrame({
 }) {
   return (
     <li {...drop?.props} data-land-key={landKey} data-highlight={highlight} className={`${boardStyles.card} ${styles.groupCard}${highlight ? ` ${boardStyles.fresh}` : ''}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
-      <div className={boardStyles.band}>
+      <div className={`${boardStyles.band} ${styles.groupHeading}`}>
         {label}
         <Text variant="body-xs" tone="tertiary" as="span" aria-label={countLabel}>
           {count}

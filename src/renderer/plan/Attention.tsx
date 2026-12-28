@@ -36,7 +36,6 @@ const TABS = [
 
 export function Attention({ families, layout, order, sideVisits, pinOrder, now, board, onViewSession, onSetRowDone,
   onOpenOutside, onRenameRow, onApprove, onViewShift, sessionExtensions }: AttentionProps) {
-  const [selected, setSelected] = useState<AttentionTab>('needs_you')
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE)
   const id = useId()
   const section = useRef<HTMLElement>(null)
@@ -52,6 +51,9 @@ export function Attention({ families, layout, order, sideVisits, pinOrder, now, 
   const previous = pinOrder ?? local
   const { tabs: sections, order: next } = useMemo(() => classify(cards, previous.current), [cards, classify, previous])
   useLayoutEffect(() => { previous.current = next }, [previous, next])
+  // Choose once on arrival. Never move someone to another tab as work changes.
+  const [selected, setSelected] = useState<AttentionTab>(() =>
+    !sections.needs_you.length && sections.working.length ? 'working' : 'needs_you')
   const shown = sections[selected]
   const page = selected === 'recent' ? shown.slice(0, recentLimit) : shown
   const tab = TABS.find(tab => tab.id === selected)!

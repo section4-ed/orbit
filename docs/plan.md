@@ -6,6 +6,10 @@ Working cards keep their places as sessions report progress and when you switch 
 Plan. Plan lists side sessions separately so you can open each waiting question directly. A calendar
 selection never hides an unrelated decision.
 
+The strip above the schedule shows how the day fits together. Select a block there or an entry
+in the schedule to see its details. All-day events stay in the schedule. During a meeting, the
+header shows the time remaining. Use **My next steps** for private notes.
+
 ## Prepare for a meeting
 
 Select a meeting and type “Find my emails and other context for this meeting. Summarize open

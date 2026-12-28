@@ -135,6 +135,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           },
         }
       : undefined
+  if (mode.active === false) return null
   return (
     <ComposerShell
       {...shell}

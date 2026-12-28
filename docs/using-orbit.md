@@ -233,6 +233,8 @@ Side sessions stay under their parent card and have their own done checks. Use t
 
 ## Organize tasks and run a shift
 
+**Tasks** opens with a daily summary based on your saved work. Type on the page to capture a task, optionally pick a due date, then press Enter. Choose **Tell Tasks** to ask the Tasks session for help or **New session** to start separate work. Switching between these inputs keeps their drafts separate.
+
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
 
 After upgrading, look for an optional one-time cleanup review on **Home** and **Tasks** if you have eligible open tasks that Orbit generated before the upgrade. The review runs on your Mac without calling a dot or an AI provider. Choose **Keep all** to skip the review permanently, cancel to come back later, or check **Keep** beside any task you want to save. **Dismiss** applies to unchecked tasks across all pages. Choose **Undo** on the left side of the footer to restore dismissed tasks that haven’t changed since. Hover over the message or move keyboard focus to it to reveal **×**. Closing the message keeps the tasks dismissed and ends Undo.

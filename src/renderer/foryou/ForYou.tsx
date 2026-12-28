@@ -1,8 +1,11 @@
+import shell from '../App.module.css'
+import composer from '../composer/SessionComposer.module.css'
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, Text, VStack } from '@orbit/design-system'
 import { Bot, CalendarClock, Circle, CircleCheck, Layers, ListChecks, Sparkles } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import type { KeyboardEvent, ReactNode, Ref } from 'react'
 import type { Attachment } from '../../shared/attachments'
 import { dueLabel } from '../../shared/dates'
 import type { DotBriefingApi } from '../../shared/dotBriefing'
@@ -48,6 +51,7 @@ import { Source, TodoRow } from './TodoRow'
 import { useTaskDrag } from './useTaskDrag'
 
 export interface ForYouProps {
+  session?(active: boolean): ReactNode
   /** Open follow-ups and those closed lately, as todos.list returns them. */
   todos: Todo[]
   /** Pending reminders from the desktop links reader. Null while the first read is in flight. */
@@ -128,7 +132,7 @@ export interface ForYouProps {
 }
 
 /**
- * Tasks leads with quick add and the personal list. Groups sit alongside it when space permits.
+ * Tasks leads with the daily summary and the personal list. Groups follow in reading order.
  * The Yours tasks in no group: Due (due today or overdue, oldest first), Open (newest first), Suggested (only while
  * Tasks has proposals waiting) and Done this week (collapsed; reopen from there; tasks of any kind), then the Agent
  * backlog (agent tasks and their groups, with Group similar) and Checks (open checks under the session that left them,
@@ -139,6 +143,7 @@ export interface ForYouProps {
  * to join it, or onto Open to leave its group (useTaskDrag).
  */
 export function ForYou({
+  session,
   todos,
   reminders,
   counts,
@@ -244,7 +249,7 @@ export function ForYou({
   const [sending, setSending] = useState<string | null>(null)
   const sendingGroup = taskGroups.find((g) => g.id === sending)
   const waiting = suggestions.filter((s) => s.state === 'pending')
-  const quickRef = useRef<HTMLInputElement>(null)
+  const dock = useRef<TaskDockActions>(null)
   const pageRef = useRef<HTMLDivElement>(null)
   // Tasks are read at launch. A reminder landing can wait for its own read.
   const reminderNow = reminders?.length ? Date.now() : 0
@@ -293,7 +298,7 @@ export function ForYou({
   const typeToAdd = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1) return
     const target = e.target as HTMLElement
-    if (target === e.currentTarget || (target.tagName === 'LI' && !target.isContentEditable)) quickRef.current?.focus()
+    if (target === e.currentTarget || (target.tagName === 'LI' && !target.isContentEditable)) dock.current?.capture()
   }
 
   const groupedSay = (result: GroupSimilarResult) => {
@@ -337,7 +342,7 @@ export function ForYou({
         onNewGroup={(id, name) => onCreateGroup(name, [id])}
         runTitle={runTitle}
         onOpenRun={onOpenRun}
-        onStart={onStartTask}
+        onStart={text => { dock.current?.start(); onStartTask(text) }}
         today={today}
         onUpdate={onUpdate}
         onClose={onClose}
@@ -352,188 +357,263 @@ export function ForYou({
   }
 
   return (
-    // The page takes focus on arrival or when clicked (tabIndex -1, never in the tab order) so its typing reaches
-    // typeToAdd.
-    <div ref={pageRef} className={`${styles.page} ${styles.tasks}`} tabIndex={-1} onKeyDown={typeToAdd}>
-      <div className={styles.head}>
-        <Text variant="heading-h3" as="h1">
-          Tasks
-        </Text>
-        <SearchButton scope="tasks" />
-        {briefing && <DotBriefing api={briefing} onOpenRun={onOpenRun} />}
-        {passRate.screened > 0 && (
-          <Text variant="body-sm" tone="tertiary" as="span" className={styles.passRate}>
-            Screened this week: {passRate.ready} of {passRate.screened} ready
-          </Text>
-        )}
-        <GroupSimilar onGroupSimilar={() => onGroupSimilar('yours')} onDone={groupedSay} />
-      </div>
-      {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
-      <QuickAdd onCreate={onCreate} inputRef={quickRef} />
-      {dropAction.error && (
-        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.notice}>
-          {dropAction.error}
-        </Text>
-      )}
-      {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
-      {sendingGroup && (
-        <SendDialog
-          key={sendingGroup.id}
-          group={sendingGroup}
-          todos={unsentInGroup(todos, sendingGroup.id)}
-          choice={sendChoice}
-          readPermission={readPermission}
-          readFolder={readFolder}
-          onScreen={onScreen}
-          onPreview={onPreviewSend}
-          onSend={onSend}
-          onUpdate={onUpdate}
-          onSetFolder={onSetGroupFolder}
-          onSetExtraFolders={onSetGroupExtraFolders}
-          onReloadGroups={onReloadGroups}
-          folders={folders}
-          chooseFolder={chooseFolder}
-          onClose={() => setSending(null)}
-        />
-      )}
-      <VStack gap="padding-xl" className={styles.workspace}>
-        <VStack gap="padding-xl">
-          {due.length > 0 && (
-            <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>
-              {due.map((t) => row(t))}
-            </Section>
-          )}
-          <Section label="Open" drop={drag.section('open')} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
-            {rest.length > 0 ? (
-              rest.map((t) => row(t))
-            ) : (
-              <li className={styles.empty}>
-                <Text variant="body-sm" tone="tertiary">
-                  {byKind.yours.cards.length ? 'No ungrouped tasks.' : due.length ? 'Nothing else open.' : 'No open tasks.'}
-                </Text>
-              </li>
-            )}
-          </Section>
-        </VStack>
-        {byKind.yours.cards.length > 0 && (
-          <VStack gap="padding-md" className={styles.groups}>
-            <ColumnHead icon={<Layers size={14} aria-hidden />} label="Groups" count={byKind.yours.cards.length} />
-            <VStack as="ul" gap="padding-md" aria-label="Task groups">
-              {byKind.yours.cards.map(groupCard)}
-            </VStack>
-          </VStack>
-        )}
-        <VStack gap="padding-xl" className={styles.other}>
-          {!!reminders?.length && (
-            <Section label="Reminders" icon={<CalendarClock size={14} aria-hidden />} count={reminders.length}>
-              {reminders.map((reminder) => <ReminderRow key={reminder.id} reminder={reminder} now={reminderNow} />)}
-            </Section>
-          )}
-          {waiting.length > 0 && (
-            <Section label="Suggested" icon={<Sparkles size={14} aria-hidden className={styles.suggestIcon} />} count={waiting.length}>
-              {waiting.map((s) => (
-                <SuggestionRow key={s.id} suggestion={s} todos={todos} today={today} onAccept={onAccept} onDismiss={onDismiss} />
-              ))}
-            </Section>
-          )}
-          {done.length > 0 && (
-            <Disclosure
-              label="Done this week"
-              icon={<CircleCheck size={14} aria-hidden className={styles.doneIcon} />}
-              count={done.length}
-              {...fold('done')}
-            >
-              {() => <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
-            </Disclosure>
-          )}
-          {counts.agent > 0 && (
-            <Disclosure
-              label={KIND_WORDS.agent.place}
-              icon={<Bot size={14} aria-hidden className={styles.openIcon} />}
-              count={counts.agent}
-              {...agentFold}
-            >
-              {() => (
-                <>
-                  <div className={styles.tools}>
-                    <GroupSimilar onGroupSimilar={() => onGroupSimilar('agent')} onDone={groupedSay} />
-                  </div>
-                  {byKind.agent.cards.length > 0 && (
-                    <VStack as="ul" gap="padding-xl" aria-label="Agent task groups">
-                      {byKind.agent.cards.map(groupCard)}
-                    </VStack>
-                  )}
-                  {agentLoose.length > 0 && <ul className={styles.rows}>{agentLoose.map((t) => row(t))}</ul>}
-                </>
-              )}
-            </Disclosure>
-          )}
-          {counts.check > 0 && (
-            <Disclosure
-              label={KIND_WORDS.check.place}
-              icon={<ListChecks size={14} aria-hidden className={styles.openIcon} />}
-              count={counts.check}
-              {...checkFold}
-            >
-              {() => (
-                <>
-                  {byKind.check.cards.length > 0 && (
-                    <VStack as="ul" gap="padding-xl" aria-label="Check groups">
-                      {byKind.check.cards.map(groupCard)}
-                    </VStack>
-                  )}
-                  {checkGroups.map((g) => (
-                    <ul key={g.key} className={styles.rows} aria-label={g.title ?? (g.source ? 'Session' : 'No session')}>
-                      <li className={styles.sessionHead}>
-                        {g.key === NO_SESSION_KEY ? (
-                          <Text variant="body-sm" tone="tertiary" as="span">
-                            No session
-                          </Text>
-                        ) : (
-                          <Source
-                            todo={g.checks[0]!}
-                            runTitle={runTitle}
-                            onOpenRun={onOpenRun}
-                            onOpen={() => void dropAction.run(() => onOpenSource(g.checks[0]!.id))}
-                          />
-                        )}
-                      </li>
-                      {g.checks.map((t) => row(t, true))}
-                    </ul>
-                  ))}
-                </>
-              )}
-            </Disclosure>
-          )}
-        </VStack>
-      </VStack>
-      <div role="group" aria-label="Tell Tasks" className={styles.tell}>
-        {tellFolders.error && (
-          <HStack gap="gap-md" align="center" role="alert">
-            <Text variant="body-sm" tone="system-destructive">
-              {tellFolders.error}
+    <div className={shell.boardView}>
+      <div className={shell.boardScroll}>
+        <div ref={pageRef} className={`${styles.page} ${styles.tasks}`} tabIndex={-1} onKeyDown={typeToAdd}>
+          <div className={styles.head}>
+            <h1>Tasks</h1>
+            <time dateTime={today}>{taskDate.format(Date.parse(today))}</time>
+            <SearchButton scope="tasks" />
+            {briefing && <DotBriefing api={briefing} onOpenRun={onOpenRun} />}
+            <GroupSimilar onGroupSimilar={() => onGroupSimilar('yours')} onDone={groupedSay} />
+          </div>
+          <DaySummary counts={counts} reminders={reminders} pending={waiting.length} firstDue={due[0]} today={today} />
+          {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
+
+          {dropAction.error && (
+            <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.notice}>
+              {dropAction.error}
             </Text>
-            <Button hierarchy="ghost" size="xs" onClick={tellFolders.retry}>
-              Retry
-            </Button>
-          </HStack>
-        )}
-        <SessionComposer
-          mode={{
-            kind: 'tell',
-            onTell,
-            extraFolders: tellFolders.list,
-            onSetExtraFolders: tellFolders.save,
-            folders,
-            chooseFolder,
-            shift,
-          }}
-          placeholder="Tell Tasks..."
-          voice={voice}
-        />
+          )}
+          {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
+          {sendingGroup && (
+            <SendDialog
+              key={sendingGroup.id}
+              group={sendingGroup}
+              todos={unsentInGroup(todos, sendingGroup.id)}
+              choice={sendChoice}
+              readPermission={readPermission}
+              readFolder={readFolder}
+              onScreen={onScreen}
+              onPreview={onPreviewSend}
+              onSend={onSend}
+              onUpdate={onUpdate}
+              onSetFolder={onSetGroupFolder}
+              onSetExtraFolders={onSetGroupExtraFolders}
+              onReloadGroups={onReloadGroups}
+              folders={folders}
+              chooseFolder={chooseFolder}
+              onClose={() => setSending(null)}
+            />
+          )}
+          <div className={styles.workspace}>
+            {due.length > 0 && (
+              <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>
+                {due.map((t) => row(t))}
+              </Section>
+            )}
+            <Section label="Open" drop={drag.section('open')} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
+              {rest.length > 0 ? (
+                rest.map((t) => row(t))
+              ) : (
+                <li className={styles.empty}>
+                  <Text variant="body-sm" tone="tertiary">
+                    {byKind.yours.cards.length ? 'No ungrouped tasks.' : due.length ? 'Nothing else open.' : 'No open tasks.'}
+                  </Text>
+                </li>
+              )}
+            </Section>
+            {byKind.yours.cards.length > 0 && (
+              <VStack gap="padding-md">
+                <ColumnHead className={styles.sectionHeading} icon={<Layers size={14} aria-hidden />} label="Groups" count={byKind.yours.cards.length} />
+                <VStack as="ul" gap="padding-md" aria-label="Task groups">
+                  {byKind.yours.cards.map(groupCard)}
+                </VStack>
+              </VStack>
+            )}
+            {!!reminders?.length && (
+              <Section label="Reminders" icon={<CalendarClock size={14} aria-hidden />} count={reminders.length}>
+                {reminders.map((reminder) => <ReminderRow key={reminder.id} reminder={reminder} now={reminderNow} />)}
+              </Section>
+            )}
+            {waiting.length > 0 && (
+              <Section label="Suggested" icon={<Sparkles size={14} aria-hidden className={styles.suggestIcon} />} count={waiting.length}>
+                {waiting.map((s) => (
+                  <SuggestionRow key={s.id} suggestion={s} todos={todos} today={today} onAccept={onAccept} onDismiss={onDismiss} />
+                ))}
+              </Section>
+            )}
+            {done.length > 0 && (
+              <Disclosure
+                label="Done this week"
+                icon={<CircleCheck size={14} aria-hidden className={styles.doneIcon} />}
+                count={done.length}
+                {...fold('done')}
+              >
+                {() => <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
+              </Disclosure>
+            )}
+            {counts.agent > 0 && (
+              <Disclosure
+                label={KIND_WORDS.agent.place}
+                icon={<Bot size={14} aria-hidden className={styles.openIcon} />}
+                count={counts.agent}
+                {...agentFold}
+              >
+                {() => (
+                  <>
+                    <div className={styles.tools}>
+                      <GroupSimilar onGroupSimilar={() => onGroupSimilar('agent')} onDone={groupedSay} />
+                    </div>
+                    {byKind.agent.cards.length > 0 && (
+                      <VStack as="ul" gap="padding-xl" aria-label="Agent task groups">
+                        {byKind.agent.cards.map(groupCard)}
+                      </VStack>
+                    )}
+                    {agentLoose.length > 0 && <ul className={styles.rows}>{agentLoose.map((t) => row(t))}</ul>}
+                  </>
+                )}
+              </Disclosure>
+            )}
+            {counts.check > 0 && (
+              <Disclosure
+                label={KIND_WORDS.check.place}
+                icon={<ListChecks size={14} aria-hidden className={styles.openIcon} />}
+                count={counts.check}
+                {...checkFold}
+              >
+                {() => (
+                  <>
+                    {byKind.check.cards.length > 0 && (
+                      <VStack as="ul" gap="padding-xl" aria-label="Check groups">
+                        {byKind.check.cards.map(groupCard)}
+                      </VStack>
+                    )}
+                    {checkGroups.map((g) => (
+                      <ul key={g.key} className={styles.rows} aria-label={g.title ?? (g.source ? 'Session' : 'No session')}>
+                        <li className={styles.sessionHead}>
+                          {g.key === NO_SESSION_KEY ? (
+                            <Text variant="body-sm" tone="tertiary" as="span">
+                              No session
+                            </Text>
+                          ) : (
+                            <Source
+                              todo={g.checks[0]!}
+                              runTitle={runTitle}
+                              onOpenRun={onOpenRun}
+                              onOpen={() => void dropAction.run(() => onOpenSource(g.checks[0]!.id))}
+                            />
+                          )}
+                        </li>
+                        {g.checks.map((t) => row(t, true))}
+                      </ul>
+                    ))}
+                  </>
+                )}
+              </Disclosure>
+            )}
+            {passRate.screened > 0 && (
+              <Text variant="body-sm" tone="tertiary" as="span" className={styles.passRate}>
+                Screened this week: {passRate.ready} of {passRate.screened} ready
+              </Text>
+            )}
+          </div>
+        </div>
       </div>
+      <TaskDock actions={dock} onCreate={onCreate} session={session} tell={active => (
+        <div role="group" aria-label="Tell Tasks" className={styles.tell}>
+          {tellFolders.error && (
+            <HStack gap="gap-md" align="center" role="alert">
+              <Text variant="body-sm" tone="system-destructive">
+                {tellFolders.error}
+              </Text>
+              <Button hierarchy="ghost" size="xs" onClick={tellFolders.retry}>
+                Retry
+              </Button>
+            </HStack>
+          )}
+          <SessionComposer
+            mode={{
+              kind: 'tell',
+              active,
+              onTell,
+              extraFolders: tellFolders.list,
+              onSetExtraFolders: tellFolders.save,
+              folders,
+              chooseFolder,
+              shift,
+            }}
+            placeholder="Tell Tasks..."
+            voice={voice}
+          />
+        </div>
+      )} />
     </div>
   )
+}
+
+const taskDate = new Intl.DateTimeFormat('en-GB', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })
+
+const smallCounts = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
+
+/** The same local counts as navigation, including tasks inside groups. No agent or history read. */
+function DaySummary({ counts: { due, yours, check }, firstDue, reminders, pending, today }: Pick<ForYouProps, 'counts' | 'reminders' | 'today'> & {
+  pending: number
+  firstDue: Todo | undefined
+}) {
+  const n = due || yours
+  const title = due
+    ? (due === 1 ? 'task needs your attention' : 'tasks need your attention')
+    : (yours === 1 ? 'open task' : 'open tasks')
+  const single = due === 1 && firstDue?.dueOn && firstDue.text.length <= 110
+  const details = [
+    single ? `“${firstDue.text}” is ${firstDue.dueOn === today ? 'due today' : 'overdue'}.`
+      : due && `${plural(due, 'task is', 'tasks are')} due today or overdue.`,
+    reminders?.length && `You have ${plural(reminders.length, 'reminder', 'reminders')} scheduled.`,
+    pending && `Orbit has ${pending === 1 ? 'a suggestion' : pending + ' suggestions'} for you to review.`,
+    check && `${smallCounts[check] ?? check} ${check === 1 ? 'follow-up check is' : 'follow-up checks are'} waiting.`,
+  ].filter(Boolean)
+  return <div className={styles.summary}>
+    <h2>{smallCounts[n] ?? n} {title}.</h2>
+    {details.length > 0 && <p>{details.join(' ')}</p>}
+  </div>
+}
+
+type TaskDockActions = { capture(): void; start(): void }
+type Destination = 'Task' | 'Tell Tasks' | 'New session'
+
+/** Only the destination changes. Keep typing and draft switches local to the dock. */
+function TaskDock({ actions, onCreate, session, tell }: Pick<ForYouProps, 'session' | 'onCreate'> & {
+  actions: Ref<TaskDockActions>
+  tell(active: boolean): ReactNode
+}) {
+  const [destination, setDestination] = useState<Destination>('Task')
+  // Read session settings only on first use, then keep the picks while the input is hidden.
+  const [started, setStarted] = useState(false)
+  const switchTo = (next: Destination) => {
+    if (next === 'New session') setStarted(true)
+    setDestination(next)
+  }
+  const quick = useRef<HTMLInputElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const select = (next: Destination) => {
+    // Focus before the key's default action so type-to-add keeps the first character.
+    if (next !== destination) flushSync(() => switchTo(next))
+    if (next === 'Task') quick.current?.focus()
+    else root.current?.querySelector('textarea')?.focus()
+  }
+  useImperativeHandle(actions, () => ({
+    capture: () => select('Task'),
+    start: () => { if (session) switchTo('New session') },
+  }))
+  return <div className={composer.dock} ref={root}>
+    <div className={styles.dockMeasure}>
+      <div role="group" aria-label="Compose" className={styles.destinations}>
+        {(['Task', 'Tell Tasks', 'New session'] as const).map(name =>
+          (name !== 'New session' || session) && <button key={name} type="button" aria-pressed={destination === name}
+            onClick={() => select(name)}>{name}</button>)}
+      </div>
+      <div hidden={destination !== 'Task'}>
+        <div className={composer.wrap}>
+          <div className={composer.surface}>
+            <QuickAdd onCreate={onCreate} inputRef={quick} showSubmit />
+          </div>
+        </div>
+      </div>
+      <div hidden={destination !== 'Tell Tasks'}>{tell(destination === 'Tell Tasks')}</div>
+      {started && session?.(destination === 'New session')}
+    </div>
+  </div>
 }
 
 /**
@@ -611,7 +691,7 @@ export function Section({
 }) {
   return (
     <section {...drop?.props} aria-label={label} className={drop?.active ? `${styles.section} ${boardStyles.dropSpace}` : styles.section}>
-      <ColumnHead icon={icon} label={label} count={count} />
+      <ColumnHead className={styles.sectionHeading} icon={icon} label={label} count={count} />
       <ul className={styles.rows}>{children}</ul>
     </section>
   )
@@ -699,7 +779,7 @@ function GroupSimilar({ onGroupSimilar, onDone }: { onGroupSimilar(): Promise<Gr
           {error}
         </Text>
       )}
-      <Button hierarchy="secondary" size="sm" onClick={() => void run(async () => onDone(await onGroupSimilar()))}>
+      <Button hierarchy="ghost" size="xs" onClick={() => void run(async () => onDone(await onGroupSimilar()))}>
         {busy ? 'Grouping...' : 'Group similar'}
       </Button>
     </div>

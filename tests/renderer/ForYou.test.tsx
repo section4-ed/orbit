@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as taskRows from '../../src/renderer/foryou/TodoRow'
 import { ForYou } from '../../src/renderer/foryou/ForYou'
 import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
@@ -111,6 +112,35 @@ const pending: TodoSuggestion = {
 }
 
 describe('ForYou', () => {
+  it('uses the local day and counts grouped personal work without inferring decisions', () => {
+    render(<ForYou {...props({ todos: [{ ...dueToday, groupId: 'g' }, openOne, { ...openOne, id: 'agent', kind: 'agent' }],
+      taskGroups: [taskGroup({ id: 'g', name: 'Release' })], suggestions: [pending] })} />)
+    expect(screen.getByText('Monday 30 November')).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'One task needs your attention.' })).toBeVisible()
+    expect(screen.getByText(/1 task is due today or overdue/)).toHaveTextContent('a suggestion')
+  })
+
+  it('keeps task capture and Tell Tasks drafts separate and returns typing to capture', () => {
+    const rows = vi.spyOn(taskRows, 'TodoRow')
+    const data = props({ todos: [openOne] })
+    render(<ForYou {...data} />)
+    expect(rows).toHaveBeenCalledTimes(1)
+    const input = screen.getByRole('textbox', { name: 'New todo' })
+    fireEvent.change(input, { target: { value: 'Call the vendor' } })
+    const tell = screen.getByRole('button', { name: 'Tell Tasks' })
+    fireEvent.click(tell)
+    expect(input).not.toBeVisible()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Tell Tasks' }), { target: { value: 'Review Monday' } })
+    fireEvent.keyDown(tasksPage(), { key: 'f' })
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('Call the vendor')
+    fireEvent.click(tell)
+    expect(screen.getByRole('combobox', { name: 'Tell Tasks' })).toHaveValue('Review Monday')
+    expect(rows).toHaveBeenCalledTimes(1)
+    expect(data.extraFolderDefaults).toHaveBeenCalledTimes(1)
+    rows.mockRestore()
+  })
+
   it('sections in order: Due, Open, Suggested only when it has items, Done this week collapsed', () => {
     const { rerender } = render(<ForYou {...props({ todos: [dueToday, openOne, doneOne] })} />)
     expect(regions()).toEqual(['Due', 'Open', 'Done this week'])
@@ -627,6 +657,7 @@ describe('ForYou', () => {
       .mockResolvedValueOnce({ reply: 'Added a follow-up for the Northwind call.' })
       .mockImplementationOnce(() => new Promise((r) => (second = r)))
     render(<ForYou {...props({ todos: [openOne, doneOne], onTell })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     // No one-line box of its own any more.
     expect(screen.queryByRole('textbox', { name: 'Tell Tasks' })).not.toBeInTheDocument()
     const box = tellBox()
@@ -656,6 +687,7 @@ describe('ForYou', () => {
   it('Tell Tasks acknowledges a message the session answered with no reply line', async () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockResolvedValueOnce({ reply: null })
     render(<ForYou {...props({ onTell })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const box = tellBox()
     fireEvent.change(box, { target: { value: 'move the Northwind call to Friday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -666,6 +698,7 @@ describe('ForYou', () => {
   it('Tell Tasks ignores an empty line and shows a failure, keeping the text', async () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockRejectedValueOnce(new Error('Tasks is off'))
     render(<ForYou {...props({ onTell })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const box = tellBox()
     fireEvent.change(box, { target: { value: '   ' } })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -682,6 +715,7 @@ describe('ForYou', () => {
     // Main keeps the folder as its real path.
     const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders.map((f) => (f === '/Users/example/github/orbit' ? '/Volumes/user/orbit' : f)))
     render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
     const chips = () => within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem')
     await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/example/github/site']))
@@ -706,6 +740,7 @@ describe('ForYou', () => {
     const read = deferred<string[]>()
     const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
     render(<ForYou {...props({ extraFolderDefaults: () => read.promise, onSetExtraFolderDefaults })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     expect(addFolderRow()).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     expect(screen.queryByRole('menu', { name: 'Add folder' })).not.toBeInTheDocument()
@@ -724,6 +759,7 @@ describe('ForYou', () => {
       .mockResolvedValueOnce(['/Users/example/github/site'])
     const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
     render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
     const alert = await tell.findByRole('alert')
     expect(alert).toHaveTextContent('Could not read the default extra folders: The saved Tasks extra folders could not be read')
@@ -740,6 +776,7 @@ describe('ForYou', () => {
     })
     const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
     render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
     expect(await tell.findByRole('alert')).toHaveTextContent('Could not read the default extra folders')
     // The error stays on screen until he acts: no list is made up meanwhile.

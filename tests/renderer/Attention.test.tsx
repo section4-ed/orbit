@@ -47,6 +47,15 @@ it('keeps every tab usable at zero with keyboard navigation and one panel', () =
   expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
 })
 
+it('opens Working on arrival when nothing needs attention and respects a later selection', () => {
+  const working = session('work', 'Review draft', { lastTurn: 'in_progress', processRunning: true })
+  const app = render(view([working]))
+  expect(tab('Working')).toHaveAttribute('aria-selected', 'true')
+  select('Needs You')
+  app.rerender(view([working]))
+  expect(tab('Needs You')).toHaveAttribute('aria-selected', 'true')
+})
+
 it('routes the family to Needs You, opens each request and returns it to Working when clear', () => {
   const parent = session('parent', 'Parent analysis', { lastTurn: 'in_progress', processRunning: true })
   const question = session('question', 'Decision on options', { parentId: parent.id, needsYou: true, waitingReason: 'question' })

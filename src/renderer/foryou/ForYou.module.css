@@ -15,7 +15,7 @@
   margin: 0;
 }
 
-/* The head: the title, this week's pass rate beside it, and Group similar at the right. */
+/* Shared page heading and actions. */
 .head {
   display: flex;
   align-items: center;
@@ -462,34 +462,126 @@
   cursor: grab;
 }
 
-/* Only Tasks uses this workspace. Shifts and Agents share the page padding. */
+/* Tasks reads as one page. Keep these overrides local to the reading column.
+   Shifts and the Home drawer also use task controls. */
 .tasks {
-  container-type: inline-size;
-  max-width: 1280px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(660px + 2 * var(--padding-2xl));
   margin-inline: auto;
-  gap: var(--padding-lg);
+  padding-block: clamp(28px, 6vh, 64px) 80px;
+  gap: 14px;
+  container-type: inline-size;
 }
 
-.other:empty { display: none; }
-@container (min-width: 940px) {
-  .workspace:has(.groups, .other:not(:empty)) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto 1fr;
-    gap: var(--padding-xl) var(--padding-3xl);
-  }
-  .groups, .workspace:not(:has(.groups)) .other {
-    grid-column: 2;
-    grid-row: 1 / 3;
-  }
+.tasks .head { gap: 4px 8px; }
+.tasks .head h1,
+.tasks .head time,
+.tasks .sectionHeading > :is(h2, span:first-of-type) {
+  font: 600 11px/1.45 var(--font-font-family-body);
+  color: var(--fg-secondary);
+  text-transform: uppercase;
+  letter-spacing: .14em;
+}
+.tasks .head time::before { content: '·'; margin-right: 8px; }
+.tasks .head time { margin-right: auto; }
+.tasks .head button, .tasks .groupSimilar { color: var(--fg-secondary); }
+.tasks .groupSimilar { flex-wrap: wrap; margin-left: 0; }
+.tasks .passRate { white-space: normal; }
+.summary {
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+  margin-bottom: clamp(22px, 4vh, 46px);
+}
+.summary h2 {
+  font: 400 clamp(32px, 7.3cqw, 48px)/1.08 ui-serif, 'New York', Georgia, serif;
+  letter-spacing: -.02em;
+  text-wrap: balance;
+  max-width: 9em;
+  color: var(--fg-primary);
+  margin: 0;
+}
+.summary p {
+  font: 400 19px/1.55 ui-serif, 'New York', Georgia, serif;
+  margin: 20px 0 0;
+  color: var(--fg-secondary);
+  text-wrap: pretty;
+}
+.workspace { display: flex; flex-direction: column; gap: clamp(30px, 5vh, 56px); }
+.tasks .sectionHeading {
+  align-items: center;
+  padding-bottom: 12px;
+  border-color: var(--border-divider);
+}
+.tasks .sectionHeading > svg:not(.chevron, .chevronOpen) { display: none; }
+.tasks .sectionHeading > span:last-child { color: var(--fg-tertiary); font-size: 13px; }
+.tasks .groupCard[data-highlight] {
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+.tasks .groupCard .groupHeading {
+  margin: 0;
+  padding: 8px 0;
+  background: none;
+  border-radius: 0;
+}
+.tasks .groupCard[data-highlight=due] .groupHeading { color: var(--status-needs-you); }
+.tasks .groupFoot { flex-wrap: wrap; }
+.tasks .footAction { color: var(--fg-accent-blue); }
+.tasks .row { padding-block: 14px; border-color: var(--border-divider); }
+.tasks .row:last-child { border-bottom: none; }
+.tasks .suggestion { overflow-wrap: anywhere; }
+.tasks .textLine { -webkit-font-smoothing: antialiased; font-size: 16px; font-weight: 400; line-height: 1.45; }
+.tasks .taskLine { column-gap: 10px; }
+.tasks .taskActions { font-variant-numeric: tabular-nums; }
+.tasks .taskActions .dueSlot, .tasks .taskActions .due { order: 1; }
+.tasks :where(.taskLine) .taskActions > :not(.dueSlot, .due), .tasks .addDue { opacity: 0; }
+.tasks .row:is(:hover, :focus-within) .addDue,
+.tasks .row:is(:hover, :focus-within) .taskActions > *,
+.tasks .taskActions > [data-open] { opacity: 1; }
+.tasks .dueButton.dueNow { color: var(--fg-accent-blue); }
+.tasks .checks { align-self: start; }
+.tasks .check svg { width: 19px; height: 19px; }
+.tasks .facts .tag { background: none; border: none; padding: 0; height: auto; font-weight: 400; }
+.tasks .facts { padding-bottom: 0; color: var(--fg-secondary); }
+.tasks .sourceTitle, .tasks .facts .tag { font-size: 13px; }
+@container (width < 480px) {
+  .tasks .taskLine { grid-template-columns: auto minmax(0, 1fr); }
+  .taskLine .taskActions { grid-column: 2; grid-row: 3; flex-wrap: wrap; }
+  .tasks .taskLine .taskActions > *, .tasks .taskLine .addDue { opacity: 1; }
+  .tasks .line { flex-wrap: wrap; }
+  .tasks .reminderText { flex-basis: 100%; }
 }
 
-.groupCard[data-highlight] {
-  --card-status: var(--status-previous);
-  background: color-mix(in srgb, var(--card-status) 3%, var(--bg-base));
-  border-color: color-mix(in srgb, var(--card-status) 16%, var(--border-cards));
+.dockMeasure {
+  box-sizing: border-box;
+  max-width: calc(660px + 2 * var(--padding-2xl));
+  padding-inline: var(--padding-2xl);
+  margin-inline: auto;
 }
-.groupCard[data-highlight=due] { --card-status: var(--status-needs-you); }
+.destinations {
+  display: flex;
+  gap: 16px;
+  margin: 0 0 14px 6px;
+  flex-wrap: wrap;
+}
+.destinations button {
+  border: none;
+  background: none;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.destinations button[aria-pressed=true] { color: var(--fg-accent-blue); }
+.destinations button:hover { color: var(--fg-primary); }
+.dockMeasure .quickText, .dockMeasure .quickDate { border: none; padding-inline: 4px; }
+.dockMeasure .quickDate { width: 128px; max-width: 42%; }
+.dockMeasure .quickText input { font-size: 15px; }
+.dockMeasure .quickLine > div:focus-within { outline: 1px solid var(--border-input-controls-primary-focus); }
 
 .taskLine {
   display: grid;
@@ -520,10 +612,3 @@
 .facts .tags .source { flex: 1; color: var(--fg-accent-blue); }
 .facts .sourceTitle { font-size: var(--type-body-xs-size); }
 .homeLink.homeLink { color: var(--fg-accent-blue); }
-.tasks .row { padding-block: var(--padding-sm); }
-.tasks .row:last-child { border-bottom: none; }
-.tasks .groupFoot { flex-wrap: wrap; border-top: 1px solid var(--border-primary); padding-top: var(--padding-sm); }
-.tasks .section { gap: var(--padding-xs); }
-.tasks .suggestion { overflow-wrap: anywhere; }
-.tasks .passRate { white-space: normal; }
-.tasks .groupSimilar { flex-wrap: wrap; }

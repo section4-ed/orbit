@@ -154,7 +154,7 @@ function ConnectedBriefing({ api, onOpenRun, roomId, name }: BriefingProps & { r
       }
     }}>
       <Dialog.Trigger asChild>
-        <Button hierarchy="secondary" size="sm">{title}</Button>
+        <Button hierarchy="ghost" size="xs">{title}</Button>
       </Dialog.Trigger>
       {open && (
         <DialogPortal>

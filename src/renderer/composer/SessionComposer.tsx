@@ -34,6 +34,8 @@ export type TellShift = ShiftTarget & { folder(): Promise<string | null> }
 export type ComposerMode =
   | {
       kind: 'start'
+      /** Retain model, effort and folder choices when another Tasks input is visible. */
+      active?: boolean
       pluginDraft?: boolean
       handoff?: { defaults: ChildDefaults; onCancel(): void }
       /**
@@ -131,6 +133,8 @@ export type ComposerMode =
     }
   | {
       kind: 'tell'
+      /** Keep replies and pending actions while another Tasks destination owns the input. */
+      active?: boolean
       /** Sends a message, with any attached files (empty when none), to the Tasks session; resolves to its one-line reply. */
       onTell(text: string, images: Attachment[]): Promise<{ reply: string | null }>
       /**

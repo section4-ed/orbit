@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { Attachment } from '../../shared/attachments'
 import { useAction } from '../state/useAction'
 import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell'
+import { useDraftHolder } from './drafts'
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { TASKS_STORE } from './promptHistory'
 import type { ComposerMode } from './SessionComposer'
@@ -27,6 +28,7 @@ export const NO_TELL_FOLDER = 'No folder to run it in yet: add it on the Shifts 
  * them, never the Tasks session. Add folder is off while the saved ones are being read.
  */
 export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellComposerMode }) {
+  const draft = useDraftHolder(shell.draft)
   const action = useAction()
   const [reply, setReply] = useState<string | null>(null)
   // A message out, apart from the action's busy, which a folder save shares.
@@ -60,9 +62,11 @@ export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellCompos
       return { task: text, folder, model: null, effort: null, sourceRunId: null }
     },
   }
+  if (mode.active === false) return null
   return (
     <ComposerShell
       {...shell}
+      draft={draft}
       action={action}
       commands={NO_COMMANDS}
       sentStore={TASKS_STORE}

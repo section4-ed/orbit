@@ -716,15 +716,38 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
+  it('keeps the chosen session model without reading recent folders again across Tasks input changes', async () => {
+    const bridge = homeBridge()
+    const folders = vi.spyOn(bridge.sessions, 'folders')
+    await renderHome(bridge)
+    folders.mockClear()
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    const start = await screen.findByRole('button', { name: 'New session' })
+    expect(folders).not.toHaveBeenCalled()
+    fireEvent.click(start)
+    await screen.findByRole('button', { name: /^Folder: / })
+    const model = () => screen.getByRole('button', { name: /^Model: / })
+    fireEvent.click(model())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
+    expect(model()).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
+    expect(screen.queryByRole('button', { name: /^Model: / })).toBeNull()
+    fireEvent.click(start)
+    expect(model()).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    expect(folders).toHaveBeenCalledTimes(1)
+  })
+
   it("Tasks has its own prompt box; a task's play button puts its text there, after what is typed, and focuses it", async () => {
     await renderHome()
     fireEvent.change(homeBox(), { target: { value: 'Home draft' } })
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
     // The new-session box docked at the bottom, not Tell Tasks' (which talks to the Tasks session, and is named so).
     const box = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
-    // Its own draft: Home's text is not here.
+    // Its own draft: Home's text is not here. Starting from a row switches back to it.
     expect(box()).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: 'Task' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Northwind' }))
     expect(box()).toHaveValue('Follow up with Northwind')
@@ -747,6 +770,7 @@ describe('App', () => {
     expect(homeBox()).toHaveValue('Home draft')
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
     expect(box()).toHaveValue('Follow up with Northwind\n\nSeparate PR for the retry logic')
   })
 
@@ -788,6 +812,7 @@ describe('App', () => {
     await screen.findByRole('region', { name: 'Needs you' })
     const tell = vi.spyOn(bridge.foryou, 'tell')
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const group = within(await screen.findByRole('group', { name: 'Tell Tasks' }))
     const box = group.getByRole('combobox', { name: 'Tell Tasks' })
     fireEvent.change(box, { target: { value: 'what is due today?' } })
@@ -846,7 +871,9 @@ describe('App: Add to a shift from every box', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
     const main = () => within(screen.getByRole('main'))
-    expect(main().getByRole('button', { name: 'Add to a shift' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(await main().findByRole('button', { name: 'Add to a shift' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Tell Tasks' }))
     const tell = main().getByRole('combobox', { name: 'Tell Tasks' })
     fireEvent.change(tell, { target: { value: 'Draft the March changelog' } })
     fireEvent.click(main().getByRole('button', { name: 'Add to a shift (Tell Tasks)' }))

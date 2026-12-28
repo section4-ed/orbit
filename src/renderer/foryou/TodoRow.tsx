@@ -1,4 +1,4 @@
-import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
+import { Button, HoverTooltip, Input, Tag, Text, VisuallyHidden, useDropdown } from '@orbit/design-system'
 import { CalendarPlus, Circle, CircleCheck, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HTMLAttributes, MouseEvent } from 'react'
@@ -173,7 +173,7 @@ export function TodoRow({
         </span>
         {!edit.editing ? (
           <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
-            <Text variant="body-emphasis-sm" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
+            <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
               {todo.text}
             </Text>
           </button>
@@ -369,7 +369,7 @@ function Tags({ todo, runTitle, onOpenRun }: { todo: Todo; runTitle(runId: strin
   const title = sent ? (runTitle(sent.runId) ?? 'Its session') : null
   return (
     <span className={styles.tags}>
-      <OriginTag todo={todo} />
+      {todo.origin === 'session' ? <OriginTag todo={todo} /> : <VisuallyHidden>Manual</VisuallyHidden>}
       {todo.origin === 'session' && todo.screen && <VerdictTag screen={todo.screen} />}
       {sent && (
         <>

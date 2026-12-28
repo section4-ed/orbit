@@ -250,7 +250,7 @@ export class HousekeeperJobs implements RunHooks {
         const changed = assessment.waiting && setWaitsOnYou(this.db, run.id, true)
         if (assessment.work && !hasNewerTurnActivity(this.db, run.id, endSeq)) {
           // Suggestions never hold up a reply or invalidate a completed waiting assessment.
-          try { recordContributions(this.db, run.id, endSeq, assessment.work) }
+          try { recordContributions(this.db, run.id, endSeq, assessment.work, assessment.clue) }
           catch { this.log('Could not save related work for this turn.') }
         }
         if (!assessment.reply || !suggest()) return changed

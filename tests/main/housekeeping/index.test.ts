@@ -560,3 +560,20 @@ it('never persists a private block whose opening tag was outside the oversized t
   const result = await assessWaiting({run}, '<tool_output>' + 'x'.repeat(70000) + ' Synthetic Cedar</tool_output>')
   expect(result.work).toBeUndefined()
 })
+
+it('uses only one classified activity and the permitted excerpt for problem continuity', async () => {
+  const activity = { area: 'Drafts', product: 'Trail Map', role: 'investigated' }
+  const run = vi.fn(async () => ({
+    value: { waiting: false, contributions: [activity] } as never, model: 'fixture', backend: 'codex' as const, ms: 1,
+  }))
+  const answer = 'I investigated Drafts in the Trail Map app.'
+  const request = 'My unsent text disappeared on reconnect.'
+  expect((await assessWaiting({run}, answer, request)).clue?.kind).toBe('behavior')
+  expect((await assessWaiting({run}, answer, request, { suggest: () => false })).clue).toBeUndefined()
+  expect((await assessWaiting({run}, answer + '<tool_output>' + request + '</tool_output>')).clue).toBeUndefined()
+  expect((await assessWaiting({run}, answer + ' I lost my filter and selection on reconnect.')).clue).toBeUndefined()
+  run.mockResolvedValueOnce({ value: { waiting: false, contributions: [activity, { ...activity, area: 'Home' }] } as never,
+    model: 'fixture', backend: 'codex', ms: 1 })
+  expect((await assessWaiting({run}, answer + ' I also changed Home.', request)).clue).toBeUndefined()
+  expect(run).toHaveBeenCalledTimes(5)
+})

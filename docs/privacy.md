@@ -24,7 +24,9 @@ Other optional features can contact your git remote, site hosts, ChatGPT Sites, 
 
 [Related work](linked-work.md) can use the existing housekeeping check on a completed turn
 to identify topics in the same excerpt. Orbit stores short names, roles, turn references,
-folder identity and dismissed associations in its local database. This adds no separate
+folder identity and dismissed associations in its local database. For possible problem
+matches, Orbit also keeps a local task or verified issue identifier or three categories
+describing the affected item, condition and behavior. This index contains no excerpts. This adds no separate
 model request. Turning off housekeeping stops new classifications. Previously saved topics
 remain local. A session with access to the lookup tool can receive matching links and reasons
 in its own provider and folder. The lookup does not return conversation text.

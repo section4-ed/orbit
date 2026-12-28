@@ -1241,3 +1241,22 @@ CREATE TABLE IF NOT EXISTS work_exclusions (
   topic TEXT NOT NULL REFERENCES work_topics(id),
   PRIMARY KEY (url, topic)
 ) WITHOUT ROWID;
+
+-- One local clue per independently classified activity. The area posting owns
+-- its lifetime. A suggested match never becomes another source of evidence.
+CREATE TABLE IF NOT EXISTS work_clues (
+  run_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY,
+  evidence INTEGER NOT NULL REFERENCES work_evidence(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  product TEXT NOT NULL,
+  area TEXT NOT NULL,
+  project TEXT NOT NULL,
+  problem TEXT,
+  kind TEXT NOT NULL,
+  clue TEXT NOT NULL,
+  UNIQUE (run_id, area, project, kind, clue)
+);
+CREATE INDEX IF NOT EXISTS idx_clue_evidence ON work_clues(evidence);
+CREATE INDEX IF NOT EXISTS idx_work_clue ON work_clues(area, project, kind, clue);
+CREATE INDEX IF NOT EXISTS idx_clue_problem ON work_clues(problem, evidence DESC);

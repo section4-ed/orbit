@@ -1,3 +1,4 @@
+import { continuity, type Continuity } from './continuity'
 import { contributions, type Contribution } from './contributions'
 import { parseFileLines } from '../../shared/attachments'
 import { CONTEXTUAL_REPLY_MAX, contextualReplyText, maskCredentials } from '../../shared/contextualReply'
@@ -28,6 +29,7 @@ function transcriptText(text: string): string {
 
 export interface TurnAssessment {
   work?: Contribution[]
+  clue?: Continuity
   waiting: boolean
   reply: string | null
 }
@@ -69,8 +71,11 @@ export async function assessWaiting(
     const key = reply ? words(reply) : ''
     const repeated = key && [user, answerText].some((message) => message && message.length <= CONTEXTUAL_REPLY_MAX * 4 && key === words(message))
     const excerpt = answer.replace(/^<agent_message>\n|\n<\/agent_message>$/g, '')
-    const work = oversized ? [] : contributions(value.contributions, wantsReply && suggest() && user ? user + '\n' + excerpt : excerpt)
-    return { waiting: value.waiting, reply: repeated ? null : reply, ...(work.length && { work }) }
+    const evidence = wantsReply && suggest() && user ? user + '\n' + excerpt : excerpt
+    const work = oversized ? [] : contributions(value.contributions, evidence)
+    const clue = work.length === 1 && Array.isArray(value.contributions) && value.contributions.length === 1
+      ? continuity(work[0]!, evidence) : undefined
+    return { waiting: value.waiting, reply: repeated ? null : reply, ...(work.length && { work }), ...(clue && { clue }) }
   }
   return once().catch((err: unknown) => {
     if (err instanceof HousekeepingOffError) throw err

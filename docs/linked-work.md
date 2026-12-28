@@ -20,6 +20,15 @@ Tasks, sites and other supported objects can offer topics from their direct sour
 **Delegated to** and **Delegated by** connect a session with its workers even when
 housekeeping is off. Each session keeps its own topics.
 
+**Possible match** can bring an earlier investigation into a problem view when the fix
+or verification uses a different name. Orbit checks the same product, area and project
+in the same launch directory, then looks for a shared task link, a locally verified issue
+link or similar behavior. For example, losing a draft on reopen and verifying that unsent
+text survives restart can be related. The behavior check recognizes a limited set of
+English descriptions. It skips competing diagnoses and turns with multiple activities.
+Suggestions do not create links or change the status of anything. Use **Keep separate**
+on the suggested topic in its source session to dismiss it.
+
 There is no setup or scan of older conversations. Results depend on what was named in the
 excerpt. Different spellings, missing product names or different launch folders can split
 related work. Identical names under the same product can still coincide. Include a release

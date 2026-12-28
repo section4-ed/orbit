@@ -5,19 +5,21 @@ import { topicKinds, type TopicKind, type WorkRelation, type WorkTopics } from '
 import { orbitUrl, parseOrbitTarget, parseOrbitUrl } from '../../shared/orbitLinks'
 import { folderIdentity } from '../automation/sources'
 import { normalizeTopic, type Contribution } from '../housekeeping/contributions'
+import type { Continuity } from '../housekeeping/continuity'
+import { recordClue, suggestProblems } from './problemContinuity'
 import { getSetting } from './settings'
 import { stmt, transaction } from './sqlite'
 import { workRelations } from './workRelations'
 
 /** One part is a single activity. Two independent parts of a reply never qualify each other. */
-export function recordContributions(db: DatabaseSync, runId: string, seq: number, parts: Contribution[]) {
+export function recordContributions(db: DatabaseSync, runId: string, seq: number, parts: Contribution[], clue?: Continuity) {
   if (!parts.length) return
   const directory = stmt(db, 'SELECT directory FROM tracker_run_folders WHERE run_id = ?').get(runId)?.directory
   if (!directory) return
   transaction(db, () => {
     if (stmt(db, 'SELECT 1 FROM work_evidence WHERE run_id = ? AND seq = ?').get(runId, seq)) return
     parts.forEach((part, index) => {
-      const ids = []
+      const topics: Partial<Record<TopicKind, string>> = {}
       for (const kind of topicKinds) {
         const name = part[kind]
         if (!name) continue
@@ -28,16 +30,20 @@ export function recordContributions(db: DatabaseSync, runId: string, seq: number
         const id = existing?.id ?? randomUUID()
         if (!existing) stmt(db, 'INSERT INTO work_topics (id, directory, kind, name, normalized, product_key) VALUES (?, ?, ?, ?, ?, ?)')
           .run(id, directory, kind, name, key, product)
-        ids.push(id)
+        topics[kind] = id as string
       }
       // Keep the latest source for an identical contribution. Retain distinct
       // roles and combinations so verification never replaces an investigation.
+      const ids = Object.values(topics)
       const facets = ids.join(',')
       for (const id of ids) {
-        stmt(db, `INSERT INTO work_evidence (run_id, seq, part, topic, role, facets) VALUES (?, ?, ?, ?, ?, ?)
+        const written = stmt(db, `INSERT INTO work_evidence (run_id, seq, part, topic, role, facets) VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT (run_id, facets, role, topic) DO UPDATE SET
             id = excluded.id, seq = excluded.seq, part = excluded.part
-          WHERE excluded.seq > work_evidence.seq`).run(runId, seq, index, id, part.role, facets)
+          WHERE excluded.seq > work_evidence.seq RETURNING id`).get(runId, seq, index, id, part.role, facets)
+        if (written && id === topics.area) {
+          recordClue(db, runId, seq, written.id as number, topics, parts.length === 1 ? clue : undefined)
+        }
       }
     })
   })
@@ -153,9 +159,14 @@ export function workTopics(db: DatabaseSync, url: string, path: string[], offset
     const session = parseOrbitUrl(source)
     return session && !hidden.some(p => p === session.provider) ? atSession(db, source) : []
   }).filter(row => !excluded.has(row.id))
-  if (!path.length) return page(root, [], PAGE_SIZE)
-  if (path.some(id => excluded.has(id)) || !root.some(row => row.id === path[0])) return page([], [], PAGE_SIZE)
+  const start = page(root, [], PAGE_SIZE)
+  if (target.kind === 'session' && root.length && (!path.length || !root.some(row => row.id === path[0]))) {
+    suggestProblems(db, start, url, { hidden })
+  }
+  if (!path.length) return start
+  if (path.some(id => excluded.has(id)) || !start.topics.some(t => t.id === path[0])) return page([], [], PAGE_SIZE)
   const result = page(matching(db, path, offset, PAGE_SIZE + 1, undefined, undefined, hidden), path, PAGE_SIZE)
+  if (!result.more) suggestProblems(db, result, path, { hidden })
   result.topics = result.topics.filter(t => !excluded.has(t.id))
   return result
 }
@@ -175,6 +186,7 @@ export function findWork(db: DatabaseSync, folder: string, query: string, limit:
   if (names.length > topicKinds.length) return []
   const path: string[] = []
   let product: string | undefined
+  let problem = false
   for (const name of names) {
     // A bare title shared by two products is ambiguous. A product-first path disambiguates it.
     const hits = stmt(db, `SELECT t.id, t.kind FROM work_topics t
@@ -187,6 +199,9 @@ export function findWork(db: DatabaseSync, folder: string, query: string, limit:
     if (hits.length !== 1) return []
     path.push(hits[0]!.id as string)
     if (hits[0]!.kind === 'product') product = name
+    if (hits[0]!.kind === 'problem') problem = true
   }
-  return page(matching(db, path, 0, limit, folder, provider), path, limit).items
+  const result = page(matching(db, path, 0, limit, folder, provider), path, limit)
+  if (problem && result.items.length < limit) suggestProblems(db, result, path, { folder, provider })
+  return result.items.slice(0, limit)
 }

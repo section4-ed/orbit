@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { sessionLink } from '../../../src/shared/orbitLinks'
+import { continuity } from '../../../src/main/housekeeping/continuity'
 import { contributions, type Contribution } from '../../../src/main/housekeeping/contributions'
 import { directoryIdentity } from '../../../src/main/paths'
 import { createRun, setNativeRef } from '../../../src/main/store/runs'
@@ -223,4 +224,135 @@ it('resolves ambiguity only inside the eligible provider and preserves dotted re
     expect(contributions([guess], 'Performance Audit ' + version)).toEqual([])
     expect(contributions([guess], version + ' Performance Audit')).toEqual([])
   }
+})
+
+const triage = { product, area: 'Tracker Permissions', role: 'investigated' } as const
+const verify = { ...triage, role: 'verified', problem: issue } as const
+const report = 'I reproduced the lost approval on reconnect. The launch context is missing.'
+const verified = 'I reran the regression. The launch check now keeps the permission across restarts.'
+function note(n: number, part: Contribution, text: string, provider: 'codex' | 'claude' = 'codex', root = folder) {
+  const run = add('r' + n, [], root, provider)
+  recordContributions(db, run, 3, [part], continuity(part, text))
+  return run
+}
+
+it('finds a differently worded investigation from the verified symptom without transferring membership', () => {
+  note(1, triage, report)
+  note(2, { ...verify, role: 'changed' }, 'I repaired the launch check and added a regression test.')
+  note(3, verify, verified)
+  note(4, { ...triage, problem: 'unresponsive dialog' }, 'A permission dialog stalls on reconnect.')
+  note(5, triage, 'I lost the selection on reconnect.')
+  note(6, { ...triage, project: audit }, report)
+  note(7, { ...triage, area: 'Account' }, report)
+  note(8, { ...triage, product: 'Second app' }, report)
+  const elsewhere = join(folder, 'elsewhere')
+  mkdirSync(elsewhere)
+  note(9, triage, report, 'codex', elsewhere)
+  note(10, triage, 'Approvals unexpectedly retained after revocation on restart.')
+  expect(lookup(issue)).toEqual([url(1), url(2), url(3)])
+  expect(lookup(product + '/Tracker Permissions/' + issue)).toEqual([url(1), url(2), url(3)])
+  expect(lookup(audit + '/' + issue)).toEqual([])
+  expect(findWork(db, folder, issue, 3, 'codex').at(-1)).toEqual({
+    url: url(1), reason: 'Possible match · similar behavior · investigated',
+  })
+  const id = topic(url(3), issue)
+  expect(topic(url(1), issue)).toBe(id)
+  expect(workTopics(db, url(1), [id], 0).items.map(i => i.url).sort()).toEqual([url(1), url(2), url(3)])
+  expect(db.prepare('SELECT count(*) AS n FROM work_evidence WHERE topic = ?').get(id)?.n).toBe(2)
+  dismissTopic(db, url(1), id)
+  db.close()
+  db = openDb(file)
+  expect(lookup(issue)).toEqual([url(2), url(3)])
+  expect(workTopics(db, url(1), [], 0).topics.some(t => t.id === id)).toBe(false)
+})
+
+it('treats source visibility, stale evidence, competing diagnoses and direct corrections as hard limits', () => {
+  const run = note(1, triage, report)
+  note(2, verify, verified, 'claude')
+  expect(findWork(db, folder, issue, 5, 'claude').map(item => item.url)).toEqual([sessionLink('claude','r2')])
+  const id = topic(url(1), issue)
+  setSetting(db, HIDDEN_KEY, '["claude"]')
+  expect(workTopics(db, url(1), [], 0).topics.some(t => t.id === id)).toBe(false)
+  setSetting(db, HIDDEN_KEY, '[]')
+  note(3, { ...verify, problem: 'different bug' }, verified)
+  expect(lookup(issue)).not.toContain(url(1))
+  dismissTopic(db, url(3), topic(url(3), 'different bug'))
+  expect(lookup(issue)).toContain(url(1))
+  recordContributions(db, run, 4, [triage])
+  expect(lookup(issue)).not.toContain(url(1))
+})
+
+it('only uses a single live task or a cached ticket with matching workspace and stable identity', () => {
+  db.exec("INSERT INTO todos (id, text, origin, created_by, created_at) VALUES ('retry', 'Retry', 'manual', 'chad', 1)")
+  const task = 'Follow up on orbit://task/retry'
+  note(1, triage, task)
+  note(2, verify, task)
+  expect(findWork(db, folder, issue, 4).at(-1)?.reason).toContain('same task')
+  db.exec("UPDATE todos SET deleted_at = 10 WHERE id = 'retry'")
+  expect(lookup(issue)).toEqual([url(2)])
+  const link = 'https://linear.app/example/issue/DEMO-123'
+  db.prepare('INSERT INTO linear_tickets(id, uuid, title, url) VALUES (?, ?, ?, ?)')
+    .run('DEMO-123', '11111111-2222-4333-8444-555555555555', 'Example', link)
+  note(3, triage, link + '/summary')
+  note(4, verify, link)
+  note(5, triage, link.replace('example', 'different'))
+  note(6, triage, 'DEMO-123')
+  note(7, triage, link + ' and DEMO-124')
+  expect(lookup(issue)).toEqual([url(2),url(3),url(4)])
+  expect(findWork(db, folder, issue, 4).at(-1)?.reason).toContain('same issue')
+})
+
+it('uses indexed evidence, abstains on overflow and does not scan transcripts or link through a third session', () => {
+  note(1, triage, report)
+  note(2, verify, verified)
+  const read = vi.spyOn(StatementSync.prototype, 'all')
+  try {
+    expect(lookup(issue)).toHaveLength(2)
+    expect(read).toHaveBeenCalledTimes(3)
+    const sql = (read.mock.contexts[2] as StatementSync).sourceSQL
+    expect(sql).not.toMatch(/\b(events|messages|turn_history)\b/)
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...read.mock.calls[2]!)
+    for (const index of ['idx_clue_problem', 'idx_work_clue']) {
+      expect(plan.some(row => String(row.detail).includes(index))).toBe(true)
+    }
+  } finally { read.mockRestore() }
+  for (let i = 3; i <= 66; i++) note(i, triage, report)
+  expect(lookup(issue)).toEqual([url(2)])
+})
+
+it('abstains on context links and retires a superseded diagnosis without losing direct facts', () => {
+  expect(continuity(triage, 'See orbit://task/rollout for context')).toBeUndefined()
+  expect(continuity(triage, 'I fixed this. Also see orbit://task/rollout.')).toBeUndefined()
+  expect(continuity(triage, 'Unrelated issue https://linear.app/example/issue/DEMO-123')).toBeUndefined()
+  const area = 'Approvals'
+  const lead = note(1, { ...triage, area }, 'Lost approvals on reconnect.')
+  note(2, { ...verify, area }, 'Approvals are kept across restarts.')
+  expect(lookup(issue)).toEqual([url(1),url(2)])
+  recordContributions(db, lead, 5, [{ ...triage, area, problem: 'Blocked launch' }])
+  expect(lookup(issue)).toEqual([url(2)])
+  expect(lookup('Blocked launch')).toEqual([url(1)])
+})
+
+it('does not lose a narrow match on another turn when one group overflows', () => {
+  const lead = note(1, triage, report)
+  const part = { ...triage, area: 'Inbox' }
+  const text = 'Duplicate notifications on refresh.'
+  recordContributions(db, lead, 6, [part], continuity(part, text))
+  note(2, { ...verify, area: 'Inbox', problem: 'Double alerts' }, 'Alerts appeared twice on reload.')
+  for (let n = 3; n <= 68; n++) note(n, verify, verified)
+  expect(workTopics(db,url(1),[],0).topics.filter(t => t.kind === 'problem').map(t => t.name)).toEqual(['Double alerts'])
+})
+
+it('retains two independent investigations even with the same area posting and one crowded clue', () => {
+  const lead = note(1, triage, report)
+  note(2, verify, verified)
+  const alerts = 'Duplicate notifications on refresh.'
+  recordContributions(db, lead, 6, [triage], continuity(triage, alerts))
+  const doubled = { ...verify, problem: 'Double alerts' }
+  note(3, doubled, 'Alerts appeared twice on reload.')
+  const names = () => workTopics(db, url(1), [], 0).topics.filter(t => t.kind === 'problem').map(t => t.name).sort()
+  expect(names()).toEqual(['Double alerts',issue])
+  for (let n = 4; n <= 68; n++) note(n, doubled, 'Alerts appeared twice on reload.')
+  expect(names()).toEqual([issue])
+  expect(lookup(issue)).toEqual([url(1),url(2)])
 })

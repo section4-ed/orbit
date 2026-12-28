@@ -558,3 +558,20 @@ it('tracks only the active composer editor and discards a hidden revision reply'
     expect(api.stopState).toHaveBeenLastCalledWith(nextWatch)
   } finally { hidden.mockRestore() }
 })
+
+it('shows the proposed data flow and schedule impact before a subscription can be approved', async () => {
+  const { api, conversation, update } = mount()
+  conversation.request = {
+    id: 'connection', action: 'configure', config, draft, timeZone: 'UTC',
+    event: { source: 'source', topic: 'agent.output.ready', sourceLabel: 'Research · claude', action: 'agent.run',
+      existingId: null, enabled: true, pauseSchedule: true },
+  }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Approve subscription' }))
+  expect(dialog.getByText(/Research · claude → Release check · codex/)).toBeVisible()
+  expect(dialog.getByText(/Pause this agent’s schedule/)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Approve subscription' }))
+  await waitFor(() => expect(api.answer).toHaveBeenCalledWith('run', 'connection', true))
+})

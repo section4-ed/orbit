@@ -25,6 +25,10 @@ Try **Run a shift** in ⌘K. Then search for **Shifts & schedule**.
 
 Read the [change lifecycle](../AGENTS.md#lifecycle-of-a-change) and [performance rules](performance-rules.md) before building and shipping.
 
+## Automation registries
+
+[Four questions and the extension guide](automation.md) connect capability discovery to event publishers, approved actions and local subscriptions. The [dispatcher](../src/main/automation/dispatch.ts) keeps private routes separate from the public catalog.
+
 ## Capability discovery
 
 Add each native workflow to the catalog in

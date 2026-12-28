@@ -4,6 +4,8 @@ import { oneRowPerCard, sessionRefKey } from '../../shared/board'
 import { CHECK_STALE_MS, CLOSED_LIST_MS, checkDate, checkKind, checkText, SESSION_DONE_WHY, stateForClose, undoKind } from '../../shared/todos'
 import type { SessionRef } from '../../shared/thread'
 import type { CheckRef, ForYouOp, NewTodo, Provider, ScreenVerdict, Todo, TodoActor, TodoEventKind, TodoKind, TodoPatch, TodoSuggestion } from '../../shared/types'
+import { publishLocal } from '../automation/dispatch'
+import { sourceFolder } from '../automation/sources'
 import { openWays } from '../outside/openWays'
 import type { SessionLinks } from '../outside/sources/types'
 import { groupBy, iso, stmt, transaction } from './sqlite'
@@ -412,7 +414,12 @@ export function updateTodo(db: DatabaseSync, id: string, patch: TodoChange, by: 
 /** The one write path that closes a todo (done, dismissed, or dismissed by a merge) and records it. */
 function setClosed(db: DatabaseSync, row: TodoRow, state: Todo['state'], by: TodoActor, kind: TodoEventKind, batchId: string | null, why: string | null = null): void {
   stmt(db, 'UPDATE todos SET state = ?, closed_at = ?, closed_by = ? WHERE id = ?').run(state, Date.now(), by, row.id)
-  record(db, row.id, kind, by, snapshotOf(row), batchId, why)
+  const event = record(db, row.id, kind, by, snapshotOf(row), batchId, why)
+  if (state === 'done') {
+    const source = `task:${row.id}`
+    const folder = sourceFolder(db, 'task.completed', source)
+    if (folder) publishLocal(db, 'task.completed', folder, source, event.id)
+  }
 }
 
 /**

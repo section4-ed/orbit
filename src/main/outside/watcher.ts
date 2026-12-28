@@ -229,11 +229,11 @@ interface SourceRead {
  * Every Orbit run's provider session id, and the Tasks session's: loaded once per listing, so excluding Orbit's own
  * sessions is a lookup.
  */
-export function orbitNativeRefs(db: DatabaseSync): Set<string> {
+export function orbitNativeRefs(db: DatabaseSync, provider: Provider): Set<string> {
   const rows = stmt(
     db,
-    'SELECT native_ref FROM runs WHERE native_ref IS NOT NULL UNION ALL SELECT native_ref FROM for_you_session',
-  ).all() as { native_ref: string }[]
+    'SELECT native_ref FROM runs WHERE native_ref IS NOT NULL AND provider = ?1 UNION ALL SELECT native_ref FROM for_you_session WHERE provider = ?1',
+  ).all(provider) as { native_ref: string }[]
   return new Set(rows.map((r) => r.native_ref))
 }
 
@@ -502,7 +502,7 @@ export class SessionWatcher {
     let removed = Number(
       stmt(
         this.db,
-        "DELETE FROM external_sessions WHERE state = 'new' AND native_ref IN (SELECT native_ref FROM runs WHERE native_ref IS NOT NULL)",
+        "DELETE FROM external_sessions WHERE state = 'new' AND (provider, native_ref) IN (SELECT provider, native_ref FROM runs WHERE native_ref IS NOT NULL)",
       ).run().changes,
     )
     const sources = this.deps.sources.filter((source) => providers.has(source.provider))
@@ -564,7 +564,7 @@ export class SessionWatcher {
       listed.add(provider)
       if (this.disposed) return created
       // A record-only source such as Copilot never lists sessions and needs no run scan.
-      const orbitRefs = sessions.length ? orbitNativeRefs(this.db) : new Set<string>()
+      const orbitRefs = sessions.length ? orbitNativeRefs(this.db, provider) : new Set<string>()
       let failed = false
       for (let i = 0; i < sessions.length; i += STORE_BATCH) {
         if (i > 0) {

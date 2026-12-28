@@ -1,0 +1,56 @@
+# How Orbit connects local work
+
+## Four questions
+
+| Registry | Question | Where to look |
+| --- | --- | --- |
+| Capabilities | What can Orbit do? | Search, Settings and `orbit_capabilities` use the [versioned feature catalog](../src/shared/capabilities.ts). |
+| Events | What can happen in Orbit? | `orbit_events` describes each public publisher, its evidence and the reference it keeps. |
+| Actions | What can respond to those events? | The same [catalog](../src/shared/automation.ts) identifies eligible actions, consumers and permissions. |
+| Subscriptions | What has the user configured to happen automatically? | `list_event_subscriptions` reads the project's saved connections on this Mac. Verify a specific ID with `verify_event_subscription`. |
+
+Search returns reviewed descriptions even when a session cannot act. The session response distinguishes explanation, configuration, execution and verification. A bound request tool can propose a change. Only a matching event can start a subscribed action. A missing binding may require reconnecting the session. Provider tools, models and approval modes differ. The Antigravity Auto allowlist is separate.
+
+## Example conversation
+
+> Schedule competitive research every weekday morning. Have Briefing wait for the research report instead of running at 8 AM. Notify me in Orbit when the briefing succeeds.
+
+1. Ask which sources, project, providers and time zone to use if those decisions are missing. Show a synthetic report, expected briefing and boundaries. Keep the logical rule in the portable plan. Leave local IDs, grants and schedules out of exported instructions.
+2. Find the saved agents by ID. Save new drafts with `draft_agent`. Read and configure each through the managed-agent tools. Review the project, instructions and receiving provider. A draft grants nothing. The interview proposes paused configurations. Enable the research schedule separately when requested.
+3. Read Briefing's current revision and binding version. Propose `agent.output.ready` from Research to `agent.run` on Briefing with `request_event_subscription`. Set `pauseSchedule` only if replacing an active clock. Approval installs the link and pauses that clock together. Otherwise the schedule remains independent.
+4. Propose a second connection from Briefing's successful output to `notification.create`, owned by Briefing. The bell receives a local notice without report text. Each connection needs its own Mac composer decision.
+5. List the saved connections, verify each ID and check the two agent schedules. After a real run, inspect `event_delivery_history` and the receiving agent's Recent runs. A claimed handoff records an attempt. It does not prove the provider completed the work.
+
+Revoke through **Agents → Manage agent → Manage triggers** or request the same connection with `enabled` set to false. Revocation cancels pending rows. Prompts already sent stay in their conversations. A plan revision removes affected links. Review the impact, reread each changed agent and request fresh connections individually. A new approval only covers future work.
+
+## What can trigger a response
+
+| Event | Source | Allowed response |
+| --- | --- | --- |
+| `agent.output.ready` | Approved agent ID | Share the verified report with another approved agent or notify locally |
+| `agent.run.failed` | Approved agent ID | Follow up on a confirmed failed turn or notify locally |
+| `task.completed` | `task:<id>` | Follow up or notify when a project task is marked done |
+| `shift.completed` | `shift:<run-id>` | Follow up or notify when a single-project shift finishes without being stopped |
+| `shift.item.completed` | `shift-item:<id>` | Follow up or notify when that item reaches done |
+| `session.attention.required` | `run:<id>` | Notify on a new question or approval in a session with a verified launch folder |
+| `project.changed` | `run:<id>` | Notify when the session's extra project folders change |
+
+A follow-up other than a report receives the event type and source ID only. There is no generic publish tool. A notification uses an approved agent in the same project as its local owner. The Calendar Agent and a receiver with scheduled screening are excluded. GitHub and Slack activity are not event sources. A trusted, reviewed connector would be needed for those triggers.
+
+## Delivery and recovery
+
+[SQLite delivery](../packages/events/index.ts) commits the event and fan-out in the source transaction. A matching subscription includes scope, source, topic and destination. Agent runs also snapshot subscribers when the attempt starts. The report must be nonempty and end with `Run complete.` alone on its last line. Orbit checks the settled turn, pending requests, child work and answer digest. The receiving prompt treats the report as untrusted data.
+
+[The dispatcher](../src/main/agents/eventDelivery.ts) wakes after commit and on startup or resume, reads 16 due rows at a time and schedules one deadline. The receiver rechecks approval, current folder identity and source. A cycle or duplicate edge is rejected. Busy receivers retry after one, two and four minutes. A failed private intake retries after one, two and four seconds. Each startup can recover up to 100 exhausted, unclaimed receipts per private route within the original seven-day window. It prioritizes the fewest previous retries. A failed Tasks receipt expires with its event. A claim and its destination write commit together. Once a provider send might have happened, inspect the attempt instead of replaying it. History returns the latest 20 rows per subscription and ages out after seven days in bounded batches.
+
+[Private routes](../src/main/automation/privateRegistry.ts) never appear in session discovery. Tasks stores a provider-qualified receipt alongside a live completion or outside observation. It prepares a bounded history read when needed and commits queue insertion and receipt removal with the claim. Off-mode marks advance without backfill. Calendar settlement retains an attempt reference and digest. Plan checks the current binding, day, active account, exclusions, revocation and freshness before merging into the saved day. Manual meetings, identities and notes survive. Mac and authorized phone reads use the same saved projection. Existing reviewed plugin card changes remain live, scoped to the approved activation. They cannot create agent triggers.
+
+A task group needs a provider that can start a separate session per task. The single-conversation provider cannot supply this guarantee. Task-group sends record the run, first prompt and send receipt before dispatch. Startup releases a reservation only with proof the provider handoff never began. Older sessions without a recorded launch folder identity cannot supply attention or project events. Night shift records its slot and run in one transaction. Schedules, reminders, live waits, streaming, board updates, approvals, the message outbox and Shift execution retain their existing owners.
+
+## Extend and verify
+
+1. Define a typed topic in the appropriate catalog. Identify the owner, exact transition, evidence, stable occurrence ID, scope, safe reference and allowed consumers. Version changed contracts and preserve old reference readers until pending deliveries settle.
+2. Publish in the source transaction. Do not copy prompts or connector payloads into public metadata. Resolve and recheck the source at review and delivery. New plugin authority requires separate review.
+3. Route by topic and destination in [dispatch](../src/main/automation/dispatch.ts). Claim only alongside a durable write. Bound reads and retries. Keep pending work cancellable. Never retry an uncertain send.
+4. For a session workflow, add the capability, MCP schema and binding together. Expose the real review and verification limits. Test missing bindings, private topics, cancellation, changed settings, cycles, duplicate events, rollback and restart with synthetic fixtures.
+5. Add operation counts under [performance rules](performance-rules.md). Run the typecheck and full test suite, then inspect an isolated build. Use [development checks](development.md#isolated-checks).

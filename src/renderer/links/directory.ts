@@ -2,7 +2,7 @@ import { loadAgentGroups } from '../agents/groupStorage'
 import { dayLabel } from '../../shared/dates'
 import { accountMeetings, planBlock, planSchedule, planTimeZone } from '../../shared/planDay'
 import { SCHEDULE_KEY } from '../../shared/schedule'
-import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
+import { savedDay } from '../plan/DayStorage'
 import { rowUrl } from '../../shared/board'
 import { sessionLinkLabel } from '../sessionNames'
 import { desktopTarget, orbitUrl, parseOrbitUrl } from '../../shared/orbitLinks'
@@ -57,7 +57,7 @@ export async function directory(data: Directory, kind?: string): Promise<Map<str
     for (const g of loadAgentGroups()) add({ kind: 'group', objectKey: 'agent:' + g.id }, g.label)
   }
   if (want('meeting')) {
-    const saved = meetings.length ? null : readDayLocal<DayStorage | null>(dayStorageKey, null)
+    const saved = meetings.length ? null : await savedDay(bridge.calendarAgent?.plan)
     const items = saved ? [...accountMeetings(saved.accounts.find(a => a.key === saved.active))
       .filter(m => m.kind !== 'protected'), ...saved.adHoc] : meetings
     for (const item of items) {

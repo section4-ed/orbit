@@ -2,9 +2,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { StatementSync } from 'node:sqlite'
 import { runInNewContext } from 'node:vm'
-import { afterAll, describe, expect, it, vi } from 'vitest'
-import { CARRY_ATTEMPTS, carriedMarker, carryOnce, carryToAppScheme, fileOriginEntries, readSavedView, type StoragePage, writeLocalStorage } from '../../src/main/pageStorage'
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { CARRY_ATTEMPTS, carriedMarker, carryOnce, carryToAppScheme, fileOriginEntries, legacyPageValue, readSavedView, type StoragePage, writeLocalStorage } from '../../src/main/pageStorage'
+import { openDb } from '../../src/main/store/db'
+import { planDayAccess, readPlanDay } from '../../src/main/store/planDay'
+import { dayStorageKey, emptyDayStorage } from '../../src/shared/planStorage'
 import { batch, log } from './leveldbFiles'
 
 /** A local storage as a page sees it. */
@@ -120,7 +124,7 @@ describe('carrying the page’s local storage to Orbit’s scheme', () => {
     ])
     const local = storage({ 'orbit.board.host': 'claude' })
     const page = fakePage(local)
-    expect(await carryToAppScheme(renderer, userData, false, vi.fn(), () => page)).toBe(1)
+    expect(await carryToAppScheme(renderer, userData, false, vi.fn(), () => page)).toEqual({ written: 1, complete: true })
     expect(page.loads).toEqual(['orbit-app://orbit/assets/index-abc.css'])
     expect(Object.fromEntries(local.map)).toEqual({ 'orbit.board.host': 'claude', 'orbit.terminal.height': '280' })
   })
@@ -128,7 +132,7 @@ describe('carrying the page’s local storage to Orbit’s scheme', () => {
   it('opens no page when there is nothing to carry', async () => {
     const page = vi.fn(() => fakePage(storage()))
     for (const empty of [folders(null), folders([batch(1, [['VERSION', '1']])])]) {
-      expect(await carryToAppScheme(empty.renderer, empty.userData, false, vi.fn(), page)).toBe(0)
+      expect(await carryToAppScheme(empty.renderer, empty.userData, false, vi.fn(), page)).toEqual({ written: 0, complete: true })
     }
     expect(page).not.toHaveBeenCalled()
   })
@@ -142,18 +146,18 @@ describe('carrying the page’s local storage to Orbit’s scheme', () => {
     await expect(carryToAppScheme(renderer, userData, false, log, page)).rejects.toThrow('1 saved page file could not be read')
     expect(page).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledWith('[orbit] a saved page file could not be read for the carry (000005.ldb): leveldb: not a table')
-    expect(await carryToAppScheme(renderer, userData, true, log, page)).toBe(1)
+    expect(await carryToAppScheme(renderer, userData, true, log, page)).toEqual({ written: 1, complete: false })
     expect(local.map.get('orbit.terminal.height')).toBe('280')
   })
 
   it('carries once, noting it beside the profile, and never rejects', async () => {
     const { userData } = folders(null)
     const log = vi.fn()
-    const carry = vi.fn(async () => 4)
-    await carryOnce(userData, carry, log)
-    await carryOnce(userData, carry, log)
+    const carry = vi.fn(async () => ({ written: 4, complete: true }))
+    await expect(carryOnce(userData, carry, log)).resolves.toBe('complete')
+    await expect(carryOnce(userData, carry, log)).resolves.toBe('complete')
     expect(carry).toHaveBeenCalledTimes(1)
-    expect(readFileSync(carriedMarker(userData), 'utf8')).toMatch(/^carried 4 \S+\n$/)
+    expect(readFileSync(carriedMarker(userData), 'utf8')).toMatch(/^carried-v2 4 \S+\n$/)
     expect(log).toHaveBeenCalledWith("[orbit] carried 4 saved page entries to Orbit's own scheme")
   })
 
@@ -161,7 +165,9 @@ describe('carrying the page’s local storage to Orbit’s scheme', () => {
     const { userData } = folders(null)
     const log = vi.fn()
     const failing = vi.fn(async () => Promise.reject(new Error('its window\nclosed')))
-    for (let i = 0; i < CARRY_ATTEMPTS + 2; i++) await expect(carryOnce(userData, failing, log)).resolves.toBeUndefined()
+    for (let i = 0; i < CARRY_ATTEMPTS + 2; i++) {
+      await expect(carryOnce(userData, failing, log)).resolves.toBe(i < CARRY_ATTEMPTS - 1 ? 'retry' : 'incomplete')
+    }
     // Only the last attempt is told it is the last.
     expect(failing.mock.calls).toEqual([...Array(CARRY_ATTEMPTS - 1).fill([false]), [true]])
     expect(log.mock.calls.map(([m]) => (m as string).includes('trying again next launch'))).toEqual([...Array(CARRY_ATTEMPTS - 1).fill(true), false])
@@ -171,8 +177,78 @@ describe('carrying the page’s local storage to Orbit’s scheme', () => {
 
     // A failure, then a success: done, never tried again.
     const other = folders(null).userData
-    const flaky = vi.fn().mockRejectedValueOnce(new Error('its page process ended (crashed)')).mockResolvedValue(2)
-    for (let i = 0; i < 4; i++) await carryOnce(other, flaky, vi.fn())
+    const flaky = vi.fn().mockRejectedValueOnce(new Error('its page process ended (crashed)')).mockResolvedValue({ written: 2, complete: true })
+    await expect(carryOnce(other, flaky, vi.fn())).resolves.toBe('retry')
+    for (let i = 0; i < 3; i++) await expect(carryOnce(other, flaky, vi.fn())).resolves.toBe('complete')
     expect(flaky.mock.calls).toEqual([[false], [false]])
   })
+
+  it('rechecks a missing Plan from an older carry without replaying other deleted settings', async () => {
+    const day = JSON.stringify(emptyDayStorage())
+    const { userData } = folders([batch(1, [[fileKey(dayStorageKey), latin1(day)]])])
+    writeFileSync(carriedMarker(userData), 'failed: temporary\nfailed: temporary\ncarried 0 old\n')
+    const carry = vi.fn()
+    expect(await carryOnce(userData, carry, vi.fn())).toBe('legacy')
+    expect(carry).not.toHaveBeenCalled()
+    expect(legacyPageValue(userData, dayStorageKey)).toBe(day)
+    expect(legacyPageValue(userData, 'absent')).toBeNull()
+    writeFileSync(join(userData, 'Local Storage', 'leveldb', '000005.ldb'), 'not a table')
+    expect(() => legacyPageValue(userData, dayStorageKey)).toThrow('could not be verified')
+  })
+
+  it('keeps a final partial carry distinguishable from a complete carry on later launches', async () => {
+    const { userData } = folders(null)
+    writeFileSync(carriedMarker(userData), 'failed: temporary\n'.repeat(CARRY_ATTEMPTS - 1))
+    const carry = vi.fn(async () => ({ written: 2, complete: false }))
+    await expect(carryOnce(userData, carry, vi.fn())).resolves.toBe('incomplete')
+    await expect(carryOnce(userData, carry, vi.fn())).resolves.toBe('incomplete')
+    expect(carry).toHaveBeenCalledExactlyOnceWith(true)
+    expect(readFileSync(carriedMarker(userData), 'utf8')).toMatch(/\npartial 2 \S+\n$/)
+  })
+})
+
+it('defers Plan on a failed file-origin carry, then prepares it with the window closed after the next launch', async () => {
+  const legacy = { ...emptyDayStorage(), adHoc: [{ id: 'fixture-meeting', title: 'Synthetic meeting', start: 100, end: 200, kind: 'adhoc', evidence: [] }] }
+  const { renderer, userData } = folders([batch(1, [[fileKey(dayStorageKey), latin1(JSON.stringify(legacy))]])])
+  const badFile = join(userData, 'Local Storage', 'leveldb', '000005.ldb')
+  writeFileSync(badFile, 'not a table')
+  const local = storage()
+  const db = openDb(':memory:')
+  onTestFinished(() => db.close())
+  const page = vi.fn(() => fakePage(local))
+  const launch = async () => {
+    const carry = await carryOnce(userData, last => carryToAppScheme(renderer, userData, last, vi.fn(), page), vi.fn())
+    return planDayAccess(db, async () => ({
+      value: await readSavedView(renderer, `localStorage.getItem(${JSON.stringify(dayStorageKey)})`, page), absenceVerified: carry === 'complete',
+    }))
+  }
+
+  const first = await launch()
+  await expect(first.read()).rejects.toThrow('could not be verified')
+  expect(readPlanDay(db)).toBeNull()
+  rmSync(badFile)
+
+  const next = await launch()
+  expect(readPlanDay(db)).toBeNull()
+  await next.prepare()
+  expect(readPlanDay(db)).toEqual({ revision: 1, data: legacy })
+  expect(page).toHaveBeenCalledTimes(3)
+  expect(page.mock.results.map(({ value }) => value.closed)).toEqual([1, 1, 1])
+
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  try {
+    await next.prepare()
+    expect(reads.mock.instances.map(statement => (statement as StatementSync).sourceSQL)).toEqual(['SELECT 1 FROM plan_day WHERE id = 1'])
+    expect(page).toHaveBeenCalledTimes(3)
+  } finally { reads.mockRestore() }
+})
+
+it('only initializes an empty Plan after a verified absence, sharing a pending read with background preparation', async () => {
+  const db = openDb(':memory:')
+  onTestFinished(() => db.close())
+  const read = vi.fn(async () => ({ value: null, absenceVerified: true }))
+  const plan = planDayAccess(db, read)
+  const [value] = await Promise.all([plan.read(), plan.prepare()])
+  expect(value).toEqual({ revision: 1, data: emptyDayStorage() })
+  expect(read).toHaveBeenCalledTimes(1)
 })

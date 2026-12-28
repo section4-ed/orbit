@@ -180,6 +180,8 @@ CREATE TABLE IF NOT EXISTS for_you_session (
   prompt_version TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_for_you_session_ref ON for_you_session(provider, native_ref);
+
 CREATE INDEX IF NOT EXISTS idx_runs_native_ref ON runs(provider, native_ref);
 
 -- Sessions started outside Orbit (the Claude desktop app or terminal, the Codex app or CLI), noticed by the outside
@@ -597,9 +599,15 @@ CREATE TABLE IF NOT EXISTS todo_inputs (
   wrap_up TEXT,
   queued_at INTEGER NOT NULL,
   consumed_at INTEGER,
-  UNIQUE (native_ref, turn_key)
+  UNIQUE (provider, native_ref, turn_key)
 );
 CREATE INDEX IF NOT EXISTS idx_todo_inputs_pending ON todo_inputs(consumed_at, queued_at);
+
+-- The private completion route carries only this ID. Payloads are deleted in the transaction that queues the input.
+CREATE TABLE IF NOT EXISTS task_turn_results (
+  id TEXT PRIMARY KEY,
+  payload TEXT NOT NULL
+);
 
 -- Tasks gathered to screen and send together (the Tasks page's group cards). name is 1 to 60 characters; folder is
 -- where its tasks with no usable source folder run. board_group_id is the Home group of its latest send. A group is
@@ -659,6 +667,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS task_sends_no_delete BEFORE DELETE ON task_sends BEGIN
   SELECT RAISE(ABORT, 'task_sends is append-only');
 END;
+
+-- Only newer group sends have dispatch evidence. A pending row proves its first prompt never crossed the write guard.
+CREATE TABLE IF NOT EXISTS task_send_dispatches (
+  run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  todo_id TEXT NOT NULL REFERENCES todos(id),
+  dispatched INTEGER NOT NULL DEFAULT 0 CHECK (dispatched IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS idx_task_send_dispatches_pending ON task_send_dispatches(todo_id, run_id) WHERE dispatched = 0;
 
 -- Saved attachments known to be named, by id (the uuid a file is saved under): those of a reply sent into a live
 -- session, noted as it goes since no event records it, and those the retention sweep found a stored message event to
@@ -1180,3 +1196,9 @@ CREATE TABLE IF NOT EXISTS linked_work (
 CREATE INDEX IF NOT EXISTS idx_linked_work_replacement ON linked_work(second_url);
 CREATE INDEX IF NOT EXISTS idx_linked_work_first ON linked_work (first_url, second_url, source) WHERE dismissed = 0;
 CREATE INDEX IF NOT EXISTS idx_linked_work_second ON linked_work (second_url, first_url, source) WHERE dismissed = 0;
+
+CREATE TABLE IF NOT EXISTS plan_day (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revision INTEGER NOT NULL,
+  data TEXT NOT NULL
+);

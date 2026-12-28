@@ -22,6 +22,7 @@ export const calendarPlan: AgentPlan = {
 
 export interface CalendarStatus {
   id?: string
+  accountKey?: string
   enabled: boolean
   enabledAt?: number
   hourly?: boolean
@@ -31,6 +32,7 @@ export interface CalendarStatus {
 }
 
 export interface CalendarBridge {
+  plan?: import('./planStorage').PlanDayBridge
   status(): Promise<CalendarStatus>
   enable(accountKey?: string): Promise<void>
   pause(id: string): Promise<void>

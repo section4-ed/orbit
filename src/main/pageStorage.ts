@@ -16,6 +16,9 @@ export const carriedMarker = (userData: string): string => join(userData, 'Orbit
 /** Launches that try the carry before it is given up: a failure that keeps repeating must not slow every launch. */
 export const CARRY_ATTEMPTS = 3
 
+export type CarryOutcome = 'complete' | 'retry' | 'incomplete' | 'legacy'
+type CarryResult = { written: number; complete: boolean }
+
 /** How Chromium keys an entry of the file: origin's local storage: `_`, the origin, a NUL, then the entry's key. */
 const FILE_ORIGIN_PREFIX = Buffer.from('_file://\u0000', 'latin1')
 
@@ -40,6 +43,20 @@ export function fileOriginEntries(db: ReadonlyMap<string, Buffer>): [string, str
     if (name !== null && text !== null) entries.push([name, text])
   }
   return entries
+}
+
+// Earlier markers did not distinguish a complete read from a partial final carry. Only recheck
+// the requested key on first migration. Replaying the whole carry could resurrect deleted settings.
+export function legacyPageValue(userData: string, key: string) {
+  let skipped = false
+  const db = readLevelDb(join(userData, 'Local Storage', 'leveldb'), () => { skipped = true })
+  if (skipped) throw new Error('Saved Plan data could not be verified.')
+  const prefix = FILE_ORIGIN_PREFIX.toString('latin1')
+  const bytes = db.get(prefix + '\x01' + key) ?? db.get(prefix + '\x00' + Buffer.from(key, 'utf16le').toString('latin1'))
+  if (!bytes) return null
+  const value = storedString(bytes)
+  if (value === null) throw new Error('Saved Plan data could not be verified.')
+  return value
 }
 
 /** A page main loads and runs a script in: a hidden window, in tests a fake. */
@@ -113,9 +130,9 @@ export async function readSavedView(rendererDir: string, script: string, open = 
 /**
  * Carries the file: origin's local storage, read from Chromium's database in `userData` (fileOriginEntries), to Orbit's
  * scheme, where a hidden page on a stylesheet of the built page in `rendererDir` writes it (writeLocalStorage). Returns
- * how many entries it wrote; opens no page when there is nothing to carry. A database file it cannot read (LevelDB
- * compacting it away meanwhile, a format this reader does not know) is logged and fails the carry, so it is tried again
- * rather than writing an older value that file overrides, unless `lastAttempt`: then the rest is carried.
+ * how many entries it wrote and whether every storage file was readable. Opens no page when there is nothing to carry.
+ * An unreadable database file fails the carry for a later retry, so a missing file cannot cause an older value to win.
+ * On the final attempt the readable files are carried and the result records the incomplete read.
  */
 export async function carryToAppScheme(
   rendererDir: string,
@@ -123,7 +140,7 @@ export async function carryToAppScheme(
   lastAttempt: boolean,
   log: (message: string) => void,
   page: () => StoragePage = hiddenStoragePage,
-): Promise<number> {
+): Promise<CarryResult> {
   let skipped = 0
   const db = readLevelDb(join(userData, 'Local Storage', 'leveldb'), (name, err) => {
     skipped++
@@ -131,17 +148,17 @@ export async function carryToAppScheme(
   })
   if (skipped && !lastAttempt) throw new Error(`${skipped} saved page ${skipped === 1 ? 'file' : 'files'} could not be read`)
   const entries = fileOriginEntries(db)
-  if (!entries.length) return 0
+  if (!entries.length) return { written: 0, complete: skipped === 0 }
   const url = storageDocument(rendererDir)
-  return writeLocalStorage(page(), entries, url)
+  return { written: await writeLocalStorage(page(), entries, url), complete: skipped === 0 }
 }
 
 /**
  * Runs `carry` (carryToAppScheme, told whether this is its last attempt) unless `userData`'s marker says it was carried
- * or failed CARRY_ATTEMPTS times, and notes the attempt there. Never rejects: a carry that fails is logged and tried
- * again at the next launch, and the page loads either way.
+ * or reached its final attempt, and notes the attempt there. The page can load after any outcome. Only a complete
+ * carry establishes that a key absent on Orbit's scheme was also absent from the old origin.
  */
-export async function carryOnce(userData: string, carry: (lastAttempt: boolean) => Promise<number>, log: (message: string) => void): Promise<void> {
+export async function carryOnce(userData: string, carry: (lastAttempt: boolean) => Promise<CarryResult>, log: (message: string) => void): Promise<CarryOutcome> {
   const marker = carriedMarker(userData)
   let lines: string[] = []
   try {
@@ -150,14 +167,19 @@ export async function carryOnce(userData: string, carry: (lastAttempt: boolean) 
     // No attempt yet.
   }
   const failures = lines.filter((line) => line.startsWith('failed')).length
-  if (lines.some((line) => line.startsWith('carried')) || failures >= CARRY_ATTEMPTS) return
+  if (lines.some((line) => line.startsWith('carried-v2 '))) return 'complete'
+  if (lines.some((line) => line.startsWith('carried '))) return 'legacy'
+  if (lines.some((line) => line.startsWith('partial ')) || failures >= CARRY_ATTEMPTS) return 'incomplete'
   const last = failures + 1 >= CARRY_ATTEMPTS
   let note: string
+  let outcome: CarryOutcome
   try {
-    const n = await carry(last)
-    note = `carried ${n}`
-    log(`[orbit] carried ${n} saved page ${n === 1 ? 'entry' : 'entries'} to Orbit's own scheme`)
+    const { written, complete } = await carry(last)
+    outcome = complete ? 'complete' : 'incomplete'
+    note = `${complete ? 'carried-v2' : 'partial'} ${written}`
+    log(`[orbit] carried ${written} saved page ${written === 1 ? 'entry' : 'entries'} to Orbit's own scheme${complete ? '' : ' from readable files'}`)
   } catch (err) {
+    outcome = last ? 'incomplete' : 'retry'
     note = `failed: ${errorMessage(err).replace(/\s+/g, ' ')}`
     log(`[orbit] the page's saved entries were not carried to Orbit's own scheme, ${last ? 'giving up' : 'trying again next launch'}: ${errorMessage(err)}`)
   }
@@ -166,4 +188,5 @@ export async function carryOnce(userData: string, carry: (lastAttempt: boolean) 
   } catch (err) {
     log(`[orbit] the page storage carry was not recorded: ${errorMessage(err)}`)
   }
+  return outcome
 }

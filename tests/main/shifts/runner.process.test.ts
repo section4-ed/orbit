@@ -856,6 +856,28 @@ describe('ShiftRunner', () => {
       expect(runner.nextNight()).toBe(at(25))
     })
 
+    it.each([
+      ['run', 'INSERT ON shift_runs'],
+      ['marker', "INSERT ON settings WHEN NEW.key = 'shifts.nightSlot'"],
+    ])('leaves a slot eligible when writing its %s fails', async (_, target) => {
+      const a = add()
+      clock = at(3)
+      db.exec(`CREATE TRIGGER fail_slot BEFORE ${target} BEGIN SELECT RAISE(ABORT, 'slot write failed'); END`)
+
+      await runner.reconcile()
+      expect(getSetting(db, 'shifts.nightSlot')).toBeNull()
+      expect(shiftsState(db).active).toEqual([])
+      expect(shiftsState(db).groups[0]!.items.map((i) => i.id)).toEqual([a.id])
+      expect(started()).toHaveLength(0)
+      expect(logs).toContain('[orbit] Night shift did not start: slot write failed')
+
+      db.exec('DROP TRIGGER fail_slot')
+      await runner.reconcile()
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      expect(getSetting(db, 'shifts.nightSlot')).toBe(String(at(1)))
+      expect(db.prepare('SELECT count(*) AS n FROM shift_runs').get()).toEqual({ n: 1 })
+    })
+
     it('uses up a slot that came while Night shift was empty: work added after it waits for the next night', async () => {
       clock = at(1) + 60_000
       await runner.reconcile()

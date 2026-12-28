@@ -3,12 +3,12 @@ import { errorMessage } from '../../shared/errors'
 import { timedStep } from '../../shared/thread'
 import { isActive } from '../../shared/status'
 import type { BackgroundJob, Provider, Run, SessionStep } from '../../shared/types'
-import { historyThrough, queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
+import { historyThrough, publishObservedTurns, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
 import { unwrapDelegation } from '../providers/codex/delegation'
 import { withoutMemoryCitation } from '../providers/codex/memoryCitation'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
-import { stmt, transaction } from '../store/sqlite'
+import { afterCommit, stmt, transaction } from '../store/sqlite'
 import {
   jobsSessions,
   jobsText,
@@ -269,16 +269,20 @@ export async function inBatches<T>(items: readonly T[], stopped: () => boolean, 
 /** A record write this soon after Orbit's process let go of the session may still be that process's last lines. */
 export const RELEASE_SLACK_MS = 5_000
 
-/**
- * Queues a fresh history's turn endings for Tasks with the scan's app state for it. A failure is logged and never
- * stops the board's observation pass.
- */
-function queueFor(db: DatabaseSync, deps: ObserveDeps, id: string, target: QueueTarget, history: ProviderHistory): void {
+/** A damaged mark leaves the record due, but the board can still use everything else the record showed. */
+function publishForTasks(db: DatabaseSync, deps: ObserveDeps, target: QueueTarget, history: ProviderHistory): boolean {
   try {
-    queueTurnEndings(db, target, history, deps.appStates?.get(target.provider)?.get(target.nativeRef))
+    publishObservedTurns(db, target, history, deps.appStates?.get(target.provider)?.get(target.nativeRef))
+    return true
   } catch (err) {
-    deps.log(id, `[orbit] queuing turn endings of ${target.kind} ${id} for Tasks failed: ${errorMessage(err)}`)
+    if (!(err instanceof SyntaxError)) throw err
+    logTasksFailure(deps, target, err)
+    return false
   }
+}
+
+function logTasksFailure(deps: ObserveDeps, target: QueueTarget, err: unknown): void {
+  deps.log(target.id, `[orbit] publishing turn endings of ${target.kind} ${target.id} for Tasks failed: ${errorMessage(err)}`)
 }
 
 /**
@@ -317,16 +321,21 @@ async function observeRuns(
     }
     if (stopped()) return
     deps.read?.add(id)
-    deps.readOnce?.delete(id)
-    const applied = apply(run, history)
-    if (applied === true || (typeof applied === 'object' && applied.changed)) {
-      changed = true
-      deps.changes?.runs.add(id)
+    try {
+      const applied = transaction(db, () => {
+        const result = apply(run, history)
+        const published = !history || !observedRecord(db, id) || publishForTasks(db, deps, target, history)
+        setRecordSignature(db, id, published && typeof result !== 'object' ? sig : null)
+        return result
+      })
+      deps.readOnce?.delete(id)
+      if (applied === true || (typeof applied === 'object' && applied.changed)) {
+        changed = true
+        deps.changes?.runs.add(id)
+      }
+    } catch (err) {
+      logTasksFailure(deps, target, err)
     }
-    // A fresh history of a run Orbit observes: its completed turns since Tasks' mark are queued for the Tasks
-    // session (a session Orbit drives queues its own turns as they end).
-    if (history && observedRecord(db, id)) queueFor(db, deps, id, target, history)
-    setRecordSignature(db, id, typeof applied === 'object' ? null : sig)
   })
   return changed
 }
@@ -356,9 +365,11 @@ export function observeOwnRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () 
       const h = hold(run.id)
       const outcome = applyOwnRecord(db, run.id, history, h)
       if (outcome === 'elsewhere') {
-        deps.continuedElsewhere?.(run.id)
-        // Another process holds it while Orbit's does too: Orbit's stops once its own jobs end, and writes nothing more.
-        if (h.held) deps.releaseWhenIdle?.(run.id)
+        afterCommit(db, () => {
+          deps.continuedElsewhere?.(run.id)
+          // Another process holds it while Orbit's does too: Orbit's stops once its own jobs end, and writes nothing more.
+          if (h.held) deps.releaseWhenIdle?.(run.id)
+        })
         return true
       }
       if (outcome === 'same') return false
@@ -500,13 +511,21 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     const step = stepText(runningStep(history))
     deps.read?.add(s.id)
     const moved = lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText
-    if (moved || (turnId && s.waitingTurnId && turnId !== s.waitingTurnId)) {
-      changed = true
-      deps.changes?.tracked.add(s.id)
+    try {
+      const stored = transaction(db, () => {
+        const stored = setTrackedRecord(db, s.id, {
+          lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig, waitingTurnId: turnId,
+        }, s.recordActivityAt)
+        if (stored && !publishForTasks(db, deps, target, history)) setTrackedSignature(db, s.id, RETRY_CHANGED_RECORD)
+        return stored
+      })
+      if (stored && (moved || (turnId && s.waitingTurnId && turnId !== s.waitingTurnId))) {
+        changed = true
+        deps.changes?.tracked.add(s.id)
+      }
+    } catch (err) {
+      logTasksFailure(deps, target, err)
     }
-    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig, waitingTurnId: turnId })
-    // A fresh history: its completed turns since Tasks' mark are queued (sessions marked done included).
-    queueFor(db, deps, s.id, target, history)
   })
   return changed
 }

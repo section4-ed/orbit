@@ -71,6 +71,9 @@ const schema = `
   CREATE INDEX IF NOT EXISTS local_event_due ON local_event_deliveries (due, rowId) WHERE state = 'pending';
   CREATE INDEX IF NOT EXISTS local_event_pending_sub ON local_event_deliveries (sub) WHERE state = 'pending';
   CREATE INDEX IF NOT EXISTS local_event_history ON local_event_deliveries (target, rowId DESC);
+  CREATE INDEX IF NOT EXISTS local_event_by_subscription ON local_event_deliveries (sub, rowId DESC);
+  CREATE INDEX IF NOT EXISTS local_event_recovery ON local_event_deliveries (sub, reason, retries, rowId)
+    WHERE state = 'failed' AND attempt IS NULL;
   CREATE INDEX IF NOT EXISTS local_event_finished ON local_event_deliveries (finishedAt, rowId) WHERE finishedAt IS NOT NULL;
   CREATE INDEX IF NOT EXISTS local_event_orphans ON local_events (orphanedAt, id) WHERE orphanedAt IS NOT NULL;
   CREATE TRIGGER IF NOT EXISTS local_event_delivery_pruned
@@ -118,6 +121,10 @@ export function createEventBus({
 
   const links = db.prepare(`SELECT id, scope, source, topic, target FROM local_event_subscriptions
     WHERE source = ? OR target = ? ORDER BY id`)
+  const sourceTopic = db.prepare('SELECT 1 FROM local_event_subscriptions WHERE source = ? AND topic = ? LIMIT 1')
+  const scoped = db.prepare('SELECT id, scope, source, topic, target FROM local_event_subscriptions WHERE scope = ? ORDER BY source, topic, target LIMIT 101')
+  const byId = db.prepare('SELECT id, scope, source, topic, target FROM local_event_subscriptions WHERE scope = ? AND id = ?')
+  const bySubscription = db.prepare(`${selectDeliveries} WHERE d.sub = ? AND e.scope = ? ORDER BY d.rowId DESC LIMIT 20`)
   const exists = db.prepare('SELECT 1 FROM local_event_subscriptions WHERE id = ?')
   const incoming = db.prepare('SELECT count(*) AS n FROM local_event_subscriptions WHERE target = ?')
   const insertEvent = db.prepare(`
@@ -135,9 +142,17 @@ export function createEventBus({
 
   const markClaimed = db.prepare(`
     UPDATE local_event_deliveries SET state = 'claimed', attempt = ?, reason = NULL, finishedAt = ?
-    WHERE ${currentDelivery} AND due <= ?`)
+    WHERE ${currentDelivery} AND due <= ? AND target = ?
+      AND EXISTS (SELECT 1 FROM local_events e WHERE e.id = ? AND e.topic = ? AND e.scope = ? AND e.source = ? AND e.resultRef = ?)`)
   const reschedule = db.prepare(`UPDATE local_event_deliveries SET reason = ?, due = ?, retries = retries + 1 WHERE ${currentDelivery}`)
   const markFailed = db.prepare(`UPDATE local_event_deliveries SET state = 'failed', reason = ?, finishedAt = ? WHERE ${currentDelivery}`)
+  const recover = db.prepare(`UPDATE local_event_deliveries SET state = 'pending', reason = NULL, finishedAt = NULL,
+      retries = retries + 1 WHERE rowId IN (
+        SELECT rowId FROM local_event_deliveries WHERE sub = ? AND reason = ? AND retries >= ?
+          AND state = 'failed' AND attempt IS NULL AND finishedAt > ?
+          AND EXISTS (SELECT 1 FROM local_event_subscriptions WHERE id = sub)
+        ORDER BY retries, rowId LIMIT ?
+      )`)
   const pruneDeliveries = db.prepare(`
     DELETE FROM local_event_deliveries WHERE rowId IN (
       SELECT rowId FROM local_event_deliveries WHERE finishedAt <= ? ORDER BY finishedAt, rowId LIMIT ?
@@ -148,10 +163,21 @@ export function createEventBus({
     )`)
 
   function fail(delivery: Delivery, reason: string): void {
-    markFailed.run(reason, now(), delivery.rowId, delivery.event, delivery.sub, delivery.retries)
+    // A startup recovery must not extend retention on every launch. Keep the last original deadline.
+    markFailed.run(reason, delivery.retries > MAX_RETRIES ? delivery.due : now(), delivery.rowId, delivery.event, delivery.sub, delivery.retries)
+  }
+
+  // A crash can leave a recovered row pending past its original deadline. Check before any
+  // private read, then again at claim in case the read itself crossed the deadline.
+  function expireRecovered(delivery: Delivery): boolean {
+    if (delivery.retries <= MAX_RETRIES || delivery.due > now() - retentionMs) return false
+    fail(delivery, 'Recovery window expired.')
+    return true
   }
 
   return {
+    expireRecovered,
+
     subscribe({ id, scope, source, topic, target }: Subscription): void {
       transaction(db, () => {
         if (reachesSource.get(target, scope, source)) throw new Error('Subscription would create a cycle')
@@ -163,6 +189,22 @@ export function createEventBus({
       transaction(db, () => {
         if (deleteSubscription.run(id).changes) invalidate.run(now(), id)
       })
+    },
+
+    hasSource(source: string, topic: string) {
+      return !!sourceTopic.get(source, topic)
+    },
+
+    forScope(scope: string) {
+      return scoped.all(scope) as unknown as Subscription[]
+    },
+
+    subscription(scope: string, id: string) {
+      return byId.get(scope, id) as unknown as Subscription | undefined
+    },
+
+    subscriptionHistory(scope: string, id: string) {
+      return bySubscription.all(id, scope) as unknown as Delivery[]
     },
 
     subscribed(id: string): boolean {
@@ -203,8 +245,10 @@ export function createEventBus({
 
     claim(delivery: Delivery, attemptId: string): boolean {
       if (!db.isTransaction) throw new Error('claim requires a caller transaction')
+      if (expireRecovered(delivery)) return false
       const at = now()
-      return Boolean(markClaimed.run(attemptId, at, delivery.rowId, delivery.event, delivery.sub, delivery.retries, at).changes)
+      return Boolean(markClaimed.run(attemptId, at, delivery.rowId, delivery.event, delivery.sub, delivery.retries, at, delivery.target,
+        delivery.event, delivery.topic, delivery.scope, delivery.source, delivery.resultRef).changes)
     },
 
     defer(delivery: Delivery, reason: string, delayMs: number): void {
@@ -214,6 +258,16 @@ export function createEventBus({
     },
 
     fail,
+
+    /** At most one bounded batch per startup, within the original retention window. Never reset the retry count. */
+    recoverUnclaimed(sub: string, reason: string): number {
+      const at = now()
+      return transaction(db, () => {
+        const count = Number(recover.run(sub, reason, MAX_RETRIES, at - retentionMs, BATCH).changes)
+        if (count) afterCommit(db, wake)
+        return count
+      })
+    },
 
     history(target: string, limit = BATCH): Delivery[] {
       return readHistory.all(target, nonnegativeInteger(limit, 'limit')) as unknown as Delivery[]

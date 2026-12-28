@@ -2712,6 +2712,41 @@ function completeReport(id: string, text = 'Synthetic report\nRun complete.') {
   provider.emit(id, { type: 'turn.completed' })
 }
 
+it('replaces the briefing clock with one cross-provider report and saves one bell notice after the briefing', async () => {
+  clock = local(18, 7)
+  const research = approve(true, { ...PLAN, name: 'Research' })
+  const briefing = agents.save(MORNING_BRIEF)
+  managed.configure(briefing, null, { ...config, time: '08:00', provider: 'codex', model: CODEX_MODEL }, undefined, true)
+  const handoff = managed.reviewEvent(briefing, { source: research.id, topic: 'agent.output.ready', action: 'agent.run' }, true, true)
+  managed.applyEvent(briefing, token(briefing), handoff)
+  const bell = managed.reviewEvent(briefing, { source: briefing.id, topic: 'agent.output.ready', action: 'notification.create' }, true, false)
+  managed.applyEvent(briefing, token(briefing), bell)
+  clock = local(18, 8)
+  await managed.tick()
+  expect(codex.callsOf('start')).toHaveLength(0)
+  clock = local(18, 9, 15)
+  await managed.tick()
+  expect(managed.state(research).history).toMatchObject([{ trigger: 'scheduled' }])
+  completeReport(managed.state(research).runId!, 'Research data\nRun complete.')
+  managed.start()
+  await vi.waitFor(() => expect(codex.callsOf('start')).toHaveLength(1))
+  expect(codex.callsOf('start')[0].firstMessage).toContain('<report>\nResearch data\n</report>')
+  expect(db.prepare('SELECT 1 FROM session_notices').get()).toBeUndefined()
+  const id = managed.state(briefing).runId!
+  codex.emit(id, { type: 'message', role: 'assistant', text: 'Private summary\nRun complete.', final: true })
+  codex.emit(id, { type: 'turn.completed' })
+  managed.wakeEvents()
+  await vi.waitFor(() => expect(db.prepare('SELECT 1 FROM session_notices').get()).toBeDefined())
+  await managed.tick()
+  expect(managed.state(briefing).history).toMatchObject([{ trigger: 'event', outcome: 'completed' }])
+  expect(managed.eventTriggers(briefing).history).toMatchObject([{ state: 'claimed', bell: true }, { state: 'claimed', bell: false }])
+  expect(provider.callsOf('start')).toHaveLength(1)
+  expect(codex.callsOf('start')).toHaveLength(1)
+  const notices = db.prepare('SELECT * FROM session_notices').all()
+  expect(notices).toHaveLength(1)
+  expect(JSON.stringify(notices)).not.toMatch(/Research data|Private summary/)
+})
+
 it('delivers a committed answer after restart only to subscriptions present at launch and completion', async () => {
   const source = approve()
   const target = approve(false, MORNING_BRIEF)
@@ -2927,6 +2962,8 @@ it('defers delivery while a captured child still has a live background job after
   const a = approve()
   const b = approve(false, MORNING_BRIEF)
   managed.setEventTrigger(b, token(b), a, true)
+  const bell = { source: a.id, topic: 'agent.output.ready', action: 'notification.create' } as const
+  managed.applyEvent(a, token(a), managed.reviewEvent(a, bell, true, false))
   await managed.runNow(a, token(a))
   const id = managed.state(a).runId!
   const child = await startSession(sessions(), {
@@ -2943,8 +2980,41 @@ it('defers delivery while a captured child still has a live background job after
   managed.start()
   await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].reason).toMatch(/side sessions/))
   expect(managed.state(b).runId).toBeNull()
+  expect(managed.eventTriggers(a).history[0].reason).toMatch(/side sessions/)
+  expect(db.prepare('SELECT 1 FROM session_notices').get()).toBeUndefined()
   setOwnRecord(db, child.id, { ...record, jobsText: jobsText([]) })
   clock += 60_000
   managed.wakeEvents()
   await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].state).toBe('claimed'))
+  expect(db.prepare('SELECT 1 FROM session_notices').all()).toHaveLength(1)
+})
+
+it('claims one private bell notice for a successful report without starting a receiver or exposing its answer', async () => {
+  const source = approve()
+  const intent = { source: source.id, topic: 'agent.output.ready', action: 'notification.create' } as const
+  managed.applyEvent(source, token(source), managed.reviewEvent(source, intent, true, false))
+  await managed.runNow(source, token(source))
+  completeReport(managed.state(source).runId!)
+  managed.start()
+  const notices = () => db.prepare('SELECT title, body FROM session_notices').all()
+  await vi.waitFor(() => expect(notices()).toHaveLength(1))
+  expect(JSON.stringify(notices())).not.toContain('Synthetic report')
+  expect(provider.callsOf('start')).toHaveLength(1)
+  const link = managed.eventTriggers(source).additional![0]!
+  managed.setEventTrigger(source, token(source), { id: 'subscription:' + link.id, revision: 0 }, false)
+  expect(managed.state(source).binding?.triggerCount).toBe(0)
+})
+
+it('runs a failure follow-up with the source ID only and never discloses failure text', async () => {
+  const source = approve()
+  const target = approve(false, MORNING_BRIEF)
+  const intent = { source: source.id, topic: 'agent.run.failed', action: 'agent.run' } as const
+  managed.applyEvent(target, token(target), managed.reviewEvent(target, intent, true, false))
+  await managed.runNow(source, token(source))
+  provider.emit(managed.state(source).runId!, { type: 'run.failed', message: 'private diagnostic' })
+  managed.start()
+  await vi.waitFor(() => expect(provider.callsOf('start')).toHaveLength(2))
+  const prompt = provider.callsOf('start')[1]!.firstMessage
+  expect(prompt).toContain('agent.run.failed')
+  expect(prompt).not.toContain('private diagnostic')
 })

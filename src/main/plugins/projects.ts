@@ -1,3 +1,4 @@
+import { privateEvents } from '../automation/privateRegistry'
 import type { DatabaseSync } from 'node:sqlite'
 import { stmt } from '../store/db'
 import { shell } from 'electron'
@@ -292,7 +293,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
       return { identity, sessions, sessionRef: state.sessionRef, returnKey,
         ...state.records.current(), provider: binding.provider,
         ...(cached && { viewCache: cached }),
-        capabilities: [...(updates ? ['sessions.changes'] : []), ...(home.adapter ? ['home.sessionReferences'] : []), ...(!action ? ['connections.change', 'view.cache'] : [])] }
+        capabilities: [...(updates ? [privateEvents['plugin.cards.changed'].consumer] : []), ...(home.adapter ? ['home.sessionReferences'] : []), ...(!action ? ['connections.change', 'view.cache'] : [])] }
     }
     if (method === 'cache') {
       if (action || !state || !cacheScope || connecting) return false

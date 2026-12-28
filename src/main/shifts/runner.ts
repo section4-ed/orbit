@@ -34,16 +34,16 @@ import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { heldBackUnder, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { gitDataMayBeTouched } from '../git/progress'
 import { coalesced, joinInFlight, serialByKey } from '../serial'
-import { groupBy } from '../store/db'
+import { groupBy, transaction } from '../store/sqlite'
 import { finalAnswers, getRun as getSession, lastEventSeq, openPendingKinds, runStates } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
 import {
   countRepair,
   createRun,
+  EmptyShiftGroupError,
   finishSettledRuns,
   getRun,
   itemByRun,
-  nothingToRun,
   recordCheck,
   recordOutcome,
   runItem,
@@ -767,16 +767,25 @@ export class ShiftRunner {
    */
   private nightDue(now: number): boolean {
     const slot = previousWorkdayStart(nightSchedule(this.deps.settings(), this.deps.schedule().timeZone), now)
-    if (slot === null || slot <= Number(getSetting(this.db, NIGHT_SLOT_KEY))) return false
-    setSetting(this.db, NIGHT_SLOT_KEY, String(slot))
-    const cutoff = this.cutoffAfter(slot)
-    if (now >= cutoff) return false
+    if (slot === null) return false
     try {
-      createRun(this.db, NIGHT_GROUP_ID, cutoff, now)
-      return true
+      return transaction(this.db, () => {
+        if (slot <= Number(getSetting(this.db, NIGHT_SLOT_KEY))) return false
+        const cutoff = this.cutoffAfter(slot)
+        let started = false
+        if (now < cutoff) {
+          try {
+            createRun(this.db, NIGHT_GROUP_ID, cutoff, now)
+            started = true
+          } catch (err) {
+            if (!(err instanceof EmptyShiftGroupError)) throw err
+          }
+        }
+        setSetting(this.db, NIGHT_SLOT_KEY, String(slot))
+        return started
+      })
     } catch (err) {
-      const message = errorMessage(err)
-      if (message !== nothingToRun('Night shift')) this.log(`[orbit] Night shift did not start: ${message}`)
+      this.log(`[orbit] Night shift did not start: ${errorMessage(err)}`)
       return false
     }
   }

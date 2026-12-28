@@ -1,3 +1,5 @@
+import { onPlanDayChanged, planDayAccess, readPlanDayText } from './store/planDay'
+import { dayStorageKey, PLAN_DAY_CHANGE } from '../shared/planStorage'
 import { McpProgress } from './providers/mcpProgress'
 import { codexTrackerGuidance, recordTrackerRefusal } from './tickets/policy'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, watch as watchFs, writeFileSync } from 'node:fs'
@@ -21,7 +23,6 @@ import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
 import { isOrbitDriven } from '../shared/outside'
 import { workNoticeEnabled, type WorkNoticeKey } from '../shared/workNotices'
-import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
 import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
@@ -107,7 +108,7 @@ import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
 import { guardWebContents, isOrbitPage, onAppReload, setOrbitPage } from './navigation'
 import { APP_ORIGIN, APP_PAGE_URL, APP_SCHEME, serveAppScheme } from './appScheme'
-import { carriedMarker, carryOnce, carryToAppScheme, isAppWindow, readSavedView } from './pageStorage'
+import { carriedMarker, carryOnce, carryToAppScheme, isAppWindow, legacyPageValue, readSavedView, type CarryOutcome } from './pageStorage'
 import { guardPermissions } from './permissions'
 import type { ClaudeLiveness } from './outside/liveness'
 import { liveReplies } from './outside/liveReplies'
@@ -395,20 +396,21 @@ function resumeReads(): void {
   ticketRefresher?.resume()
 }
 
-let storageCarried: Promise<void> | undefined
+let storageCarried: Promise<CarryOutcome> | undefined
 
 /**
  * Settles once the page's local storage is carried from the file: origin older builds loaded the page from to Orbit's
  * scheme (./pageStorage), at the first launch that loads it there; the window loads the page after. It never rejects:
  * a carry that fails is logged and the page loads anyway. A dev launch loads the dev server, whose origin never changed.
  */
-function pageStorageCarried(): Promise<void> {
+function pageStorageCarried(): Promise<CarryOutcome> {
   const userData = app.getPath('userData')
   const log = (message: string): void => console.log(message)
   // Only a launch whose Electron profile is its own carries: on the real data root, a smoke run (its own profile) or
   // one given its own --user-data-dir. A check on a temp ORBIT_HOME shares the real profile, and must not mark it done.
   const ownsProfile = MANAGES_USER_HOOKS || SMOKE || app.commandLine.hasSwitch('user-data-dir')
-  storageCarried ??= devUrl || !ownsProfile ? Promise.resolve() : carryOnce(userData, (last) => carryToAppScheme(rendererDir, userData, last, log), log)
+  storageCarried ??= devUrl ? Promise.resolve('complete') : !ownsProfile ? Promise.resolve('incomplete')
+    : carryOnce(userData, (last) => carryToAppScheme(rendererDir, userData, last, log), log)
   return storageCarried
 }
 
@@ -905,12 +907,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     throttledShifts()
   })
   jobs = housekeeperJobs
-  // Each completed turn of Orbit's own runs is queued for the Tasks session, read from the run's record through
-  // the supervisor (bounded like a restart check); reads happen only after the supervisor exists.
-  const forYou = forYouRunHooks(db, {
-    readHistory: (provider, nativeRef, through) => supervisor.readHistory(provider, nativeRef, undefined, through),
-    log: (message) => console.error(message),
-  })
   // Sessions waiting on a side session's turn (wait on start_side_session and send_to_session, wait_for_session).
   const turnWaits = TurnWaits.forSupervisor(db, () => supervisor)
   sideSessionWaits = turnWaits
@@ -980,8 +976,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       turnWaits.changed(runId)
       shifts.sessionsChanged(runId)
     },
-    // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
-    combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
+    // The housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
+    combineHooks(analyzedOnly(jobs), {
       onCardMoved: () => broadcast({ kind: 'board' }),
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
@@ -1442,19 +1438,38 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
   })
 
-  const snapshots = mobileSnapshots(async source => {
-    await pageStorageCarried()
+  const readSavedPage = async (script: string) => {
+    const carry = await pageStorageCarried()
     const win = BrowserWindow.getAllWindows().find(w => isOrbitPage(w.webContents.getURL()))
-    if (!win && devUrl) return
-    // Fixed scripts only. No phone input is passed to the renderer.
-    const script = source === 'plan'
-      ? "[localStorage.getItem('orbit.plan.day.v1'), localStorage.getItem('orbit.plan.hours.v1')]" : "localStorage.getItem('orbit.agents.groups.v1')"
-    const json: unknown = win ? await win.webContents.executeJavaScript(script) : await readSavedView(rendererDir, script)
-    const bounded = (value: unknown) => typeof value === 'string' && value.length <= 5_242_880 ? value : null
-    if (source === 'plan' && Array.isArray(json)) return { plan: bounded(json[0]), hours: bounded(json[1]) }
-    return bounded(json)
+    const value: unknown = win ? await win.webContents.executeJavaScript(script)
+      : devUrl ? undefined : await readSavedView(rendererDir, script)
+    return { value, carry }
+  }
+  // Fixed scripts only. No phone input is passed to the renderer.
+  const planDay = planDayAccess(db, async () => {
+    const { value, carry } = await readSavedPage(`localStorage.getItem(${JSON.stringify(dayStorageKey)})`)
+    if (value === null && carry === 'legacy')
+      return { value: legacyPageValue(app.getPath('userData'), dayStorageKey), absenceVerified: true }
+    return { value, absenceVerified: carry === 'complete' }
   })
+  const savedViews = mobileSnapshots(async source => {
+    const script = source === 'plan' ? "localStorage.getItem('orbit.plan.hours.v1')" : "localStorage.getItem('orbit.agents.groups.v1')"
+    const { value } = await readSavedPage(script)
+    if (value === undefined) return
+    const bounded = typeof value === 'string' && value.length <= 5_242_880 ? value : null
+    return source === 'plan' ? { plan: null, hours: bounded } : bounded
+  })
+  const snapshots = { ...savedViews, plan: async () => {
+    await savedViews.plan()
+    const saved = readPlanDayText(db)
+    if (saved !== null) return saved
+    await planDay.prepare()
+    return readPlanDayText(db)
+  } }
+  onPlanDayChanged(db, () => broadcast({ kind: 'settings', key: PLAN_DAY_CHANGE }))
+  managed.runs.prepareCalendar = planDay.prepare
   registerIpc(db, supervisor, jobs, {
+    ensurePlanDay: planDay.read,
     briefingRows: board.read,
     mcpProgress,
     agents, agentRuns, env: envAdopted, ready, sessions, managed, completion,

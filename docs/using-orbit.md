@@ -184,6 +184,10 @@ Select a recent run to see its details, or **View all** for the available histor
 
 ## Run an agent after another agent
 
+Ask your provider in Orbit, “Run competitive research every weekday morning. Have Briefing wait for the report instead of running at 8 AM. Notify me when Briefing finishes.” Review the draft plans and providers. Approve the research schedule, the report handoff and the Orbit bell notification separately. In the handoff review, check whether the old schedule will pause. Ask Orbit to verify both schedules and the saved connections.
+
+You can also ask for follow-ups when a project task, shift or shift item finishes, or an agent fails. Open **Manage triggers** to inspect the history and revoke a connection. After editing a plan, ask to restore each connection you still want and review the new proposal. See [events, actions and subscriptions](automation.md) for the four registries, supported sources and recovery steps.
+
 In **Agents**, open **Manage agent** on the receiving agent, choose **Manage triggers** and switch on a source. Both agents need approved plans in the same project. Future successful source runs share their final answer with the receiving agent’s provider. The private Calendar Agent stays separate. A receiving agent with Slack screening needs its scheduled check.
 
 Orbit asks the source to end a successful report with **Run complete.** on a separate line. A missing marker, a marker alone or an interrupted run won’t trigger delivery. Keep any existing schedule you still want. If you used a later schedule only to wait for a report, pause it to avoid a second run.

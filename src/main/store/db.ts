@@ -215,7 +215,16 @@ export function migrate(db: DatabaseSync): void {
     }
     // Capture the existing backlog exactly once. A fresh installation gets an empty review.
     const firstCleanup = !hasTable(db, 'task_cleanup') && hasTable(db, 'todo_events')
+    // Keep source IDs and row order: prompts batch equal-time inputs in insertion order and tasks retain their source IDs.
+    const unqualifiedInputs = db.prepare(`SELECT 1 FROM pragma_index_list('todo_inputs') AS idx
+      WHERE idx.origin = 'u' AND (SELECT group_concat(name) FROM pragma_index_info(idx.name)) = 'native_ref,turn_key'`).get()
+    if (unqualifiedInputs) db.exec('DROP INDEX IF EXISTS idx_todo_inputs_pending; ALTER TABLE todo_inputs RENAME TO todo_inputs_unqualified')
     db.exec(schema)
+    if (unqualifiedInputs) db.exec(`INSERT INTO todo_inputs
+      (rowid, id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
+      SELECT rowid, id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at
+      FROM todo_inputs_unqualified;
+      DROP TABLE todo_inputs_unqualified`)
     db.exec("DELETE FROM settings WHERE key = 'ui.board.solarSystemBackground'")
     if (firstCleanup) db.exec(`INSERT INTO task_cleanup (todo_id, event_id)
       SELECT t.id, e.id FROM todos t JOIN todo_events e ON e.rowid =

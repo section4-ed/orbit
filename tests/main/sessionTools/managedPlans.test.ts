@@ -1,3 +1,4 @@
+import { answerTyped } from '../../../src/main/typedAnswers'
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -182,4 +183,86 @@ it('upgrades v2 only for a section edit and preserves sections on instruction-on
   await chat.answer(caller, chat.conversation(caller, true).request!.id, true)
   await expect(freeformEdit).resolves.toContain('Saved revision 3')
   expect(await read(agents.get(legacy.id))).toMatchObject({ schemaVersion: 3, instructions: '', plan: sections })
+})
+
+function configured(name: string, enable = false) {
+  const agent = agents.save({ schemaVersion: 3, name, instructions: '', plan })
+  managed.configure(agent, null, { folder, provider: 'claude', model, time: '09:00' }, undefined, enable)
+  return agent
+}
+
+async function connect(source: Revision, target: Revision, fields: Record<string, unknown> = {}) {
+  const { bindingVersion } = await read(target)
+  changed = deferred()
+  const result = call('request_event_subscription', {
+    ...ref(target), bindingVersion, source: source.id, topic: 'agent.output.ready', action: 'agent.run', enabled: true, ...fields,
+  })
+  await Promise.race([changed.promise, result])
+  return { result, review: chat.conversation(caller, true).request! }
+}
+
+it('discovers public actions, reviews a schedule replacement and verifies and revokes the saved connection', async () => {
+  const catalog = await call('orbit_events', {})
+  expect(JSON.parse(catalog).events['agent.output.ready'].actions).toEqual(['agent.run', 'notification.create'])
+  expect(catalog).not.toMatch(/session.turn.completed|calendar.snapshot.ready|publish_event/)
+  const source = configured('Research')
+  const target = configured('Briefing', true)
+  const { result, review } = await connect(source, target, { pauseSchedule: true })
+  expect(await answerTyped({ db, answerPending: vi.fn(), answerManaged: vi.fn() }, caller, 'yes')).toBe(false)
+  expect(review.event).toMatchObject({ sourceLabel: expect.stringContaining('Research'), pauseSchedule: true })
+  expect(JSON.parse(await call('list_event_subscriptions', {})).entries).toEqual([])
+  expect(managed.state(target).binding?.enabled).toBe(true)
+  await chat.answer(caller, review.id, true)
+  await expect(result).resolves.toContain('accepted')
+  const [{ subscriptionId }] = JSON.parse(await call('list_event_subscriptions', {})).entries
+  expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
+    .toMatchObject([{ eligible: true, scheduleEnabled: false, id: target.id }])
+  expect(JSON.parse(await call('event_delivery_history', { subscriptionId }))).toEqual([])
+  const revoke = await connect(source, target, { enabled: false })
+  await chat.answer(caller, revoke.review.id, true)
+  await revoke.result
+  expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries).toEqual([])
+})
+
+it('shows what revision removes and requires an independent approval with the new version to restore it', async () => {
+  const source = configured('Research')
+  const target = configured('Briefing')
+  const first = await connect(source, target)
+  await chat.answer(caller, first.review.id, true)
+  await first.result
+  const entries = async () => JSON.parse(await call('list_event_subscriptions', {})).entries
+  const [original] = await entries()
+  const before = await read(target)
+  changed = deferred()
+  const revise = request(target, 'revise', { plan: { output: 'A revised summary.' } }, before.bindingVersion)
+  await Promise.race([changed.promise, revise])
+  const proposal = chat.conversation(caller, true).request!
+  expect(proposal.disconnected).toEqual([{ ...original, sourceName: 'Research', targetName: 'Briefing' }])
+  await chat.answer(caller, proposal.id, true)
+  await expect(revise).resolves.toContain('request_event_subscription')
+  expect(await entries()).toEqual([])
+  const restored = await connect(source, agents.get(target.id))
+  expect(await entries()).toEqual([])
+  await chat.answer(caller, restored.review.id, true)
+  await restored.result
+  expect(await entries()).toEqual([{ ...original, subscriptionId: expect.not.stringMatching(original.subscriptionId) }])
+})
+
+it('rejects stale source grants, cancellation, private topics and cycles without pausing a schedule', async () => {
+  const source = configured('Research')
+  const target = configured('Briefing', true)
+  await expect(connect(source, target, { topic: 'calendar.snapshot.ready' })).rejects.toThrow(/listed event/)
+  const stale = await connect(source, target)
+  managed.schedule(source, managed.state(source).binding!.token, true)
+  await expect(chat.answer(caller, stale.review.id, true)).rejects.toThrow(/source/)
+  await expect(stale.result).resolves.toContain('failed')
+  managed.setEventTrigger(source, managed.state(source).binding!.token, target, true)
+  const cycle = await connect(source, target, { pauseSchedule: true })
+  await expect(chat.answer(caller, cycle.review.id, true)).rejects.toThrow(/cycle/)
+  await cycle.result
+  expect(managed.state(target).binding?.enabled).toBe(true)
+  const cancelled = await connect(source, target, { action: 'notification.create' })
+  cancellation.abort()
+  await expect(cancelled.result).resolves.toContain('cancelled')
+  expect(managed.state(target).binding?.triggerCount).toBe(0)
 })

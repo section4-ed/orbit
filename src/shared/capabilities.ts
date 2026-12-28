@@ -4,6 +4,7 @@ import {
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
 import { isHookProvider } from './approvalHook'
+import { EVENT_ACTIONS, publicTopic, EVENT_TOOLS } from './automation'
 import { isChromeProvider } from './chrome'
 import { PROVIDER_TRAITS } from './providerTraits'
 import type { Provider } from './types'
@@ -18,17 +19,30 @@ const agent = 'Choose a local project folder and a model in Agents.'
 const tracker = 'Check ticket permissions and the current destination first.'
 const refusal = 'A provider refusal stops the operation. Never change accounts or retry elsewhere.'
 
+export { EVENT_TOOLS } from './automation'
+
+export const MANAGED_TRIGGER_EXAMPLES = [
+  'Have the briefing wait for the research report',
+  'When my research finishes start my morning briefing',
+  'Replace the 8 AM schedule with a dependency on research',
+] as const
+
 /** Only reviewed public metadata. Never interpolate provider, plugin, account or session text here. */
 export const CAPABILITIES = [
   feature('managed-history', 'Orbit', 'Compare previous reports', 'last check prior reports history continuity baseline briefing recurring results', 'agents',
     'Compare with the last completed check in this managed conversation.', 'Use the same managed conversation and comparable evidence.',
-    'A first or detached run may have no baseline. Check again after changing folder or model. Say when evidence is missing.', 'scope', ['managed-schedule', READ_TOOL]),
-  feature('managed-triggers', 'Orbit', 'Run after another agent', 'agent triggers event subscription chain output ready handoff', 'agents',
-    'Start a managed agent with another agent’s completed answer.', 'In Agents, open Manage triggers on the receiving agent. Choose a source approved for the same project.',
-    'Requires explicit selection. The final answer goes to the receiving provider. Schedules run independently.', 'review', ['managed-schedule', 'managed-history']),
+    'A first or detached run may have no baseline. Check again after changing folder or model. Say when evidence is missing.', 'scope', ['managed-schedule', READ_TOOL, 'managed-triggers'], 2),
+  feature('managed-triggers', 'Orbit', 'Run after another agent',
+    ['agent trigger', 'agent dependency', 'chain agents', 'output ready', 'run after another agent', 'run after an agent',
+      'briefing wait', 'wait for research', 'wait for the report', 'schedule dependency', 'after the report', 'after research',
+      'finishes start', 'when an agent finishes', ...MANAGED_TRIGGER_EXAMPLES].join('|'), 'agents',
+    'Start a managed agent after a successful run of another agent, using its final answer.',
+    `In Agents, open Manage triggers on the receiving agent. In a session, use ${EVENT_TOOLS.request} if listed and review the proposal in the composer. Both agents need approved plans in the same project.`,
+    'The final answer goes to the receiving provider. Existing schedules run independently unless you review and pause them.',
+    'review', [EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule', 'managed-history', EVENT_TOOLS.list, EVENT_TOOLS.history], 2),
   feature('managed-schedule', 'Orbit', 'Schedule recurring checks', 'weekly checks daily routine weekday morning briefing repeat scheduled reports automation', 'agents',
     'Use a local Orbit Managed schedule and its conversation for recurring work.', agent,
-    'Review the schedule before enabling it. Orbit must be running on this Mac.', 'review', [PLAN_TOOL, 'managed-history', REMINDER_TOOL]),
+    'Review the schedule before enabling it. Orbit must be running on this Mac.', 'review', ['managed-triggers', PLAN_TOOL, 'managed-history', REMINDER_TOOL], 2),
   feature(REMINDER_TOOL, tool, 'Set a one-time reminder', 'remind me later tomorrow reschedule task alert follow up reminders', 'tasks',
     'List pending reminders and reuse a related task before setting a local reminder.', running,
     'Confirm the saved local time and zone. For recurring work use an agent.', 'scope', ['managed-schedule', NOTIFY_TOOL]),
@@ -73,6 +87,27 @@ export const CAPABILITIES = [
   feature(MANAGED_TOOLS.repair, tool, 'Repair an agent’s project folder', 'restore missing changed folder reapprove investigation', 'agents',
     'Propose a trusted folder and optionally resume the saved schedule.', 'Start Investigate on a failure with an unverified project.',
     'Only the affected agent is eligible. Requires composer approval and never retries the failed run.', 'review', ['managed-failure', MANAGED_TOOLS.verify]),
+  feature(EVENT_TOOLS.catalog, tool, 'Discover local events and actions', 'event|event actions|action registry|automation catalog|event catalog|local events|local actions', 'agents',
+    'Read the approved local events and their supported actions, including starting a managed agent and creating an Orbit notification.', running,
+    'Catalog entries describe supported automation. Subscription setup, eligibility and delivery require separate checks. Sources are local to Orbit.',
+    'none', ['managed-triggers', EVENT_TOOLS.list, EVENT_TOOLS.request, EVENT_TOOLS.verify]),
+  feature(EVENT_TOOLS.list, tool, 'List event subscriptions', 'event subscriptions|list subscriptions|show subscriptions|existing triggers|configured triggers|active subscriptions|find subscriptions', 'agents',
+    'List existing event subscriptions within the caller’s managed-agent scope.', running,
+    'A saved subscription provides configuration evidence. Check its current setup and delivery separately.',
+    'scope', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.verify, EVENT_TOOLS.history]),
+  feature(EVENT_TOOLS.request, tool, 'Request an event subscription', 'subscribe|subscribe to events|new event subscription|set up a trigger|create subscription|configure trigger|change subscription|remove subscription|replace schedule', 'agents',
+    'Propose an approved local event subscription change for review in the requesting conversation’s composer.',
+    'Use the listed request tool with an eligible source and action in the same verified project. Review the exact change, including any requested schedule pause, in the composer.',
+    'The request only proposes the change. The user applies it in Orbit.',
+    'review', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.list, EVENT_TOOLS.verify]),
+  feature(EVENT_TOOLS.verify, tool, 'Verify an event subscription', 'verify subscription|check subscription|confirm trigger|check trigger|verify dependency|trigger status', 'agents',
+    'Check saved local setup and current eligibility for a subscription in the caller’s managed-agent scope.', running,
+    'Use recorded delivery history for evidence of an actual delivery.',
+    'scope', ['managed-triggers', EVENT_TOOLS.list, EVENT_TOOLS.history, EVENT_TOOLS.request]),
+  feature(EVENT_TOOLS.history, tool, 'Read event delivery history', 'delivery history|trigger history|handoff history|event delivery status|recent deliveries|did the trigger fire', 'agents',
+    'Read recorded outcomes for eligible local event deliveries.', running,
+    'History covers recorded local attempts. Verify the subscription separately to check current setup.',
+    'scope', ['managed-triggers', EVENT_TOOLS.verify, EVENT_TOOLS.list, 'managed-failure']),
   feature(PREFERENCES_TOOL, tool, 'How Orbit works', 'configure change settings preferences onboarding defaults behavior automatically close tickets delegation notifications schedule', 'behavior',
     'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
     'Requires confirmation on this Mac. Automatic ticket management allows all six actions, including sharing conversation content and deleting tickets, and covers assigned Linear projects.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL], 3),
@@ -142,20 +177,54 @@ export const CAPABILITY_VERSION = capabilityVersion(CAPABILITIES)
 const byId = new Map<string, Capability>(CAPABILITIES.map(entry => [entry.id, entry]))
 export const capabilityById = (id: string) => byId.get(id)
 
+const automationCapabilities = new Set<string>(['managed-triggers', ...Object.values(EVENT_TOOLS)])
+export const isAutomationCapability = (id: string) => automationCapabilities.has(id)
+
 const words = (text: string) => text.toLowerCase().match(/[a-z0-9]+/g) ?? []
-const index = CAPABILITIES.map(entry => ({
-  entry, title: new Set(words(entry.title)), terms: new Set(words(entry.id + ' ' + entry.synonyms)),
+const stopWords = new Set(['the', 'for', 'and', 'can', 'how', 'with', 'from', 'what', 'this'])
+const phraseStopWords = new Set([...stopWords, 'have', 'please', 'then'])
+const variants = new Map(Object.entries({
+  agents: 'agent', events: 'event', actions: 'action', dependencies: 'dependency', schedules: 'schedule',
+  subscriptions: 'subscription', triggers: 'trigger', reports: 'report', briefings: 'briefing',
+  waits: 'wait', waiting: 'wait', starts: 'start', starting: 'start',
+  finishes: 'finish', finished: 'finish', finishing: 'finish',
+  complete: 'finish', completes: 'finish', completed: 'finish', completion: 'finish',
+  subscribes: 'subscribe', subscribing: 'subscribe',
 }))
+const phraseWords = (tokens: string[]) => tokens.filter(word => word.length >= 3 && !phraseStopWords.has(word))
+  .map(word => variants.get(word) ?? word)
+
+const index = CAPABILITIES.map(entry => {
+  const title = words(entry.title)
+  // Automation phrases carry intent. Individual words like “run” and “wait” do not.
+  const phrases = isAutomationCapability(entry.id) ? entry.synonyms.split('|').map(phrase => {
+    const tokens = phraseWords(words(phrase))
+    return { text: ` ${tokens.join(' ')} `, score: 4 * tokens.length + 2 }
+  }) : []
+  return { entry, title: new Set(title), titleText: title.join(' '), terms: new Set(words(entry.id + ' ' + entry.synonyms)), phrases }
+})
 
 /** Keep local ranking independent of tool presence. A missing prerequisite is itself useful information. */
 export function findCapabilities(topic: string): Capability[] {
-  const terms = new Set(words(topic.slice(0, 512)).filter(word => word.length >= 3 && !['the', 'for', 'and', 'can', 'how', 'with', 'from', 'what', 'this'].includes(word)))
+  const query = topic.slice(0, 512).trim().toLowerCase()
+  const tokens = words(query)
+  const terms = new Set(tokens.filter(word => word.length >= 3 && !stopWords.has(word)))
   if (!terms.size) return []
+  const queryText = tokens.join(' ')
+  const phraseText = ` ${phraseWords(tokens).join(' ')} `
+  const eventCatalogQuery = publicTopic(query) || Object.hasOwn(EVENT_ACTIONS, query)
   // A provider project write is separate from browsing linked work or granting project access.
   const project = terms.has('linear') && (terms.has('project') || terms.has('projects'))
   const tracker = (project || ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word))) &&
     ['create', 'file', 'update', 'close', 'comment', 'complete'].some(word => terms.has(word))
-  return index.map(({ entry, title, terms: aliases }) => {
+  return index.map(({ entry, title, titleText, terms: aliases, phrases }) => {
+    if (entry.id === query || titleText === queryText || (eventCatalogQuery && entry.id === EVENT_TOOLS.catalog))
+      return { entry, score: Infinity }
+    if (phrases.length) {
+      let score = 0
+      for (const phrase of phrases) if (phraseText.includes(phrase.text)) score = Math.max(score, phrase.score)
+      return { entry, score }
+    }
     let score = tracker && entry.id === 'connectors' ? 4 : 0
     for (const word of terms) score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
     return { entry, score }
@@ -172,6 +241,18 @@ export interface CapabilityScope {
   /** Omitted when the caller cannot inspect the current binding, e.g. Settings. */
   exposed?: readonly string[]
   evidence?(id: string): Evidence | undefined
+}
+
+/** Session operations only. Bindings establish which checks can be requested, not an agent's eligibility. */
+export function automationAvailability({ provider, exposed }: CapabilityScope) {
+  const bound = (name: string) => !PROVIDER_TRAITS[provider].local ? false
+    : exposed ? exposed.includes(name) : 'unverified' as const
+  return {
+    explainable: true,
+    configurable: bound(EVENT_TOOLS.request),
+    executable: false, // An approved local event starts the action. There is no session tool to execute it.
+    verifiable: bound(EVENT_TOOLS.verify),
+  }
 }
 
 export function resolveCapability(entry: Capability, scope: CapabilityScope) {

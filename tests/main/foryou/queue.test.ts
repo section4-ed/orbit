@@ -5,20 +5,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { forYouRunHooks, queueTurnEndings, turnKey, type QueueTarget } from '../../../src/main/foryou/queue'
+import { consume, eventBus } from '../../../src/main/automation/dispatch'
+import { consumeTurn, markNewRun, prepareTurn, publishObservedTurns, publishRunTurn, turnKey, type QueueTarget } from '../../../src/main/foryou/queue'
 import { observeFiledRuns, observeTrackedSessions } from '../../../src/main/outside/observe'
 import type { AppState, OutsideSession } from '../../../src/main/outside/sources/types'
-import { SessionWatcher } from '../../../src/main/outside/watcher'
+import { orbitNativeRefs, SessionWatcher } from '../../../src/main/outside/watcher'
+import { msg } from '../helpers'
 import { fakeSource } from '../outside/fakeSources'
 import { dbPath } from '../../../src/main/paths'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
-import { openDb } from '../../../src/main/store/db'
-import { markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } from '../../../src/main/store/external'
+import { openDb, transaction } from '../../../src/main/store/db'
+import { listedSignature, markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { createRun, getRun } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
-import { analyzedOnly, combineHooks, type RunHooks } from '../../../src/main/supervisor'
+import { combineHooks, RunSupervisor, type RunHooks } from '../../../src/main/supervisor'
 import { FOR_YOU_ENABLED_AT_KEY, FOR_YOU_MODE_KEY } from '../../../src/shared/foryou'
 import type { Run } from '../../../src/shared/types'
+import { FakeAdapter } from '../../../src/main/providers/fake'
+
+vi.mock('../../../src/main/tickets/scan', () => ({ scanSessionTickets: vi.fn(async () => ({ tickets: false, routines: false, artifacts: false })) }))
 
 let root: string
 let folder: string
@@ -74,11 +79,35 @@ interface InputRow {
   consumed_at: number | null
 }
 const inputs = () => db.prepare('SELECT * FROM todo_inputs ORDER BY rowid').all() as unknown as InputRow[]
+const deliveries = () => eventBus(db).pending().filter(({ topic }) => topic === 'session.turn.completed')
+const claimTurns = () => {
+  for (const delivery of deliveries()) consume(db, delivery, 'tasks', consumeTurn)
+}
+
+function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history: ProviderHistory, state?: AppState): number {
+  const before = inputs().length
+  publishObservedTurns(db, target, history, state)
+  claimTurns()
+  return inputs().length - before
+}
+
+function reopen(): void {
+  db.close()
+  db = openDb(dbPath())
+}
+
+function fakeSupervisor() {
+  const claude = new FakeAdapter('claude')
+  const codex = new FakeAdapter('codex')
+  const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
+  return { sup, claude, codex }
+}
+
 
 /** A tracked outside session's row and the target that queues for it. */
-function trackedTarget(nativeRef = nextRef()): QueueTarget {
+function trackedTarget(nativeRef = nextRef(), provider: 'claude' | 'codex' = 'claude'): QueueTarget {
   const { id } = upsertExternalSession(db, {
-    provider: 'claude',
+    provider,
     nativeRef,
     folder,
     title: 'Placeholder session',
@@ -86,7 +115,7 @@ function trackedTarget(nativeRef = nextRef()): QueueTarget {
     lastActivityAt: BASE,
     startedAt: null,
   })
-  return { kind: 'session', id, provider: 'claude', nativeRef, title: 'Placeholder session', folder }
+  return { kind: 'session', id, provider, nativeRef, title: 'Placeholder session', folder }
 }
 
 const sessionMark = (id: string) =>
@@ -202,6 +231,42 @@ describe('queueTurnEndings', () => {
     expect(sessionMark(target.id)).toBeNull()
   })
 
+  it('qualifies both delivery and queue deduplication by provider, including Tasks self-exclusion', () => {
+    const ref = nextRef()
+    const claude = trackedTarget(ref)
+    const codex = trackedTarget(ref, 'codex')
+    const history = record([turn(60)])
+    publishObservedTurns(db, claude, history)
+    publishObservedTurns(db, codex, history)
+    expect(new Set(deliveries().map(delivery => delivery.event)).size).toBe(2)
+    claimTurns()
+    expect(inputs().map(row => row.provider)).toEqual(['claude', 'codex'])
+
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'haiku', ref, BASE)
+    expect(orbitNativeRefs(db, 'claude').has(ref)).toBe(true)
+    expect(orbitNativeRefs(db, 'codex').has(ref)).toBe(false)
+    expect(queueTurnEndings(db, claude, record([turn(60), turn(61)]))).toBe(0)
+    expect(queueTurnEndings(db, codex, record([turn(60), turn(61)]))).toBe(1)
+  })
+
+  it('preserves existing IDs, row order, and consumption status when upgrading the input index', () => {
+    const schema = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'todo_inputs'").get()?.sql as string
+    db.exec('DROP TABLE todo_inputs')
+    db.exec(schema.replace('UNIQUE (provider, native_ref, turn_key)', 'UNIQUE (native_ref, turn_key)'))
+    const insert = db.prepare(`INSERT INTO todo_inputs (rowid, id, provider, native_ref, turn_key, final_text, queued_at, consumed_at)
+      VALUES (?, ?, 'claude', ?, ?, 'Placeholder answer', ?, ?)`)
+    const ref = nextRef()
+    insert.run(5, 'saved-input', ref, keyOf(turn(60)), BASE, BASE + 1)
+    insert.run(9, 'pending-input', ref, keyOf(turn(61)), BASE, null)
+    const old = inputs()
+    reopen()
+    expect(inputs()).toEqual(old)
+    expect(db.prepare('SELECT rowid FROM todo_inputs ORDER BY rowid').all()).toEqual([{ rowid: 5 }, { rowid: 9 }])
+    const target = trackedTarget(ref, 'codex')
+    expect(queueTurnEndings(db, target, record([turn(60)]))).toBe(1)
+    expect(inputs().map(row => row.provider)).toEqual(['claude', 'claude', 'codex'])
+  })
+
   it('text is capped at the last 4,000 characters', () => {
     const target = trackedTarget()
     queueTurnEndings(db, target, record([turn(1)]))
@@ -285,6 +350,7 @@ describe('observation', () => {
     expect(inputs()).toEqual([])
     h = record([turn(1), turn(2)])
     await observeTrackedSessions(db, d)
+    claimTurns()
     const rows = inputs()
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({
@@ -296,6 +362,51 @@ describe('observation', () => {
       final_text: 'Placeholder answer 2',
       wrap_up: 'Placeholder wrap-up',
     })
+  })
+
+  it('retains pending inputs across reopen after saving the listed signature and reads no unchanged records', async () => {
+    const target = trackedTarget()
+    const d = {
+      ...deps(async () => record([turn(60), turn(61)]), new Map([['claude', new Map([[target.nativeRef, appState()]])]])),
+      listed: new Set(['claude'] as const),
+    }
+    await observeTrackedSessions(db, d)
+    expect(d.readHistory).toHaveBeenCalledTimes(1)
+    const row = db.prepare('SELECT record_sig FROM external_sessions WHERE id = ?').get(target.id)
+    expect(row?.record_sig).toBe(listedSignature(BASE))
+    expect(inputs()).toEqual([])
+    expect(deliveries()).toHaveLength(2)
+    expect(deliveries().every(delivery => /^[a-f0-9]{64}$/.test(delivery.resultRef))).toBe(true)
+
+    reopen()
+    await observeTrackedSessions(db, d)
+    expect(d.readHistory).toHaveBeenCalledTimes(1)
+    const history = vi.fn()
+    for (const delivery of deliveries()) await prepareTurn(db, delivery.resultRef, history)
+    expect(history).not.toHaveBeenCalled()
+    claimTurns()
+    expect(inputs()).toEqual([
+      expect.objectContaining({ final_text: 'Placeholder answer 60', app_summary: null }),
+      expect.objectContaining({ final_text: 'Placeholder answer 61', wrap_up: 'Placeholder wrap-up' }),
+    ])
+  })
+
+  it('keeps a record due when publishing its turn fails before the signature commits', async () => {
+    const target = trackedTarget()
+    eventBus(db)
+    db.exec(`CREATE TRIGGER fail_completion_publish BEFORE INSERT ON local_events
+      BEGIN SELECT RAISE(ABORT, 'synthetic publication failure'); END`)
+    const d = { ...deps(async () => record([turn(60)])), listed: new Set(['claude'] as const) }
+    expect(await observeTrackedSessions(db, d)).toBe(false)
+    expect(db.prepare('SELECT record_sig FROM external_sessions WHERE id = ?').get(target.id)?.record_sig).toBeNull()
+    expect(sessionMark(target.id)).toBeNull()
+    expect(deliveries()).toEqual([])
+    expect(db.prepare('SELECT count(*) AS n FROM task_turn_results').get()?.n).toBe(0)
+    db.exec('DROP TRIGGER fail_completion_publish')
+    expect(await observeTrackedSessions(db, d)).toBe(true)
+    expect(d.readHistory).toHaveBeenCalledTimes(2)
+    claimTurns()
+    expect(inputs()).toHaveLength(1)
   })
 
   it("a queue failure is logged and the board's observation still records the session", async () => {
@@ -317,6 +428,7 @@ describe('observation', () => {
     await observeTrackedSessions(db, d)
     h = record([turn(1), turn(2)])
     await observeTrackedSessions(db, d)
+    claimTurns()
     expect(inputs()[0]).toMatchObject({ session_title: 'Placeholder ask' })
   })
 
@@ -339,8 +451,24 @@ describe('observation', () => {
     activity += 1_000
     await w.scan()
     w.dispose()
+    claimTurns()
     expect(inputs()).toEqual([expect.objectContaining({ native_ref: nativeRef, final_text: 'Placeholder answer 2', wrap_up: 'Placeholder wrap-up' })])
     expect(JSON.parse(inputs()[0]!.app_summary!)).toMatchObject({ category: 'completed', detail: 'Placeholder detail' })
+  })
+
+  it('carries an outside mark across filing without backfilling turns observed while off', async () => {
+    const target = trackedTarget()
+    setSetting(db, FOR_YOU_MODE_KEY, 'off')
+    await observeTrackedSessions(db, deps(async () => record([turn(60), turn(61)])))
+    const run = createRun(db, {
+      instruction: 'Placeholder filed run', provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+    })
+    db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(target.nativeRef, run.id)
+    expect(markFiled(db, target.id, run.id)).toBe(true)
+    setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+    await observeFiledRuns(db, deps(async () => record([turn(60), turn(61), turn(62)])))
+    claimTurns()
+    expect(inputs()).toEqual([expect.objectContaining({ final_text: 'Placeholder answer 62' })])
   })
 
   it('observeFiledRuns queues a filed run', async () => {
@@ -358,6 +486,7 @@ describe('observation', () => {
     expect(inputs()).toEqual([])
     h = record([turn(1), turn(2)])
     await observeFiledRuns(db, d)
+    claimTurns()
     expect(inputs()).toEqual([
       expect.objectContaining({ native_ref: nativeRef, session_title: 'Placeholder filed run', folder, final_text: 'Placeholder answer 2' }),
     ])
@@ -373,101 +502,168 @@ describe('Orbit runs', () => {
     return getRun(db, run.id)!
   }
 
-  it('passes the stored Codex turn id to the next Tasks read, including same-second answers', async () => {
+  it('uses the previous Codex turn as a read boundary and distinguishes same-second turns', async () => {
     const run = { ...newRun(nextRef()), provider: 'codex' as const }
     const first = turn(61, { turnId: 'first' })
     const second = turn(61, { turnId: 'second', assistantFinal: 'Second answer' })
-    const readHistory = vi.fn().mockResolvedValueOnce(record([first])).mockResolvedValueOnce(record([first, second]))
-    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
-    hooks.onRunStarted!(run)
-    hooks.onTurnCompleted!(run, 1)
-    await vi.waitFor(() => expect(inputs()).toHaveLength(1))
-    hooks.onTurnCompleted!(run, 2)
-    await vi.waitFor(() => expect(inputs()).toHaveLength(2))
-    expect(readHistory).toHaveBeenLastCalledWith('codex', run.nativeRef, 'first')
+    const history = vi.fn().mockResolvedValue(record([first, second]))
+    markNewRun(db, run)
+    transaction(db, () => publishRunTurn(db, run, 1, { turnId: 'first', completedAt: first.endedAt! }))
+    const prior = deliveries()[0]!
+    await prepareTurn(db, prior.resultRef, history)
+    await prepareTurn(db, prior.resultRef, history)
+    expect(history).toHaveBeenCalledTimes(1)
+    expect(history).toHaveBeenLastCalledWith('codex', run.nativeRef)
+    claimTurns()
+    expect(inputs()).toHaveLength(1)
+    transaction(db, () => publishRunTurn(db, run, 2, { turnId: 'second', completedAt: second.endedAt! }))
+    await prepareTurn(db, deliveries()[0]!.resultRef, history)
+    expect(history).toHaveBeenCalledTimes(2)
+    expect(history).toHaveBeenLastCalledWith('codex', run.nativeRef, 'first')
+    claimTurns()
+    expect(inputs()).toHaveLength(2)
   })
 
-  it("a new run's first completed turn is queued, read through its adapter", async () => {
-    const nativeRef = nextRef()
-    const h = record([turn(1)])
-    const readHistory = vi.fn(async () => h)
-    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
-    const run = newRun(null)
-    hooks.onRunStarted!(run)
-    db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
-    hooks.onTurnCompleted!(getRun(db, run.id)!, 1)
-    await vi.waitFor(() => expect(inputs()).toHaveLength(1))
-    expect(readHistory).toHaveBeenCalledWith('claude', nativeRef)
-    expect(inputs()[0]).toMatchObject({ native_ref: nativeRef, session_title: 'Placeholder run', final_text: 'Placeholder answer 1' })
+  it('recovers the live provider read after reopen and rolls back a failed claim', async () => {
+    const { sup, claude } = fakeSupervisor()
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+    const endedAt = new Date().toISOString()
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Placeholder answer 61', final: true })
+    claude.emit(run.id, { type: 'turn.completed', completedAt: endedAt })
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('idle')
+    expect(deliveries()).toHaveLength(1)
+    expect(inputs()).toEqual([])
+    expect(claude.callsOf('readHistory')).toHaveLength(0)
+
+    reopen()
+    const delivery = deliveries()[0]!
+    expect(() => claimTurns()).toThrow('has not been prepared')
+    expect(deliveries()).toHaveLength(1)
+    const history = vi.fn().mockRejectedValueOnce(new Error('Placeholder unreadable'))
+      .mockResolvedValueOnce(record([turn(60)]))
+      .mockResolvedValue(record([turn(61, { endedAt })]))
+    await expect(prepareTurn(db, delivery.resultRef, history)).rejects.toThrow('Placeholder unreadable')
+    await expect(prepareTurn(db, delivery.resultRef, history)).rejects.toThrow('answer has not landed')
+    expect(deliveries()).toHaveLength(1)
+    await prepareTurn(db, delivery.resultRef, history)
+    expect(history).toHaveBeenCalledTimes(3)
+    expect(history).toHaveBeenLastCalledWith('claude', run.nativeRef)
+    expect(() => consume(db, delivery, 'tasks', (db, ref) => {
+      consumeTurn(db, ref)
+      throw new Error('Synthetic interruption')
+    })).toThrow('Synthetic interruption')
+    expect(inputs()).toEqual([])
+    reopen()
+    claimTurns()
+    expect(inputs()).toEqual([expect.objectContaining({ native_ref: run.nativeRef, final_text: 'Placeholder answer 61' })])
+    expect(deliveries()).toEqual([])
+    expect(db.prepare('SELECT count(*) AS n FROM task_turn_results').get()?.n).toBe(0)
   })
 
-  it('while Tasks is off a run\'s record is not read, and turning it back on queues only turns after', async () => {
-    const nativeRef = nextRef()
-    const h = { current: record([turn(61)]) }
-    const readHistory = vi.fn(async () => h.current)
-    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
-    const run = newRun(nativeRef)
-    hooks.onRunStarted!(run)
+  it('reuses the history already read to reconcile a confirmed completion on restart', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
-      vi.setSystemTime(BASE + 61_500)
-      setSetting(db, FOR_YOU_MODE_KEY, 'off')
-      hooks.onTurnCompleted!(getRun(db, run.id)!, 1)
+      vi.setSystemTime(BASE + 60_500)
+      const run = await fakeSupervisor().sup.startRun('claude', msg('Placeholder ask'), { folder })
+      reopen()
+      vi.setSystemTime(BASE + 62_000)
+      const { sup, claude } = fakeSupervisor()
+      claude.history.set(run.nativeRef!, record([turn(61, { userText: 'Placeholder ask' })]))
+      await sup.reconcileAfterRestart()
+      expect(getRun(db, run.id)?.status).toBe('idle')
+      expect(claude.callsOf('readHistory')).toHaveLength(1)
+      expect(deliveries()).toHaveLength(1)
+      const readHistory = vi.fn()
+      await prepareTurn(db, deliveries()[0]!.resultRef, readHistory)
       expect(readHistory).not.toHaveBeenCalled()
-      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
-      h.current = record([turn(61), turn(62)])
-      hooks.onTurnCompleted!(getRun(db, run.id)!, 2)
-      await vi.waitFor(() => expect(inputs()).toHaveLength(1))
-      expect(inputs()[0]).toMatchObject({ final_text: 'Placeholder answer 62' })
+      claimTurns()
+      expect(inputs()).toEqual([expect.objectContaining({ native_ref: run.nativeRef, final_text: 'Placeholder answer 61' })])
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('a run without a native ref is skipped', () => {
-    const readHistory = vi.fn(async () => record([turn(1)]))
-    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
-    hooks.onTurnCompleted!(newRun(null), 1)
-    expect(readHistory).not.toHaveBeenCalled()
+  it('rolls the run status and completion event back together with publication', async () => {
+    const { sup, claude } = fakeSupervisor()
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Placeholder answer', final: true })
+    expect(() => transaction(db, () => {
+      claude.emit(run.id, { type: 'turn.completed' })
+      expect(deliveries()).toHaveLength(1)
+      throw new Error('Synthetic interruption')
+    })).toThrow('Synthetic interruption')
+    expect(deliveries()).toEqual([])
+    expect(getRun(db, run.id)?.status).toBe('running')
+    expect(db.prepare("SELECT 1 FROM events WHERE run_id = ? AND type = 'turn.completed'").get(run.id)).toBeUndefined()
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(deliveries()).toHaveLength(1)
+    expect(getRun(db, run.id)?.hasOutput).toBe(true)
   })
 
-  it("the ChatGPT dot's turns never feed Tasks: its record is not read, nothing is queued or marked", async () => {
-    const readHistory = vi.fn(async () => record([turn(61), turn(62)]))
-    // As the app wires them: the hooks hear only of runs whose turns Orbit analyzes.
-    const hooks = analyzedOnly(forYouRunHooks(db, { readHistory, log: vi.fn() }))
-    const created = createRun(db, { instruction: 'Placeholder note', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
-    db.prepare("UPDATE runs SET native_ref = 'room-1' WHERE id = ?").run(created.id)
-    const run = getRun(db, created.id)!
-    hooks.onRunStarted!(run)
-    hooks.onTurnCompleted!(run, 1)
-    // The hooks ask for a run's record before they return, and queue only once it is read: no read now is no read ever.
-    expect(readHistory).not.toHaveBeenCalled()
-    // Even read directly, its record queues nothing and leaves no mark.
-    expect(queueTurnEndings(db, { kind: 'run', id: run.id, provider: 'dot', nativeRef: 'room-1', title: 'Pip', folder }, record([turn(63)]))).toBe(0)
-    expect(inputs()).toEqual([])
+  it('while Tasks is off, a run publishes nothing and the next record read skips its turns', async () => {
+    const run = newRun(nextRef())
+    const readHistory = vi.fn(async () => record([turn(61), turn(62), turn(63)]))
+    markNewRun(db, run)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 61_500)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      transaction(db, () => publishRunTurn(db, run, 1, {}))
+      expect(deliveries()).toEqual([])
+      expect(readHistory).not.toHaveBeenCalled()
+      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+      vi.setSystemTime(BASE + 62_500)
+      transaction(db, () => publishRunTurn(db, run, 2, {}))
+      await prepareTurn(db, deliveries()[0]!.resultRef, readHistory)
+      claimTurns()
+      expect(readHistory).toHaveBeenCalledTimes(1)
+      expect(inputs()).toEqual([expect.objectContaining({ final_text: 'Placeholder answer 62' })])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('can resolve a delayed eligible turn after the off-mode mark moves past it', async () => {
+    const run = newRun(nextRef())
+    markNewRun(db, run)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 61_500)
+      transaction(db, () => publishRunTurn(db, run, 1, {}))
+      vi.setSystemTime(BASE + 62_500)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      transaction(db, () => publishRunTurn(db, run, 2, {}))
+      const readHistory = vi.fn(async () => record([turn(61), turn(62), turn(63)]))
+      await prepareTurn(db, deliveries()[0]!.resultRef, readHistory)
+      claimTurns()
+      expect(inputs()).toEqual([expect.objectContaining({ final_text: 'Placeholder answer 61' })])
+      expect(db.prepare('SELECT followups_through AS mark FROM runs WHERE id = ?').get(run.id)?.mark)
+        .toBe(JSON.stringify({ key: null, endedAt: iso(BASE + 62_500) }))
+      expect(readHistory).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not publish failed, interrupted or unbound turns', async () => {
+    const { sup, claude } = fakeSupervisor()
+    const interrupted = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+    claude.emit(interrupted.id, { type: 'message', role: 'assistant', text: 'Interrupted', final: true })
+    claude.emit(interrupted.id, { type: 'turn.completed', interrupted: true })
+    const failed = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+    claude.emit(failed.id, { type: 'run.failed', message: 'Placeholder failure' })
+    transaction(db, () => publishRunTurn(db, newRun(null), 1, {}))
+    expect(deliveries()).toEqual([])
+  })
+
+  it.each(['dot', 'copilot'] as const)('does not publish or mark %s turns', (provider) => {
+    const run = { ...newRun(nextRef()), provider }
+    markNewRun(db, run)
+    transaction(db, () => publishRunTurn(db, run, 1, {}))
+    expect(queueTurnEndings(db, { kind: 'run', id: run.id, provider, nativeRef: run.nativeRef!, title: run.title, folder }, record([turn(63)]))).toBe(0)
+    expect(deliveries()).toEqual([])
     expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
-  })
-
-  it('skips Copilot turns in both the run hooks and the history queue', () => {
-    const readHistory = vi.fn(async () => record([turn(61)]))
-    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
-    const run = { ...newRun(nextRef()), provider: 'copilot' as const }
-    hooks.onRunStarted!(run)
-    hooks.onTurnCompleted!(run, 1)
-    expect(readHistory).not.toHaveBeenCalled()
-    const target = { ...trackedTarget(), provider: run.provider }
-    expect(queueTurnEndings(db, target, record([turn(61)]))).toBe(0)
-    expect(inputs()).toEqual([])
-    expect(sessionMark(target.id)).toBeNull()
-    expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
-  })
-
-  it('a history read that fails is logged and queues nothing', async () => {
-    const log = vi.fn()
-    const hooks = forYouRunHooks(db, { readHistory: async () => { throw new Error('Placeholder failure') }, log })
-    hooks.onTurnCompleted!(newRun(nextRef()), 1)
-    await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('Placeholder failure')))
-    expect(inputs()).toEqual([])
   })
 
   it('combineHooks calls each hook in order, and one that throws does not stop the rest', () => {

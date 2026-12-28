@@ -79,6 +79,8 @@ export async function answerTyped(deps: TypedAnswerDeps, runId: string, text: st
   if (getRun(db, runId)?.stopping) return false
   const managed = managedRequests(db).get(runId)
   const request = managed && managed.expiresAt > Date.now() ? managed.view.id : undefined
+  // Connections can disclose a report to another provider. Require the specific review button.
+  if (accept && request && (managed?.view.event || managed?.view.disconnected?.length)) return false
   const starts = startProposals(db, runId)
   const approvals = listOpenPendingForRun(db, runId)
   if (!request && !starts.length && !approvals.length) return false

@@ -28,6 +28,7 @@ import { uuidV7 } from './providers/codex/adapter'
 import { DOT_CONNECTION_CHANGED, sameDotDestination } from './providers/dot/adapter'
 import { assertNotStopped, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, MessageNotDispatchedError, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestChangedError, RequestGoneError, SignInBeforeStartError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError, type DeliveryGuard } from './providers/types'
 import type { DotDestination, NormalizedEvent, OutgoingMessage, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
+import { markNewRun, publishObservedTurns, publishRunTurn, runTarget } from './foryou/queue'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
 import { serialByKey } from './serial'
@@ -76,11 +77,16 @@ import { cancelManagedReview } from './managedRequests'
 import { finishManagedTurn, type SettledTurn } from './store/managedAttempts'
 import { directoryKey, realOrResolved } from './paths'
 import { isMissing } from './fsErrors'
-import { afterCommit, stmt, transaction } from './store/db'
+import { afterCommit, onRollback, stmt, transaction } from './store/db'
 import { hasCompletedTurn, retryUserMessages } from './store/retryHistory'
+import { interruptedTaskSendFailures, isLinkedTaskSend, releaseUndispatchedTaskSends, settleTaskSendDispatch, taskSendDispatched } from './store/taskGroups'
 import { launchDirectory } from './tickets/policy'
 import { unlessAborted, waitAtMost, withDeadline } from './timeout'
 import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry, type SendHandle } from './outbox'
+
+export interface TaskGroupDeliveryGuard extends DeliveryGuard {
+  taskGroupSend: true
+}
 
 export interface StartOptions {
   model?: string
@@ -209,6 +215,7 @@ interface RestartCheck {
   /** The record as found; an unreadable one (a read that failed or timed out) is not a check and is retried. */
   record: RecoveryRecord
   stored: StoredUserTurn
+  recoveredHistory?: ProviderHistory
 }
 
 /**
@@ -528,6 +535,14 @@ export class RunSupervisor {
    * on by its own rules (resumeHeld), so a run idle now sends the first message that waited for it.
    */
   async reconcileAfterRestart(): Promise<void> {
+    if (this.quitting) return
+    transaction(this.db, () => {
+      releaseUndispatchedTaskSends(this.db)
+      for (const id of interruptedTaskSendFailures(this.db)) {
+        setRunStatus(this.db, id, 'interrupted', { error: CLOSED_WHILE_ACTIVE, allowTerminal: true })
+        settleTaskSendDispatch(this.db, id)
+      }
+    })
     const runs = runsToReconcile(this.db, CLOSED_WHILE_ACTIVE, Date.now() - RECOVERY_WINDOW_MS)
     const keepers = await listKeepers().catch((err: unknown): string[] => {
       console.warn(`[orbit] could not list run keepers: ${errorMessage(err)}`)
@@ -955,11 +970,12 @@ export class RunSupervisor {
       }
     }
     const stored = lastUserTurn(this.db, run.id)
-    return { outcome: reconcileRun(stored, history), record: history ? 'found' : 'missing', stored }
+    const outcome = reconcileRun(stored, history)
+    return { outcome, record: history ? 'found' : 'missing', stored, ...(outcome.kind === 'recovered' && history && { recoveredHistory: history }) }
   }
 
   /** Applies one reconcile outcome; returns the turn to announce (a recovered turn announces as completed). */
-  private settleAfterRestart(run: Run, { outcome, record, stored }: RestartCheck): TurnEnd | null {
+  private settleAfterRestart(run: Run, { outcome, record, stored, recoveredHistory }: RestartCheck): TurnEnd | null {
     // An unreadable record leaves the run unchecked, so the next launch within the window reads it again.
     if (record !== 'unreadable') markRecoveryChecked(this.db, run.id)
     // The log notes a record that is missing or unreadable, once per change; a run with no note had it found.
@@ -973,12 +989,24 @@ export class RunSupervisor {
       // A recovered Gemini transcript has text but no stop reason to confirm success.
       finishManagedTurn(this.db, run.id, 'completed', this.opts.onManagedTurn,
         run.provider === 'codex' ? outcome : { unconfirmed: run.provider === 'gemini' })
-      return { runId: run.id, uptoSeq: lastEventSeq(this.db, run.id), completed: true }
+      const uptoSeq = lastEventSeq(this.db, run.id)
+      const target = runTarget(run)
+      if (target && recoveredHistory && run.provider !== 'gemini') {
+        const matched = recoveredHistory.turns.findLastIndex(turn =>
+          turn.status === 'completed' && (outcome.turnId ? turn.turnId === outcome.turnId : turn.assistantFinal === outcome.assistantFinal))
+        if (matched >= 0 && recoveredHistory.turns[matched]!.endedAt !== null) {
+          publishObservedTurns(this.db, target, { ...recoveredHistory, turns: recoveredHistory.turns.slice(0, matched + 1) })
+        } else {
+          publishRunTurn(this.db, run, uptoSeq, outcome, true)
+        }
+      }
+      return { runId: run.id, uptoSeq, completed: true }
     }
     if (outcome.kind === 'delivery_uncertain') {
-      // The run's first message is sent again as a fresh start; a later one needs the session holding the turns
-      // before it, so with no record it cannot be sent again at all.
-      const resend = stored.requiresFreshInputs || (!stored.isFirst && record === 'missing') ? 'none' : stored.isFirst ? 'fresh' : undefined
+      // Group sends without a marker are also uncertain. A later reply with a missing record has no session to resume.
+      const canRetry = !stored.requiresFreshInputs &&
+        (stored.isFirst ? !isLinkedTaskSend(this.db, run.id) : record !== 'missing')
+      const resend = canRetry ? (stored.isFirst ? 'fresh' : undefined) : 'none'
       // An uncertain delivery is of the stored last user message, so there is one.
       this.recordUncertain(run.id, outcome.text, { resend, messageSeq: stored.lastUserSeq! })
     }
@@ -1320,7 +1348,7 @@ export class RunSupervisor {
     const guard = opts.beforeFirstWrite
     guard?.()
     const firstMessage = withRequestId(provider, { ...message, text: (opts.firstMessage ?? instruction) + (guard?.reportContext ?? '') }, guard)
-    const run = transaction(this.db, () => {
+    const { run, seq } = transaction(this.db, () => {
       const created = createRun(this.db, {
         instruction,
         untitled: attachmentsTitle(message.images),
@@ -1333,23 +1361,24 @@ export class RunSupervisor {
         extraFolders,
         parentRef: opts.parentRef ?? null,
       })
+      markNewRun(this.db, created)
+      // The first user message is what the agent receives: the instruction, or the prepared first message, with the
+      // message's images.
+      const seq = appendEvent(this.db, created.id, {
+        type: 'message',
+        role: 'user',
+        text: firstMessage.text,
+        final: true,
+        ...withImages(message.images),
+        ...(guard?.requiresFreshInputs && { requiresFreshInputs: true }),
+        ...(opts.forkFrom ? { forkedFrom: opts.forkFrom.nativeRef } : {}),
+        ...withCommand(message),
+        ...composerRequestField(message),
+        ...(message.homeComposer && { homeComposer: true as const, homeCopilotGrant: message.homeCopilotGrant }),
+        ...requestIdField(firstMessage),
+      })
       opts.onCreated?.(created)
-      return created
-    })
-    // The first user message is what the agent receives: the instruction, or the prepared first message, with the
-    // message's images.
-    const seq = appendEvent(this.db, run.id, {
-      type: 'message',
-      role: 'user',
-      text: firstMessage.text,
-      final: true,
-      ...withImages(message.images),
-      ...(guard?.requiresFreshInputs && { requiresFreshInputs: true }),
-      ...(opts.forkFrom ? { forkedFrom: opts.forkFrom.nativeRef } : {}),
-      ...withCommand(message),
-      ...composerRequestField(message),
-      ...(message.homeComposer && { homeComposer: true as const, homeCopilotGrant: message.homeCopilotGrant }),
-      ...requestIdField(firstMessage),
+      return { run: created, seq }
     })
     this.expectFirstOutput(run.id, seq)
     this.broadcast(run.id)
@@ -1385,6 +1414,7 @@ export class RunSupervisor {
     let ended: TurnEnd | null = null
     let creating = true
     const signal = delivery?.startSignal ? AbortSignal.any([handle.signal, delivery.startSignal]) : handle.signal
+    const taskGroupSend = delivery && 'taskGroupSend' in delivery && delivery.taskGroupSend === true
     try {
       const guard = await this.enterFolder(run, 'launch', signal, () => {
         beforeCreate?.()
@@ -1407,8 +1437,17 @@ export class RunSupervisor {
       if (setNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
+      if (taskGroupSend) settleTaskSendDispatch(this.db, run.id)
     } catch (err) {
-      ended = this.startFailed(run.id, message.text, seq, err, !!delivery?.requiresFreshInputs || !!delivery?.startSignal?.aborted)
+      const refusedBeforeSend = err instanceof MessageNotDispatchedError || err instanceof SignInBeforeStartError || err instanceof StoppedBeforeSendError
+      const requiresFreshInputs = !!delivery?.requiresFreshInputs || !!delivery?.startSignal?.aborted
+      if (taskGroupSend && taskSendDispatched(this.db, run.id)) {
+        ended = transaction(this.db, () => {
+          const end = this.startFailed(run.id, message.text, seq, err, requiresFreshInputs, !refusedBeforeSend)
+          settleTaskSendDispatch(this.db, run.id)
+          return end
+        })
+      } else ended = this.startFailed(run.id, message.text, seq, err, requiresFreshInputs)
       if (beforeWrite || err instanceof MessageNotDispatchedError) {
         if (entry) {
           this.outbox.remove(run.id, entry)
@@ -1437,13 +1476,20 @@ export class RunSupervisor {
    * A run's start (startRun, startFresh) did not go: the run fails, except when a Stop kept its first message (`text`,
    * as recorded, event `seq`) from the session. Then nothing reached it, and the log says so with an uncertain delivery that Send
    * again starts fresh; the Stop settles the run, or, when none is under way, the run is interrupted here.
+   * An ambiguous task-group send stays interrupted so the task cannot be sent into another run.
    */
-  private startFailed(runId: string, text: string, seq: number, err: unknown, requiresFreshInputs: boolean): TurnEnd | null {
+  private startFailed(runId: string, text: string, seq: number, err: unknown, requiresFreshInputs: boolean, uncertainTaskSend = false): TurnEnd | null {
     if (requiresFreshInputs) this.recordUncertain(runId, text, { resend: 'none', messageSeq: seq })
     else if (err instanceof SignInBeforeStartError && !this.requireRun(runId).nativeRef) {
       this.recordUncertain(runId, text, { resend: 'fresh', messageSeq: seq })
     } else if (err instanceof MessageNotDispatchedError) {
       this.recordUncertain(runId, text, { resend: this.requireRun(runId).nativeRef ? undefined : 'none', messageSeq: seq })
+    }
+    if (uncertainTaskSend) {
+      const current = this.requireRun(runId)
+      return isActive(current.status) || current.status === 'failed'
+        ? this.transition(current, 'interrupted', { error: errorMessage(err), allowTerminal: true })
+        : null
     }
     if (!(err instanceof StoppedBeforeSendError)) return this.fail(this.requireRun(runId), err)
     if (!requiresFreshInputs) this.recordUncertain(runId, text, { resend: 'fresh', messageSeq: seq })
@@ -1960,6 +2006,11 @@ export class RunSupervisor {
       const open = openDeliveryMessage(this.db, runId)
       return open === null || (deliverySeq !== undefined && open.seq !== deliverySeq) ? null : open
     }
+    const assertCanReplay = (run: Run, resend: 'fresh' | 'none' | undefined) => {
+      if (resend === 'none' || (resend === 'fresh' && run.error === CLOSED_WHILE_ACTIVE && isLinkedTaskSend(this.db, run.id)))
+        throw new Error(START_NEW_RUN)
+      if (resend !== 'fresh') this.assertResumable(run)
+    }
     if (action === 'resend') {
       this.assertOpen()
       this.outbox.assertOpen(runId)
@@ -1967,8 +2018,7 @@ export class RunSupervisor {
       const open = chosen()
       if (open === null) return { ok: false }
       const run = this.requireRun(runId)
-      if (open.event.resend === 'none') throw new Error(START_NEW_RUN)
-      if (open.event.resend !== 'fresh') this.assertResumable(run)
+      assertCanReplay(run, open.event.resend)
     }
     // A resend is on its way from here to its end, as continueRun's send: a Stop begun during the check, even one done
     // by its end, refuses it, and the run's folders cannot change until it is sent (folderChangeBusy).
@@ -1989,8 +2039,7 @@ export class RunSupervisor {
         const open = chosen()
         if (open === null) return null
         const { resend } = open.event
-        if (action === 'resend' && resend === 'none') throw new Error(START_NEW_RUN)
-        if (action === 'resend' && resend !== 'fresh') this.assertResumable(run)
+        if (action === 'resend') assertCanReplay(run, resend)
         const savedMessageSeq = open.event.savedForRetry ? open.event.messageSeq : undefined
         const resolvedSeq = action === 'resend' && savedMessageSeq !== undefined ? undefined
           : appendEvent(this.db, runId, { type: 'delivery.resolved', savedMessageSeq })
@@ -2661,7 +2710,9 @@ export class RunSupervisor {
         finishManagedTurn(this.db, run.id, status, this.opts.onManagedTurn, { message: opts.error })
       return changed
     })
-    if (!isActive(status)) this.finalSeen.delete(run.id)
+    if (!isActive(status)) {
+      if (this.finalSeen.delete(run.id)) onRollback(this.db, () => this.finalSeen.add(run.id))
+    }
     // A turn starting in Orbit: the jobs its record showed between turns are read again once it ends, never shown stale.
     else if (moved && !isActive(run.status)) clearDrivenJobs(this.db, run.id)
     if (!moved || !isActive(run.status) || isActive(status)) return null
@@ -2818,9 +2869,11 @@ export class RunSupervisor {
     const { cardMoved, seq, ended } = transaction(this.db, () => {
       const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged)
       const seq = appendEvent(this.db, runId, e)
+      const expectsAnswer = e.type === 'turn.completed' && (this.finalSeen.has(runId) || e.hadFinal === true)
       const ended = this.applyRecorded(run, e)
       // A replay can report several ends. An earlier unmatched end can move the session's status without settling this prompt.
       if (e.type === 'turn.completed') {
+        if (ended?.completed && !e.interrupted && !run.stopping) publishRunTurn(this.db, run, seq, e, expectsAnswer)
         finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', this.opts.onManagedTurn, e)
       } else if (e.type === 'run.failed') {
         finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)

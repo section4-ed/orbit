@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { errorMessage } from '../../shared/errors'
 import { FOR_YOU_ENABLED_AT_KEY } from '../../shared/foryou'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { runDisplayTitle } from '../../shared/runs'
 import type { Provider, Run } from '../../shared/types'
+import { publishPrivate } from '../automation/dispatch'
 import type { AppState } from '../outside/sources/types'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
-import { stmt, transaction } from '../store/db'
-import { getMark, type Mark, queueInput, setMark } from '../store/followups'
+import { stmt, transaction } from '../store/sqlite'
+import { getMark, type Mark, type NewTodoInput, queueInput, setMark } from '../store/followups'
+import { USER_EVENTS, USER_MESSAGE } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
-import type { RunHooks } from '../supervisor'
 import { readForYouMode } from './settings'
 
 /** A queued turn's answer keeps at most this many characters, from the end (where the outcome usually is). */
@@ -59,8 +59,9 @@ function enabledAt(db: DatabaseSync): number {
   return now
 }
 
-const isForYouSession = (db: DatabaseSync, nativeRef: string): boolean =>
-  stmt(db, 'SELECT 1 FROM for_you_session WHERE native_ref = ?').get(nativeRef) !== undefined
+const eligible = (db: DatabaseSync, { provider, nativeRef }: QueueTarget): boolean =>
+  PROVIDER_TRAITS[provider].analyzed &&
+  !stmt(db, 'SELECT 1 FROM for_you_session WHERE provider = ? AND native_ref = ?').get(provider, nativeRef)
 
 interface Ending {
   turn: ProviderHistoryTurn & { assistantFinal: string; endedAt: string }
@@ -104,6 +105,10 @@ export function historyThrough(db: DatabaseSync, target: QueueTarget, importedTh
     // A damaged mark must not block observation. The queue reports the failure after the read.
     return
   }
+  return codexBoundary(mark, importedThrough)
+}
+
+function codexBoundary(mark: Mark | null | undefined, importedThrough?: number | null): string | number | undefined {
   if (!mark?.endedAt) return
   if (importedThrough == null && mark.turnId) return mark.turnId
   return Math.min(Date.parse(mark.endedAt), importedThrough ?? Infinity)
@@ -111,100 +116,160 @@ export function historyThrough(db: DatabaseSync, target: QueueTarget, importedTh
 
 const NO_MARK: Mark = { key: null, endedAt: null }
 
-/**
- * Queues the history's completed turns that came after the target's mark (followups_through) as todo_inputs for the
- * Tasks session, and moves the mark to the newest. On the first sighting, the turns that ended at or after the
- * moment Tasks was first enabled (foryou.enabled_at) are queued and older ones are only marked: no backfill, and
- * no lost first turn of a session that started since. Interrupted, failed and in-progress turns are skipped, and
- * so is a completed turn with no recorded end (its key would change once the end is recorded). The app's summary
- * and wrap-up describe the session's latest turn, so they ride on the newest queued turn only, and only when it is
- * the record's last. While Tasks is off nothing is queued but the mark still advances, so turning it back on never
- * backfills; the Tasks session's own record, and those of a provider whose turns Orbit does not analyze (the dot's,
- * PROVIDER_TRAITS), are never queued or marked. Unique on (native_ref, turn_key), so a re-read queues nothing twice.
- * Returns how many were queued.
- */
-export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history: ProviderHistory, appState?: AppState): number {
-  if (!PROVIDER_TRAITS[target.provider].analyzed || isForYouSession(db, target.nativeRef)) return 0
-  const off = readForYouMode(db) === 'off'
-  const since = off ? null : enabledAt(db)
-  return transaction(db, () => {
-    const mark = getMark(db, target)
-    if (mark === null) return 0
-    let fresh: Ending[]
-    let newest: Ending | undefined
-    if (mark === undefined) {
-      // A first sighting queues what ended since Tasks was enabled (nothing while off) and marks the rest.
-      const endings = endingsAfter(history, NO_MARK)
-      newest = endings.at(-1)
-      fresh = since === null ? [] : endings.filter((e) => Date.parse(e.turn.endedAt) >= since)
-      if (fresh.length === 0) {
-        setMark(db, target, markOf(newest))
-        return 0
-      }
-    } else {
-      fresh = endingsAfter(history, mark)
-      newest = fresh.at(-1)
-      if (!newest) return 0
+interface ReadyTurn {
+  inputs: NewTodoInput[]
+  queuedAt: number
+}
+
+interface PendingRunTurn {
+  target: QueueTarget
+  mark: Mark | undefined
+  since: number
+  queuedAt: number
+  completedAt: number
+  seq: number
+  expectsAnswer: boolean
+  turnId?: string
+}
+
+type TurnResult = ReadyTurn | PendingRunTurn
+
+const resultId = (...parts: (string | number)[]): string =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+
+function publishTurn(db: DatabaseSync, id: string, result: TurnResult): void {
+  stmt(db, 'INSERT INTO task_turn_results (id, payload) VALUES (?, ?) ON CONFLICT (id) DO NOTHING').run(id, JSON.stringify(result))
+  publishPrivate(db, 'session.turn.completed', id, id)
+}
+
+/** The mark covers what was seen, including work old enough to skip or observed while Tasks was off. */
+function turnInputs(target: QueueTarget, history: ProviderHistory, previous: Mark | undefined, since: number | null, state?: AppState) {
+  const endings = endingsAfter(history, previous ?? NO_MARK)
+  if (previous && !endings.length) return { mark: undefined, inputs: [] }
+  const mark = markOf(endings.at(-1))
+  if (since === null) return { mark, inputs: [] }
+  const fresh = previous ? endings : endings.filter(({ turn }) => Date.parse(turn.endedAt) >= since)
+  const inputs = fresh.map((ending, index): NewTodoInput => {
+    const app = index === fresh.length - 1 && ending.index === history.turns.length - 1 ? state : undefined
+    return {
+      provider: target.provider,
+      native_ref: target.nativeRef,
+      turn_key: ending.key,
+      session_title: target.title,
+      folder: target.folder,
+      final_text: ending.turn.assistantFinal.slice(-FINAL_TEXT_MAX),
+      app_summary: app?.summary ? JSON.stringify(app.summary) : null,
+      wrap_up: app?.wrapUp ?? null,
     }
-    const moved = markOf(newest)
-    // While off, the mark still moves: turning Tasks back on never backfills what finished meanwhile.
-    if (off) {
-      setMark(db, target, moved)
-      return 0
+  })
+  return { mark, inputs }
+}
+
+/** Publishes confirmed turns from an already-read history in the transaction saving that observation. */
+export function publishObservedTurns(db: DatabaseSync, target: QueueTarget, history: ProviderHistory, state?: AppState): void {
+  if (!eligible(db, target)) return
+  transaction(db, () => {
+    const previous = getMark(db, target)
+    if (previous === null) return
+    const since = readForYouMode(db) === 'off' ? null : enabledAt(db)
+    const { inputs, mark } = turnInputs(target, history, previous, since, state)
+    const queuedAt = Date.now()
+    for (const input of inputs) {
+      if (stmt(db, 'SELECT 1 FROM todo_inputs WHERE provider = ? AND native_ref = ? AND turn_key = ?')
+        .get(input.provider, input.native_ref, input.turn_key)) continue
+      publishTurn(db, resultId('observed', input.provider, input.native_ref, input.turn_key), { inputs: [input], queuedAt })
     }
-    const now = Date.now()
-    const last = history.turns.length - 1
-    let queued = 0
-    for (const [i, e] of fresh.entries()) {
-      const app = i === fresh.length - 1 && e.index === last ? appState : undefined
-      const input = {
-        provider: target.provider,
-        native_ref: target.nativeRef,
-        turn_key: e.key,
-        session_title: target.title,
-        folder: target.folder,
-        final_text: e.turn.assistantFinal.slice(-FINAL_TEXT_MAX),
-        app_summary: app?.summary ? JSON.stringify(app.summary) : null,
-        wrap_up: app?.wrapUp ?? null,
-      }
-      if (queueInput(db, input, randomUUID(), now)) queued++
-    }
-    setMark(db, target, moved)
-    return queued
+    if (mark) setMark(db, target, mark)
   })
 }
 
-export interface ForYouHookDeps {
-  /** The run's provider record, read through its adapter. */
-  readHistory(provider: Provider, nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
-  log(message: string): void
+/** Marks a freshly started Orbit run before it can receive any provider events. */
+export function markNewRun(db: DatabaseSync, run: Run): void {
+  if (PROVIDER_TRAITS[run.provider].analyzed) setMark(db, { kind: 'run', id: run.id }, NO_MARK)
 }
 
-/**
- * The supervisor hooks that queue Orbit's own runs' turn endings. A new run starts a fresh session, so it is marked
- * seen with no turn yet and its first completed turn is queued; each completed turn then reads the run's record
- * through its adapter and queues what is new. Only analyzed providers are marked or read, and a history read needs
- * a native ref. While Tasks is off the mark moves to now without a history read, so turning Tasks back on never
- * backfills. A read that fails is logged.
- */
-export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks {
-  return {
-    onRunStarted(run) {
-      if (!PROVIDER_TRAITS[run.provider].analyzed) return
-      const holder = { kind: 'run' as const, id: run.id }
-      if (getMark(db, holder) === undefined) setMark(db, holder, NO_MARK)
-    },
-    onTurnCompleted(run) {
-      const target = runTarget(run)
-      if (!target || !PROVIDER_TRAITS[target.provider].analyzed || isForYouSession(db, target.nativeRef)) return
-      if (readForYouMode(db) === 'off') return setMark(db, target, { key: null, endedAt: new Date().toISOString() })
-      const through = historyThrough(db, target)
-      const read = through === undefined ? deps.readHistory(target.provider, target.nativeRef) : deps.readHistory(target.provider, target.nativeRef, through)
-      void read
-        .then((history) => {
-          if (history) queueTurnEndings(db, target, history)
-        })
-        .catch((err: unknown) => deps.log(`[orbit] queuing run ${run.id}'s turn for Tasks failed: ${errorMessage(err)}`))
-    },
+/** Saves the live turn's read request with its completion, before the provider history can be read asynchronously. */
+export function publishRunTurn(
+  db: DatabaseSync, run: Run, seq: number, completion: { completedAt?: string; turnId?: string }, expectsAnswer = false,
+): void {
+  const target = runTarget(run)
+  if (!target || !eligible(db, target)) return
+  const queuedAt = Date.now()
+  if (readForYouMode(db) === 'off') {
+    setMark(db, target, { key: null, endedAt: new Date(queuedAt).toISOString() })
+    return
   }
+  const mark = getMark(db, target)
+  if (mark === null) return
+  const at = completion.completedAt ? Date.parse(completion.completedAt) : NaN
+  const id = resultId('run', run.provider, target.nativeRef, run.id, seq)
+  publishTurn(db, id, {
+    target, mark, since: enabledAt(db), queuedAt, seq, expectsAnswer, completedAt: Number.isFinite(at) ? at : queuedAt,
+    ...(completion.turnId && { turnId: completion.turnId }),
+  })
+}
+
+type ReadHistory = (provider: Provider, nativeRef: string, through?: string | number) => Promise<ProviderHistory | null>
+
+/** Resolves just this event's provider record before claim. A failed read leaves the reference available for retry. */
+export async function prepareTurn(db: DatabaseSync, resultRef: string, readHistory: ReadHistory): Promise<void> {
+  const read = stmt(db, 'SELECT payload FROM task_turn_results WHERE id = ?')
+  const row = read.get(resultRef) as { payload: string } | undefined
+  if (!row) return
+  const result = JSON.parse(row.payload) as TurnResult
+  if ('inputs' in result) return
+  const { target, completedAt, turnId, queuedAt, since, seq, expectsAnswer } = result
+  const current = getMark(db, target)
+  // Reuse a preceding delivery's mark. Keep the captured mark if observation or an off-mode completion has since
+  // advanced it past this event.
+  const mark = current?.endedAt && Date.parse(current.endedAt) < completedAt ? current : result.mark
+  const through = target.provider === 'codex' ? codexBoundary(mark) : undefined
+  const history = through === undefined ? await readHistory(target.provider, target.nativeRef)
+    : await readHistory(target.provider, target.nativeRef, through)
+  if (!history) throw new Error('The completed turn record is unavailable.')
+  const boundary = history.turns.findLastIndex(turn => turnId ? turn.turnId === turnId
+    : turn.endedAt !== null && Date.parse(turn.endedAt) <= completedAt)
+  const expected = turnId ? history.turns[boundary] : history.turns.at(-1)
+  const mayStillBeWriting = expected?.status === 'in_progress' &&
+    (expected.startedAt === null || Date.parse(expected.startedAt) <= completedAt)
+  if ((turnId && !expected) || mayStillBeWriting) throw new Error('The provider record has not confirmed this turn yet.')
+  if (expectsAnswer) {
+    const ending = history.turns[boundary]
+    if (!ending?.endedAt || ending.assistantFinal === null) throw new Error('The turn answer has not landed in the provider record.')
+    if (!turnId) {
+      // A stale but readable record can show the preceding turn only. Compare at the provider's time precision.
+      const prompt = stmt(db, `SELECT at FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE}
+        AND seq <= ? ORDER BY seq DESC LIMIT 1`).get(target.id, seq) as { at: number } | undefined
+      const resolution = history.precision === 's' ? 1_000 : 1
+      if (prompt && Date.parse(ending.endedAt) < Math.floor(prompt.at / resolution) * resolution) {
+        throw new Error('The turn answer has not landed in the provider record.')
+      }
+    }
+  }
+  const turns = history.turns.slice(0, boundary + 1)
+  const settled = turnInputs(target, { ...history, turns }, mark, since)
+  transaction(db, () => {
+    const changed = stmt(db, 'UPDATE task_turn_results SET payload = ? WHERE id = ? AND payload = ?')
+      .run(JSON.stringify({ inputs: settled.inputs, queuedAt } satisfies ReadyTurn), resultRef, row.payload)
+    if (!changed.changes || !settled.mark?.endedAt) return
+    const latest = getMark(db, target)
+    if (latest === null) return
+    const lastEnd = latest?.endedAt ? Date.parse(latest.endedAt) : -Infinity
+    const end = Date.parse(settled.mark.endedAt)
+    const followsLatest = end === lastEnd && latest?.key != null && (
+      latest.key === mark?.key || turns.some(turn => turn.endedAt !== null && turn.endedAt === latest.endedAt && turn.assistantFinal !== null &&
+        turnKey(turn.endedAt, turn.assistantFinal) === latest.key)
+    )
+    if (end > lastEnd || followsLatest) setMark(db, target, settled.mark)
+  })
+}
+
+/** Called only inside the dispatcher claim. Queue rows and payload cleanup commit with the claim. */
+export function consumeTurn(db: DatabaseSync, resultRef: string): void {
+  if (!db.isTransaction) throw new Error('Tasks intake requires a claim transaction.')
+  const row = stmt(db, 'DELETE FROM task_turn_results WHERE id = ? RETURNING payload').get(resultRef) as { payload: string } | undefined
+  if (!row) return
+  const result = JSON.parse(row.payload) as TurnResult
+  if (!('inputs' in result)) throw new Error('The completed turn has not been prepared.')
+  for (const input of result.inputs) queueInput(db, input, randomUUID(), result.queuedAt)
 }

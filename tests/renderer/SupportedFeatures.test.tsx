@@ -222,3 +222,18 @@ it('uses local provider visibility for setup and ignores unchanged evidence', as
   expect(resolve).not.toHaveBeenCalled()
   expect(detect).toHaveBeenCalledTimes(1)
 })
+
+it('finds a subscription proposal in Settings without assuming a session binding', async () => {
+  const bridge = createFixtureBridge({ agents: everyAgent('installed') })
+  const detect = vi.spyOn(bridge.agents, 'detect')
+  render(<AgentsProvider bridge={bridge}><FeatureFinder onSetup={vi.fn()} /></AgentsProvider>)
+  await act(async () => {})
+  expect(detect).toHaveBeenCalledTimes(1)
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a feature' }), { target: { value: 'subscribe' } })
+  const results = within(screen.getByRole('list', { name: 'Matching features' }))
+  const first = results.getAllByRole('listitem')[0]
+  expect(first).toHaveTextContent('Request an event subscription')
+  expect(first).toHaveTextContent('Unverified')
+  expect(first).toHaveTextContent('review in the requesting conversation’s composer')
+  expect(detect).toHaveBeenCalledTimes(1)
+})

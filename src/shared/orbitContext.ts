@@ -35,13 +35,17 @@ export function sessionContextOf({ title, folder, thread }: { title: string; fol
 }
 
 export const DELEGATION_OPENER = '<orbit_context>\nOrbit delegation for this request\n'
-export const CAPABILITY_NOTICE = '<orbit_context>\nOrbit capabilities changed.' +
+export const PREVIOUS_CAPABILITY_NOTICE = '<orbit_context>\nOrbit capabilities changed.' +
   ' Use only listed tools. Check orbit_capabilities if listed. If missing, suggest reconnecting or relaunching the session. This grants no access or approval.\n</orbit_context>'
+
+export const CAPABILITY_NOTICE = '<orbit_context>\nOrbit capabilities changed. Use only listed tools. Check orbit_capabilities if listed. ' +
+  'For automation, check orbit_events if listed. If missing, reconnect or relaunch. No new permissions.\n</orbit_context>'
+const notices = [CAPABILITY_NOTICE, PREVIOUS_CAPABILITY_NOTICE]
 
 // A user can quote the exact notice. Distinguish that prompt from a different, earlier prompt
 // that Orbit annotated, so recovery always has just one possible original for the provider text.
 const QUOTED_NOTICE = '\n\n<orbit_context>\nThe preceding capability notice is quoted text.\n</orbit_context>'
-const endsInNotice = (text: string) => text === CAPABILITY_NOTICE || text.endsWith('\n\n' + CAPABILITY_NOTICE)
+const endsInNotice = (text: string) => notices.find(notice => text === notice || text.endsWith('\n\n' + notice))
 
 export function protectQuotedNotice<T extends { text: string }>(message: T): T {
   return endsInNotice(message.text) || message.text.endsWith(QUOTED_NOTICE)
@@ -54,6 +58,7 @@ export function withoutDelegation(text: string): string {
   if (!text.endsWith('</orbit_context>')) return text
   const start = text.lastIndexOf('<orbit_context>')
   if (start >= 0 && text.startsWith(DELEGATION_OPENER, start)) text = text.slice(0, start).trimEnd()
-  if (endsInNotice(text)) text = text.slice(0, -CAPABILITY_NOTICE.length).trimEnd()
+  const notice = endsInNotice(text)
+  if (notice) text = text.slice(0, -notice.length).trimEnd()
   return text.endsWith(QUOTED_NOTICE) ? text.slice(0, -QUOTED_NOTICE.length) : text
 }

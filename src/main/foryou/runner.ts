@@ -507,7 +507,7 @@ export class ForYouRunner {
   /** Rotation: retires a stored session, with the run Orbit holds on it if any. */
   private async retireSession(row: SessionRow): Promise<void> {
     if (!isForYouProvider(row.provider)) return
-    let entry = [...this.runs].find(([, r]) => r.nativeRef === row.native_ref && (r.state === 'starting' || r.state === 'live'))
+    let entry = [...this.runs].find(([, r]) => r.provider === row.provider && r.nativeRef === row.native_ref && (r.state === 'starting' || r.state === 'live'))
     if (!entry) {
       entry = [newRunId(), { state: 'retired', provider: row.provider, model: row.model, nativeRef: row.native_ref, resumed: true, spoke: false, back: true }]
       this.runs.set(...entry)
@@ -533,7 +533,7 @@ export class ForYouRunner {
     const retiring =
       run.state === 'retired' &&
       run.nativeRef !== null &&
-      Number(stmt(this.db, 'UPDATE for_you_session SET retired_at = ? WHERE native_ref = ? AND retired_at IS NULL').run(this.now(), run.nativeRef).changes) > 0
+      Number(stmt(this.db, 'UPDATE for_you_session SET retired_at = ? WHERE provider = ? AND native_ref = ? AND retired_at IS NULL').run(this.now(), run.provider, run.nativeRef).changes) > 0
     // Done with once its start or resume has come back; until then it stays, so a late one is stopped too.
     if (run.back) this.runs.delete(runId)
     const adapter = this.deps.adapters[run.provider]
@@ -555,7 +555,7 @@ export class ForYouRunner {
     if (!adapter.archive) return
     try {
       await withDeadline(adapter.archive(nativeRef), REPLY_TIMEOUT_MS, `archiving took longer than ${REPLY_TIMEOUT_MS / 1000} s`)
-      if (!this.disposed) stmt(this.db, 'UPDATE for_you_session SET archived_at = ? WHERE native_ref = ?').run(this.now(), nativeRef)
+      if (!this.disposed) stmt(this.db, 'UPDATE for_you_session SET archived_at = ? WHERE provider = ? AND native_ref = ?').run(this.now(), provider, nativeRef)
     } catch (err) {
       this.log(`[orbit] Tasks could not archive retired session ${nativeRef}: ${errorMessage(err)}`)
     }
@@ -580,8 +580,8 @@ export class ForYouRunner {
   private record(run: RunState, nativeRef: string): void {
     const inserted = stmt(
       this.db,
-      'INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM for_you_session WHERE native_ref = ?)',
-    ).run(run.provider, run.model, nativeRef, this.now(), FOR_YOU_PROMPT_VERSION, nativeRef)
+      'INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM for_you_session WHERE provider = ?1 AND native_ref = ?3)',
+    ).run(run.provider, run.model, nativeRef, this.now(), FOR_YOU_PROMPT_VERSION)
     if (Number(inserted.changes) > 0) this.pinIfSettled(run.provider)
   }
 

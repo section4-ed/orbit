@@ -230,6 +230,10 @@ const orbit: OrbitBridge = {
     send: (req) => ipcRenderer.invoke('orbit:tasks:send', req),
   },
   calendarAgent: {
+    plan: {
+      read: () => ipcRenderer.invoke('orbit:calendar:plan'),
+      save: (revision, data) => ipcRenderer.invoke('orbit:calendar:save', revision, data),
+    },
     status: () => ipcRenderer.invoke('orbit:calendar:status'),
     enable: key => ipcRenderer.invoke('orbit:calendar:enable', key),
     pause: id => ipcRenderer.invoke('orbit:calendar:pause', id),

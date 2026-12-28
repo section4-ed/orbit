@@ -35,7 +35,7 @@ const FeatureSearch = memo(function FeatureSearch({ provider, providerSetup, onP
 
   return (
     <section className={finder.finder} aria-labelledby={`${input}-label`}>
-      <FeatureQuery id={input} label="Find a feature" placeholder="Try reminders, delegation or Chrome"
+      <FeatureQuery id={input} label="Find a feature" placeholder="Try agent triggers, reminders or Chrome"
         query={query} setQuery={setQuery}>
         <DropdownSelect
           name="Feature provider"

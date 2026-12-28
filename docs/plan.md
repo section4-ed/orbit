@@ -30,7 +30,7 @@ New schedules prefer your provider’s housekeeping model at medium effort when 
 model is unavailable, Orbit uses the usual model selection for that provider. Re-enabling the
 original hourly agent keeps the model and effort you saved.
 
-Plan imports today's completed response when you view Plan. It keeps your calendar exclusions,
+Orbit saves today’s complete, approved snapshot even while Plan is closed. Plan and authorized phone reads use the same local copy. It keeps your calendar exclusions,
 private notes and existing meeting links. If access fails or the account changes, check the managed
 session. **Calendar sources · Saved only** means automatic updates are linked to another account.
 You can still view saved snapshots for the selected account. To switch sync accounts, pause the

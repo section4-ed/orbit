@@ -1,6 +1,8 @@
 import { StatementSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CAPABILITIES, CAPABILITY_VERSION, capabilityVersion, findCapabilities } from '../../../src/shared/capabilities'
+import {
+  CAPABILITIES, CAPABILITY_VERSION, EVENT_TOOLS, capabilityById, capabilityVersion, findCapabilities, isAutomationCapability,
+} from '../../../src/shared/capabilities'
 import { CLI_PROVIDERS } from '../../../src/shared/types'
 import { discoveryAnswer, sessionCapabilities, type DiscoverySources } from '../../../src/main/sessionTools/capabilities'
 import { answerMcp, exposedToolNames, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
@@ -17,6 +19,7 @@ const handlers: SessionToolHandlers = {
 }
 
 const exposed = exposedToolNames(handlers)
+const eventTools = Object.values(EVENT_TOOLS)
 afterEach(() => {
   expect(unexpected).not.toHaveBeenCalled()
   vi.restoreAllMocks()
@@ -53,6 +56,85 @@ describe('capability registry', () => {
     ['browse Linear projects', 'linear-projects'], ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it.each([
+    ['Have the briefing wait for the research report', 'managed-triggers'],
+    ['when my research finishes start my morning briefing', 'managed-triggers'],
+    ['replace the 8 AM schedule with a dependency on research', 'managed-triggers'],
+    ['When our research completes, then start the briefing', 'managed-triggers'],
+    ['Events', EVENT_TOOLS.catalog], ['event actions', EVENT_TOOLS.catalog],
+    ['agent.output.ready', EVENT_TOOLS.catalog], ['notification.create', EVENT_TOOLS.catalog],
+    ['subscribe', EVENT_TOOLS.request], ['subscribing', EVENT_TOOLS.request], ['subscribe to events', EVENT_TOOLS.request],
+    ['show subscriptions', EVENT_TOOLS.list], ['verify the dependency', EVENT_TOOLS.verify],
+    ['did the trigger fire?', EVENT_TOOLS.history],
+  ])('ranks local automation intent in %s', (topic, id) => {
+    expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it.each(['run the tests', 'create another reminder'])('keeps automation out of %s', (topic) => {
+    const matches = findCapabilities(topic)
+    expect(matches.some(({ id }) => isAutomationCapability(id))).toBe(false)
+    if (topic.includes('reminder')) expect(matches[0]?.id).toBe('set_reminder')
+  })
+
+  it('offers reciprocal paths between agent triggers, the schedule, and each event tool', () => {
+    const trigger = capabilityById('managed-triggers')
+    for (const id of [...eventTools, 'managed-schedule', 'managed-history']) {
+      expect(trigger?.related).toContain(id)
+      expect(capabilityById(id)?.related).toContain('managed-triggers')
+    }
+    const { matches, automation } = discoveryAnswer({ id: 'managed-triggers', alternatives: true }, { provider: 'codex', exposed: eventTools })
+    expect(matches.map(({ id }) => id)).toEqual(['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule'])
+    expect(matches.find(({ id }) => id === EVENT_TOOLS.request)).toMatchObject({ approval: 'review', limitation: expect.stringContaining('only proposes') })
+    expect(automation?.examples).toContain('Have the briefing wait for the research report')
+  })
+
+  it.each(CLI_PROVIDERS)('reports actual automation bindings for %s without claiming execution or eligibility', (provider) => {
+    const workflow = { id: 'managed-triggers' }
+    const automation = { explainable: true, configurable: false, executable: false, verifiable: false }
+    expect(discoveryAnswer(workflow, { provider, exposed: [] }).automation).toMatchObject(automation)
+    expect(discoveryAnswer(workflow, { provider, exposed: [EVENT_TOOLS.request] }).automation)
+      .toMatchObject({ ...automation, configurable: true })
+    expect(discoveryAnswer(workflow, { provider, exposed: [EVENT_TOOLS.verify] }).automation)
+      .toMatchObject({ ...automation, verifiable: true })
+    expect(discoveryAnswer(workflow, { provider }).automation)
+      .toMatchObject({ ...automation, configurable: 'unverified', verifiable: 'unverified' })
+    expect(discoveryAnswer(workflow, { provider: 'dot', exposed: eventTools }).automation).toMatchObject(automation)
+    expect(discoveryAnswer({ id: EVENT_TOOLS.request, available: true }, { provider, exposed: [EVENT_TOOLS.catalog] }).matches).toEqual([])
+    const matches = discoveryAnswer(workflow, { provider, exposed: eventTools }).matches
+    expect(matches[0]).toMatchObject({ exposure: 'built-in', access: 'unverified' })
+  })
+
+  it('repeats automation discovery with one keyed caller read and no writes, scans or provider hints', () => {
+    const db = openDb(':memory:')
+    try {
+      const { id } = createRun(db, { provider: 'codex', folder: '/fixture-project', nativeRef: 'fixture-ref', model: 'fixture-model',
+        instruction: 'fixture-instructions', permissionProfile: 'auto', effort: null })
+      const skillHint = vi.fn()
+      const sites = vi.fn()
+      const linear = vi.fn()
+      const updater = vi.fn()
+      const get = vi.spyOn(StatementSync.prototype, 'get')
+      const all = vi.spyOn(StatementSync.prototype, 'all')
+      const iterate = vi.spyOn(StatementSync.prototype, 'iterate')
+      const run = vi.spyOn(StatementSync.prototype, 'run')
+      for (let i = 0; i < 10; i++) {
+        const result = sessionCapabilities(db, id, { topic: 'have the briefing wait for the research report from example-research', alternatives: true }, eventTools,
+          { commands: { skillHint }, sites, linear, updater })
+        const { matches, automation } = JSON.parse(result)
+        expect(matches[0].id).toBe('managed-triggers')
+        expect(automation).toMatchObject({ explainable: true, configurable: true, executable: false, verifiable: true })
+        expect(result).not.toMatch(/fixture-|example-research/)
+      }
+      expect(get.mock.calls).toEqual(Array.from({ length: 10 }, () => [id]))
+      expect(all).not.toHaveBeenCalled()
+      expect(iterate).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+      for (const hint of [skillHint, sites, linear, updater]) expect(hint).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
   })
 
   it('finds the on-demand dot briefing in Tasks without claiming a connected dot or a callable tool', () => {
@@ -149,6 +231,21 @@ describe('capability registry', () => {
     expect(capabilities).toHaveBeenCalledTimes(1)
     expect(capabilities.mock.calls[0]![2]).not.toContain('set_reminder')
     expect(result).toMatchObject({ result: { content: [{ text: expect.stringContaining('"exposure":"absent"') }] } })
+  })
+
+  it('discovers event proposals and verification only while the managed MCP binding is present', async () => {
+    const capabilities = vi.fn(async (_id: string, args: Record<string, unknown>, names: readonly string[]) =>
+      JSON.stringify(discoveryAnswer(args, { provider: 'codex', exposed: names })))
+    const request = { method: 'tools/call', id: 8, params: { name: 'orbit_capabilities', arguments: { id: EVENT_TOOLS.request } } }
+    for (const managed of [handlers.managed, undefined]) {
+      const bound = Boolean(managed)
+      const result = await answerMcp('example', request, { ...handlers, managed, capabilities }, '0.0.1')
+      const names = capabilities.mock.lastCall![2]
+      for (const name of [...eventTools, 'request_managed_agent_action']) expect(names.includes(name)).toBe(bound)
+      const availability = `"configurable":${bound},"executable":false,"verifiable":${bound}`
+      expect(result).toMatchObject({ result: { content: [{ text: expect.stringContaining(availability) }] } })
+    }
+    expect(capabilities).toHaveBeenCalledTimes(2)
   })
 
   it('keeps bound top-level tools and delegation out of a restricted worker’s available results', () => {

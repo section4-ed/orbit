@@ -9,6 +9,7 @@ import { boardLayout, makeGroup, ungroup } from '../../../src/main/store/board'
 import { openDb } from '../../../src/main/store/db'
 import {
   createTaskGroup,
+  dispatchTaskSend,
   dissolveTaskGroup,
   getTaskGroup,
   listTaskGroups,
@@ -17,7 +18,9 @@ import {
   recentScreenedOut,
   recordScreen,
   recordSend,
+  releaseUndispatchedTaskSends,
   renameTaskGroup,
+  reserveTaskSend,
   setBoardGroup,
   setTaskGroupExtraFolders,
   setTaskGroupFolder,
@@ -331,6 +334,26 @@ describe('task groups store', () => {
     expect(todo(held.id)!.sent).toBeNull()
     expect(() => recordSend(db, t.id, 'sent', null, null)).toThrow('A sent task needs its run')
     expect(() => recordSend(db, 'no-such-todo', 'held', null, null)).toThrow('Unknown todo no-such-todo')
+  })
+
+  it('releases only the task link for the undispatched run it still names', () => {
+    const pending = auto('Ready for an explicit retry')
+    const retried = auto('Newer send took over')
+    const firstRun = run('claude', 'ref-pending')
+    const oldRun = run('claude', 'ref-old')
+    const newRun = run('claude', 'ref-new')
+    reserveTaskSend(db, pending.id, firstRun, null)
+    reserveTaskSend(db, retried.id, oldRun, null)
+    reserveTaskSend(db, retried.id, newRun, null)
+    dispatchTaskSend(db, newRun)
+
+    releaseUndispatchedTaskSends(db)
+
+    expect(todo(pending.id)!.sent).toBeNull()
+    expect(todo(retried.id)!.sent).toMatchObject({ runId: newRun })
+    expect(db.prepare('SELECT run_id, dispatched FROM task_send_dispatches').all()).toEqual([{ run_id: newRun, dispatched: 1 }])
+    expect(db.prepare('SELECT count(*) AS n FROM task_sends').get()?.n).toBe(3)
+    expect(() => dispatchTaskSend(db, firstRun)).toThrow('The task send is no longer reserved.')
   })
 
   it('a task whose session failed reads sent and failed, and leaves the sent count; a stopped one stays sent', () => {

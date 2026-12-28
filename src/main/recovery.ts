@@ -1,4 +1,4 @@
-import { CAPABILITY_NOTICE, DELEGATION_OPENER } from '../shared/orbitContext'
+import { CAPABILITY_NOTICE, PREVIOUS_CAPABILITY_NOTICE, DELEGATION_OPENER } from '../shared/orbitContext'
 import { ATTACHMENTS_ONLY_PROMPTS } from './providers/claude/history'
 import { HISTORY_READ_TIMEOUT_MS } from './providers/types'
 import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn } from './providers/types'
@@ -12,7 +12,8 @@ export type Reconciled =
 const ELLIPSIS = '…'
 
 const normalize = (s: string): string => s.replace(/\s+/g, ' ').trim()
-const PREVIEW_SUFFIXES = [DELEGATION_OPENER, CAPABILITY_NOTICE + ' ' + DELEGATION_OPENER].map(normalize)
+const PREVIEW_SUFFIXES = [DELEGATION_OPENER, ...[CAPABILITY_NOTICE, PREVIOUS_CAPABILITY_NOTICE]
+  .map(notice => notice + ' ' + DELEGATION_OPENER)].map(normalize)
 
 /**
  * The provider's prompt is Orbit's message: equal after whitespace normalization, or, for a display text cut short

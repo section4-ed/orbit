@@ -14,7 +14,7 @@ import { getRun, lastUserTurn, listEventsForRun, openDelivery } from '../../../s
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { addItem, setSession } from '../../../src/main/store/shifts'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import { CAPABILITIES, CAPABILITY_VERSION, capabilityVersion } from '../../../src/shared/capabilities'
+import { CAPABILITIES, CAPABILITY_VERSION, EVENT_TOOLS, capabilityVersion } from '../../../src/shared/capabilities'
 import { DELEGATION_KEY, parseDelegation } from '../../../src/shared/delegation'
 import { CAPABILITY_NOTICE, DELEGATION_OPENER, withoutDelegation, withoutOrbitContext } from '../../../src/shared/orbitContext'
 import { isSettingKey, isWindowSettingKey } from '../../../src/shared/settingKeys'
@@ -91,7 +91,7 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
 
   it.each([
     ['revision', capabilityVersion(CAPABILITIES.map((entry, i) => i ? entry : { ...entry, revision: entry.revision + 1 }))],
-    ['addition', capabilityVersion(CAPABILITIES.slice(1))],
+    ['addition of event tools', capabilityVersion(CAPABILITIES.filter(({ id }) => !Object.values<string>(EVENT_TOOLS).includes(id)))],
     ['removal', capabilityVersion([...CAPABILITIES, { id: 'retired-feature', revision: 1 }])],
   ])('sends one generic notice after a registry %s and keeps the original message for recovery', async (_, version) => {
     const { id } = await start()

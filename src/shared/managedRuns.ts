@@ -1,3 +1,4 @@
+import type { EventIntent, EventReview } from './automation'
 import { isRecord } from './guards'
 import { matchesCronDay, parseCron } from './standing'
 import { isDays, isTime } from './schedule'
@@ -158,7 +159,8 @@ export interface ManagedBinding extends ManagedConfig {
 
 export interface AgentTriggers {
   sources: Array<Revision & { name: string; enabled: boolean }>
-  history: Array<{ source: string; state: 'pending' | 'claimed' | 'failed'; reason: string | null }>
+  additional?: Array<EventIntent & { id: string }>
+  history: Array<{ source: string; topic?: string; bell?: boolean; state: 'pending' | 'claimed' | 'failed'; reason: string | null }>
 }
 
 export interface ManagedState {
@@ -183,6 +185,8 @@ export type ManagedDraft = Revision & { definition: AgentPlan }
 export type ManagedRequest = {
   id: string
   action: ManagedAction
+  event?: EventReview
+  disconnected?: Array<EventIntent & { id: string; subscriptionId: string; sourceName: string; targetName: string }>
   draft: ManagedDraft
   config: ManagedConfig | null
   moveFrom?: string

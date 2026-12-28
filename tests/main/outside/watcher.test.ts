@@ -101,10 +101,10 @@ const codex = (over: Partial<OutsideSession> = {}): OutsideSession => ({
 })
 
 /** An Orbit run started at `at`. */
-function run(folder: string, at: number, opts: { nativeRef?: string } = {}): string {
+function run(folder: string, at: number, opts: { nativeRef?: string; provider?: 'claude' | 'codex' } = {}): string {
   const r = createRun(db, {
     instruction: 'Placeholder instruction',
-    provider: 'claude',
+    provider: opts.provider ?? 'claude',
     model: 'placeholder-model',
     effort: null,
     permissionProfile: 'auto',
@@ -295,7 +295,7 @@ describe('SessionWatcher exclusions', () => {
     const orbitClaude = claude()
     const orbitCodex = codex()
     run('/Users/placeholder/fixture/run', NOW - 5_000, { nativeRef: orbitClaude.nativeRef })
-    run('/Users/placeholder/fixture/run', NOW - 4_000, { nativeRef: orbitCodex.nativeRef })
+    run('/Users/placeholder/fixture/run', NOW - 4_000, { provider: 'codex', nativeRef: orbitCodex.nativeRef })
     const keep = [claude({ startedIn: 'terminal' }), claude({ excluded: null }), codex({ startedIn: 'terminal', excluded: null })]
     const { w, changes } = watcher({
       listClaude: async () => [
@@ -331,10 +331,19 @@ describe('SessionWatcher exclusions', () => {
     expect(listExternalSessions(db).map((s) => s.nativeRef)).toEqual([keep.nativeRef])
   })
 
+  it('keeps a different provider’s session with the same native reference', async () => {
+    const s = codex()
+    const { id } = upsertExternalSession(db, s)
+    run('/Users/placeholder/fixture/run', NOW, { provider: 'claude', nativeRef: s.nativeRef })
+    const { w } = watcher({ listCodex: async () => [s] })
+    await w.scan()
+    expect(getExternalSession(db, id)?.provider).toBe('codex')
+  })
+
   it('removes a new row once an orbit run takes its native ref', async () => {
     const s = codex()
     const { id } = upsertExternalSession(db, s)
-    run('/Users/placeholder/fixture/run', NOW, { nativeRef: s.nativeRef })
+    run('/Users/placeholder/fixture/run', NOW, { provider: 'codex', nativeRef: s.nativeRef })
     const { w } = watcher()
 
     await w.scan()

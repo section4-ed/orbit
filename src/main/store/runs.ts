@@ -1,3 +1,4 @@
+import { publishSession } from '../automation/dispatch'
 import { rekeyRecords } from '../plugins/records'
 import { randomUUID } from 'node:crypto'
 import { fileNames, type StoredAttachment } from '../../shared/attachments'
@@ -246,7 +247,14 @@ export function createRun(db: DatabaseSync, input: NewRun): Run {
  * so the run reads as one whose folders Orbit decided (Run.extraFoldersSet), never as one that named none.
  */
 export function setRunExtraFolders(db: DatabaseSync, runId: string, folders: string[]): void {
-  if (stmt(db, 'UPDATE runs SET extra_folders = ? WHERE id = ?').run(folderListJson(folders), runId).changes === 0) throw new Error(`Unknown run ${runId}`)
+  transaction(db, () => {
+    const run = stmt(db, 'SELECT extra_folders FROM runs WHERE id = ?').get(runId)
+    if (!run) throw new Error(`Unknown run ${runId}`)
+    const next = folderListJson(folders)
+    if (run.extra_folders === next) return
+    stmt(db, 'UPDATE runs SET extra_folders = ? WHERE id = ?').run(next, runId)
+    publishSession(db, 'project.changed', runId, randomUUID())
+  })
 }
 
 export function getRun(db: DatabaseSync, id: string): Run | null {
@@ -812,20 +820,23 @@ export function openPending(
   runId: string,
   req: { providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown },
 ): PendingRequest {
-  const id = randomUUID()
-  stmt(
-    db,
-    `INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,'open',?)
-     ON CONFLICT(run_id, provider_request_id) DO UPDATE SET
-       id = CASE WHEN excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt
-                 THEN excluded.id ELSE pending_requests.id END,
-       state = 'open', answer = NULL, answered_at = NULL, kind = excluded.kind, prompt = excluded.prompt,
-       created_at = CASE WHEN pending_requests.state = 'open' THEN pending_requests.created_at ELSE excluded.created_at END
-     WHERE pending_requests.state != 'open' OR (excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt)`,
-  ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), Date.now())
-  const row = stmt(db, 'SELECT * FROM pending_requests WHERE run_id = ? AND provider_request_id = ?')
-    .get(runId, req.providerRequestId) as unknown as PendingRow
-  return toPending(row)
+  return transaction(db, () => {
+    const id = randomUUID()
+    const change = stmt(
+      db,
+      `INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,'open',?)
+       ON CONFLICT(run_id, provider_request_id) DO UPDATE SET
+         id = CASE WHEN excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt
+                   THEN excluded.id ELSE pending_requests.id END,
+         state = 'open', answer = NULL, answered_at = NULL, kind = excluded.kind, prompt = excluded.prompt,
+         created_at = CASE WHEN pending_requests.state = 'open' THEN pending_requests.created_at ELSE excluded.created_at END
+       WHERE pending_requests.state != 'open' OR (excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt)`,
+    ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), Date.now())
+    const row = stmt(db, 'SELECT * FROM pending_requests WHERE run_id = ? AND provider_request_id = ?')
+      .get(runId, req.providerRequestId) as unknown as PendingRow
+    if (change.changes) publishSession(db, 'session.attention.required', runId, id)
+    return toPending(row)
+  })
 }
 
 export function getPending(db: DatabaseSync, id: string): PendingRequest | null {

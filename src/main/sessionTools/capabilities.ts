@@ -1,7 +1,8 @@
 import { sessionRefKey } from '../../shared/board'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  CAPABILITIES, CAPABILITY_VERSION, capabilityById, findCapabilities, resolveCapability,
+  CAPABILITIES, CAPABILITY_VERSION, MANAGED_TRIGGER_EXAMPLES, automationAvailability,
+  capabilityById, findCapabilities, isAutomationCapability, resolveCapability,
   type Capability, type CapabilityScope, type Evidence,
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
@@ -36,6 +37,13 @@ export function discoveryAnswer(args: Record<string, unknown>, scope: Capability
   }
   return {
     version: CAPABILITY_VERSION, matches,
+    ...(matches.some(({ id }) => isAutomationCapability(id)) && {
+      automation: {
+        ...automationAvailability(scope),
+        examples: MANAGED_TRIGGER_EXAMPLES,
+        guidance: 'Use listed tools to request composer review or verify setup. Orbit checks project and agent eligibility when called. An approved local event starts the action. Check recorded deliveries for outcomes.',
+      },
+    }),
     note: args.id !== undefined && !exact ? 'Unknown or removed feature. Search by topic.'
       : 'Availability describes local support only. Use only listed tools and recheck scope, permissions and access at execution.',
   }

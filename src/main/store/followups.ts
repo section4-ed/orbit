@@ -23,7 +23,7 @@ export type NewTodoInput = Omit<TodoInputRow, 'id' | 'queued_at' | 'consumed_at'
 
 /**
  * Queues a turn ending under a fresh id, unless the same turn of the same session is already queued (unique on
- * native_ref and turn_key). Returns whether it was queued.
+ * provider, native_ref and turn_key). Returns whether it was queued.
  */
 export function queueInput(db: DatabaseSync, input: NewTodoInput, id: string, queuedAt: number): boolean {
   const result = stmt(

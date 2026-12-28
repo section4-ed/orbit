@@ -15,7 +15,7 @@ import { QuickAdd } from '../foryou/QuickAdd'
 import { LinkActions } from '../links/LinkActions'
 import { DaySourceControls, DaySourceReview } from './DaySources'
 import {
-  alignDayAccount, dayNotesKey, dayStorageKey, dayWorkingHoursKey, readDayLocal, readDayScroll, writeDayLocal, writeDayScroll,
+  alignDayAccount, dayNotesKey, dayWorkingHoursKey, readDayLocal, readDayScroll, usePlanStorage, writeDayLocal, writeDayScroll,
   type DaySelection, type DayStorage,
 } from './DayStorage'
 import { useCalendarAgent, type CalendarControl } from './useCalendarAgent'
@@ -55,15 +55,16 @@ function ScheduledDayWorkspace({ bridge, ...props }: DayWorkspaceProps & { bridg
   }, [bridge.settings])
   const schedule = useBridgeRead(bridge.onChange, read, scheduleChanged, { retryFallback: 'unset', paused: covered })
   const agent = useCalendarAgent(bridge.calendarAgent, bridge.onChange)
-  return <DayWorkspaceBody {...props} agent={bridge.calendarAgent && agent} schedule={schedule && schedule !== 'unset' ? schedule : undefined} scheduleReady={schedule !== null} />
+  return <DayWorkspaceBody {...props} bridge={bridge} agent={bridge.calendarAgent && agent} schedule={schedule && schedule !== 'unset' ? schedule : undefined} scheduleReady={schedule !== null} />
 }
 
 function DayWorkspaceBody({
-  now, meetingId, agent, onFollowUp, children, onMeeting, onComposerMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, onCreateTask, schedule, scheduleReady,
+  now, meetingId, agent, onFollowUp, children, onMeeting, onComposerMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, onCreateTask, schedule, scheduleReady: workScheduleReady, bridge,
 }: DayWorkspaceProps & { agent?: CalendarControl; schedule?: WorkSchedule; scheduleReady: boolean }) {
   const zone = useMemo(() => planTimeZone(schedule?.timeZone), [schedule?.timeZone])
   const today = useMemo(() => planDayAt(now, zone), [now, zone])
-  const [data, setData] = useState(() => readDayLocal<DayStorage>(dayStorageKey, { accounts: [], active: null, revoked: [], adHoc: [] }))
+  const { data, ready: planReady, error: planError, save } = usePlanStorage(bridge?.calendarAgent?.plan, bridge?.onChange)
+  const scheduleReady = workScheduleReady && planReady
   const [picked, setPicked] = useState<DaySelection | null>(null)
   const [editing, setEditing] = useState<DaySelection | null>(null)
   const selection = picked ?? editing
@@ -110,7 +111,7 @@ function DayWorkspaceBody({
 
   useLayoutEffect(() => {
     if (sourceText) preview.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [sourceText])
+  }, [sourceText, planReady])
 
   const account = data.accounts.find(item => item.key === data.active)
   const meetings = useMemo(() => [...accountMeetings(account), ...data.adHoc], [account, data.adHoc])
@@ -176,14 +177,6 @@ function DayWorkspaceBody({
   const momentId = moment?.id
   const momentTitle = moment?.title
 
-  const save = (next: DayStorage) => {
-    if (!writeDayLocal(dayStorageKey, next)) {
-      setStorageError(true)
-      return false
-    }
-    setData(next)
-    return true
-  }
   const choose = useCallback((next: DaySelection | null) => {
     setEditing(null)
     setPicked(next)
@@ -220,50 +213,48 @@ function DayWorkspaceBody({
     callbacks.current.onMeeting(next)
   }, [incoming, momentId, momentTitle, scheduleReady])
 
-  const saveAccount = (next: DayAccount) => {
-    save({ ...data, accounts: data.accounts.map(item => item.key === next.key ? next : item) })
+  const saveAccount = (update: (account: DayAccount) => DayAccount) => {
+    if (!account) return
+    save(current => ({ ...current, accounts: current.accounts.map(item => item.key === account.key ? update(item) : item) }))
   }
 
-  const blocked = (source: DaySnapshot, previous: DayAccount | undefined) => {
+  const blocked = (source: DaySnapshot, previous: DayAccount | undefined, current: DayStorage = data) => {
     if (previous?.offline) return 'Allow snapshot imports in Calendar sources to refresh this account.'
-    const revoked = data.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(source.account)))
+    const revoked = current.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(source.account)))
     if (revoked && source.capturedAt <= revoked.at) return 'This response predates revocation. Use a fresh response to review it again.'
     const latest = previous?.snapshots.find(item => item.day === source.day && item.zone === source.zone)
     if (latest && latest.capturedAt > source.capturedAt) return 'A newer snapshot is already saved for this day.'
     return undefined
   }
 
-  const accept = (source: DaySnapshot, excluded: ReadonlySet<string>, automatic = false) => {
-    const key = dayAccountKey(source.account)
-    const previous = data.accounts.find(item => item.key === key)
-    const reason = blocked(source, previous)
-    if (reason) { if (!automatic) setImportError(reason); return }
-    const revoked = data.revoked.find(item => item.key === key)
-    const origin = previous ?? (revoked && { key, label: source.account.label, identities: revoked.identities, snapshots: [], excluded: [], offline: false })
-    try {
-      const accepted = acceptDaySnapshot(origin, source, excluded, () => crypto.randomUUID())
-      if (!save({ ...data, active: key, accounts: [...data.accounts.filter(item => item.key !== key), accepted] })) return
-      if (automatic) return
+  const accept = (source: DaySnapshot, excluded: ReadonlySet<string>) => {
+    const baseline = new Set(data.accounts.find(item => item.key === dayAccountKey(source.account))?.excluded)
+    save(current => {
+      const snapshot = alignDayAccount(source, current)
+      const key = dayAccountKey(snapshot.account)
+      const previous = current.accounts.find(item => item.key === key)
+      const reason = blocked(snapshot, previous, current)
+      if (reason) { setImportError(reason); return }
+      const revoked = current.revoked.find(item => item.key === key)
+      const origin = previous ?? (revoked && { key, label: snapshot.account.label, identities: revoked.identities, snapshots: [], excluded: [], offline: false })
+      const nextExcluded = new Set(previous?.excluded)
+      for (const id of baseline) if (!excluded.has(id)) nextExcluded.delete(id)
+      for (const id of excluded) if (!baseline.has(id)) nextExcluded.add(id)
+      try {
+        const accepted = acceptDaySnapshot(origin, snapshot, nextExcluded, () => crypto.randomUUID())
+        return { ...current, active: key, accounts: [...current.accounts.filter(item => item.key !== key), accepted] }
+      } catch (error) {
+        setImportError((error as Error).message)
+      }
+    }, () => {
       if (!wanted && source.day !== day) choose({ day: source.day })
       setImportError('')
       onSourceConsumed?.()
-    } catch (error) {
-      setImportError((error as Error).message)
-    }
+    })
   }
 
-  // Auto-import only the active account, or the first account in an empty Plan.
-  // A manual account switch, exclusion, offline choice or revocation always wins.
-  const incomingSnapshot = agent?.status?.snapshot
-  const sync = useMemo(() => incomingSnapshot && alignDayAccount(incomingSnapshot, data), [incomingSnapshot, data])
-  const mismatch = sync && (data.active ? dayAccountKey(sync.account) !== data.active : data.accounts.length > 0)
-  useEffect(() => {
-    if (!sync || mismatch || !scheduleReady || sync.day !== today || sync.zone !== zone || account?.offline) return
-    const revoked = data.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(sync.account)))
-    if (revoked && !account && (agent?.status?.enabledAt ?? 0) <= revoked.at) return
-    if (account?.snapshots.some(item => item.day === today && item.zone === zone && item.capturedAt >= sync.capturedAt)) return
-    accept(sync, new Set(account?.excluded), true)
-  }, [sync, mismatch, data, account, today, zone, scheduleReady, agent?.status?.enabledAt])
+  const syncAccount = agent?.status?.enabled ? agent.status.accountKey : undefined
+  const mismatch = Boolean(account && syncAccount && !sameCalendarAccount(account.key, syncAccount))
 
   const writeNote = (id: string, value: string) => {
     const next = { ...notes, [id]: value }
@@ -276,9 +267,10 @@ function DayWorkspaceBody({
     const meeting: DayMeeting = {
       id: crypto.randomUUID(), title, start, end, busy: true, allDay: false, kind: 'adhoc', evidence: [],
     }
-    if (!save({ ...data, adHoc: [...data.adHoc, meeting] })) return
-    choose({ day: adHocDay ?? day, id: meeting.id, meetingOnly: true })
-    setAdHocDay(undefined)
+    save(current => ({ ...current, adHoc: [...current.adHoc, meeting] }), () => {
+      choose({ day: adHocDay ?? day, id: meeting.id, meetingOnly: true })
+      setAdHocDay(undefined)
+    })
   }
 
   const time = useMemo(() => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: zone }), [zone])
@@ -329,20 +321,19 @@ function DayWorkspaceBody({
           ))}
         </nav>
         <div className={styles.railControls}>
-          <Button ref={addButton} size="sm" hierarchy="ghost" startIcon={<Plus />} aria-expanded={!!adHocDay}
+          <Button ref={addButton} size="sm" hierarchy="ghost" startIcon={<Plus />} aria-expanded={!!adHocDay} disabled={!planReady}
             onClick={() => setAdHocDay(adHocDay ? undefined : day)}>Ad hoc meeting</Button>
         </div>
-        <DaySourceControls account={account} accounts={data.accounts} agent={agent}
-          savedOnly={!!account && !!mismatch} partial={snapshot?.coverage === 'partial'}
-          onAccount={key => { save({ ...data, active: key }) }}
-          onAllowImports={() => { if (account) saveAccount({ ...account, offline: false }) }}
-          onExclude={id => {
-            if (!account) return
-            const excluded = new Set(account.excluded)
+        {planReady && <DaySourceControls account={account} accounts={data.accounts} agent={agent}
+          savedOnly={mismatch} partial={snapshot?.coverage === 'partial'}
+          onAccount={key => save(current => key === null || current.accounts.some(item => item.key === key) ? { ...current, active: key } : undefined)}
+          onAllowImports={() => saveAccount(item => ({ ...item, offline: false }))}
+          onExclude={id => saveAccount(item => {
+            const excluded = new Set(item.excluded)
             if (excluded.has(id)) excluded.delete(id)
             else excluded.add(id)
-            saveAccount(excludeDayCalendars(account, excluded))
-          }} />
+            return excludeDayCalendars(item, excluded)
+          })} />}
         {scheduleReady && <DayHours googleHours={googleHours} zone={zone} hours={hours} schedule={schedule} onSave={next => {
           if (writeDayLocal(dayWorkingHoursKey, next)) setLocalHours(next)
           else setStorageError(true)
@@ -350,12 +341,13 @@ function DayWorkspaceBody({
       </aside>
       <div ref={middleRef} className={styles.main} role="region" aria-label="Day workspace">
         <div className={styles.pane}>
-          {sourceText && <div ref={preview}>
+          {sourceText && planReady && <div ref={preview}>
             <DaySourceReview sourceText={sourceText} data={data} blocked={blocked}
               onCancel={() => { setImportError(''); onSourceConsumed?.() }} onConfirm={accept} />
           </div>}
           {importError && <p role="alert">{importError}</p>}
           {storageError && <p role="alert">Local storage is unavailable. Recent changes may be lost when Plan closes.</p>}
+          {planError && <p role="alert">Plan could not save or read the day. Try again.</p>}
           {adHocDay && <AdHocForm day={adHocDay} today={today} zone={zone} now={now} onAdd={addAdHoc} onCancel={() => {
             setAdHocDay(undefined)
             addButton.current?.focus()

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { GROUP_KEYS_MAX } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { CONTEXT_OPENER, cleanItem } from '../../shared/orbitContext'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { GROUP_SIMILAR_MAX, type GroupTasksOutput, planGrouping } from '../../shared/taskGroups'
 import { joinParagraphs } from '../../shared/text'
 import { GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, unsentInGroup } from '../../shared/todos'
@@ -14,7 +15,8 @@ import { validateExtraFolders } from '../extraFolders'
 import { parseNewSession, startSession, type SessionsDeps } from '../sessions'
 import { isLiveGroup, joinGroup, makeGroup, runCardKey } from '../store/board'
 import { stmt, transaction } from '../store/db'
-import { createTaskGroup, getTaskGroup, listTaskGroups, moveTodo, recordScreen, recordSend, setBoardGroup } from '../store/taskGroups'
+import type { TaskGroupDeliveryGuard } from '../supervisor'
+import { createTaskGroup, dispatchTaskSend, getTaskGroup, listTaskGroups, moveTodo, recordScreen, recordSend, reserveTaskSend, setBoardGroup } from '../store/taskGroups'
 import { openTodos, openTodosInGroup, ungroupedOpenTodos } from '../store/todos'
 import { resolveTaskFolder, usableFolder } from './folders'
 import { acceptVerdicts, groupTasksInput, screenChunks, screenTasksInput, type ScreenInputTask } from './plan'
@@ -315,8 +317,8 @@ function shownScreen(db: DatabaseSync, screens: SendRequest['screens'], todoId: 
  * recorded as a send (with the screen the dialog showed for it), each held task as held. A ticked task is refused, by
  * itself, when it is no longer open, no longer in this group, already sent (a task whose session failed is not), being
  * sent by an overlapping send, or has no folder left (or its folder cannot be read); a start that fails (rejected, or
- * its run failed to start) is named the same way, and the others still go. A session that started is reported started
- * even when recording its send or a hold fails (logged). The started sessions are then gathered on Home (gatherOnHome).
+ * its run failed to start) is named the same way, and the others still go. Each send is recorded with its new run
+ * before the provider starts. Hold recording failures are logged. The started sessions are gathered on Home (gatherOnHome).
  * Throws before anything starts for an unknown group or a choice parseNewSession refuses.
  */
 export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise<SendResult> {
@@ -325,8 +327,9 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
   const base = { ...req.choice, permissionProfile: req.permissionProfile }
   // Checks the choice alone before anything starts: each task's own folder is checked per task below, so a folder
   // parseNewSession accepts (the scratch marker) stands in here.
-  if (parseNewSession({ ...base, folder: SCRATCH }).provider === 'copilot')
-    throw new Error('Start Copilot interactively in the Mac composer.')
+  const { provider } = parseNewSession({ ...base, folder: SCRATCH })
+  if (provider === 'copilot') throw new Error('Start Copilot interactively in the Mac composer.')
+  if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('Choose a local provider to send a task group.')
   // The extras are checked once, before anything starts: a gone one refuses the whole send (never trimmed). Each task
   // then drops an extra that is its own folder (dropMain), checked once per distinct folder, since main refuses an extra
   // equal to the session's main folder.
@@ -348,13 +351,11 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
     ticked.map(async (todoId): Promise<Sent | Refused> => {
       const t = inGroup.get(todoId)
       if (!t) return { todoId, error: open.has(todoId) ? 'It is no longer in this group' : 'It is no longer open' }
-      // A task whose session failed counts as unsent: it can be sent again.
-      if (!isUnsent(t)) return { todoId, error: 'It was already sent' }
       // Claimed before the first await, so a send that overlaps this one sees it.
       if (sending.has(todoId)) return { todoId, error: 'It is already being sent' }
+      // A task whose session failed counts as unsent: it can be sent again.
+      if (!isUnsent(t)) return { todoId, error: 'It was already sent' }
       sending.add(todoId)
-      // Released when the task ends unsent, or sent and recorded; a send recorded failing keeps it claimed.
-      let release = true
       try {
         const source = sources.get(todoId) ?? NO_SOURCE
         const where = await resolveTaskFolder(source.folder, groupFolder, exists)
@@ -363,21 +364,26 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
         }
         const text = firstMessage({ text: t.text, sourceTitle: source.title, sourceFolder: source.folder, turn: source.turn })
         const extraFolders = extras.length ? await extrasFor(where.folder) : []
-        const run = await startSession(deps.sessions, { ...base, folder: where.folder, text, images: [], extraFolders })
-        // A start the adapter refused resolves with the run failed: nothing is working on the task.
+        const dispatch: TaskGroupDeliveryGuard = Object.assign(() => {}, {
+          taskGroupSend: true as const,
+          requiresFreshInputs: true,
+          onDispatch: (runId: string) => dispatchTaskSend(db, runId),
+        })
+        const run = await startSession(deps.sessions, { ...base, folder: where.folder, text, images: [], extraFolders }, undefined, (created) => {
+          const task = stmt(db, `SELECT t.state, t.group_id, t.deleted_at, t.run_id, t.sent_at, r.status AS sent_status
+            FROM todos t LEFT JOIN runs r ON r.id = t.run_id WHERE t.id = ?`).get(todoId)
+          if (!task || task.state !== 'open' || task.deleted_at !== null) throw new Error('It is no longer open')
+          if (task.group_id !== group.id) throw new Error('It is no longer in this group')
+          if (task.run_id !== null && task.sent_at !== null && task.sent_status !== 'failed') throw new Error('It was already sent')
+          reserveTaskSend(db, todoId, created.id, shownScreen(db, req.screens, todoId))
+        }, undefined, dispatch)
+        // An explicitly failed run remains retryable even though its attempted send was recorded.
         if (run.status === 'failed') return { todoId, error: run.error ?? 'Its session failed to start' }
-        try {
-          recordSend(db, todoId, 'sent', run.id, shownScreen(db, req.screens, todoId))
-        } catch (err) {
-          // The session is working on it: it stays claimed so no later send in this run of Orbit starts it again.
-          release = false
-          deps.log?.(`[orbit] recording task ${todoId}'s send to run ${run.id} failed: ${errorMessage(err)}`)
-        }
         return { todoId, runId: run.id }
       } catch (err) {
         return { todoId, error: errorMessage(err) }
       } finally {
-        if (release) sending.delete(todoId)
+        sending.delete(todoId)
       }
     }),
   )

@@ -7,6 +7,7 @@ composer review, a typed yes, or the user's own request applies it. Recheck scop
 settings version and timezone when it applies. Return the outcome to the waiting
 tool. Cancellation or expiry withdraws a pending proposal.
 
+- **Event subscriptions.** [Connection proposals](automation.md#example-conversation) and revisions that remove connections require the specific review button. A typed yes cannot apply them.
 - **Plan revisions.** Read the saved definition before revising it. Supply only changed fields in
   `plan`. Each supplied list replaces that whole list. Omitted fields survive, including
   `instructions`, which holds the additional freeform text. Orbit shows all instruction revisions

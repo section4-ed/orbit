@@ -1,9 +1,12 @@
+import { privateEvents } from '../automation/privateRegistry'
 import { isDeepStrictEqual } from 'node:util'
 import { boardReader } from '../rowChanges'
 import { MAX_CARD_ORDER_EDITS, type CardOrderEdit } from '../../shared/plugins/cardOrder'
 import type { ChangeEvent, OutsideRow } from '../../shared/types'
 
-export type CardEvent = Extract<ChangeEvent, { kind: 'outside' | 'sessions' }>
+const cardKinds = privateEvents['plugin.cards.changed'].kinds
+export type CardEvent = Extract<ChangeEvent, { kind: typeof cardKinds[number] }>
+const cardEvent = (event: ChangeEvent): event is CardEvent => cardKinds.some(kind => event.kind === kind)
 export type CardRowIds = { runs: Set<string>; outside: Set<string> }
 export const cardRowIds = (): CardRowIds => ({ runs: new Set(), outside: new Set() })
 const MAX_DIRTY_ROWS = 64
@@ -49,7 +52,7 @@ export function pluginCardEvents(markRows: (event: ChangeEvent) => void) {
     },
     changed(event: ChangeEvent) {
       // A dot room transition also emits board events. Ignore warnings alone.
-      if (event.kind !== 'outside' && event.kind !== 'sessions') return
+      if (!cardEvent(event)) return
       // Heartbeats already reached this reader directly. Their later replay is
       // for renderer consumers that only hear the ordinary broadcast.
       const rows: CardEvent = event.kind === 'sessions' && event.heartbeatIds?.length
@@ -115,7 +118,7 @@ export function pluginCardRows(list: (only?: 'runs' | 'outside', ids?: string[])
       return reader.named('runs', ids.runs).concat(reader.named('outside', ids.outside))
     },
     changed(event: ChangeEvent) {
-      if (event.kind !== 'sessions' && event.kind !== 'outside') return
+      if (!cardEvent(event)) return
       if (event.kind === 'outside' && event.sourcesChanged) reader.invalidate()
       else reader.changed(event)
     },

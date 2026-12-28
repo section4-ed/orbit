@@ -38,6 +38,7 @@ function typeSearch(text: string, input = screen.getByRole('combobox', { name: '
 it.each([
   ['previous reports', 'Compare previous reports', 'Agents'],
   ['weekly checks', 'Schedule recurring checks', 'Agents'],
+  ['Have the briefing wait for the research report', 'Run after another agent', 'Agents'],
   ['linked work', 'Browse linked work in Linear', 'Plugins'],
   ['remind me', 'Set a one-time reminder', 'Tasks'],
   ['published sites', 'Find published sites', 'Sites'],

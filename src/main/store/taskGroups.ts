@@ -251,6 +251,47 @@ export function recordSend(db: DatabaseSync, todoId: string, decision: 'sent' | 
   })
 }
 
+/** Saves the group send and its open dispatch reservation in the run's creation transaction. */
+export function reserveTaskSend(db: DatabaseSync, todoId: string, runId: string, screenId: string | null): void {
+  transaction(db, () => {
+    recordSend(db, todoId, 'sent', runId, screenId)
+    stmt(db, 'INSERT INTO task_send_dispatches (run_id, todo_id) VALUES (?, ?)').run(runId, todoId)
+  })
+}
+
+export function dispatchTaskSend(db: DatabaseSync, runId: string): void {
+  const { changes } = stmt(db, 'UPDATE task_send_dispatches SET dispatched = 1 WHERE run_id = ? AND dispatched = 0').run(runId)
+  if (changes !== 1) throw new Error('The task send is no longer reserved.')
+}
+
+export function taskSendDispatched(db: DatabaseSync, runId: string): boolean {
+  return !!stmt(db, 'SELECT 1 FROM task_send_dispatches WHERE run_id = ? AND dispatched = 1').get(runId)
+}
+
+export function settleTaskSendDispatch(db: DatabaseSync, runId: string): void {
+  stmt(db, 'DELETE FROM task_send_dispatches WHERE run_id = ? AND dispatched = 1').run(runId)
+}
+
+/** A provider may have reported a failure before the original launch classified its delivery. */
+export function interruptedTaskSendFailures(db: DatabaseSync): string[] {
+  return stmt(db, `SELECT d.run_id FROM task_send_dispatches d CROSS JOIN runs r ON r.id = d.run_id
+    WHERE d.dispatched = 1 AND r.status = 'failed'`).all().map(({ run_id }) => String(run_id))
+}
+
+/** Older group sends have the task link but no dispatch reservation. */
+export function isLinkedTaskSend(db: DatabaseSync, runId: string): boolean {
+  return !!stmt(db, 'SELECT 1 FROM todos WHERE run_id = ? AND sent_at IS NOT NULL LIMIT 1').get(runId)
+}
+
+/** At startup, release only current links that have durable proof their prompt never went out. */
+export function releaseUndispatchedTaskSends(db: DatabaseSync): void {
+  transaction(db, () => {
+    stmt(db, `UPDATE todos AS t SET run_id = NULL, sent_at = NULL
+      FROM task_send_dispatches AS d WHERE d.dispatched = 0 AND t.id = d.todo_id AND t.run_id = d.run_id`).run()
+    stmt(db, 'DELETE FROM task_send_dispatches WHERE dispatched = 0').run()
+  })
+}
+
 /**
  * Of the tasks first screened in the 7 days before `now` (epoch ms), how many were first judged ready. Reads only the
  * week's screens (idx_task_screens_at), each kept when no earlier screen of its task exists (idx_task_screens_todo).

@@ -1,3 +1,4 @@
+import { savePlanDay } from './store/planDay'
 import { dotBriefing } from './dot/briefing'
 import { cleanupStatus, dismissCleanup, finishCleanup, keepTasks, reviewCleanup } from './store/taskCleanup'
 import { briefingTasks } from './store/todos'
@@ -342,6 +343,7 @@ export interface RemoteControlService {
 }
 
 export interface IpcOptions {
+  ensurePlanDay?: () => Promise<import('../shared/planStorage').PlanDayRecord>
   mcpProgress?: McpProgress
   /** Agent detection: the launch one, and Check again. */
   agents: Pick<Agents, 'detect'> & Partial<Pick<Agents, 'current'>>
@@ -456,6 +458,7 @@ export function registerIpc(
     mcpProgress,
     env = Promise.resolve(),
     ready: launch,
+    ensurePlanDay,
     scanOutside,
     sessions,
     managed: { runs: managed, conversation: managedConversation, portable, retryPlan, saveAgent },
@@ -1042,7 +1045,12 @@ export function registerIpc(
     if (typeof accept !== 'boolean') throw new Error('Choose whether to start this side session.')
     return answerStartProposal(db, id(runId, 'run'), id(proposal, 'proposal'), accept)
   })
-  handle('orbit:calendar:status', () => managed.calendarStatus())
+  handle('orbit:calendar:plan', () => {
+    if (!ensurePlanDay) throw new Error('Plan is unavailable.')
+    return ensurePlanDay()
+  })
+  handle('orbit:calendar:save', (_e, revision: unknown, data: unknown) => savePlanDay(db, revision, data))
+  handle('orbit:calendar:status', () => managed.calendarStatus(false))
   handle('orbit:calendar:enable', (_e, accountKey?: string) => {
     const preferred = getSetting(db, AGENT_PREFERRED_KEY)
     if (isCliProvider(preferred) && !isAutomationProvider(preferred))

@@ -87,24 +87,30 @@ export function calendarReader(db: DatabaseSync, now: number) {
 
 // Read only the managed turn, never a later manual reply in the same conversation.
 export function calendarResult(
-  db: DatabaseSync, id: string, runId: string | null, enabledAt: number, now: number, preparing?: string,
+  db: DatabaseSync, id: string, runId: string | null, enabledAt: number, now: number, preparing?: string, includeSnapshot = true,
 ): Partial<CalendarStatus> {
   const attempts = managedResults(db, id, preparing, enabledAt)
   const latest = attempts[0]
   if (!latest) return {}
   const syncing = latest.outcome === 'starting' || latest.outcome === 'handed_off'
-  const reader = calendarReader(db, now)
   const result: Partial<CalendarStatus> = { syncing }
-  // History is bounded by the managed scheduler. A failed refresh must not hide the
-  // last valid answer when Plan was closed for both attempts.
-  for (const attempt of attempts) {
-    if (!reader.current(attempt.at)) break
-    if ((attempt.outcome !== 'completed' && !attempt.partial) || !runId || attempt.runId !== runId || attempt.afterSeq == null) continue
-    const snapshot = reader.read(runId, attempt.afterSeq)?.snapshot
-    if (!snapshot) continue
-    result.snapshot = snapshot
-    if (attempt === latest && !attempt.partial) return result
-    break
+  // Desktop Plan reads the claimed projection separately. Status needs only the bounded attempt metadata.
+  if (!includeSnapshot) {
+    if (syncing) return result
+    const zone = planZone(db)
+    if (latest.outcome === 'completed' && planDayAt(latest.at, zone) === planDayAt(now, zone)) return result
+  } else {
+    const reader = calendarReader(db, now)
+    // A failed refresh leaves the last valid legacy answer available to callers that request it.
+    for (const attempt of attempts) {
+      if (!reader.current(attempt.at)) break
+      if ((attempt.outcome !== 'completed' && !attempt.partial) || !runId || attempt.runId !== runId || attempt.afterSeq == null) continue
+      const snapshot = reader.read(runId, attempt.afterSeq)?.snapshot
+      if (!snapshot) continue
+      result.snapshot = snapshot
+      if (attempt === latest && !attempt.partial) return result
+      break
+    }
   }
   if (!syncing) result.error = latest.partial
     ? 'Calendar sync returned a partial schedule. Previously saved events are retained.'

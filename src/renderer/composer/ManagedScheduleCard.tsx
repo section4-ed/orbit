@@ -1,3 +1,4 @@
+import { PUBLIC_EVENTS } from '../../shared/automation'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
 import { CalendarClock, TriangleAlert, X } from 'lucide-react'
@@ -33,6 +34,18 @@ const REQUESTS: Record<ManagedAction, { action: string; effect: string }> = {
 }
 
 function reviewCopy(request: ManagedRequest) {
+  const { event } = request
+  if (event) {
+    const notice = event.action === 'notification.create'
+    const effect = !event.enabled ? 'Cancel pending deliveries. Work already handed off stays in its conversation.'
+      : notice ? 'Save a notice in the Orbit bell. No report will be sent to a provider.'
+        : event.topic === 'agent.output.ready' ? 'Send the successful report to this agent’s provider and start a run.'
+          : 'Start this agent with the event type and source ID only.'
+    return {
+      action: event.enabled ? 'Approve subscription' : 'Revoke subscription',
+      effect: effect + (event.pauseSchedule ? ' Pause this agent’s schedule in the same step.' : ' The schedule stays unchanged.'),
+    }
+  }
   if (request.folderRepair) return {
     action: request.enable ? 'Approve folder and resume' : 'Approve folder',
     effect: 'Orbit could not verify the original folder. Confirm you trust the project below. ' +
@@ -225,6 +238,16 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
         <ScheduleDialog wide={!!request.config || isPlanRevision(request)} title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
           close={() => setReviewingFrom(undefined)} fallbackFocus={() => restoreFocus(reviewingFrom.bar)}>
           <div className={styles.reviewBody} data-plan={isPlanRevision(request) || undefined}>
+            {request.event && <Text variant="body-sm">
+              <strong>{PUBLIC_EVENTS[request.event.topic].evidence}</strong> · {request.event.sourceLabel} → {request.event.action === 'notification.create'
+                ? 'Orbit bell' : request.draft.definition.name + ' · ' + request.config?.provider + ' · ' + request.config?.model}
+            </Text>}
+            {!!request.disconnected?.length && <div>
+              <Text variant="body-emphasis-sm">These connections will be removed. Review each one again to restore it.</Text>
+              {request.disconnected.map(link => <Text key={link.subscriptionId} variant="body-sm">
+                {PUBLIC_EVENTS[link.topic].evidence} · {link.sourceName} → {link.action === 'agent.run' ? link.targetName : 'Orbit bell'}
+              </Text>)}
+            </div>}
             <RequestReview request={request} />
           </div>
           <div className={styles.footer}>

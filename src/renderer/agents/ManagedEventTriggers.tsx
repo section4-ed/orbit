@@ -1,3 +1,4 @@
+import { PUBLIC_EVENTS } from '../../shared/automation'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Text } from '@orbit/design-system'
 import { ChevronDown, ChevronUp, RefreshCw, ToggleLeft, ToggleRight, Zap } from 'lucide-react'
@@ -98,10 +99,18 @@ function TriggerSettings({ draft: { id, revision }, onChange, read, save, disabl
             onClick={() => save({ id, revision }, !enabled, refresh)}>{name}</Button>
         </li>)}
       </ul> : <Text variant="body-sm" tone="secondary">No approved source agents are available in this project.</Text>}
+      {!!loaded.data.additional?.length && <>
+        <Text variant="body-emphasis-sm" as="h3">Other subscriptions</Text>
+        <ul className={styles.triggerList}>{loaded.data.additional.map(link => <li key={link.id}>
+          {PUBLIC_EVENTS[link.topic].evidence} · {loaded.sourceNames.get(link.source) ?? link.source} → {link.action === 'agent.run' ? 'Run agent' : 'Orbit bell'}
+          <Button hierarchy="ghost" size="xs" disabled={disabled}
+            onClick={() => save({ id: 'subscription:' + link.id, revision: 0 }, false, refresh)}>Revoke</Button>
+        </li>)}</ul>
+      </>}
       <Text variant="body-emphasis-sm" as="h3">Trigger history</Text>
       {loaded.data.history.length ? <ul className={styles.triggerList} aria-label="Trigger history">
-        {loaded.data.history.map(({ source, state, reason }, index) => <Text as="li" variant="body-sm" key={index}>
-          {loaded.sourceNames.get(source) ?? source} · {HISTORY_STATE[state]}{reason && ` · ${reason}`}
+        {loaded.data.history.map(({ source, state, reason, topic, bell }, index) => <Text as="li" variant="body-sm" key={index}>
+          {loaded.sourceNames.get(source) ?? source} · {topic && topic !== 'agent.output.ready' && topic + ' · '}{bell && 'Orbit bell · '}{HISTORY_STATE[state]}{reason && ` · ${reason}`}
         </Text>)}
       </ul> : <Text variant="body-sm" tone="secondary">No trigger activity yet.</Text>}
     </>}

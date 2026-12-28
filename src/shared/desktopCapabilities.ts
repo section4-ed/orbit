@@ -30,7 +30,7 @@ export const desktopCapabilities = [
     'On by default for Calendar Agent. Leave it off for reports you want to read.', 'none', ['managed-schedule', 'calendar-agent', 'managed-failure']),
   feature('managed-failure', 'Orbit', 'Investigate a failed agent run', 'failure error diagnosis troubleshoot recent runs fix repair', 'agents',
     'Diagnose a failed attempt and review a suggested fix using recent runs and saved settings.', 'In Agents, choose Failed on an Orbit Managed card or in Recent runs, then Investigate.',
-    'Older attempts may lack evidence. Investigating does not retry the job.', 'review', ['managed-history', 'managed-schedule', MANAGED_TOOLS.repair, MANAGED_TOOLS.request], 2),
+    'Older attempts may lack evidence. Investigating does not retry the job.', 'review', ['managed-history', 'managed-schedule', MANAGED_TOOLS.repair, MANAGED_TOOLS.request, 'event_delivery_history'], 3),
   feature('navigation', 'Orbit', 'Customize navigation', 'general sidebar rail layout tabs icons', 'general',
     'Choose the top or left navigation and show text or icons.', 'Open Settings → General.',
     'The two layouts remember their label choices separately.', 'none', ['conversation-style']),

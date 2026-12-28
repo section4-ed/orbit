@@ -1,6 +1,6 @@
 import { OrbitManagedMark } from '../board/brands'
 import { calendarTemplate } from '../../shared/calendarAgent'
-import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
+import { savedDay } from '../plan/DayStorage'
 import { objectSpans } from '../../shared/objectSpans'
 import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
@@ -376,7 +376,7 @@ function DraftEditor({
     : !!d.name.trim() && !!d.instructions.trim() && (d.schemaVersion !== 1 || d.examples.every(e => e.input.trim()))
   const save = async () => {
     if (enableCalendar) {
-      const data = readDayLocal<DayStorage | null>(dayStorageKey, null)
+      const data = await savedDay(calendar.plan)
       const active = data?.accounts.find(item => item.key === data.active)
       if (data?.accounts.length && !active) throw new Error('Select a calendar account in Plan before enabling sync.')
       if (active?.offline) throw new Error('Allow calendar imports in Plan before enabling sync.')

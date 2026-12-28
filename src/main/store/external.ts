@@ -288,17 +288,19 @@ const waitingTurnFields = (turn: string, activity: string, status: string) => `
     ELSE waiting_judged_at END,
   waiting_turn_id = coalesce(${turn}, waiting_turn_id)`
 
-/** What a tracked session's record showed when last read, and the signature it was read at. No stepText: no step. */
+/** Stores the observation and signature while the session is still tracked and no newer read has landed. */
 export function setTrackedRecord(
   db: DatabaseSync,
   id: string,
   r: { lastTurn: string | null; recordActivityAt: number | null; awaitingUser: boolean; jobsText: string | null; stepText?: string | null; sig: string | null; waitingTurnId?: string | null },
-): void {
-  stmt(
+  observedAt?: number | null,
+): boolean {
+  return stmt(
     db,
     `UPDATE external_sessions SET last_turn = ?1, record_activity_at = ?2, awaiting_user = ?3, background_job_list = ?4,
       seen_at = CASE WHEN seen_at = ?2 AND ?8 IS NOT NULL AND waiting_turn_id != ?8 THEN NULL ELSE seen_at END,
-      session_step = ?5, record_sig = ?6, ${waitingTurnFields('?8', '?2', '?1')} WHERE id = ?7 AND state = 'new'`,
+      session_step = ?5, record_sig = ?6, ${waitingTurnFields('?8', '?2', '?1')} WHERE id = ?7 AND state = 'new'
+      AND (?9 OR record_activity_at IS ?10 OR record_activity_at < ?2)`,
   ).run(
     r.lastTurn,
     r.recordActivityAt,
@@ -308,7 +310,9 @@ export function setTrackedRecord(
     r.sig,
     id,
     r.waitingTurnId ?? null,
-  )
+    observedAt === undefined ? 1 : 0,
+    observedAt ?? null,
+  ).changes !== 0
 }
 
 const analyzedProviders = sqlList(PROVIDERS.filter((provider) => PROVIDER_TRAITS[provider].analyzed))
@@ -389,9 +393,16 @@ export const outsideWaitingReason = (s: Pick<ExternalSession, 'awaitingUser' | '
 export const outsideWaitsOnChad = (s: Pick<ExternalSession, 'awaitingUser' | 'desktopAwaiting' | 'waitsOnYou'>): boolean =>
   s.desktopAwaiting || outsideWaitingReason(s) !== undefined
 
-/** Marks a new session filed under the run; false when it is not new (already filed, or dismissed). */
+/** Files a new session and carries its Tasks mark to the run. Returns false if it was already filed or dismissed. */
 export function markFiled(db: DatabaseSync, id: string, runId: string): boolean {
-  return Number(stmt(db, "UPDATE external_sessions SET state = 'filed', run_id = ? WHERE id = ? AND state = 'new'").run(runId, id).changes) === 1
+  return transaction(db, () => {
+    const filed = stmt(db, `UPDATE external_sessions SET state = 'filed', run_id = ?
+      WHERE id = ? AND state = 'new' RETURNING followups_through`).get(runId, id) as { followups_through: string | null } | undefined
+    if (filed?.followups_through != null) {
+      stmt(db, 'UPDATE runs SET followups_through = ? WHERE id = ? AND followups_through IS NULL').run(filed.followups_through, runId)
+    }
+    return filed !== undefined
+  })
 }
 
 /** Hides a new session for good; a filed or dismissed one is left as it is. */

@@ -93,8 +93,12 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/plugins/updates.test.ts`, `tests/renderer/quietUpdates.test.tsx`, `tests/main/tickets/refresh.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
 - **Local event delivery follows subscriptions.** Match the project, source and topic by index. Keep one deadline
-  for pending retries and no recurring event timer. Count fan-out and due lookups in `tests/main/localEvents.test.ts`,
-  resume and scoped source reads in `tests/main/managedRuns.test.ts`, and hidden editor refreshes in
+  for pending retries and no recurring event timer. Count scoped wakes, claims, exhausted intake retries and payload cleanup in
+  `tests/main/automation/dispatch.test.ts`, source reads in `tests/main/store/automationSources.test.ts`,
+  turn preparation and deduplication in `tests/main/foryou/queue.test.ts`, and Plan reads and writes in
+  `tests/main/automation/calendar.test.ts` and `tests/renderer/DayWorkspace.test.tsx`. Count fan-out and due lookups in `tests/main/localEvents.test.ts`,
+  dispatch reservations and provider starts across restarts in `tests/main/store/taskGroups.test.ts` and
+  `tests/main/taskGroups/orchestrate.test.ts`, resume and scoped source reads in `tests/main/managedRuns.test.ts`, and hidden editor refreshes in
   `tests/renderer/ManagedRunControls.test.tsx`.
 - **Scans and history reads stop at what changed.** A file event refreshes that file, a history read stops at the
   stored mark, git reads are shared by every folder of one worktree, and the Codex watcher reads only threads that

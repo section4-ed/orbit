@@ -13,8 +13,8 @@ import type { SessionsDeps } from '../../../src/main/sessions'
 import { leaveGroup, makeGroup } from '../../../src/main/store/board'
 import { openDb } from '../../../src/main/store/db'
 import { queueInput } from '../../../src/main/store/followups'
-import { getRun } from '../../../src/main/store/runs'
-import { createTaskGroup, dissolveTaskGroup, listTaskGroups, moveTodo, recordScreen, setTaskGroupFolder, undoBatch } from '../../../src/main/store/taskGroups'
+import { appendEvent, createRun, getRun, openDeliveryMessage } from '../../../src/main/store/runs'
+import { createTaskGroup, dissolveTaskGroup, listTaskGroups, moveTodo, recordScreen, recordSend, setTaskGroupFolder, undoBatch } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, deleteTodo, listTodos, updateTodo } from '../../../src/main/store/todos'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { firstMessage, groupSimilar, screenGroup, sendGroup, sendPreview, taskSending, type TaskGroupsDeps } from '../../../src/main/taskGroups'
@@ -541,6 +541,7 @@ describe('sendGroup', () => {
       ]),
     )
     expect(sends()).toHaveLength(4)
+    expect(db.prepare('SELECT count(*) AS n FROM task_send_dispatches').get()?.n).toBe(0)
     expect(todo(a)!.sent).toMatchObject({ runId: out.started[0]!.runId })
     expect(todo(h)!.sent).toBeNull()
     expect(homeGroups()).toEqual([{ id: out.boardGroupId, label: 'Retry and release', keys: out.started.map((s) => cardOf(s.runId)).sort() }])
@@ -649,7 +650,7 @@ describe('sendGroup', () => {
     expect(todo(bad)!.sent).toBeNull()
   })
 
-  it('names a start the adapter refuses (the run fails to start) and records no send for it; the task can be sent again', async () => {
+  it('keeps the attempted send linked to the failed run so the task can be sent again', async () => {
     let failing = true
     class Refusing extends FakeAdapter {
       override async start(...args: Parameters<FakeAdapter['start']>) {
@@ -672,8 +673,12 @@ describe('sendGroup', () => {
     expect(out.failed).toEqual([{ todoId: bad, error: 'claude exited: not logged in' }])
     const failedRun = refusing.callsOf('start').find((c) => c.firstMessage.startsWith('Fails'))!.cfg.runId
     expect(getRun(db, failedRun)).toMatchObject({ status: 'failed', error: 'claude exited: not logged in' })
-    expect(sends()).toEqual([{ todoId: ok, decision: 'sent', runId: out.started[0]!.runId, screenId: null }])
-    expect(todo(bad)!.sent).toBeNull()
+    expect(sends()).toHaveLength(2)
+    expect(sends()).toEqual(expect.arrayContaining([
+      { todoId: ok, decision: 'sent', runId: out.started[0]!.runId, screenId: null },
+      { todoId: bad, decision: 'sent', runId: failedRun, screenId: null },
+    ]))
+    expect(todo(bad)!.sent).toMatchObject({ runId: failedRun, failed: true })
     // Its claim was let go: once the adapter starts, the same task goes.
     failing = false
     const again = await send(null, g, [bad])
@@ -737,7 +742,9 @@ describe('sendGroup', () => {
     let release!: () => void
     const held = new Promise<void>((r) => (release = r))
     let reached = false
-    claude.beforeStartResolves = async () => {
+    claude.beforeStartResolves = async ({ runId }) => {
+      expect(sends()).toEqual([{ todoId: a, decision: 'sent', runId, screenId: null }])
+      expect(todo(a)!.sent).toMatchObject({ runId })
       reached = true
       await held
     }
@@ -757,22 +764,135 @@ describe('sendGroup', () => {
     expect((await send(null, g, [a])).failed).toEqual([{ todoId: a, error: 'It was already sent' }])
   })
 
-  it('reports a session that started as started when recording its send fails, logs it, and never starts it again', async () => {
-    const a = task('Started anyway')
+  it('rolls back a run when its send cannot be recorded and retries without a duplicate start', async () => {
+    const a = task('Start after a durable send')
     const g = grouped('G', a)
     db.exec("CREATE TRIGGER fail_sends BEFORE INSERT ON task_sends BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END")
 
-    const out = await send(null, g, [a])
-
-    expect(out.failed).toEqual([])
-    expect(out.started).toEqual([{ todoId: a, runId: expect.any(String) }])
-    expect(getRun(db, out.started[0]!.runId)).toBeTruthy()
-    expect(logs.some((l) => l.includes(`recording task ${a}'s send`) && l.includes('disk I/O error'))).toBe(true)
+    expect(await send(null, g, [a])).toEqual({
+      started: [], failed: [{ todoId: a, error: 'disk I/O error' }], boardGroupId: null,
+    })
+    expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
+    expect(sends()).toEqual([])
     expect(todo(a)!.sent).toBeNull()
-    // Not marked sent in the store, but its session is working on it: a later send refuses it.
+    expect(taskSending(db, a)).toBe(false)
+    expect(claude.callsOf('start')).toHaveLength(0)
+
     db.exec('DROP TRIGGER fail_sends')
-    expect((await send(null, g, [a])).failed).toEqual([{ todoId: a, error: 'It is already being sent' }])
+    const result = await send(null, g, [a])
+    expect(result.failed).toEqual([])
+    expect(result.started).toEqual([{ todoId: a, runId: expect.any(String) }])
     expect(claude.callsOf('start')).toHaveLength(1)
+  })
+
+  it.each([
+    { marked: false, failed: false },
+    { marked: true, failed: false },
+    { marked: true, failed: true },
+  ])('recovers a restart snapshot with dispatch marked $marked and a provider error $failed', async ({ marked, failed }) => {
+    const id = task('Synthetic recovery task')
+    const groupId = grouped('Crash recovery', id)
+    const snapshot = join(root, 'restart.db')
+    let runId = ''
+    class Cutoff extends FakeAdapter {
+      override async start(...[cfg, message]: Parameters<FakeAdapter['start']>): ReturnType<FakeAdapter['start']> {
+        runId = cfg.runId
+        if (marked) message.beforeWrite?.()
+        if (failed) this.emit(cfg.runId, { type: 'run.failed', message: 'Synthetic provider error' })
+        db.prepare('VACUUM INTO ?').run(snapshot)
+        throw new Error('Synthetic startup ended')
+      }
+    }
+    sessions = { ...sessions, supervisor: new RunSupervisor(db, {
+      claude: new Cutoff('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'),
+      copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
+    }, () => {}) }
+
+    expect((await send(null, groupId, [id])).failed).toEqual([{ todoId: id, error: 'Synthetic startup ended' }])
+    expect(getRun(db, runId)?.status).toBe(marked ? 'interrupted' : 'failed')
+    const restarted = openDb(snapshot)
+    try {
+      const adapter = new FakeAdapter('claude')
+      const supervisor = new RunSupervisor(restarted, {
+        claude: adapter, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'),
+        copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
+      }, () => {})
+      expect(getRun(restarted, runId)?.status).toBe(failed ? 'failed' : 'starting')
+      expect(restarted.prepare('SELECT dispatched FROM task_send_dispatches WHERE run_id = ?').get(runId)?.dispatched).toBe(Number(marked))
+      expect(listTaskGroups(restarted)[0]!.sentCount).toBe(failed ? 0 : 1)
+
+      await supervisor.reconcileAfterRestart()
+      await supervisor.reconcileAfterRestart()
+      expect(getRun(restarted, runId)?.status).toBe('interrupted')
+      if (failed) {
+        // Its stored provider error records activity after the prompt and offers no replay.
+        expect(openDeliveryMessage(restarted, runId)).toBeNull()
+        expect(await supervisor.resolveDelivery(runId, 'resend')).toEqual({ ok: false })
+      } else {
+        expect(openDeliveryMessage(restarted, runId)?.event.resend).toBe('none')
+        await expect(supervisor.resolveDelivery(runId, 'resend')).rejects.toThrow()
+      }
+      expect(adapter.callsOf('start')).toHaveLength(0)
+      expect(adapter.callsOf('send')).toHaveLength(0)
+      expect(listTaskGroups(restarted)[0]!.sentCount).toBe(Number(marked))
+      expect(listTodos(restarted, Date.now(), []).todos.find((entry) => entry.id === id)?.sent)
+        .toEqual(marked ? expect.objectContaining({ runId }) : null)
+      expect(restarted.prepare('SELECT count(*) AS n FROM task_sends').get()?.n).toBe(1)
+
+      const restartedDeps = { ...deps(null), db: restarted, sessions: { ...sessions, db: restarted, supervisor } }
+      const retry = await sendGroup(restartedDeps, {
+        groupId, todoIds: [id], held: [], folder: null, screens: {}, choice: CHOICE, permissionProfile: 'auto', extraFolders: [],
+      })
+      expect(retry.failed).toEqual(marked ? [{ todoId: id, error: 'It was already sent' }] : [])
+      expect(adapter.callsOf('start')).toHaveLength(marked ? 0 : 1)
+    } finally {
+      restarted.close()
+    }
+  })
+
+  it('keeps a legacy send linked when recovery has no durable proof it was unsent', async () => {
+    const id = task('Legacy task')
+    grouped('Legacy group', id)
+    const run = createRun(db, {
+      instruction: 'Legacy task', provider: 'claude', model: CHOICE.model, effort: null, permissionProfile: 'auto', folder: work,
+    })
+    appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Legacy task', final: true })
+    recordSend(db, id, 'sent', run.id, null)
+    const supervisor = new RunSupervisor(db, {
+      claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'),
+      copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
+    }, () => {})
+
+    await supervisor.reconcileAfterRestart()
+
+    expect(getRun(db, run.id)?.status).toBe('interrupted')
+    expect(todo(id)!.sent).toMatchObject({ runId: run.id })
+    expect(openDeliveryMessage(db, run.id)?.event.resend).toBe('none')
+    await expect(supervisor.resolveDelivery(run.id, 'resend')).rejects.toThrow()
+    // An older startup could already have offered a fresh resend of this uncertain task.
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Legacy task', resend: 'fresh' })
+    await expect(supervisor.resolveDelivery(run.id, 'resend')).rejects.toThrow()
+    expect(claude.callsOf('start')).toHaveLength(0)
+  })
+
+  it('rechecks a task moved while the provider was preparing the start', async () => {
+    const a = task('Moved before reservation')
+    const g = grouped('G', a)
+    const other = group('Other')
+    const real = sessions.supervisor
+    const adapter = {
+      startRun: (...args: Parameters<typeof real.startRun>) => {
+        moveTodo(db, a, other, 'chad')
+        return real.startRun(...args)
+      },
+      continueRun: real.continueRun.bind(real),
+      readHistory: real.readHistory.bind(real),
+    }
+    sessions = { ...sessions, supervisor: adapter }
+
+    expect((await send(null, g, [a])).failed).toEqual([{ todoId: a, error: 'It is no longer in this group' }])
+    expect(sends()).toEqual([])
+    expect(claude.callsOf('start')).toHaveLength(0)
   })
 
   it('starts one session and makes no Home group for a send of one task; the task still reads sent', async () => {

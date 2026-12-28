@@ -1,21 +1,10 @@
-import { dayAccountKey, sameCalendarAccount, type DayAccount, type DayMeeting, type DaySnapshot } from '../../shared/planDay'
+import { useCallback, useRef, useState } from 'react'
+import type { ChangeEvent, OrbitBridge } from '../../shared/types'
+import { dayStorageKey, dayWorkingHoursKey, emptyDayStorage, PLAN_DAY_CHANGE, type DayStorage, type PlanDayBridge } from '../../shared/planStorage'
+import { useCovered } from '../state/covered'
+import { useBridgeRead } from '../state/useBridgeRead'
 
-export interface DayStorage {
-  accounts: DayAccount[]
-  active: string | null
-  revoked: { key: string; at: number; identities: DayAccount['identities'] }[]
-  adHoc: DayMeeting[]
-}
-
-// Resolve both manual and scheduled reads to the stored key before checking exclusions or revocation.
-export function alignDayAccount(snapshot: DaySnapshot, data: DayStorage): DaySnapshot {
-  const key = dayAccountKey(snapshot.account)
-  const saved = data.active && sameCalendarAccount(data.active, key) ? data.active
-    : data.accounts.find(item => sameCalendarAccount(item.key, key))?.key
-      ?? data.revoked.find(item => sameCalendarAccount(item.key, key))?.key
-  if (!saved || saved === key) return snapshot
-  return { ...snapshot, account: { ...snapshot.account, provider: JSON.parse(saved)[0] } }
-}
+export { alignDayAccount, dayStorageKey, dayWorkingHoursKey, type DayStorage } from '../../shared/planStorage'
 
 export interface DaySelection {
   day: string
@@ -23,9 +12,7 @@ export interface DaySelection {
   meetingOnly?: boolean
 }
 
-export const dayStorageKey = 'orbit.plan.day.v1'
 export const dayNotesKey = 'orbit.plan.notes.v1'
-export const dayWorkingHoursKey = 'orbit.plan.hours.v1'
 export const dayScrollKey = 'orbit.plan.scroll.v1'
 
 export function readDayLocal<T>(key: string, fallback: T): T {
@@ -34,6 +21,10 @@ export function readDayLocal<T>(key: string, fallback: T): T {
   } catch {
     return fallback
   }
+}
+
+export async function savedDay(api?: PlanDayBridge) {
+  return api ? (await api.read()).data : readDayLocal<DayStorage | null>(dayStorageKey, null)
 }
 
 export function writeDayLocal<T>(key: string, value: T): boolean {
@@ -46,6 +37,57 @@ export function writeDayLocal<T>(key: string, value: T): boolean {
   } catch {
     return false
   }
+}
+
+const planChanged = (event: ChangeEvent) => event.kind === 'settings' && event.key === PLAN_DAY_CHANGE
+const noChanges: OrbitBridge['onChange'] = () => () => {}
+const unavailable = { revision: 0, data: emptyDayStorage() }
+
+export function usePlanStorage(api?: PlanDayBridge, onChange = noChanges) {
+  const covered = useCovered()
+  const [local, setLocal] = useState(() => api ? emptyDayStorage() : readDayLocal(dayStorageKey, emptyDayStorage()))
+  const [own, setOwn] = useState<typeof unavailable>()
+  const [error, setError] = useState(false)
+  const read = useCallback(async () => {
+    if (!api || document.hidden) throw new Error('Plan read paused.')
+    const record = await api.read()
+    if (document.hidden) throw new Error('Plan read paused.')
+    return record
+  }, [api])
+  const saved = useBridgeRead(onChange, read, planChanged, { paused: covered || !api, retryFallback: unavailable })
+  const current = own && own.revision >= (saved?.revision ?? 0) ? own : saved
+  const latest = useRef(current)
+  if (current && (!latest.current || current.revision >= latest.current.revision)) latest.current = current
+
+  function save(update: (data: DayStorage) => DayStorage | undefined, finished?: () => void): void {
+    if (!api) {
+      const next = update(local)
+      if (!next) return
+      if (!writeDayLocal(dayStorageKey, next)) { setError(true); return }
+      setLocal(next)
+      finished?.()
+      return
+    }
+    const commit = async () => {
+      // A claim can land while a manual dialog is open. Reapply only the user's edit to the winning revision.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const record = latest.current
+        if (!record?.revision) break
+        const next = update(record.data)
+        if (!next) return
+        const result = await api.save(record.revision, next)
+        if (!latest.current || result.record.revision >= latest.current.revision) {
+          latest.current = result.record
+          setOwn(result.record)
+        }
+        if (result.saved) { setError(false); finished?.(); return }
+      }
+      setError(true)
+    }
+    void commit().catch(() => setError(true))
+  }
+
+  return { data: current?.data ?? local, ready: !api || Boolean(current?.revision), error: error || current === unavailable, save }
 }
 
 interface DayScroll {

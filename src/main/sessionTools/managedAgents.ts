@@ -1,3 +1,5 @@
+import { automationCatalog, type EventTool } from '../../shared/automation'
+import { parseIntent } from '../automation/subscriptions'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { sep } from 'node:path'
@@ -27,7 +29,7 @@ import { userAskedFor } from './managedIntent'
 import { waitBudgetMs } from './launch'
 
 type Project = ReturnType<typeof projectFolder>
-type Tool = keyof typeof MANAGED_TOOLS
+type Tool = keyof typeof MANAGED_TOOLS | EventTool
 type Proposal = Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt'>
 
 const REF = ['id', 'revision', 'bindingVersion']
@@ -37,7 +39,8 @@ const asManaged = (draft: AgentDraft): ManagedDraft | null =>
     ? { id: draft.id, revision: draft.revision, definition: draft.definition } : null
 
 const accepted = (view: ManagedRequest) =>
-  'Request accepted and applied.' + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
+  'Request accepted and applied.' + (view.disconnected?.length
+    ? ' Removed connections. Offer to restore only through separate request_event_subscription reviews with fresh binding versions. ' + JSON.stringify(view.disconnected) : '') + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
 
 function only(args: Record<string, unknown>, keys: readonly string[]) {
   if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error('Unexpected managed agent argument.')
@@ -205,10 +208,14 @@ export class ManagedAgentConversation {
     return draft
   }
 
-  call(runId: string, tool: Exclude<Tool, 'request' | 'repair'>, args: Record<string, unknown>): string
+  call(runId: string, tool: Exclude<Tool, 'request' | 'repair' | 'request_event_subscription'>, args: Record<string, unknown>): string
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal): string | Promise<string>
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal) {
     const run = this.caller(runId)
+    if (tool === 'orbit_events') {
+      only(args, [])
+      return JSON.stringify(automationCatalog)
+    }
     if (tool === 'repair') {
       only(args, ['destinationFolder', 'enable'])
       if (run.ended) throw new Error('This turn has stopped.')
@@ -227,6 +234,7 @@ export class ManagedAgentConversation {
       return this.review(runId, run.provider, { view, caller, project: caller, destination, token }, false, signal)
     }
     const investigation = this.managed.investigation(runId)
+    if (investigation && tool.includes('event_')) throw new Error('Use a project session to manage subscriptions.')
     if (investigation && (!investigation.folderId || (tool !== 'list' && args.id !== investigation.id))) {
       if (tool === 'list') return '[]'
       throw new Error('Only the investigated agent in its verified project is available.')
@@ -240,10 +248,28 @@ export class ManagedAgentConversation {
     }
     if (investigation && investigation.folderId !== project?.folderId)
       throw new Error('Only the investigated agent in its verified project is available.')
-    if (tool !== 'request') only(args, ['id', 'revision', 'projectFolder'])
+    if (tool === 'list_event_subscriptions' || tool === 'verify_event_subscription' || tool === 'event_delivery_history') {
+      const list = tool === 'list_event_subscriptions'
+      only(args, list ? ['projectFolder'] : ['projectFolder', 'subscriptionId'])
+      if (!project) throw new Error('Choose a verified project.')
+      const id = args.subscriptionId
+      if (!list && !isUuid(id)) throw new Error('Use a saved subscription ID.')
+      return JSON.stringify(this.managed.subscriptions(project, isUuid(id) ? id : undefined, tool === 'event_delivery_history'))
+    }
+    if (tool !== 'request' && tool !== 'request_event_subscription') only(args, ['id', 'revision', 'projectFolder'])
     const draft = this.scopedDraft(runId, project, args)
     const { models, binding, ...state } = this.managed.state(draft, caller)
     const bindingVersion = binding?.token ?? null
+    if (tool === 'request_event_subscription') {
+      only(args, [...REF, 'projectFolder', 'topic', 'source', 'action', 'enabled', 'pauseSchedule'])
+      if (!caller || !project || run.ended || !binding || binding.token !== args.bindingVersion)
+        throw new Error('Read the approved agent in a started project session again.')
+      if (typeof args.enabled !== 'boolean' || (args.pauseSchedule !== undefined && typeof args.pauseSchedule !== 'boolean'))
+        throw new Error('Choose whether to enable this subscription.')
+      const event = this.managed.reviewEvent(draft, parseIntent(args), args.enabled, args.pauseSchedule === true)
+      const view: ManagedRequest = { id: randomUUID(), action: 'configure', draft, config: binding, event, timeZone: state.timeZone }
+      return this.review(runId, run.provider, { view, caller, project, destination: project, token: bindingVersion }, false, signal)
+    }
     if (tool !== 'request') {
       const { token: _token, ...settings } = binding ?? {}
       const { name, ...definition } = draft.definition
@@ -271,6 +297,7 @@ export class ManagedAgentConversation {
       if (definition.schemaVersion === 1 || isDeepStrictEqual(definition, draft.definition)) throw new Error('Propose a change.')
       view.proposed = { id: draft.id, revision: draft.revision + 1, definition }
       view.enable = binding?.enabled
+      view.disconnected = this.managed.revisionImpact(draft.id)
     } else if (action === 'configure') {
       only(args, [...fields, 'destinationFolder', 'provider', 'model', 'effort', 'time', 'cadence', 'days', 'cron', 'slackCheck', 'enable', 'replace'])
       if (args.enable !== undefined && typeof args.enable !== 'boolean') throw new Error('Choose whether to enable the schedule.')
@@ -322,7 +349,7 @@ export class ManagedAgentConversation {
     // Scheduling alone does not grant a new Slack source or remove an existing filter.
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
     const planEdit = action === 'revise'
-    return this.review(runId, run.provider, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt }, !investigation && !checkChanged && !planEdit, signal)
+    return this.review(runId, run.provider, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt }, !investigation && !checkChanged && !planEdit && !view.disconnected?.length, signal)
   }
 
   private review(runId: string, provider: CliProvider, proposal: Proposal, allowIntent: boolean, signal?: AbortSignal) {
@@ -421,7 +448,14 @@ export class ManagedAgentConversation {
         throw new Error('The timezone or run settings changed. Request the action again.')
     }
     check(draft, request.token, project)
-    if (proposed) this.managed.revise(draft, proposed.definition)
+    if (request.view.event) {
+      if (this.managed.investigation(runId)) throw new Error('Use a project session to manage subscriptions.')
+      this.managed.applyEvent(draft, request.token, request.view.event)
+    } else if (proposed) {
+      if (!isDeepStrictEqual(request.view.disconnected, this.managed.revisionImpact(draft.id)))
+        throw new Error('Connections changed. Review this revision again.')
+      this.managed.revise(draft, proposed.definition)
+    }
     else if (action === 'archive') this.archive(draft)
     else if (action === 'detach') this.managed.resetSession(draft, request.token, request.finishedAttempt)
     else if (action === 'run_now') await this.managed.runNow(draft, request.token)

@@ -13,6 +13,7 @@ import { recordArtifacts } from '../../../src/main/store/claudeArtifacts'
 import { stmt } from '../../../src/main/store/db'
 import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
 import { linkedWork, linkWork, objectUrl } from '../../../src/main/store/linkedWork'
+import { initializePlanDay, readPlanDayText, savePlanDay } from '../../../src/main/store/planDay'
 import { createRun, getRun, setRunDone, setRunStopping } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
 import { addItem, createRun as createShift, setSession } from '../../../src/main/store/shifts'
@@ -185,6 +186,23 @@ it('reads local Plan hours with the saved day once and respects edits to either 
   snapshots.update('hours', 'invalid')
   expect((await firstBlock())?.start).toBe(local('09:00'))
   expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('reads a newly committed Plan from the Mac store while the renderer is closed', async () => {
+  const h = await setup()
+  const prior = initializePlanDay(h.db, JSON.stringify(h.state))
+  h.plan.mockImplementation(async () => readPlanDayText(h.db))
+  const initial = (await h.today()).meetings.find(item => item.address === meeting)!
+  expect(initial.title).toBe('Design review')
+  const account = acceptDaySnapshot(prior.data.accounts[0], {
+    ...snapshot('synthetic-account', 'Rescheduled design review'), capturedAt: at('08:30'),
+  }, new Set(), randomUUID)
+  const saved = savePlanDay(h.db, prior.revision, { ...prior.data, accounts: [account, prior.data.accounts[1]!] })
+  expect(saved.saved).toBe(true)
+  const updated = await h.today()
+  expect(updated.meetings.find(item => item.address === meeting)).toMatchObject({ id: initial.id, title: 'Rescheduled design review' })
+  expect(JSON.stringify(updated)).not.toMatch(/Other account agenda|Private appointment title|Internal brief|synthetic-account/)
+  expect(h.plan).toHaveBeenCalledTimes(2)
 })
 
 it('resolves a Mac session group by its typed key only while the group is active', async () => {

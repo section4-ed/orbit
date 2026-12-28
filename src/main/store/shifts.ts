@@ -27,6 +27,8 @@ import {
   type ShiftRunItem,
   type ShiftsState,
 } from '../../shared/shifts'
+import { publishLocal } from '../automation/dispatch'
+import { sourceFolder } from '../automation/sources'
 import { isInside, realOrResolved } from '../paths'
 import { ACTIVE_STATUSES } from '../../shared/status'
 import { afterCommit, groupBy, iso, sqlList, stmt, transaction } from './sqlite'
@@ -43,8 +45,11 @@ export const ALREADY_RUNNING = 'It is already running'
 /** Why an item or a group cannot be found (removed, or a custom group emptied or started). */
 const ITEM_GONE = 'That item is gone'
 const GROUP_GONE = 'That group is gone'
-/** Why starting a group is refused: it holds no item. */
-export const nothingToRun = (groupName: string): string => `Nothing to run in ${groupName}`
+export class EmptyShiftGroupError extends Error {
+  constructor(groupName: string) {
+    super(`Nothing to run in ${groupName}`)
+  }
+}
 
 interface GroupRow {
   id: string
@@ -325,8 +330,8 @@ export function createRun(db: DatabaseSync, groupId: string, stopStartingAt: num
   return transaction(db, () => {
     const group = groupRow(db, groupId)
     if (!group) throw new Error(GROUP_GONE)
-    const items = stmt(db, 'SELECT id FROM shift_items WHERE group_id = ? AND removed_at IS NULL AND shift_run_id IS NULL').all(groupId) as { id: string }[]
-    if (items.length === 0) throw new Error(nothingToRun(group.name))
+    const ready = stmt(db, 'SELECT 1 FROM shift_items WHERE group_id = ? AND removed_at IS NULL AND shift_run_id IS NULL LIMIT 1').get(groupId)
+    if (!ready) throw new EmptyShiftGroupError(group.name)
     const id = randomUUID()
     stmt(db, 'INSERT INTO shift_runs (id, name, started_at, stop_starting_at) VALUES (?, ?, ?, ?)').run(id, group.name, now, stopStartingAt)
     stmt(db, "UPDATE shift_items SET shift_run_id = ?, group_id = NULL, phase = 'waiting' WHERE group_id = ? AND removed_at IS NULL AND shift_run_id IS NULL").run(id, groupId)
@@ -444,7 +449,16 @@ const ACTIVE_SQL = sqlList([...ACTIVE_PHASES])
  * through here, and the loser learns it lost (false) instead of acting twice.
  */
 export function setPhase(db: DatabaseSync, itemId: string, from: readonly ShiftItemPhase[], to: ShiftItemPhase, detail: string | null): boolean {
-  return stmt(db, `UPDATE shift_items SET phase = ?, phase_detail = ? WHERE id = ? AND phase IN (${IDS})`).run(to, detail, itemId, JSON.stringify(from)).changes === 1
+  const update = (phases: readonly ShiftItemPhase[]) =>
+    stmt(db, `UPDATE shift_items SET phase = ?, phase_detail = ? WHERE id = ? AND phase IN (${IDS})`).run(to, detail, itemId, JSON.stringify(phases)).changes === 1
+  if (to !== 'done') return update(from)
+  return transaction(db, () => {
+    if (!update(from.filter((phase) => phase !== 'done'))) return from.includes('done') && update(['done'])
+    const source = `shift-item:${itemId}`
+    const folder = sourceFolder(db, 'shift.item.completed', source)
+    if (folder) publishLocal(db, 'shift.item.completed', folder, source, source)
+    return true
+  })
 }
 
 /**
@@ -488,14 +502,21 @@ export function countRepair(db: DatabaseSync, itemId: string): void {
 
 /** Finishes each unfinished run whose items have all settled; the ids of those it finished. */
 export function finishSettledRuns(db: DatabaseSync, now = Date.now()): string[] {
-  return (
-    stmt(
+  return transaction(db, () => {
+    const rows = stmt(
       db,
       `UPDATE shift_runs SET finished_at = ? WHERE finished_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM shift_items i WHERE i.shift_run_id = shift_runs.id AND coalesce(i.phase, '') NOT IN (${SETTLED_SQL}))
-       RETURNING id`,
-    ).all(now) as { id: string }[]
-  ).map((r) => r.id)
+       RETURNING id, stopped_at`,
+    ).all(now) as { id: string; stopped_at: number | null }[]
+    for (const { id, stopped_at } of rows) {
+      if (stopped_at !== null) continue
+      const source = `shift:${id}`
+      const folder = sourceFolder(db, 'shift.completed', source)
+      if (folder) publishLocal(db, 'shift.completed', folder, source, `${source}:${now}`)
+    }
+    return rows.map(({ id }) => id)
+  })
 }
 
 /**

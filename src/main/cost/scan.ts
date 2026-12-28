@@ -74,10 +74,13 @@ function usagePass(db: DatabaseSync, sources: SessionSource[], opts: UsageOption
   // keeps growing between checks. Named reads may use the entire pass.
   const budget = opts.passBytes ?? USAGE_PASS_BYTES
   const stepBytes = opts.readBytes ?? USAGE_READ_BYTES
-  let copilotRoom = Math.max(stepBytes, opts.sessions ? budget : Math.floor(budget / 2))
+  const automatic = !opts.sessions
+  let copilotRoom = Math.max(stepBytes, automatic ? Math.floor(budget / 2) : budget)
+  const verifying = copilotVerifications.get(db) ?? new Map<string, CopilotVerification>()
+  copilotVerifications.set(db, verifying)
   return scanRecords(db, sources, opts, {
     eligible: session => session.provider !== 'copilot' ||
-      (opts.copilotVisible?.() !== false && (!!opts.sessions || copilotRoom >= stepBytes)),
+      (opts.copilotVisible?.() !== false && (!automatic || copilotRoom >= stepBytes)),
     table: 'usage_scans',
     what: 'usage',
     providers: CLI_PROVIDERS,
@@ -88,8 +91,8 @@ function usagePass(db: DatabaseSync, sources: SessionSource[], opts: UsageOption
     read: ({ provider, nativeRef }, path, prior, { step, stopped, room }) => {
       if (provider === 'copilot') {
         const available = Math.min(room, copilotRoom)
-        return readCopilotUsage(nativeRef, path, prior, step, stopped, available).then(read => {
-          if (!opts.sessions) copilotRoom -= read?.bytes ?? available
+        return readCopilotUsage(nativeRef, path, prior, step, stopped, { budget: available, automatic, verifying }).then(read => {
+          if (automatic) copilotRoom -= read?.bytes ?? available
           return read
         })
       }
@@ -130,38 +133,65 @@ async function readUsage(
   }
 }
 
-// A long journal may need several bounded passes even to verify its prefix. A continuation
-// holds only hash state, never an open descriptor or transcript. A changed file starts afresh.
-const verifying = new Map<string, { revision: string; offset: number; hash: Hash }>()
+interface CopilotVerification {
+  identity: string
+  revision: string
+  size: number
+  checkpoint?: { offset: number; hash: Hash }
+  /** Present while prefix verification is incomplete. */
+  deferrals?: number
+}
+
+// Continuations hold only hash state for the same revision. Growth observations may delay a retry.
+const copilotVerifications = new WeakMap<DatabaseSync, Map<string, CopilotVerification>>()
+const COPILOT_PREFIX_MAX_DEFERRALS = 4
 
 /** A native journal can be rewritten in place before it grows. Verify its prefix once, on the
  * same no-follow handle as the new lines. Only new complete lines reach the accounting reader.
  * Keep the total with that offset, without pricing tokens at another provider's rates. */
 async function readCopilotUsage(
-  nativeRef: string, path: string, prior: Scan | undefined, step: number, stopped: () => boolean, budget: number,
+  nativeRef: string, path: string, prior: Scan | undefined, step: number, stopped: () => boolean,
+  { budget, automatic, verifying }: { budget: number; automatic: boolean; verifying: Map<string, CopilotVerification> },
 ): Promise<RecordRead<UsageRead> | null> {
   const file = await open(path, COPILOT_READ_FLAGS)
   try {
     const info = await file.stat()
     if (!info.isFile()) throw new Error('Copilot history is not a regular file')
     const revision = revisionOf(info)
+    const identity = `${info.dev}:${info.ino}:${info.birthtimeMs}`
     const saved = verifying.get(path)
-    const remember = (offset: number, hash: Hash) => {
+    const sameFile = saved?.identity === identity
+    const remember = (checkpoint?: CopilotVerification['checkpoint'], deferrals?: number) => {
       verifying.delete(path)
       if (verifying.size >= USAGE_SCANS_PER_PASS) verifying.delete(verifying.keys().next().value!)
-      verifying.set(path, { revision, offset, hash })
+      verifying.set(path, { identity, revision, size: info.size, checkpoint, deferrals })
     }
+    const pending = (bytes: number): RecordRead<UsageRead> => ({
+      found: { buckets: [], reset: false }, next: prior?.scannedTo ?? 0, again: true, bytes, state: prior?.state,
+    })
     let from = prior?.scannedTo ?? 0
-    const resume = saved?.revision === revision && saved.offset <= from ? saved : undefined
+    if (info.size < from) from = 0
+    // A size increase can include a prefix rewrite. Discard the previous hash and leave the
+    // accounting cursor due. Retry on the first steady revision or after bounded deferrals.
+    if (automatic && from > 0 && from + step > budget && sameFile && saved.deferrals !== undefined &&
+        saved.deferrals < COPILOT_PREFIX_MAX_DEFERRALS && info.size > saved.size) {
+      remember(undefined, saved.deferrals + 1)
+      return pending(0)
+    }
+    const checkpoint = sameFile && saved.revision === revision ? saved.checkpoint : undefined
+    const resume = checkpoint && checkpoint.offset <= from ? checkpoint : undefined
     let hash = resume?.hash.copy() ?? createHash('sha256')
     const start = resume?.offset ?? 0
     const through = Math.min(from, start + budget)
-    const verified = through - start
-    const complete = await readThrough(file, start, through, chunk => hash.update(chunk), stopped)
+    let verified = 0
+    const complete = await readThrough(file, start, through, chunk => {
+      verified += chunk.length
+      hash.update(chunk)
+    }, stopped)
     if (stopped()) return null
     if (!complete || budget - verified < step) {
-      if (complete) remember(through, hash)
-      return { found: { buckets: [], reset: false }, next: from, again: true, bytes: verified, state: prior?.state }
+      remember(complete ? { offset: through, hash } : undefined, 0)
+      return pending(verified)
     }
     if (from && hash.copy().digest('hex') !== prior?.state?.copilot?.digest) {
       from = 0
@@ -174,7 +204,7 @@ async function readCopilotUsage(
     const again = size - from > step
     const advance = !end && again ? step : end
     hash.update(buf.subarray(0, advance))
-    if (again) remember(from + advance, hash.copy())
+    if (again) remember({ offset: from + advance, hash: hash.copy() })
     else verifying.delete(path)
     const digest = hash.digest('hex')
     return {

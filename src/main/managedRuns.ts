@@ -800,6 +800,8 @@ export class ManagedRuns {
     return { version: 1, entries, truncated: list.length > 100 }
   }
 
+  private missedRefreshPending = false
+
   // Deadline drains commit the local notice with the occurrence. A stale approval stays silent.
   private missedDeadline(sub: string) {
     const { db } = this.sessions
@@ -818,7 +820,16 @@ export class ManagedRuns {
     keepNotice(db, { title: night ? 'Night shift missed its deadline' : 'Report deadline missed',
       body: night ? 'No successful scheduled Night shift was recorded in time.' : 'The reports did not start a combined run in time.',
       session: name, link: orbitUrl({ kind: 'agent', id })!, at: this.now() })
-    afterCommit(db, () => this.changed({ kind: 'notifications' }))
+    // Report and Night drains can commit several times in one synchronous wake.
+    // Schedule only after commit so a rollback cannot suppress the next wake.
+    afterCommit(db, () => {
+      if (this.missedRefreshPending) return
+      this.missedRefreshPending = true
+      queueMicrotask(() => {
+        this.missedRefreshPending = false
+        this.changed({ kind: 'notifications' })
+      })
+    })
   }
 
   private eventSource(delivery: Delivery, binding: LocalRun, fallback = delivery.source) {

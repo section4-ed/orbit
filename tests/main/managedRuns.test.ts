@@ -42,6 +42,7 @@ import { NO_TOKENS } from '../../src/main/cost/types'
 import type { ManagedConfig } from '../../src/shared/managedRuns'
 import { DEFAULT_MODEL, GEMINI_FASTEST, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 import { REVIEWER, type AgentPlan } from '../../src/shared/portableAgents'
+import { nextNightDeadline } from '../../src/main/automation/night'
 import templates from '../../src/shared/templates.json'
 
 const PLAN: AgentPlan = {
@@ -3176,6 +3177,68 @@ it.each(['managed', 'personal'])('wakes only the busy report receiver when it se
   await vi.waitFor(() => expect(codex.callsOf('send')).toHaveLength(sends + 1))
   expect(rows().filter(row => row.due === clock)).toHaveLength(1)
   expect(rows().every(row => row.state === 'claimed')).toBe(true)
+})
+
+it.each([1, 8, 32, 33])('refreshes notifications once per batch for %i missed report groups', async count => {
+  for (let i = 0; i < count; i++) connectBriefing()
+  clock = local(18, 8)
+  onChange.mockClear()
+  managed.start()
+  const notices = () => db.prepare('SELECT count(*) AS n FROM session_notices').get()!.n
+  await vi.waitFor(() => expect(notices()).toBe(count))
+  expect(onChange.mock.calls.filter(([event]) => event.kind === 'notifications')).toHaveLength(Math.ceil(count / 32))
+  expect(codex.callsOf('start')).toHaveLength(0)
+})
+
+it.each([0, 1, 32])('refreshes only committed Night misses with %i eligible grants out of 32', async eligible => {
+  // Start on Monday evening. Weekend slots share a Monday deadline.
+  clock = local(21, 18)
+  for (let i = 0; i < 32; i++) {
+    const target = approve()
+    const review = managed.reviewEvent(target, {
+      source: 'night:schedule', topic: 'shift.night.completed', action: 'agent.run',
+    }, true, false)
+    managed.applyEvent(target, token(target), review)
+  }
+  // Simulate stale folder bindings at delivery, after the schedule was approved.
+  db.prepare(`UPDATE local_event_subscriptions SET scope = 'stale'
+    WHERE id IN (SELECT sub FROM night_grants ORDER BY sub LIMIT ?)`).run(32 - eligible)
+  const due = nextNightDeadline(db)!
+  expect(due).toBeGreaterThan(clock)
+  clock = due
+  onChange.mockClear()
+  managed.start()
+  await vi.waitFor(() => expect(nextNightDeadline(db)).toBeGreaterThan(due))
+  expect(db.prepare('SELECT count(*) AS n FROM session_notices').get()!.n).toBe(eligible)
+  expect(onChange.mock.calls.filter(([event]) => event.kind === 'notifications')).toHaveLength(eligible ? 1 : 0)
+  expect(codex.callsOf('start')).toHaveLength(0)
+  expect(provider.callsOf('start')).toHaveLength(0)
+})
+
+it('keeps a rolled-back deadline batch silent and refreshes once on recovery', async () => {
+  connectBriefing()
+  connectBriefing()
+  db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON session_notices
+    WHEN EXISTS (SELECT 1 FROM session_notices) BEGIN SELECT RAISE(ABORT, 'second notice'); END`)
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const changes = () => onChange.mock.calls.filter(([event]) => event.kind === 'notifications')
+  clock = local(18, 8)
+  onChange.mockClear()
+  managed.start()
+  try {
+    await vi.waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringContaining('automation deadlines'), expect.anything()))
+    expect(changes()).toHaveLength(0)
+    expect(db.prepare('SELECT count(*) AS n FROM session_notices').get()!.n).toBe(0)
+  } finally {
+    warning.mockRestore()
+  }
+  managed.dispose()
+  db.exec('DROP TRIGGER fail_second')
+  managed = service()
+  managed.start()
+  await vi.waitFor(() => expect(changes()).toHaveLength(1))
+  expect(db.prepare('SELECT count(*) AS n FROM session_notices').get()!.n).toBe(2)
+  expect(codex.callsOf('start')).toHaveLength(0)
 })
 
 it('saves one local missed notice across wakes and revokes all report members together', async () => {

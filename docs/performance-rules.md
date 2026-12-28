@@ -13,6 +13,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).
   `tests/main/layers.test.ts` lists the files that may use the board readers and how often: a new file or one more
   read is a decision, written there with its reason. `tests/main/boardProjection.test.ts`.
+  Desktop reads leave phone sorting pending until Home returns. Count patches in
+  `tests/main/boardProjection.test.ts` and compare a changed family with a fresh page in
+  `tests/main/mobile/home.test.ts`. Count sort comparisons, placed rows and ticket keys at both board sizes.
   The menu checks affected attention groups and their time boundaries. Count family builds there and
   sort comparisons for named patches in `tests/main/rowChanges.test.ts`.
 - **The window renders what changed.** Unchanged rows keep their identity across reloads
@@ -34,6 +37,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/dot/briefing.test.ts` and `tests/renderer/DotBriefing.test.tsx`.
   Switching Tasks inputs and editing drafts leave rows and folder reads alone. Count both in
   `tests/renderer/ForYou.test.tsx` and `tests/renderer/App.test.tsx`.
+  Plan patches steady family positions and tab membership. Count ordered card reads across off-tab history in
+  `tests/renderer/Attention.test.tsx` and batched replacements in `tests/renderer/boardProjection.test.ts`.
   Plan reuses the board projection. Count changed child renders, side list age checks,
   schedule reads during clock and day strip changes, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
@@ -107,6 +112,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   retries with “keeps one pending retry when a report receiver stays busy beyond ordinary delivery retries”
   and “wakes only the busy report receiver when it settles seconds before the cutoff” in
   `tests/main/managedRuns.test.ts`.
+  A deadline drain keeps one notice per eligible miss and refreshes the bell once after commit. Count changes
+  across batches and rollback in `tests/main/managedRuns.test.ts` and list reads in `tests/renderer/NotificationBell.test.tsx`.
   Count scoped wakes, claims, exhausted intake retries and payload cleanup in
   `tests/main/automation/dispatch.test.ts`. Count zero writes and wakes for rejected topics in
   `tests/main/automation/namespace.test.ts`, one wake across duplicate receipts in
@@ -134,6 +141,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Folder search intersects postings with run membership. Palette ranking and excerpt reads yield between
   batches. Hours selects recent records before grouping. Count candidates, excerpts and reads in
   `tests/main/outside/sessionSearch.test.ts`, `tests/main/ipc.test.ts` and `tests/main/store/agentTurns.test.ts`.
+  Ticket and usage scans share successful Codex child listings within one pass. Count active and archived
+  requests, retries and later discoveries in `tests/main/outside/watcher.test.ts` and `tests/main/outside/sources/codex.test.ts`.
+  An idle recheck leaves archive directories alone and gives fresh usage priority even during listing failures.
+  Count walks and available scan slots in `tests/main/outside/watcher.test.ts`.
   Archive scans seek in pages of 100. Rollout discovery shares directory listings within a pass. Waiting checks
   read the verified completed turn. Count rows, listings and returned items in `tests/main/outside/watcher.test.ts`,
   `tests/main/providers/rollout.test.ts` and `tests/main/providers/history.test.ts`.
@@ -148,6 +159,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
   only the affected cards (`tests/renderer/Agents.test.tsx`). The breadcrumb reuses the named session
   row when a ticket changes (`tests/renderer/SessionBreadcrumb.test.tsx`).
+  Settings pauses Home and conversation reads while pending receipts continue. Count covered ticks and
+  dismissal reads in `tests/main/mobile/ReceiptTests.swift`.
   iPhone Search pauses the covered board and keeps Pinned separate from fallback search pages. Count Home reads and
   visible reminder deadlines in `tests/main/mobile/ReceiptTests.swift`, and eligible reminder rows and titles in
   `tests/main/mobile/day.test.ts`.
@@ -175,7 +188,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   calls in `tests/main/sessionTools/capabilities.test.ts`. Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
   Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
-- **Composer work follows the edit and the destination.** Count Markdown lines, visible decorations and file
+- **Composer work follows the edit and the destination.** Count Markdown lines, split link search ranges, visible decorations and file
   completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and
   `tests/renderer/SlashMenu.test.tsx`. Count task reads and session starts from the Home drawer in
   `tests/renderer/App.test.tsx`. Recheck draft ownership and start acknowledgements in
@@ -206,6 +219,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Native session and terminal closure requeue only their own journal (`tests/main/providers/copilot.adapter.test.ts`).
   Open threads pick up late accounting and defer it while hidden (`tests/main/sessions.test.ts`,
   `tests/main/outside/watcher.test.ts`). The journal verifies its prefix before resuming and replaces rewritten totals (`tests/main/cost/scan.test.ts`).
+  Count verified byte ranges while Copilot journals grow and check recovery after quiet, replacement and restart
+  in `tests/main/cost/scan.test.ts`.
   Copilot reuses its live model and command lists without starting another CLI or injecting skills. Count changes and reads in
   `tests/main/models/service.test.ts` and `tests/main/skills/catalog.test.ts`.
 - **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the

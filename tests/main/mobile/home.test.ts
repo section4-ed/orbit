@@ -1507,6 +1507,65 @@ function seedPhoneBoard(db: Parameters<typeof boardProjection>[0], folder: strin
       CASE WHEN i % 10 = 0 THEN NULL ELSE ? + i END FROM n`).run(count, folder, at, at, at)
 }
 
+it.each([2_000, 20_000])('places only the renamed family and checks one ticket key among %i cards', async count => {
+  const h = await setup()
+  const { db } = h.deps
+  db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
+  seedPhoneBoard(db, h.root, count, Date.now() - 60_000)
+  h.controls(true)
+  const displayBoard = boardProjection(db, () => ({}))
+  const home = mobileHome({ ...h.deps, displayBoard, saveSessionDone: () => {} }, 'phone', () => true)
+  const read = (extra: object = {}) => home('phone', {
+    action: 'read', trackBoard: true, includeDone: true, ...extra,
+  }) as Promise<Board>
+  const first = await read()
+  const placements = vi.spyOn(sharedBoard, 'boardFamilies')
+  const comparisons = vi.spyOn(sharedBoard, 'compareBoardRows')
+  const keys = vi.spyOn(tickets, 'sessionTicketKey')
+  onTestFinished(() => { placements.mockRestore(); comparisons.mockRestore(); keys.mockRestore() })
+  renameInOrbit(db, 'codex', 'ref-1', 'Last card')
+  displayBoard.changed({ kind: 'sessions', runIds: ['card-1'] })
+  const page = await read({ prefixLength: first.cards.length, prefixDigest: first.prefixDigest })
+  expect(page.prefixUnchanged).toBe(true)
+  expect(page.boardDigest).not.toBe(first.boardDigest)
+  expect((await read({ offset: count - 1 })).cards[0]?.title).toBe('Last card')
+  expect(placements.mock.calls.map(([rows]) => rows.length)).toEqual([1])
+  expect(keys).toHaveBeenCalledTimes(1)
+  expect(comparisons.mock.calls.length).toBeLessThan(100)
+})
+
+it.each([false, true])('keeps a renamed family together across alert reads (duplicate parent %s)', async duplicate => {
+  const h = await setup()
+  const { db } = h.deps
+  seedPhoneBoard(db, h.root, 3, Date.now() - 60_000)
+  db.exec("UPDATE runs SET done_at = NULL WHERE provider = 'codex'")
+  db.exec("UPDATE runs SET parent_ref = 'codex:ref-1' WHERE id = 'card-3'")
+  if (duplicate) db.exec("UPDATE runs SET native_ref = 'ref-1', last_event_at = last_event_at - 1000 WHERE id = 'card-2'")
+  const displayBoard = boardProjection(db, () => ({}))
+  h.controls(true)
+  const home = mobileHome({ ...h.deps, displayBoard, saveSessionDone: () => {} }, 'phone', () => true)
+  const read = () => home('phone', { action: 'read', trackBoard: true, includeDone: true }) as Promise<Board>
+  const first = await read()
+  const parent = first.cards.find(card => card.title === 'Example 1')!
+  expect(parent.completion?.family?.sideCount).toBe(1)
+  const placements = vi.spyOn(sharedBoard, 'boardFamilies')
+  onTestFinished(() => placements.mockRestore())
+  for (const id of [3, 1]) {
+    renameInOrbit(db, 'codex', 'ref-' + id, 'Renamed ' + id)
+    displayBoard.changed({ kind: 'sessions', runIds: ['card-' + id] })
+    displayBoard.homeRuns(['card-' + id])
+    if (duplicate && id === 3) {
+      expect((await read()).cards.find(card => card.title === 'Renamed 3')?.parent).toBe(parent.session)
+    }
+  }
+  const page = await read()
+  expect(page.cards.find(card => card.title === 'Renamed 3')).toMatchObject({ parent: parent.session, parentTitle: 'Renamed 1' })
+  expect(page.cards.find(card => card.title === 'Renamed 1')?.completion).toEqual(parent.completion)
+  if (!duplicate) expect(placements.mock.calls.map(([rows]) => rows.length)).toEqual([2])
+  displayBoard.changed({ kind: 'sessions' })
+  expect((await read()).cards).toEqual(page.cards)
+})
+
 it('places and formats 600 cards once across 20 offsets, and patches only one changed row', async () => {
   const h = await setup()
   const { db } = h.deps

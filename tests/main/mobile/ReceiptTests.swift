@@ -66,6 +66,8 @@ import SwiftUI
         try await checkSearchRecovery()
         try await checkSearchCompatibility()
         try await checkCameraReads()
+        try await checkSettingsPagination()
+        try await checkSettingsPendingWrites()
         try await checkThreadCompletion()
         try await navigateDuringRecovery()
         try checkTranscriptReuse()
@@ -556,6 +558,10 @@ import SwiftUI
         precondition(phone.requests.isEmpty)
         phone.beforeWrite = nil
         device.resultDisplayUncovered = true
+        device.showingSettings = true
+        await device.acknowledgeDisplayedResult(session: "session", token: "offered")
+        precondition(phone.requests.isEmpty)
+        device.showingSettings = false
         for _ in 0..<3 { await device.acknowledgeDisplayedResult(session: "session", token: "offered") }
         precondition(phone.requests.map(\.action) == ["resultSeen"])
         precondition(phone.requests.first?.generation == "offered")
@@ -848,47 +854,149 @@ import SwiftUI
 
     @MainActor private static func checkCameraReads() async throws {
         for page in [nil, workingPage()] {
-            let phone = FakePhone()
-            let device = try composerDevice(phone, page: page)
-            let draft = page == nil ? device.startDraft!.message : device.session.composer
-            let held = HeldRead()
-            phone.handler = { _ in await held.read() }
-            let first = Task { await device.update() }
+            for settings in [false, true] {
+                try await checkCoveredReads(page: page, settings: settings)
+            }
+        }
+    }
+
+    @MainActor private static func checkCoveredReads(page: ResultPage?, settings: Bool) async throws {
+        let phone = FakePhone()
+        let device = try composerDevice(phone, page: page)
+        let draft = page == nil ? device.startDraft!.message : device.session.composer
+        draft.text = "Keep this draft"
+        func cover(_ shown: Bool) {
+            if settings { device.showingSettings = shown }
+            else { device.cameraDraft = shown ? draft : nil }
+        }
+        let held = HeldRead()
+        phone.handler = { _ in await held.read() }
+        let first = Task { await device.update() }
+        await waitFor { held.waiting }
+        cover(true)
+        held.release(ResultPage(status: "unavailable"))
+        await first.value
+        await device.update()
+        precondition(phone.requests.count == 1 && device.online && device.threadID == page?.session)
+
+        let clock = Clock()
+        let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
+        await waitFor { clock.durations.count == 1 }
+        func tick() async {
+            let before = clock.durations.count
+            clock.tick()
+            await waitFor { clock.durations.count == before + 1 }
+        }
+        for _ in 0..<30 { await tick() }
+        precondition(phone.requests.count == 1, "Covered content must do zero reads over 30 ticks")
+
+        // A receipt can finish after dismissal. Only the wake reads the view.
+        if let page {
+            let request = Request(action: "queue", id: UUID().uuidString, session: page.session, text: "Later")
+            device.session.thread.queued = PendingWrite(request: request, target: WriteTarget(page))
+            clock.tick()
             await waitFor { held.waiting }
-            device.cameraDraft = draft
-            held.release(ResultPage(status: "unavailable"))
-            await first.value
-            await device.update()
-            precondition(phone.requests.count == 1 && device.online && device.threadID == page?.session)
+            precondition(phone.requests.last?.action == "receipt" && phone.requests.last?.id == request.id)
+        }
+        let ticks = clock.durations.count
+        phone.handler = { _ in page ?? startPage() }
+        cover(false)
+        if page != nil { held.release(ResultPage(status: "accepted")) }
+        await waitFor { clock.durations.count > ticks }
+        precondition(phone.requests.map(\.action) == (page == nil ? ["read", "read"] : ["read", "receipt", "read"]))
+        precondition(device.session.thread.queued == nil)
 
-            // A receipt started under Camera may finish after dismissal. Only the wake reads the view.
-            let clock = Clock()
-            if let page {
-                let request = Request(action: "queue", id: UUID().uuidString, session: page.session, text: "Later")
-                device.session.thread.queued = PendingWrite(request: request, target: WriteTarget(page))
-            }
-            let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
-            if page != nil {
-                await waitFor { held.waiting }
-                precondition(phone.requests.last?.action == "receipt")
-            } else {
-                await waitFor { clock.durations.count == 1 }
-            }
-            let ticks = clock.durations.count
-            phone.handler = { _ in page ?? startPage() }
-            device.cameraDraft = nil
-            if page != nil { held.release(ResultPage(status: "accepted")) }
-            await waitFor { clock.durations.count > ticks }
-            precondition(phone.requests.filter { $0.action == "read" }.count == 2)
-            loop.cancel()
-            await loop.value
+        // This fixture has no seen-state tracking. Its uncovered content still refreshes every tick.
+        precondition(!device.resultDisplayUncovered)
+        for _ in 0..<30 { await tick() }
+        let reads = phone.requests.filter { $0.action == "read" }
+        precondition(reads.count == 32 && reads.allSatisfy { $0.session == page?.session })
+        precondition(draft.text == "Keep this draft" && device.online && device.threadID == page?.session)
+        loop.cancel()
+        await loop.value
 
+        if !settings {
             device.cameraDraft = draft
             device.sceneChanged(.inactive)
             device.sceneChanged(.active)
             precondition(device.cameraDraft === draft)
             device.sceneChanged(.background)
             precondition(device.cameraDraft == nil)
+        }
+    }
+
+    @MainActor private static func checkSettingsPagination() async throws {
+        let phone = FakePhone()
+        let device = try composerDevice(phone)
+        var first = startPage()
+        first.cards = homeResult("first").cards
+        first.boardDigest = "unchanged"
+        first.more = true
+        var next = first
+        next.cards = homeResult("second").cards
+        next.more = false
+        try device.applyHome(HomePage(first))
+
+        let nearbyOffset = 1
+        let held = HeldRead()
+        phone.handler = { _ in await held.read() }
+        let initialOffset = device.automaticHomeOffset(nearby: nearbyOffset)
+        precondition(initialOffset == nearbyOffset)
+        let pagination = Task {
+            if let initialOffset { await device.loadMoreHome(at: initialOffset) }
+        }
+        await waitFor { held.waiting }
+        device.showingSettings = true
+        precondition(device.automaticHomeOffset(nearby: nearbyOffset) == nil,
+                     "Settings must clear the visible footer's pagination task ID")
+        held.release(next)
+        await pagination.value
+        precondition(device.home?.nextOffset == nearbyOffset && !device.homeLoadFailed && !device.loadingMoreHome)
+
+        phone.handler = { request in request.offset == nil ? first : next }
+        let clock = Clock()
+        let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
+        await waitFor { clock.durations.count == 1 }
+        precondition(phone.homeReads.map(\.offset) == [nearbyOffset])
+        device.showingSettings = false
+        await waitFor { clock.durations.count == 2 }
+        precondition(phone.homeReads.map(\.offset) == [nearbyOffset, nil])
+        let resumedOffset = device.automaticHomeOffset(nearby: nearbyOffset)
+        precondition(resumedOffset == initialOffset && device.home?.cards.map(\.session) == ["first"])
+        if let resumedOffset { await device.loadMoreHome(at: resumedOffset) }
+        precondition(phone.homeReads.map(\.offset) == [nearbyOffset, nil, nearbyOffset])
+        precondition(device.home?.cards.map(\.session) == ["first", "second"] && device.home?.nextOffset == nil)
+        precondition(device.automaticHomeOffset(nearby: nearbyOffset) == nil && !device.homeLoadFailed)
+        loop.cancel()
+        await loop.value
+    }
+
+    @MainActor private static func checkSettingsPendingWrites() async throws {
+        for action in ["start", "reply"] {
+            let phone = FakePhone()
+            let page = threadResult("session")
+            let starting = action == "start"
+            let device = try composerDevice(phone, page: starting ? nil : page)
+            let draft = starting ? device.startDraft!.message : device.session.composer
+            draft.text = "Keep this draft"
+            let held = HeldRead()
+            phone.handler = { request in
+                switch request.action {
+                case action: return ResultPage(status: "sending")
+                case "receipt": return await held.read()
+                default: preconditionFailure("Unexpected \(request.action) while Settings covers the view")
+                }
+            }
+            if starting { await device.startSession(device.startDraft!, revision: "choices", retryID: nil) }
+            else { await device.submit(action, shown: WriteTarget(page)) }
+            let lookup = Task { await device.update() }
+            await waitFor { held.waiting }
+            device.showingSettings = true
+            held.release(ResultPage(status: "failed"))
+            await lookup.value
+            precondition(phone.requests.map(\.action) == [action, "receipt"] && phone.requests.last?.id == phone.requests.first?.id)
+            precondition(device.pendingStart == nil && device.session.pending == nil && !device.session.thread.replySending)
+            precondition(draft.text == "Keep this draft" && device.online)
         }
     }
 

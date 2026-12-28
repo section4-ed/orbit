@@ -168,19 +168,34 @@ const activityRows = (where: string) => `
   UNION ALL SELECT provider, native_ref, coalesce(last_event_at, started_at, 0)
     FROM runs WHERE ${where} AND native_ref IS NOT NULL`
 
+/** Rotate only retries that actually started. A missing rollout has no new scan stamp. */
+export function startedChildRetry(db: DatabaseSync, nativeRef: string) {
+  stmt(db, `UPDATE scan_activity SET child_retry = (
+    SELECT max(child_retry) + 1 FROM scan_activity WHERE child_retry IS NOT NULL)
+    WHERE provider='codex' AND native_ref=? AND child_retry IS NOT NULL`).run(nativeRef)
+}
+
+/** Recheck just the child listing only if the parent's recorded activity is still covered. */
+export function activityCovered(db: DatabaseSync, { provider, nativeRef }: SessionRef, through: number) {
+  const row = stmt(db, `SELECT max(activity) AS latest FROM (${activityRows('provider=?1 AND native_ref=?2')})`)
+    .get(provider, nativeRef)
+  return typeof row?.latest === 'number' && row.latest <= through
+}
+
 // Both readers use the same per-connection activity and independent oldest scan times.
 // Queue keys in SQLite so even direct writes, key changes and transaction rollbacks are covered.
 function installActivity(db: DatabaseSync) {
   db.exec(`CREATE TEMP TABLE scan_sources(provider TEXT PRIMARY KEY, version INTEGER, ticket_scans INTEGER, usage_scans INTEGER);
     CREATE TEMP TABLE scan_dirty(provider TEXT, kind TEXT, native_ref TEXT, PRIMARY KEY(provider, kind, native_ref)) WITHOUT ROWID;
     CREATE TEMP TABLE scan_activity(provider TEXT, native_ref TEXT, activity INTEGER,
-      ticket_scans INTEGER, usage_scans INTEGER, PRIMARY KEY(provider, native_ref)) WITHOUT ROWID;
+      ticket_scans INTEGER, usage_scans INTEGER, child_retry INTEGER, PRIMARY KEY(provider, native_ref)) WITHOUT ROWID;
     CREATE TEMP TRIGGER scan_first AFTER INSERT ON scan_activity
       WHEN new.provider IN (SELECT provider FROM scan_sources) BEGIN
       INSERT INTO scan_dirty VALUES (new.provider, 'ticket_scans', new.native_ref), (new.provider, 'usage_scans', new.native_ref)
         ON CONFLICT DO NOTHING;
     END;
     CREATE INDEX temp.ticket_due ON scan_activity(provider, activity DESC) WHERE (ticket_scans IS NULL OR activity > ticket_scans) = 1;
+    CREATE INDEX temp.child_retries ON scan_activity(child_retry) WHERE child_retry IS NOT NULL;
     CREATE INDEX temp.usage_due ON scan_activity(provider, activity DESC) WHERE (usage_scans IS NULL OR activity > usage_scans) = 1;`)
   for (const [table, fields] of Object.entries({
     runs: ['started_at', 'last_event_at'],
@@ -233,8 +248,16 @@ function refreshActivity(db: DatabaseSync, providers: readonly Provider[], table
       const seeded = stmt(db, `SELECT 1 FROM scan_sources WHERE provider=? AND ${table}=1`).get(provider)
       if (!seeded || dirty(table)) {
         const filter = seeded ? 'AND native_ref IN (SELECT native_ref FROM scan_dirty WHERE provider=?1 AND kind=?2)' : ''
-        stmt(db, `UPDATE scan_activity AS a SET ${table} = (
-            SELECT min(scanned_at) FROM ${table} s WHERE s.provider=a.provider AND s.native_ref=a.native_ref)
+        // An empty marker alongside real Codex records means only child discovery needs
+        // confirmation. Never let persistent listing failures displace new records.
+        const retry = table === 'usage_scans' && provider === 'codex'
+        const coverage = retry
+          ? `coalesce(min(scanned_at) FILTER (WHERE path != ''), min(scanned_at)),
+             CASE WHEN count(*) > 1 AND min(scanned_at) FILTER (WHERE path = '') = 0
+               THEN coalesce(a.child_retry, 0) END`
+          : 'min(scanned_at)'
+        stmt(db, `UPDATE scan_activity AS a SET ${retry ? '(usage_scans, child_retry)' : table} = (
+            SELECT ${coverage} FROM ${table} s WHERE s.provider=a.provider AND s.native_ref=a.native_ref)
           WHERE provider=?1 ${filter}`).run(provider, ...(seeded ? [table] : []))
         if (!seeded) stmt(db, `UPDATE scan_sources SET ${table}=1 WHERE provider=?`).run(provider)
         clear(table)
@@ -304,6 +327,15 @@ export function scanCandidates(db: DatabaseSync, table: ScanTable, limit: number
     if (jobs.length === 0) continue
     taken.add(key)
     out.push({ provider: r.provider, nativeRef: r.native_ref })
+  }
+  if (table === 'usage_scans' && providers.includes('codex') && out.length < limit) {
+    const retries = stmt(db, `SELECT native_ref FROM scan_activity INDEXED BY child_retries
+      WHERE child_retry IS NOT NULL ORDER BY child_retry LIMIT ?`).all(limit)
+    for (const { native_ref } of retries) {
+      if (out.length >= limit) break
+      const nativeRef = String(native_ref)
+      if (!taken.has(sessionRefKey('codex', nativeRef))) out.push({ provider: 'codex', nativeRef })
+    }
   }
   return out
 }

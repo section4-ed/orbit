@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CODEX_ARCHIVED_CHECK, codexSource, codexSubagentSpans, DOT_ROLLOUT_MISS_MS, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
+import { recordLookupsForPass } from '../../../../src/main/outside/sources/records'
 import { COMPRESSED_SUFFIX, readThread } from '../../../../src/main/outside/thread/tail'
 import { BUNDLED_CODEX_BIN } from '../../../../src/main/providers/codex/binary'
 import { rolloutThreadSource } from '../../../../src/main/providers/codex/rollout'
@@ -468,6 +469,34 @@ describe('codexSource subRecords', () => {
     const [open, archived] = [calls.find((c) => !c.archived)!, calls.find((c) => c.archived)!]
     expect(open.archived).toBe(false)
     expect(archived).toEqual({ ...open, archived: true })
+  })
+
+  it('shares every child page within one source and home, with each reader excluding its own path', async () => {
+    const env = { CODEX_HOME: '/first-codex-home' }
+    const call = vi.fn(async (params: ThreadListParams) => {
+      const id = params.cursor ?? 'first-page'
+      const path = join(env.CODEX_HOME, 'sessions', `${id}.jsonl`)
+      const data = params.archived ? [] : [spawned(id, 'session', path)]
+      return { data, nextCursor: params.archived || params.cursor ? null : 'second-page' }
+    })
+    const codex = { call: async <T,>(_method: string, params: unknown) => await call(params as ThreadListParams) as T }
+    const source = () => codexSource({ codex, env, readHistory: async () => null })
+    const bySource = recordLookupsForPass()
+    const primary = bySource(source())
+    const other = bySource(source())
+    const first = join(env.CODEX_HOME, 'sessions', 'first-page.jsonl')
+    const second = join(env.CODEX_HOME, 'sessions', 'second-page.jsonl')
+    expect(await primary.subRecords!(OWN, 'session')).toEqual({ paths: [first, second], reused: false })
+    expect(await primary.subRecords!(first, 'session')).toEqual({ paths: [second], reused: true })
+    expect(call.mock.calls.map(([{ archived, cursor }]) => [archived, cursor])).toEqual([[false, null], [true, null], [false, 'second-page']])
+    expect(await other.subRecords!(OWN, 'session')).toEqual({ paths: [first, second], reused: false })
+    expect(call).toHaveBeenCalledTimes(6)
+
+    env.CODEX_HOME = '/second-codex-home'
+    expect(await primary.subRecords!(OWN, 'session')).toEqual({
+      paths: [join(env.CODEX_HOME, 'sessions', 'first-page.jsonl'), join(env.CODEX_HOME, 'sessions', 'second-page.jsonl')], reused: false,
+    })
+    expect(call).toHaveBeenCalledTimes(9)
   })
 
   it('lists none when the session spawned none', async () => {

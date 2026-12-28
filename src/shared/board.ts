@@ -138,6 +138,8 @@ export type BoardCard = Placement & { key: string; at: number; pinned: boolean; 
     | { kind: 'group'; group: BoardGroup; members: SessionFamily[]; waitingOn: OutsideRow | null }
   )
 
+type SessionBoardCard = Extract<BoardCard, { kind: 'session' }>
+
 /** A card's band in its column: the leading card (the dot's), then pinned cards, then the rest. */
 const band = (c: Pick<BoardCard, 'pinned' | 'lead'>): number => (c.lead ? 2 : 0) + Number(c.pinned)
 
@@ -184,7 +186,7 @@ export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKe
   return rows.filter((r) => keptRows.has(r)).map((r) => (r.parentId && movedTo.has(r.parentId) ? { ...r, parentId: movedTo.get(r.parentId)! } : r))
 }
 
-function sessionBoardCard(family: SessionFamily, pinned: boolean): BoardCard {
+function sessionBoardCard(family: SessionFamily, pinned: boolean): SessionBoardCard {
   const lead = PROVIDER_TRAITS[family.row.provider].oneConversation
   return { ...family.placement, kind: 'session', family, key: family.row.cardKey, at: family.at, pinned, ...(lead && { lead }) }
 }
@@ -254,7 +256,7 @@ export function unreadAt(family: SessionFamily) {
 
 /** Only the Home column ranks unread output ahead of pins. Keep the shared layout
  * intact for tabs and other views. A newer, read member must not brighten a group. */
-function recentCard(card: BoardCard): BoardCard {
+function recentCard<T extends BoardCard>(card: T): T {
   if (card.column !== 'recent' || card.lead) return card
   const at = card.kind === 'session' ? unreadAt(card.family)
     : card.members.reduce((latest, family) => Math.max(latest, unreadAt(family)), 0)
@@ -288,11 +290,61 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
   })
 }
 
+function steadySessionCard(card: SessionBoardCard, family: SessionFamily): SessionBoardCard | undefined {
+  if (family.placement.column !== card.column || family.row.provider !== card.family.row.provider) return
+  const next = recentCard(sessionBoardCard(family, card.pinned))
+  if (homeBand(next) !== homeBand(card)) return
+  if ((card.column === 'previous' || homeBand(card) === 2) && next.at !== card.at) return
+  // Previous work uses the incoming row order to break ties in recorded activity.
+  if (card.column === 'previous' && compareBoardRows(card.family.row, family.row) !== 0) return
+  return next
+}
+
+export type BoardCardPositions = ReadonlyMap<string, number>
+export type OrderedFamilyChange = { before: SessionFamily; family: SessionFamily; card?: SessionBoardCard }
+type FamilyReplacements = {
+  positions: BoardCardPositions
+  removed: ReadonlySet<SessionFamily>
+  added: readonly SessionFamily[]
+}
+
 /**
- * Rebuild only changed cards when their places still hold. A change to membership, column,
- * band or an activity-sorted position needs the full ordering pass. The layout must be unchanged.
+ * Rebuild only changed cards when their places still hold. The layout must be unchanged.
+ * With exact replacements and indexed places, the ordered array can keep serving as the
+ * order of record. Apply the new card contents only where a consumer displays them.
  */
-export function patchSteadyCards(shown: BoardCard[], families: SessionFamily[]): BoardCard[] | undefined {
+export function patchSteadyCards(shown: BoardCard[], families: SessionFamily[]): BoardCard[] | undefined
+export function patchSteadyCards(shown: BoardCard[], replacements: FamilyReplacements): OrderedFamilyChange[] | undefined
+export function patchSteadyCards(shown: BoardCard[], families: SessionFamily[] | FamilyReplacements) {
+  if (!Array.isArray(families)) {
+    const { positions, removed, added } = families
+    if (removed.size !== added.length) return
+    const beforeByKey = new Map<string, SessionFamily>()
+    for (const before of removed) beforeByKey.set(before.row.cardKey, before)
+    const changes: OrderedFamilyChange[] = []
+    for (const family of added) {
+      const key = family.row.cardKey
+      const before = beforeByKey.get(key)
+      const position = positions.get(key)
+      if (!before || position === undefined) return
+      const card = shown[position]!
+      if (card.kind === 'group') {
+        if (before.placement.column !== family.placement.column) return
+        // Working and Needs You hold both the group and its members by place.
+        if ((card.column === 'previous' || card.column === 'recent') &&
+          (before.at !== family.at || compareBoardRows(before.row, family.row) !== 0)) return
+        if (card.column === 'recent' &&
+          (before.placement.unseen !== family.placement.unseen || unreadAt(before) !== unreadAt(family))) return
+        changes.push({ before, family })
+      } else {
+        const next = steadySessionCard(card, family)
+        if (!next) return
+        changes.push({ before, family, card: next })
+      }
+    }
+    return changes
+  }
+
   const current = new Map<string, SessionFamily>()
   for (const family of families) current.set(family.row.cardKey, family)
   const unchanged = (member: SessionFamily) => current.get(member.row.cardKey) === member
@@ -308,12 +360,8 @@ export function patchSteadyCards(shown: BoardCard[], families: SessionFamily[]):
     }
     const family = current.get(card.key)
     if (family === card.family) continue
-    if (!family || family.placement.column !== card.column || family.row.provider !== card.family.row.provider) return
-    const next = recentCard(sessionBoardCard(family, card.pinned))
-    if (homeBand(next) !== homeBand(card)) return
-    if ((card.column === 'previous' || homeBand(card) === 2) && next.at !== card.at) return
-    // Previous work uses the incoming row order to break ties in recorded activity.
-    if (card.column === 'previous' && compareBoardRows(card.family.row, family.row) !== 0) return
+    const next = family && steadySessionCard(card, family)
+    if (!next) return
     result ??= shown.slice()
     result[i] = next
   }

@@ -6,6 +6,30 @@ import { indexMember, patchOrder } from '../../shared/ordered'
 
 const compare = (a: SessionFamily, b: SessionFamily) => compareBoardRows(a.row, b.row)
 
+type Changes = { removed: ReadonlySet<SessionFamily>; added: readonly SessionFamily[] }
+type History = Map<number, Changes>
+const snapshots = new WeakMap<SessionFamily[], { history: History; version: number }>()
+const HISTORY_LIMIT = 16
+
+/** React can commit several projection updates together. Combine their replacements without scanning either snapshot. */
+export function changesBetween(before: SessionFamily[], after: SessionFamily[]): Changes | undefined {
+  const previous = snapshots.get(before)
+  const next = snapshots.get(after)
+  if (!previous || !next || previous.history !== next.history || next.version < previous.version ||
+    next.version - previous.version > HISTORY_LIMIT) return
+  const removed = new Set<SessionFamily>()
+  const added = new Set<SessionFamily>()
+  for (let version = previous.version + 1; version <= next.version; version++) {
+    const change = next.history.get(version)
+    if (!change) return
+    for (const family of change.removed) {
+      if (!added.delete(family)) removed.add(family)
+    }
+    for (const family of change.added) added.add(family)
+  }
+  return { removed, added: [...added] }
+}
+
 /** Only connected placements can affect one another. A missing or aged-out parent ends a connection. */
 export function familyIndex() {
   const placed = new Map<string, PlacedSession>()
@@ -14,6 +38,9 @@ export function familyIndex() {
   const managed = new Map<string, SessionFamily>()
   let managedRevision = 0
   let families: SessionFamily[] = []
+  const history: History = new Map()
+  let version = 0
+  snapshots.set(families, { history, version })
 
   return {
     get families() { return families },
@@ -74,6 +101,11 @@ export function familyIndex() {
         managedRevision++
       }
       families = patchOrder(families, removed, rebuilt, compare)
+      version++
+      history.delete(version - HISTORY_LIMIT)
+      // A broad refresh can use the full ordering path without retaining its replaced families.
+      if (removed.size + rebuilt.length <= 64) history.set(version, { removed, added: rebuilt })
+      snapshots.set(families, { history, version })
     },
   }
 }

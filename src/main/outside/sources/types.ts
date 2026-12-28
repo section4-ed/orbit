@@ -89,6 +89,8 @@ export interface SessionRecordLookup {
   find(nativeRef: string, refresh?: boolean): Promise<string | null>
   /** Current root of records scoped to a provider home, resolved at use. */
   root?(): string
+  /** A child-record listing shared by the accounting scans of one pass, with its freshness. */
+  subRecords?(recordPath: string, nativeRef: string): Promise<{ paths: string[]; reused: boolean }>
 }
 
 /** How a tracked session opens: a link to its app and the command that resumes it in a terminal, each null when it has none. */

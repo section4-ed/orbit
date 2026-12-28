@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { patchOrder } from '../shared/ordered'
 import { markHolds } from '../shared/outside'
 import { compareBoardRows } from '../shared/board'
 import type { ChangeEvent, OutsideRow } from '../shared/types'
@@ -11,6 +12,9 @@ import { listBoardRuns, type BoardRun } from './store/runs'
 type Desktop = Pick<BoardRowOptions, 'approvalFor' | 'dot' | 'dotTaskIds'>
 type HomeEntry = Pick<BoardRun, 'run' | 'parentRef' | 'instruction' | 'waitingReason' | 'doneAt' | 'doneRevision'> & { row: OutsideRow; own: ExternalSession | null }
 
+const byRow = (a: HomeEntry, b: HomeEntry) => compareBoardRows(a.row, b.row)
+type HomeList = { entries: HomeEntry[]; change?: { base: HomeEntry[]; removed: HomeEntry[]; added: HomeEntry[] } }
+
 const homeCandidate = ({ run }: BoardRun) => run.origin === 'orbit' && run.nativeRef !== null
 
 /** One lazy read per batch, whoever asks first. Only display data lives here. */
@@ -21,8 +25,55 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
   // Share the common rows and keep a plain version only where those inputs differ.
   const plain = new WeakMap<OutsideRow, OutsideRow>()
   const homeRow = (row: OutsideRow) => plain.get(row) ?? row
-  let ordered: HomeEntry[] | undefined
-  let orderedWithDone: HomeEntry[] | undefined
+  // Desktop and alert reads can run long after the phone disconnected. Collect the
+  // original values by id and only patch a sorted list when that list is requested.
+  function homeList(includeDone: boolean) {
+    let list: HomeList | undefined
+    const pending = new Map<string, HomeEntry | undefined>()
+    const get = (id: string) => candidates.get(id) ?? (includeDone ? completed.get(id) : undefined)
+    return {
+      invalidate(ids?: string[]) {
+        if (!ids) {
+          pending.clear()
+          list = undefined
+        } else if (list) {
+          for (const id of ids) {
+            if (!pending.has(id)) pending.set(id, get(id))
+            // Bound retained changes when the phone stays away through a broad refresh.
+            if (pending.size > 64) {
+              pending.clear()
+              list = undefined
+              break
+            }
+          }
+        }
+      },
+      read() {
+        if (!list) {
+          const entries = [...candidates.values()]
+          if (includeDone) for (const item of completed.values()) entries.push(item)
+          list = { entries: entries.sort(byRow) }
+        } else if (pending.size) {
+          const removed: HomeEntry[] = []
+          const added: HomeEntry[] = []
+          for (const [id, before] of pending) {
+            if (before) removed.push(before)
+            const after = get(id)
+            if (after) added.push(after)
+          }
+          pending.clear()
+          // Retain one step only. Consumers that skipped a revision use the full snapshot.
+          const base = list.entries
+          if (removed.length || added.length) {
+            list = { entries: patchOrder(base, new Set(removed), added, byRow), change: { base, removed, added } }
+          }
+        }
+        return list
+      },
+    }
+  }
+  const ordered = homeList(false)
+  const orderedWithDone = homeList(true)
   let pinned = new Map<string, string>()
   let revision: string | undefined
   let layout: ReturnType<typeof boardLayout> | undefined
@@ -46,8 +97,8 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
       layout = undefined
     }
     if (only !== 'outside') {
-      ordered = undefined
-      orderedWithDone = undefined
+      ordered.invalidate(ids)
+      orderedWithDone.invalidate(ids)
     }
     if (!ids) {
       candidates.clear()
@@ -103,12 +154,8 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
     },
     home(includeDone = false) {
       const rows = reader.read()
-      const byRow = (a: HomeEntry, b: HomeEntry) => compareBoardRows(a.row, b.row)
-      const entries = includeDone
-        ? orderedWithDone ??= [...candidates.values(), ...completed.values()].sort(byRow)
-        : ordered ??= [...candidates.values()].sort(byRow)
       return {
-        entries, sourceRows: rows,
+        ...(includeDone ? orderedWithDone : ordered).read(), sourceRows: rows,
         allRows: () => rows.map(homeRow),
       }
     },

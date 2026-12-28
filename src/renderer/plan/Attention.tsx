@@ -1,13 +1,15 @@
 import { Button, Text, VisuallyHidden } from '@orbit/design-system'
 import { Pin } from 'lucide-react'
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { arrangeBoard, patchSteadyCards, steadyOrder } from '../../shared/board'
+import { changesBetween } from '../board/boardFamilies'
 import type { BoardActions, BoardProps } from '../board/Board'
 import { SessionCard, SideListTime, type SessionCardProps, sameCardTime } from '../board/SessionCard'
 import { ColumnIcon } from '../board/status'
-import { useCardActions, useOrderedCards } from '../board/useSessionCards'
+import { useBoardOrder, useCardActions } from '../board/useSessionCards'
 import { useDot } from '../state/useDot'
 import { rovingFocus } from '../tabs/rovingFocus'
-import { attentionTabs, type AttentionTab, type PinOrder } from './AttentionRows'
+import { attentionTabs, RECENT_PAGE, sameTabPage, tabPage, type AttentionTab, type PinOrder, type TabRows } from './AttentionRows'
 import styles from './Attention.module.css'
 
 export type AttentionProps = Required<Pick<BoardProps, 'families' | 'layout' | 'onViewSession' | 'onSetRowDone' | 'onOpenOutside' | 'now'>> &
@@ -24,8 +26,19 @@ const PlanCard = memo(function PlanCard(props: SessionCardProps) {
     sameCardTime(before, after.now)
 })
 
-// Recent includes individually completed sessions and can run to thousands of rows.
-const RECENT_PAGE = 100
+type VisibleCardsProps = Pick<SessionCardProps, 'now' | 'sideVisits' | 'sessionExtensions'> &
+  ReturnType<typeof useCardActions> & { shown: TabRows; limit: number; dotPolling: boolean }
+
+const VisibleCards = memo(function VisibleCards({ shown, limit, dotPolling, ...props }: VisibleCardsProps) {
+  // Keep a single keyed list so cards retain their state when they cross page boundaries.
+  return tabPage(shown, limit).map(card => (
+    <PlanCard key={card.row.cardKey} {...card} {...props} polling={card.row.provider === 'dot' && dotPolling} />
+  ))
+}, (before, after) => {
+  const keys = Object.keys(before) as (keyof VisibleCardsProps)[]
+  return keys.every(key => key === 'shown' || before[key] === after[key]) &&
+    sameTabPage(before.shown, after.shown, after.limit)
+})
 
 const TABS = [
   { id: 'needs_you', label: 'Needs You', empty: 'No sessions need you right now.' },
@@ -45,17 +58,12 @@ export function Attention({ families, layout, order, sideVisits, pinOrder, now, 
     onRename: onRenameRow, onApprove, onViewShift,
   })
   const dot = useDot().status
-  const cards = useOrderedCards(families, layout, order)
-  const classify = useMemo(() => attentionTabs(layout), [layout])
-  const local = useRef<PinOrder>(new Map())
-  const previous = pinOrder ?? local
-  const { tabs: sections, order: next } = useMemo(() => classify(cards, previous.current), [cards, classify, previous])
-  useLayoutEffect(() => { previous.current = next }, [previous, next])
+  const sections = useAttentionRows(families, layout, order, pinOrder)
   // Choose once on arrival. Never move someone to another tab as work changes.
   const [selected, setSelected] = useState<AttentionTab>(() =>
     !sections.needs_you.length && sections.working.length ? 'working' : 'needs_you')
   const shown = sections[selected]
-  const page = selected === 'recent' ? shown.slice(0, recentLimit) : shown
+  const limit = selected === 'recent' ? recentLimit : shown.length
   const tab = TABS.find(tab => tab.id === selected)!
 
   return (
@@ -94,15 +102,12 @@ export function Attention({ families, layout, order, sideVisits, pinOrder, now, 
         {shown.length ? (
           <SideListTime.Provider value={now}>
             <ul className={styles.list} aria-label={tab.label}>
-              {page.map(card => (
-                <PlanCard key={card.row.cardKey} {...card} now={now} {...handlers} sideVisits={sideVisits}
-                  polling={card.row.provider === 'dot' && dot?.state === 'ready' && dot.live === false}
-                  sessionExtensions={sessionExtensions} />
-              ))}
+              <VisibleCards shown={shown} limit={limit} now={now} {...handlers} sideVisits={sideVisits}
+                dotPolling={dot?.state === 'ready' && dot.live === false} sessionExtensions={sessionExtensions} />
             </ul>
           </SideListTime.Provider>
         ) : <Text variant="body-sm" tone="secondary" className={styles.empty}>{tab.empty}</Text>}
-        {page.length < shown.length && (
+        {limit < shown.length && (
           <Button hierarchy="ghost" size="sm" onClick={() => setRecentLimit(limit => limit + RECENT_PAGE)}>
             Show more sessions
           </Button>
@@ -110,4 +115,43 @@ export function Attention({ families, layout, order, sideVisits, pinOrder, now, 
       </div>
     </section>
   )
+}
+
+function useAttentionRows(
+  families: AttentionProps['families'], layout: AttentionProps['layout'], order: AttentionProps['order'],
+  pinOrder: AttentionProps['pinOrder'],
+) {
+  const localOrder = useBoardOrder()
+  const shown = order ?? localOrder
+  const localPins = useRef<PinOrder>(new Map())
+  const pins = pinOrder ?? localPins
+  const classify = useMemo(() => attentionTabs(layout), [layout])
+  const committed = useRef<{
+    families: typeof families; classify: typeof classify; pins: typeof pins
+    cards: ReturnType<typeof steadyOrder>; sections: ReturnType<typeof classify.build>
+  }>()
+  const next = useMemo(() => {
+    const cards = shown.get('all')
+    const last = committed.current
+    if (last && cards === last.cards && classify === last.classify && pins === last.pins) {
+      const named = changesBetween(last.families, families)
+      if (named) {
+        const changes = patchSteadyCards(cards, { ...named, positions: last.sections.positions })
+        const sections = changes && classify.patch(last.sections, changes)
+        // For stable places Home can still use these cards to recover order when it remounts.
+        if (sections) return { cards, sections }
+      } else {
+        const patched = patchSteadyCards(cards, families)
+        if (patched) return { cards: patched, sections: classify.build(patched, pins.current) }
+      }
+    }
+    const fresh = steadyOrder(cards ?? [], arrangeBoard(families, layout))
+    return { cards: fresh, sections: classify.build(fresh, pins.current) }
+  }, [families, classify, layout, shown, pins])
+  useLayoutEffect(() => {
+    shown.set('all', next.cards)
+    pins.current = next.sections.order
+    committed.current = { ...next, families, classify, pins }
+  }, [next, shown, families, classify, pins])
+  return next.sections.tabs
 }

@@ -10,6 +10,8 @@ import * as brands from '../../src/renderer/board/brands'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { SHOW_LINKS, type LinkRequest } from '../../src/renderer/links/LinkActions'
 import { Attention, type AttentionProps } from '../../src/renderer/plan/Attention'
+import { attentionTabs, tabPage, type PinOrder } from '../../src/renderer/plan/AttentionRows'
+import * as attentionRows from '../../src/renderer/plan/AttentionRows'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
 import { childPinKey, EMPTY_LAYOUT, groupCardKey, pinnedOnBoard } from '../../src/shared/board'
 import * as board from '../../src/shared/board'
@@ -396,6 +398,10 @@ it('classifies one affected family and renders one changed child at scale, inclu
       rows.set(child.id, child)
     }
   }
+  for (let i = 0; i < 1_830; i++) {
+    const history = session(`history-${i}`, `History ${i}`, { markedDoneAt: new Date(Date.now() + 60_000).toISOString() })
+    rows.set(history.id, history)
+  }
   const bridge = createFixtureBridge()
   const fire = broadcasts(bridge)
   const list = vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? ids.flatMap(id => rows.get(id) ?? []) : [...rows.values()])
@@ -413,9 +419,10 @@ it('classifies one affected family and renders one changed child at scale, inclu
     return <Attention families={projection.families} layout={projection.layout} {...props} now={projection.clockAt} />
   }
   await act(async () => { render(<ProjectedAttention />) })
-  expect(rows.size).toBe(170)
+  expect(rows.size).toBe(2_000)
   expect(screen.getAllByRole('listitem')).toHaveLength(20)
-  expect(familyReads).toHaveBeenCalledTimes(20)
+  expect(tab('Recent')).toHaveAccessibleDescription('1830')
+  expect(familyReads).toHaveBeenCalledTimes(1_850)
   expect(cardRenders).toHaveBeenCalledTimes(20)
   expect(rowRenders).toHaveBeenCalledTimes(20)
 
@@ -431,6 +438,7 @@ it('classifies one affected family and renders one changed child at scale, inclu
   expect(list.mock.calls).toEqual([[['child-3-5']]])
   expect(activity.mock.calls.filter(([row]) => 'parentId' in row && row.parentId && row.parentId !== 'parent-3')).toHaveLength(0)
   expect(familyReads.mock.calls.map(([family]) => family.row.id)).toEqual(['parent-3'])
+  expect(arrange).not.toHaveBeenCalled()
   expect(cardRenders).toHaveBeenCalledTimes(1)
   expect(rowRenders).toHaveBeenCalledTimes(1)
   expect(chipRenders).toHaveBeenCalledTimes(2) // the parent and the one changed child
@@ -451,6 +459,7 @@ it('classifies one affected family and renders one changed child at scale, inclu
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(list).toHaveBeenCalledTimes(1)
   expect(familyReads.mock.calls.map(([family]) => family.row.id)).toEqual(['parent-12'])
+  expect(arrange).not.toHaveBeenCalled()
   expect(cardRenders).toHaveBeenCalledTimes(1)
   expect(rowRenders).toHaveBeenCalledTimes(1)
   expect(chipRenders).toHaveBeenCalledTimes(2) // the parent and the one changed child
@@ -465,6 +474,286 @@ it('classifies one affected family and renders one changed child at scale, inclu
   expect(cardRenders).not.toHaveBeenCalled()
   expect(rowRenders).not.toHaveBeenCalled()
   expect(chipRenders).not.toHaveBeenCalled()
+})
+
+function countIndexedReads<T>(items: T[], read: () => void): T[] {
+  for (let i = 0; i < items.length; i++) {
+    const value = items[i]!
+    Object.defineProperty(items, i, { get() { read(); return value }, configurable: true })
+  }
+  return items
+}
+
+it.each([200, 2_000])('reads only the changed ordered card and skips tab reindexing among %i families', async (size) => {
+  onTestFinished(() => { vi.restoreAllMocks() })
+  const props = actions()
+  const bridge = createFixtureBridge()
+  const fire = broadcasts(bridge)
+  let working = session('working', 'Before', { lastTurn: 'in_progress', processRunning: true })
+  const archived = Array.from({ length: size - 1 }, (_, i) => session(`archive-${i}`, `Archive ${i}`, {
+    markedDoneAt: new Date(props.now + 60_000).toISOString(),
+  }))
+  vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? [working] : [working, ...archived])
+  const reads = { families: 0, priorCards: 0, tabBoardCards: 0 }
+  let measuring = false
+  let patching = false
+  const arrange = vi.spyOn(board, 'arrangeBoard')
+  const order = board.steadyOrder
+  const patch = board.patchSteadyCards
+  const ordered = vi.spyOn(board, 'steadyOrder').mockImplementation((...args) =>
+    countIndexedReads(order(...args), () => {
+      if (measuring) reads[patching ? 'priorCards' : 'tabBoardCards']++
+    }),
+  )
+  const patched = vi.spyOn(board, 'patchSteadyCards').mockImplementation((...args) => {
+    patching = true
+    try {
+      return Reflect.apply(patch, undefined, args)
+    } finally {
+      patching = false
+    }
+  })
+  const seen = new WeakSet<outside.SessionFamily[]>()
+  function ProjectedAttention() {
+    const { projection } = useOrbit(bridge)
+    const families = projection.families
+    if (!seen.has(families)) {
+      seen.add(families)
+      countIndexedReads(families, () => { if (measuring && patching) reads.families++ })
+    }
+    return <Attention {...props} families={families} layout={projection.layout} now={projection.clockAt} />
+  }
+
+  await act(async () => { render(<ProjectedAttention />) })
+  expect(tab('Working')).toHaveAccessibleDescription('1')
+  expect(tab('Recent')).toHaveAccessibleDescription(String(size - 1))
+  select('Working')
+  arrange.mockClear()
+  ordered.mockClear()
+  patched.mockClear()
+  measuring = true
+  try {
+    working = { ...working, title: 'After' }
+    await fire({ kind: 'outside', outsideIds: [working.id] })
+  } finally {
+    measuring = false
+  }
+  expect(patched).toHaveBeenCalledTimes(1)
+  expect(arrange).not.toHaveBeenCalled()
+  expect(ordered).not.toHaveBeenCalled()
+  expect(reads).toEqual({ families: 0, priorCards: 1, tabBoardCards: 0 })
+  expect(row('After').getByRole('button', { name: 'Open After' })).toBeVisible()
+  expect(tab('Recent')).toHaveAccessibleDescription(String(size - 1))
+})
+
+it('keeps Working group members in place as activity advances beside 2,000 completed families', async () => {
+  onTestFinished(() => { vi.restoreAllMocks() })
+  const props = actions()
+  const bridge = createFixtureBridge()
+  const fire = broadcasts(bridge)
+  const date = (offset: number) => new Date(props.now + offset).toISOString()
+  const work = (id: string, title: string, offset: number) => session(id, title, {
+    lastTurn: 'in_progress', processRunning: true, recordActivityAt: date(offset), lastActivityAt: date(offset),
+  })
+  const first = work('first', 'First', -2_000)
+  let second = work('second', 'Second', -3_000)
+  const archived = Array.from({ length: 2_000 }, (_, i) => session(`archive-${i}`, `Archive ${i}`, {
+    markedDoneAt: date(60_000),
+  }))
+  const id = 'research'
+  const layout = {
+    groups: [{ id, label: 'Research' }],
+    groupOf: { [first.cardKey]: id, [second.cardKey]: id },
+    pinned: [groupCardKey(id)],
+  }
+  vi.spyOn(bridge.board, 'layout').mockResolvedValue(layout)
+  vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? [second] : [first, second, ...archived])
+  const arrange = vi.spyOn(board, 'arrangeBoard')
+  const classify = vi.spyOn(sessionCards, 'familyCardProps')
+  const renders = vi.spyOn(cards, 'SessionCard')
+  const build = vi.fn()
+  const makeRows = attentionTabs
+  vi.spyOn(attentionRows, 'attentionTabs').mockImplementation(layout => {
+    const rows = makeRows(layout)
+    return { ...rows, build: (...args) => { build(); return rows.build(...args) } }
+  })
+  function ProjectedAttention() {
+    const { projection } = useOrbit(bridge)
+    return <Attention {...props} families={projection.families} layout={projection.layout} now={projection.clockAt} />
+  }
+  const titles = () => screen.getAllByRole('listitem').map(item => item.getAttribute('aria-label'))
+  await act(async () => { render(<ProjectedAttention />) })
+  select('Working')
+  expect(titles()).toEqual(['First', 'Second'])
+  expect(tab('Recent')).toHaveAccessibleDescription('2000')
+  arrange.mockClear()
+  classify.mockClear()
+  renders.mockClear()
+  build.mockClear()
+
+  second = work(second.id, 'Second advanced', -1_000)
+  await fire({ kind: 'outside', outsideIds: [second.id] })
+  expect(arrange).not.toHaveBeenCalled()
+  expect(build).not.toHaveBeenCalled()
+  expect(classify.mock.calls.map(([family]) => family.row.id)).toEqual([second.id])
+  expect(renders.mock.calls.map(([props]) => props.row.id)).toEqual([second.id])
+  expect(titles()).toEqual(['First', 'Second advanced'])
+  select('Pinned')
+  expect(titles()).toEqual(['First', 'Second advanced'])
+  expect(tab('Recent')).toHaveAccessibleDescription('2000')
+})
+
+it('reads no visible Recent rows when a completed session beyond the first page is renamed', async () => {
+  onTestFinished(() => { vi.restoreAllMocks() })
+  const props = actions()
+  const bridge = createFixtureBridge()
+  const fire = broadcasts(bridge)
+  const at = new Date(props.now - 1_000).toISOString()
+  const done = new Date(props.now + 60_000).toISOString()
+  const archived = Array.from({ length: 2_000 }, (_, i) => session(`archive-${String(i).padStart(4, '0')}`, `Archive ${i}`, {
+    lastActivityAt: at, recordActivityAt: at, markedDoneAt: done,
+  }))
+  vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? [archived[149]!] : archived)
+  const arrange = vi.spyOn(board, 'arrangeBoard')
+  const renders = vi.spyOn(cards, 'SessionCard')
+  const reads = { visibleRows: 0, renderedItems: 0, editedPageRows: 0 }
+  let directoryReads = 0
+  let measuring = false
+  const makeRows = attentionTabs
+  vi.spyOn(attentionRows, 'attentionTabs').mockImplementation(layout => {
+    const rows = makeRows(layout)
+    return {
+      ...rows,
+      build(...args) {
+        const result = rows.build(...args)
+        countIndexedReads(result.tabs.recent.pages[0] ?? [], () => { if (measuring) reads.visibleRows++ })
+        countIndexedReads(result.tabs.recent.pages[1] ?? [], () => { if (measuring) reads.editedPageRows++ })
+        countIndexedReads(result.tabs.recent.pages, () => { if (measuring) directoryReads++ })
+        return result
+      },
+    }
+  })
+  const readPage = tabPage
+  const page = vi.spyOn(attentionRows, 'tabPage').mockImplementation((...args) =>
+    countIndexedReads(readPage(...args), () => { if (measuring) reads.renderedItems++ }),
+  )
+  function ProjectedAttention() {
+    const { projection } = useOrbit(bridge)
+    return <Attention {...props} families={projection.families} layout={projection.layout} now={projection.clockAt} />
+  }
+  await act(async () => { render(<ProjectedAttention />) })
+  select('Recent')
+  expect(screen.getAllByRole('listitem')).toHaveLength(100)
+  expect(row('Archive 99').getByRole('button', { name: 'Open Archive 99' })).toBeVisible()
+  arrange.mockClear()
+  renders.mockClear()
+  page.mockClear()
+
+  archived[149] = { ...archived[149]!, title: 'Renamed beyond the page' }
+  measuring = true
+  try {
+    await fire({ kind: 'outside', outsideIds: [archived[149]!.id] })
+  } finally {
+    measuring = false
+  }
+  expect(reads).toEqual({ visibleRows: 0, renderedItems: 0, editedPageRows: 100 })
+  // The directory has 20 entries. Comparing the visible prefix can read the first entry again.
+  expect(directoryReads).toBeLessThanOrEqual(21)
+  expect(page).not.toHaveBeenCalled()
+  expect(arrange).not.toHaveBeenCalled()
+  expect(renders).not.toHaveBeenCalled()
+  expect(tab('Recent')).toHaveAccessibleDescription('2000')
+  expect(screen.queryByRole('listitem', { name: 'Renamed beyond the page' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  expect(screen.getAllByRole('listitem')).toHaveLength(200)
+  expect(row('Renamed beyond the page').getByRole('button', { name: 'Open Renamed beyond the page' })).toBeVisible()
+})
+
+it('matches fresh Plan ordering through named moves, parent changes, pin shortcuts and hidden catch-up', async () => {
+  onTestFinished(() => { vi.restoreAllMocks() })
+  const props = actions()
+  const bridge = createFixtureBridge()
+  const fire = broadcasts(bridge)
+  const date = (offset: number) => new Date(props.now + offset).toISOString()
+  const work = (id: string, offset: number, extra?: Partial<OutsideRow>) => session(id, id, {
+    lastTurn: 'in_progress', processRunning: true, recordActivityAt: date(offset), lastActivityAt: date(offset), ...extra,
+  })
+  let parent = work('Parent', -1_000)
+  let child = work('Child', -3_000, { parentId: parent.id })
+  let other = work('Other', -2_000)
+  const rows = new Map([parent, child, other].map(item => [item.id, item]))
+  const group = groupCardKey('research')
+  let layout = EMPTY_LAYOUT
+  const savedLayout = vi.spyOn(bridge.board, 'layout').mockImplementation(async () => layout)
+  const list = vi.spyOn(bridge.outside, 'list').mockImplementation(async ids => ids ? ids.flatMap(id => rows.get(id) ?? []) : [...rows.values()])
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  let clock = props.now
+  function ProjectedAttention() {
+    const { projection } = useOrbit(bridge)
+    clock = projection.now
+    return <Attention {...props} families={projection.families} layout={projection.layout} now={projection.clockAt} />
+  }
+
+  let fullOrder: board.BoardCard[] = []
+  let fullPins: PinOrder = new Map()
+  function check() {
+    const families = board.boardFamilies([...rows.values()].sort(board.compareBoardRows), layout, clock)
+    fullOrder = board.steadyOrder(fullOrder, board.arrangeBoard(families, layout))
+    const fresh = attentionTabs(layout).build(fullOrder, fullPins)
+    fullPins = fresh.order
+    for (const [key, name] of [['needs_you', 'Needs You'], ['working', 'Working'], ['recent', 'Recent'], ['pinned', 'Pinned']] as const) {
+      select(name)
+      expect(tab(name)).toHaveAccessibleDescription(String(fresh.tabs[key].length))
+      expect(screen.queryAllByRole('listitem').map(item => item.getAttribute('aria-label')))
+        .toEqual(tabPage(fresh.tabs[key]).map(item => outside.rowTitle(item.row)))
+    }
+  }
+  const update = (item: OutsideRow) => {
+    rows.set(item.id, item)
+    return fire({ kind: 'outside', outsideIds: [item.id] })
+  }
+
+  await act(async () => { render(<ProjectedAttention />) })
+  check()
+  other = work('Other', -500, { title: 'Moved in activity' })
+  await update(other)
+  check()
+  child = { ...child, needsYou: true, waitingReason: 'question' }
+  await update(child)
+  check()
+  layout = {
+    groups: [{ id: 'research', label: 'Research' }],
+    groupOf: { [other.cardKey]: 'research', [parent.cardKey]: 'research' },
+    pinned: [childPinKey(child.cardKey), group],
+  }
+  await fire({ kind: 'board' })
+  expect(savedLayout).toHaveBeenCalled()
+  check()
+  const arrange = vi.spyOn(board, 'arrangeBoard')
+  for (const title of ['Renamed pinned parent', 'Renamed again']) {
+    arrange.mockClear()
+    parent = { ...parent, title }
+    await update(parent)
+    expect(arrange).not.toHaveBeenCalled()
+    check()
+  }
+  child = { ...child, parentId: other.id }
+  await update(child)
+  check()
+
+  list.mockClear()
+  hidden.mockReturnValue(true)
+  await update({ ...child, title: 'Hidden shortcut', needsYou: false })
+  await update({ ...other, lastTurn: 'completed' })
+  expect(list).not.toHaveBeenCalled()
+  hidden.mockReturnValue(false)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(list).toHaveBeenCalledTimes(1)
+  check()
+  layout = EMPTY_LAYOUT
+  await fire({ kind: 'board' })
+  check()
 })
 
 it('mounts only the requested pages of Recent and keeps the full count', () => {

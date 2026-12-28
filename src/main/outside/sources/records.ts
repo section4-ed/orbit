@@ -5,6 +5,7 @@ import { errorMessage } from '../../../shared/errors'
 import type { Provider } from '../../../shared/types'
 import { stmt, transaction } from '../../store/sqlite'
 import {
+  activityCovered,
   forgetScans,
   keepScans,
   requeueUnreadScans,
@@ -15,6 +16,7 @@ import {
   scansOf,
   type SessionRef,
   setScan,
+  startedChildRetry,
 } from '../../store/scans'
 import { getSetting, setSetting } from '../../store/settings'
 import { exists, isMissing } from '../../fsErrors'
@@ -54,6 +56,8 @@ interface SessionRecords {
   records: LocatedRecord[]
   /** Paths a scan read before and keeps though they were not listed now: the subagent records a failed listing had. */
   kept: string[]
+  /** Whether child discovery succeeded using this pass's cached listing. Undefined when unavailable. */
+  reusedChildren: boolean | undefined
 }
 
 /**
@@ -69,16 +73,21 @@ async function sessionRecords(
   scanned: Iterable<string>,
   failed: (why: string) => void,
   what: string,
+  knownParent?: string,
 ): Promise<SessionRecords> {
   const { provider } = source
   let paths: string[]
   let kept: string[] = []
+  let reusedChildren: boolean | undefined
   try {
-    const own = await lookup.find(nativeRef)
+    const own = knownParent ?? await lookup.find(nativeRef)
     paths = own ? [own] : []
     if (own && source.subRecords) {
       try {
-        paths.push(...(await source.subRecords(own, nativeRef)))
+        const children = lookup.subRecords ? await lookup.subRecords(own, nativeRef)
+          : { paths: await source.subRecords(own, nativeRef), reused: false }
+        reusedChildren = children.reused
+        paths.push(...children.paths)
       } catch (err) {
         failed(`listing the subagent records of ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
         kept = [...scanned].filter((p) => p !== '')
@@ -93,6 +102,7 @@ async function sessionRecords(
     ? await realOrResolved(root) : root
   const scoped = scope === undefined ? paths : paths.filter(path => isInside(scope, path))
   if (scoped.length < paths.length) {
+    reusedChildren = undefined
     failed(`a record for ${provider} session ${nativeRef} was outside its provider home`)
     kept = [...scanned].filter((p) => p !== '')
   }
@@ -100,7 +110,7 @@ async function sessionRecords(
   // Two listed paths may be one file once found (a plain path listed beside the compressed record it became).
   const seen = new Set<string>()
   const records = found.filter((r) => !seen.has(r.path) && seen.add(r.path))
-  return { records, kept }
+  return { records, kept, reusedChildren }
 }
 
 /**
@@ -308,8 +318,9 @@ async function requeueForCompressedRecords(db: DatabaseSync, table: ScanTable): 
  * (readThrough). One with more to read, or not read because the pass's remaining budget did not cover a step, is read
  * again next pass (scanned_at 0). One gone since it was listed, or whose read failed (logged, and told to
  * ScanOptions.failed as every failure below is), is marked read where it was. Subagent records that cannot be listed keep their offsets, marked read now, and are read once the session moves
- * and they can be listed, but for one found compressed now, which is read as it is. A session with no record (yet), or
- * none found, is marked read where it was, so it gives its place to others until it moves. Each session's scans and
+ * and they can be listed, but for one found compressed now, which is read as it is. Usage that reused a Codex listing
+ * stays due until a fresh listing succeeds, even if the parent stops moving. Other sessions with no record found are
+ * marked read where they were, so they give their place to others until they move. Each session's scans and
  * finds land in one transaction, with the scans of records no longer listed forgotten. A commit that fails is logged
  * and rolled back alone, leaving its session's scans as they were: it does not end the pass, and the session, still a
  * candidate, is read again next pass. A pass starts no read its remaining budget does not cover a step of, except its
@@ -360,7 +371,27 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
         continue
       }
     }
-    const { records, kept } = await sessionRecords(source, lookup, root, nativeRef, scanned.keys(), fail, what)
+    const codexUsage = provider === 'codex' && table === 'usage_scans'
+    const pendingChildren = codexUsage && scanned.size > 1 && scanned.get('')?.scannedAt === 0
+    // An idle child recheck must not walk the archive again. A named request, new activity,
+    // changed profile or changed file must still discover the newest parent rollout.
+    let knownParent: string | undefined
+    if (pendingChildren && !named) {
+      startedChildRetry(db, nativeRef)
+      // Failed child discovery may have retained a former parent beside a resumed rollout.
+      // With multiple parent stamps only normal discovery can tell which one is current.
+      const parents = [...scanned.values()].filter(scan => (scan.state as StampedReaderState | undefined)?.rollout)
+      const prior = parents.length === 1 ? parents[0] : undefined
+      const stamp = (prior?.state as StampedReaderState | undefined)?.rollout
+      if (root && prior && stamp && isCompressedRecord(prior.path) && isInside(root, prior.path) &&
+          activityCovered(db, session, prior.scannedAt) && await recordStillCurrent(prior.path, stamp, false)) {
+        knownParent = prior.path
+      }
+    }
+    const { records, kept, reusedChildren } = await sessionRecords(source, lookup, root, nativeRef, scanned.keys(), fail, what, knownParent)
+    // A child can appear after the ticket scan's snapshot, even when the parent stops moving. Use the empty-path
+    // mark alongside the real records to keep usage due and partial without invalidating their byte offsets.
+    const recheckChildren = codexUsage && (reusedChildren === true || (reusedChildren === undefined && pendingChildren))
     const homeChanged = () => root !== lookup.root?.()
     // Stopped while a session is read: nothing of it is written, so it stays a candidate as it was.
     if (stopped()) break
@@ -370,6 +401,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
       continue
     }
     if (records.length === 0) {
+      if (recheckChildren) continue
       keepScans(db, table, provider, nativeRef, at)
       if (costShown(table, scanned, [])) {
         changed = true
@@ -390,8 +422,9 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     const unavailable = (path: string) =>
       fail(`reading ${what} from ${provider} session ${nativeRef} (${path}) failed: record is unavailable`)
     const keepPrevious = (retry: boolean) => {
-      keepScans(db, table, provider, nativeRef, retry ? 0 : at)
-      if (table === 'usage_scans' && (scanned.size === 0 || readAgain(scanned.values()) !== retry)) {
+      const again = retry || recheckChildren || pendingChildren
+      keepScans(db, table, provider, nativeRef, again ? 0 : at)
+      if (table === 'usage_scans' && (scanned.size === 0 || readAgain(scanned.values()) !== again)) {
         changed = true
         opts.updated?.push(session)
       }
@@ -464,10 +497,13 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
       continue
     }
     const listed = records.map((r) => r.path)
-    // Subagent records that could not be listed: kept where they were but marked read now, so a listing that keeps
-    // failing waits for the session to move instead of putting it back in line (and logging) every pass. One still to
-    // be read again keeps that (scanned_at 0): marking it read would turn its subtotal into a total. One found compressed
-    // now (listed with COMPRESSED_SUFFIX) is that record, read as it is: kept too, what it was read to use would count twice.
+    if (recheckChildren) {
+      listed.push('')
+      stay('', 0)
+    }
+    // If child discovery fails, preserve the known records and their offsets. A pending child recheck remains due
+    // through its empty-path mark, and records still to be read again keep scanned_at 0. A record found compressed
+    // now is read at the new path alone, so its usage counts once.
     const keep = kept.filter((path) => !listed.includes(path) && !listed.includes(path + COMPRESSED_SUFFIX))
     for (const path of keep) stay(path, leftToReadAgain(scanned.get(path)!) ? 0 : at)
     try {
@@ -476,8 +512,9 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
         for (const s of scans) {
           if (setScan(db, table, provider, nativeRef, s.path, s.scannedTo, s.scannedAt, s.state)) nativeChanged = true
         }
-        // The empty-path mark, when there was one, always goes once a record is listed.
-        const dropped = forgetScans(db, table, provider, nativeRef, [...listed, ...keep]) - (scanned.has('') ? 1 : 0)
+        // A cleared empty-path mark changes scan coverage without dropping a record.
+        const dropped = forgetScans(db, table, provider, nativeRef, [...listed, ...keep]) -
+          (scanned.has('') && !recheckChildren ? 1 : 0)
         return scanner.commit(session, finds, { at, dropped }) || nativeChanged
       })
       if (committed || costShown(table, scanned, scans) ||

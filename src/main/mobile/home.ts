@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
-import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
+import { isDeepStrictEqual } from 'node:util'
+import { patchOrder } from '../../shared/ordered'
+import { arrangeBoard, boardFamilies, childPinKey, compareBoardRows, sessionToOpen } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
 import { submittedDefinition } from '../../shared/submittedDefinition'
 import { catalog, defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
@@ -128,7 +130,9 @@ export function canShow(deps: MobileDeps, includeCopilot: boolean) {
 }
 
 type DisplayRun = Pick<BoardRun, 'run' | 'parentRef' | 'instruction' | 'waitingReason' | 'doneAt' | 'doneRevision'>
+type DisplayEntry = DisplayRun & { row: OutsideRow }
 type Display = {
+  patch?: { base: DisplayRun[]; added: DisplayEntry[] }
   runs: DisplayRun[]
   rows: () => OutsideRow[]
   layout: () => ReturnType<typeof boardLayout>
@@ -164,19 +168,34 @@ export function mobileDisplay(deps: MobileDeps) {
       sameMembers(previous.codex, holders.codex) && sameMembers(previous.replies, holders.replies)
     const sameScope = !!before && providers === before.providers && sameHolders
     const eligible = sameScope ? before.eligible : new WeakMap<Entries[number], boolean>()
-    let runs = sameScope && snapshot.entries === before.entries ? before.runs : snapshot.entries.filter(entry => {
+    const showEntry = (entry: Entries[number]) => {
       const saved = eligible.get(entry)
       if (saved !== undefined) return saved
       const { run, own } = entry
       const show = visible.has(run.provider) && !!targetOf(run, true, includeCopilot) && !heldOnBoard(deps, run, own, holders)
       eligible.set(entry, show)
       return show
-    })
-    // An unrelated outside row or holder may change without affecting phone eligibility.
-    if (before && runs !== before.runs && runs.length === before.runs.length &&
-        runs.every((entry, index) => entry === before.runs[index])) runs = before.runs
+    }
+    let runs: Entries
+    let patch: Display['patch']
+    if (sameScope && snapshot.entries === before.entries) runs = before.runs
+    else if (sameScope && snapshot.change?.base === before.entries) {
+      const removed = snapshot.change.removed.filter(showEntry)
+      const added = snapshot.change.added.filter(showEntry)
+      runs = patchOrder(before.runs, new Set(removed), added, (a, b) => compareBoardRows(a.row, b.row))
+      // Only presentation changes can reuse the old placements, time boundaries and folder list.
+      const prior = new Map(removed.map(entry => [entry.run.id, entry]))
+      if (removed.length === added.length && added.every(entry => samePlacement(prior.get(entry.run.id), entry))) {
+        patch = { base: before.runs, added }
+      }
+    } else {
+      runs = snapshot.entries.filter(showEntry)
+      // An unrelated holder may change without affecting phone eligibility.
+      if (before && runs.length === before.runs.length &&
+          runs.every((entry, index) => entry === before.runs[index])) runs = before.runs
+    }
     const view = before?.runs === runs && before.view.sourceRows === snapshot.sourceRows ? before.view : {
-      runs,
+      runs, patch,
       rows: () => runs.map(entry => entry.row),
       layout: board.layout,
       allRows: snapshot.allRows,
@@ -185,6 +204,13 @@ export function mobileDisplay(deps: MobileDeps) {
     cache[slot] = { entries: snapshot.entries, providers, holders, runs, eligible, view }
     return view
   }
+}
+
+function samePlacement(before: DisplayEntry | undefined, after: DisplayEntry) {
+  if (!before || before.parentRef !== after.parentRef || cardId(before.run) !== cardId(after.run) ||
+      markHolds(before.doneAt, runActivity(before.run)) !== markHolds(after.doneAt, runActivity(after.run))) return false
+  const placement = ({ title, instructionTitle, firstMessage, sync, step, ...rest }: OutsideRow) => rest
+  return isDeepStrictEqual(placement(before.row), placement(after.row))
 }
 
 function freshView(deps: MobileDeps, includeDone = false, includeCopilot = false) {
@@ -298,7 +324,12 @@ type FormattedCard = { inputs: readonly unknown[]; wire: ReturnType<typeof cardW
 
 // Home flattens desktop groups and pages individual rows. Hold Working places by the
 // family the phone displays, even if a different child is now its first working row.
-type HomeOrder = { pinnedOnly: boolean; places: Map<string, number>; cards: Map<string, FormattedCard> }
+type HomeOrder = {
+  pinnedOnly: boolean
+  places: Map<string, number>
+  cards: Map<string, FormattedCard>
+  families: Map<string, DisplayEntry[]>
+}
 
 function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFor, order?: HomeOrder,
   layout = view.layout(), now = Date.now(), onRows?: (rows: OutsideRow[], outside?: true) => void) {
@@ -306,6 +337,7 @@ function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFo
   const rows = view.rows()
   onRows?.(rows)
   const families = boardFamilies(rows, layout, now)
+  order?.families.clear()
   // Only a grouped side session whose parent is absent on the phone needs
   // desktop placement. A folded row must never change its former group's pin.
   let folded: Set<string> | undefined
@@ -335,6 +367,14 @@ function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFo
         const rootId = cardId(root)
         const rootTitle = boardLabel(rowTitle(family.row), 140)
         const members = familyMembers(family)
+        if (order && deps.displayBoard) {
+          const entries = members.map(({ row }) => byId.get(row.id)! as DisplayEntry)
+          // Duplicate provider references can remap a parent through a row absent from
+          // this family. Only the full board can reconstruct that edge.
+          if (entries.every((entry, i) => entry.row === members[i]!.row)) {
+            for (const entry of entries) order.families.set(entry.run.id, entries)
+          }
+        }
         const completions = completionFor && members.map(({ row }) => {
           const entry = byId.get(row.id)!
           return { id: entry.run.id, wire: completionFor(entry.run, entry) }
@@ -453,7 +493,7 @@ function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFo
 type HomeEntries = ReturnType<typeof homeCards>
 type Card = HomeEntries[number]['wire'] & { tickets?: NonNullable<ReturnType<typeof mobileTickets>[number]>['wire'] }
 
-type PageCard = { wire: HomeEntries[number]['wire']; card: Card; json: string; bytes: number }
+type PageCard = { index: number; wire: HomeEntries[number]['wire']; card: Card; json: string; bytes: number }
 type FormattedPage = {
   cards: PageCard[]
   bySession: Map<string, PageCard>
@@ -462,16 +502,23 @@ type FormattedPage = {
   prefixes: string[]
 }
 
-function pageCards(deps: MobileDeps, entries: HomeEntries, seed: string, prior?: FormattedPage): FormattedPage {
+function formatCards(deps: MobileDeps, entries: HomeEntries, prior?: FormattedPage, patch = false): PageCard[] {
   const badges = mobileTickets(deps.db, entries)
-  const cards = entries.map(({ wire }, i) => {
+  return entries.map(({ wire }, i) => {
     const tickets = badges[i]?.wire
     const previous = prior?.bySession.get(wire.session)
-    if (previous?.wire === wire && previous.card.tickets === tickets) return previous
+    const index = patch ? previous!.index : i
+    if (previous?.wire === wire && previous.card.tickets === tickets) {
+      return previous.index === index ? previous : { ...previous, index }
+    }
     const card = { ...wire, tickets }
     const json = JSON.stringify(card)
-    return { wire, card, json, bytes: Buffer.byteLength(json) }
+    return { index, wire, card, json, bytes: Buffer.byteLength(json) }
   })
+}
+
+function pageCards(deps: MobileDeps, entries: HomeEntries, seed: string, prior?: FormattedPage): FormattedPage {
+  const cards = formatCards(deps, entries, prior)
   const bySession = new Map(cards.map(card => [card.wire.session, card]))
   const blocks = prior?.blocks.slice(0, Math.ceil(cards.length / BLOCK)) ?? []
   if (prior) {
@@ -502,9 +549,42 @@ function prefixAt({ prefixes, cards, blocks }: FormattedPage, end: number) {
     cards.slice(complete * BLOCK, end).map(card => card.json)])
 }
 
+// Reuse the normal family and wire builders so a renamed root also updates its side sessions.
+// Only identical placement inputs reach here. Preserve the full board's Working positions.
+function patchPage(deps: MobileDeps, view: Display, order: HomeOrder, entries: HomeEntries,
+  page: FormattedPage, completion: CompletionFor | undefined, now: number) {
+  const added = view.patch!.added
+  const affected = new Set<DisplayEntry[]>()
+  for (const entry of added) {
+    const family = order.families.get(entry.run.id)
+    if (!family) return false
+    affected.add(family)
+  }
+  const changes = new Map(added.map(entry => [entry.run.id, entry]))
+  const runs = [...affected].flat().map(entry => changes.get(entry.run.id) ?? entry)
+    .sort((a, b) => compareBoardRows(a.row, b.row))
+  const local = { ...order, families: new Map<string, DisplayEntry[]>(), places: new Map<string, number>() }
+  const updated = homeCards(deps, { ...view, runs, rows: () => runs.map(entry => entry.row) }, completion, local, view.layout(), now)
+  if (updated.some(({ wire }) => !page.bySession.has(wire.session))) return false
+  const cards = formatCards(deps, updated, page, true)
+  for (const [id, family] of local.families) order.families.set(id, family)
+  for (const [session, card] of local.cards) order.cards.set(session, card)
+  for (const [i, card] of cards.entries()) {
+    const { index } = card
+    entries[index] = updated[i]!
+    if (page.cards[index] === card) continue
+    page.cards[index] = card
+    page.bySession.set(card.wire.session, card)
+    page.blocks[Math.floor(index / BLOCK)] = undefined
+    page.boardDigest = undefined
+    page.prefixes.length = 1
+  }
+  return true
+}
+
 function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, pinnedOnly: boolean, includeCopilot: boolean,
   choicesNow: ReturnType<typeof startChoices>, offerProjects: (projects: Project[]) => void) {
-  const order: HomeOrder = { pinnedOnly, places: new Map(), cards: new Map() }
+  const order: HomeOrder = { pinnedOnly, places: new Map(), cards: new Map(), families: new Map() }
   type Snapshot = {
     view: Display
     layout: ReturnType<typeof boardLayout>
@@ -534,14 +614,23 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
       grantRevision = revision
       order.places.clear()
       order.cards.clear()
+      order.families.clear()
       snap = undefined
       formatted = undefined
       folderList = undefined
     }
+    const links = sessionTicketsRevision(deps.db)
+    const reusable = snap && snap.layout === layout && snap.completion === completion && snap.interactive === interactive &&
+      snap.layoutRevision === layoutRevision && now >= snap.now && now < snap.expires &&
+      (!snap.usedOutside || snap.view.sourceRows === view.sourceRows)
+    if (snap && reusable && formatted && view.patch?.base === snap.view.runs && view.runs !== snap.view.runs &&
+        links === ticketRevision &&
+        patchPage(deps, view, order, snap.entries, formatted, completion, now)) {
+      snap.view = view
+      if (folderList) folderList.runs = view.runs
+    }
     const previous = snap
-    if (!snap || snap.view.runs !== view.runs || (snap.usedOutside && snap.view.sourceRows !== view.sourceRows) ||
-        snap.layout !== layout || snap.completion !== completion || snap.interactive !== interactive ||
-        snap.layoutRevision !== layoutRevision || now < snap.now || now >= snap.expires) {
+    if (!snap || !reusable || snap.view.runs !== view.runs) {
       let expires = Infinity
       let usedOutside = false
       const entries = homeCards(deps, view, completion, order, layout, now, (rows, outside) => {
@@ -555,7 +644,6 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
       })
       snap = { view, layout, completion, interactive, layoutRevision, now, expires, usedOutside, entries }
     }
-    const links = sessionTicketsRevision(deps.db)
     if (!formatted || snap !== previous || links !== ticketRevision) {
       formatted = pageCards(deps, snap.entries, digest([pinnedOnly, !!completion, includeCopilot]), formatted)
       ticketRevision = links

@@ -252,8 +252,17 @@ struct StartSubmission {
             if cameraDraft != nil {
                 poll?.cancel()
             } else if oldValue != nil {
-                wakeRequested = true
-                refreshDelay?.cancel()
+                wakeRefresh()
+            }
+        }
+    }
+    var showingSettings = false {
+        didSet {
+            guard showingSettings != oldValue else { return }
+            if showingSettings {
+                if refreshingContent || pollingHome { poll?.cancel() }
+            } else {
+                wakeRefresh()
             }
         }
     }
@@ -298,6 +307,8 @@ struct StartSubmission {
     private var refreshDelay: Task<Void, Error>?
     private var refreshLoop = UUID()
     private var pollingHome = false
+    private var refreshingContent = false
+    private var contentCovered: Bool { cameraDraft != nil || showingSettings }
     private(set) var searchID: UUID?
     private enum SearchSupport { case current, legacy, boardOnly }
     @ObservationIgnored private var searchSupport = SearchSupport.current
@@ -307,6 +318,10 @@ struct StartSubmission {
     private var interruptedHomeCount: Int?
     private(set) var loadingMoreHome = false
     private(set) var homeLoadFailed = false
+    var canLoadMoreHome: Bool {
+        showsHome && !contentCovered && !session.busy && pendingStart == nil &&
+            session.pending == nil && !session.refreshNeeded
+    }
     private(set) var threadID: String?
     @ObservationIgnored var resultDisplayUncovered = false
     @ObservationIgnored private var resultSeenInFlight: String?
@@ -778,11 +793,15 @@ struct StartSubmission {
         recoveredPlanPage = nil
         if showsHome {
             guard !refreshed || homeLoadFailed else { return }
-            wakeRequested = true
-            refreshDelay?.cancel()
+            wakeRefresh()
         } else if pollingHome {
             poll?.cancel()
         }
+    }
+
+    private func wakeRefresh() {
+        wakeRequested = true
+        refreshDelay?.cancel()
     }
 
     func runRefreshLoop(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
@@ -823,7 +842,7 @@ struct StartSubmission {
             let draftReadVersion = shared.readVersion
             request.draftRevision = shared.connection == replyDraftConnection ? shared.readRevision : ""
             request.includeCopilot = true
-            request.trackResultSeen = resultDisplayUncovered ? true : nil
+            request.trackResultSeen = resultDisplayUncovered && !showingSettings ? true : nil
             if session.page?.fastQueue == true, let queued = session.thread.queued, queued.request.session == threadID,
                let id = queued.request.id, UUID(uuidString: id) != nil {
                 request.receiptID = id
@@ -929,7 +948,7 @@ struct StartSubmission {
         let request = Request(action: "resultSeen", session: id, generation: token)
         let context = submissionContext
         @MainActor func current(_ device: Device) -> Bool {
-            device.mode == .home && device.resultDisplayUncovered && device.threadID == id &&
+            device.mode == .home && device.resultDisplayUncovered && !device.showingSettings && device.threadID == id &&
                 device.session.page?.session == id && device.session.page?.resultSeenToken == token &&
                 device.permitsSubmission(context, via: phone, request: request)
         }
@@ -1366,7 +1385,7 @@ struct StartSubmission {
 
     private func checkQueueReceipt(via phone: any MobileConnection) async throws {
         guard mode == .home, let queued = session.thread.queued, let id = queued.request.id else { return }
-        if cameraDraft == nil, session.page?.fastQueue == true, UUID(uuidString: id) != nil { return }
+        if !contentCovered, session.page?.fastQueue == true, UUID(uuidString: id) != nil { return }
         let request = Request(action: "receipt", id: id, session: queued.request.session)
         let receipt = try await send(request, via: phone)
         applyActiveQueueReceipt(receipt.status, id: id)
@@ -1515,7 +1534,7 @@ struct StartSubmission {
               session.pending == nil || session.thread.replySending, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
         if mode == .home && !showsHome && threadID == nil && parkedQueues.isEmpty && startDelivery != .sending { return }
-        let covered = cameraDraft != nil
+        let covered = contentCovered
         if covered && startDelivery != .sending && !session.thread.replySending &&
             session.thread.queued == nil && parkedQueues.isEmpty { return }
         // Track the read separately from writes so polling keeps the board controls usable.
@@ -1530,16 +1549,20 @@ struct StartSubmission {
                     if self.session.thread.replySending { return }
                 }
                 try await self.checkQueueReceipt(via: phone)
-                // Receipt checks continue while the camera covers Home or the conversation.
+                // A covered tick leaves the dismissal refresh to the wake, even if its receipt finishes late.
                 try Task.checkCancellation()
-                if !covered {
+                if !covered && !self.contentCovered {
+                    self.wakeRequested = false
+                    self.refreshingContent = true
                     self.pollingHome = self.mode == .home && self.showsHome
+                    defer {
+                        self.refreshingContent = false
+                        self.pollingHome = false
+                    }
                     try await self.refresh(phone)
-                    self.pollingHome = false
                 }
                 if !self.session.busy { try await self.checkParkedQueueReceipt(via: phone) }
             } catch {
-                self.pollingHome = false
                 self.readFailed(error, via: phone)
             }
         }
@@ -1594,13 +1617,19 @@ struct StartSubmission {
         homeNotice = ""
     }
 
+    func automaticHomeOffset(nearby offset: Int?) -> Int? {
+        // A covered footer must clear the task ID so it can retry the same offset on return.
+        guard canLoadMoreHome, !homeLoadFailed, home?.nextOffset == offset else { return nil }
+        return offset
+    }
+
     func loadMoreHome(at offset: Int, retry: Bool = false) async {
         while let poll, !Task.isCancelled { await poll.value }
-        guard !Task.isCancelled, mode == .home, online, !navigating, showsHome, cameraDraft == nil,
-              pendingStart == nil, session.pending == nil, !session.refreshNeeded, retry || !homeLoadFailed,
+        guard !Task.isCancelled, mode == .home, online, !navigating, canLoadMoreHome, retry || !homeLoadFailed,
               let home, home.nextOffset == offset, let phone = session.phone, permits(phone) else { return }
         let scope = homeScope
         await performRead {
+            guard self.canLoadMoreHome else { return }
             self.loadingMoreHome = true
             self.pollingHome = true
             defer {

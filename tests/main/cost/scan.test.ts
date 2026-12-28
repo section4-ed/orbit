@@ -1,8 +1,9 @@
 import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { open, type FileHandle } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
 import { runRows, outsideRows } from '../../../src/main/outside/file'
 import { subagentRecords } from '../../../src/main/outside/sources/claude'
@@ -79,6 +80,72 @@ const used = (ref: string) =>
 
 const bytes = (...parts: string[]) => Buffer.byteLength(parts.join(''))
 
+/** Count actual reads on the journal's inode, independent of the scanner's byte bookkeeping. */
+async function journalReads(path: string, scan: () => Promise<unknown>): Promise<[offset: number, bytes: number][]> {
+  const probe = await open(path, 'r')
+  const { dev, ino } = await probe.stat()
+  type Read = (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>
+  const proto = Object.getPrototypeOf(probe) as { read: Read }
+  await probe.close()
+  const original = proto.read
+  const reads: [number, number][] = []
+  const spy = vi.spyOn(proto, 'read').mockImplementation(async function (this: FileHandle, ...args: Parameters<Read>) {
+    const result = await original.apply(this, args)
+    const info = await this.stat()
+    if (info.dev === dev && info.ino === ino) reads.push([args[3], result.bytesRead])
+    return result
+  })
+  try {
+    await scan()
+    return reads
+  } finally {
+    spy.mockRestore()
+  }
+}
+
+async function automaticCopilotJournal() {
+  const ref = 'aaaaaaaa-0000-4000-8000-000000000203'
+  const dir = join(root, 'session-state', ref)
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, 'events.jsonl')
+  const header = JSON.stringify({ type: 'session.start', data: { version: 1, sessionId: ref } }) + '\n'
+  const step = 512
+  const prefixBytes = 2604
+  const padded = (line: string, length: number) => line.padEnd(length - 1) + '\n'
+  const receipt = (sequence: number, inputTokens = 4) => padded(JSON.stringify({
+    type: 'session.usage_record', data: { usage: { accounting: { sequence, sourceSessionId: ref }, inputTokens } },
+  }), 152)
+  const prefix = (inputTokens: number) => header + receipt(1, inputTokens) +
+    padded('{}', step - bytes(header, receipt(1, inputTokens))) + padded('{}', step).repeat(4) + padded('{}', 44)
+  writeFileSync(path, prefix(4))
+  const source = copilotSource({ home: root, readHistory: async () => null })
+  const run = createRun(db, { instruction: 'Test', provider: 'copilot', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+  let time = NOW
+  const active = () => db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ? WHERE id = ?').run(ref, time, run.id)
+  active()
+  await scanSessionUsage(db, [source], { now: () => time })
+  const paths = new Map<string, string>()
+  const others = recordSources(paths).filter(s => s.provider !== 'copilot')
+  const scan = async () => {
+    const reads = await journalReads(path, () => scanSessionUsage(db, [source, ...others], {
+      now: () => time, readBytes: step, passBytes: step * 8,
+    }))
+    time += 1000
+    return reads
+  }
+  const append = (sequence: number) => {
+    appendFileSync(path, receipt(sequence))
+    active()
+  }
+  const expectState = (scannedTo: number, inputTokens: number, partial: boolean) => {
+    expect(scansOf(db, 'usage_scans', 'copilot', ref)[0]?.scannedTo).toBe(scannedTo)
+    expect(rowCost(costsBySession(db), 'copilot', ref)).toMatchObject({ partial, copilot: { inputTokens } })
+  }
+  expectState(prefixBytes, 4, false)
+  time += 1000
+  return { path, paths, receipt, prefix, prefixBytes, scan, append, expectState }
+}
+
 describe('scanSessionUsage', () => {
   it('bounds prefix verification across passes and resumes the unchanged journal without recounting', async () => {
     const ref = 'aaaaaaaa-0000-4000-8000-000000000201'
@@ -117,6 +184,64 @@ describe('scanSessionUsage', () => {
       { readBytes: step, passBytes: step * 2 })
     expect(cost()?.partial).toBe(true)
     expect(used(older.nativeRef)).toEqual({ input: 32, output: 4 })
+  })
+
+  it('stops repeating prefix reads while the automatic scan sees growth and catches up on a steady revision', async () => {
+    const { paths, prefixBytes, scan, append, expectState } = await automaticCopilotJournal()
+    const older = recordSessions(NOW)({ lastActivityAt: NOW })
+    const otherPath = add(older, '', paths)
+    for (const sequence of [2, 3, 4, 5]) {
+      append(sequence)
+      appendFileSync(otherPath, message(sequence, 32, 4))
+      moved(older, NOW + (sequence - 2) * 1000)
+      expect(await scan()).toEqual(sequence === 2 ? [[0, 2048]] : [])
+      expectState(prefixBytes, 4, true)
+      expect(used(older.nativeRef)).toEqual({ input: (sequence - 1) * 32, output: (sequence - 1) * 4 })
+    }
+    expect(await scan()).toEqual([[0, 2048]])
+    expectState(prefixBytes, 4, true)
+    expect(await scan()).toEqual([[2048, 556], [2604, 512]])
+    expectState(3060, 16, true)
+    expect(await scan()).toEqual([[3060, 152]])
+    expectState(3212, 20, false)
+    expect(await scan()).toEqual([])
+  })
+
+  it('retries a growing prefix after bounded deferrals and verifies rewrites across restart and replacement', async () => {
+    const { path, receipt, prefix, prefixBytes, scan, append, expectState } = await automaticCopilotJournal()
+    append(2)
+    expect(await scan()).toEqual([[0, 2048]])
+    // The first bytes change in place and the next write makes the same file larger.
+    writeFileSync(path, prefix(9) + receipt(2))
+    for (const sequence of [3, 4, 5, 6]) {
+      append(sequence)
+      expect(await scan()).toEqual([])
+      expectState(prefixBytes, 4, true)
+    }
+    append(7)
+    expect(await scan()).toEqual([[0, 2048]])
+    expectState(prefixBytes, 4, true)
+
+    db.close()
+    db = openDb(join(root, 'orbit.db'))
+    expectState(prefixBytes, 4, true)
+    expect(await scan()).toEqual([[0, 2048]])
+    expect(await scan()).toEqual([[2048, 556], [0, 512]])
+    expectState(512, 9, true)
+    for (const offset of [512, 1024, 1536, 2048, 2560]) expect(await scan()).toEqual([[offset, 512]])
+    expect(await scan()).toEqual([[3060, 456]])
+    expectState(3516, 33, false)
+
+    append(8)
+    expect(await scan()).toEqual([[0, 2048]])
+    const replacement = prefix(17) + [2, 3, 4, 5, 6, 7, 8, 9].map(sequence => receipt(sequence)).join('')
+    writeFileSync(path + '.replacement', replacement)
+    renameSync(path + '.replacement', path)
+    expect(await scan()).toEqual([[0, 512]])
+    expectState(512, 17, true)
+    for (const offset of [512, 1024, 1536, 2048, 2560, 3060]) expect(await scan()).toEqual([[offset, 512]])
+    expect(await scan()).toEqual([[3516, 304]])
+    expectState(3820, 49, false)
   })
 
   it('stores a Copilot session once, resumes at the saved offset, and replaces rewritten records', async () => {

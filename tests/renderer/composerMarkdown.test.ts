@@ -236,6 +236,126 @@ it('does no multiline lookahead for brackets in closed code spans', () => {
   }
 })
 
+function countLinkLookahead(markdown: ComposerMarkdown, source: string) {
+  let calls = 0
+  let units = 0
+  const { indexOf } = String.prototype
+  const search = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function(this: string, token, from = 0) {
+    if (this === source && token === '](') {
+      calls++
+      // Count the supplied suffix length in UTF-16 units.
+      units += source.length - from
+    }
+    return indexOf.call(this, token, from)
+  })
+  try {
+    return { lines: markdown.sync(source), calls, units }
+  } finally {
+    search.mockRestore()
+  }
+}
+
+function expectFreshDecorations(markdown: ComposerMarkdown, source: string) {
+  const fresh = new ComposerMarkdown()
+  fresh.sync(source)
+  const decorations = (draft: ComposerMarkdown) => draft.lines.map(({ decoration: { id, ...decoration } }) => decoration)
+  expect(decorations(markdown)).toEqual(decorations(fresh))
+  expect(markdown.hasStyles).toBe(fresh.hasStyles)
+}
+
+it.each([500, 1_000, 2_000])('shares missed split-link searches across %i pasted arrays and keeps trailing edits local', (count) => {
+  const markdown = new ComposerMarkdown()
+  const source = 'const a = [\n  123456,\n]\n'.repeat(count)
+  const paste = countLinkLookahead(markdown, source)
+  expect(paste.lines).toBe(3 * count + 1)
+  expect(paste.calls).toBeLessThanOrEqual(1)
+  expect(paste.units).toBeLessThanOrEqual(source.length)
+  expectFreshDecorations(markdown, source)
+
+  const opener = markdown.lines[0]!.decoration
+  const lastArray = markdown.lines.at(-2)!.decoration
+  for (const next of [source + '(', source, source + '!', source]) {
+    expect(countLinkLookahead(markdown, next)).toEqual({ lines: 1, calls: 0, units: 0 })
+    expect(markdown.lines[0]!.decoration).toBe(opener)
+    expect(markdown.lines.at(-2)!.decoration).toBe(lastArray)
+    expectFreshDecorations(markdown, next)
+  }
+})
+
+function countInlineWork(markdown: ComposerMarkdown, source: string, lineLimit: number) {
+  let reads = 0
+  const { exec } = RegExp.prototype
+  const lineBreak = /\r\n?|\n/g.source
+  const read = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function(this: RegExp, text) {
+    if (text === source && this.source === lineBreak && ++reads > lineLimit) {
+      throw new Error(`Read more than ${lineLimit} source lines`)
+    }
+    return exec.call(this, text)
+  })
+  const inline = vi.spyOn(inlineMarkdown, 'parseInline')
+  try {
+    const lines = markdown.sync(source)
+    const inlineUnits = inline.mock.calls.reduce((units, [text]) => units + text.length, 0)
+    return { lines, inlineCalls: inline.mock.calls.length, inlineUnits }
+  } finally {
+    inline.mockRestore()
+    read.mockRestore()
+  }
+}
+
+it.each([500, 1_000, 2_000])('bounds paragraph walks and inline parse ranges for %i arrays followed by a complete link', (count) => {
+  const markdown = new ComposerMarkdown()
+  const href = 'orbit://task/demo'
+  const link = `[Report](${href})`
+  const source = 'const a = [\n  123456,\n]\n'.repeat(count) + link
+  const rows = 3 * count + 1
+  const paste = countInlineWork(markdown, source, 2 * rows)
+  expect(paste.lines).toBe(rows)
+  expect(paste.inlineCalls).toBe(count + 1)
+  expect(paste.inlineUnits).toBeLessThanOrEqual(source.length)
+  expect(markdown.lines.at(-1)!.decoration.links).toEqual([{ start: 0, end: link.length, href, label: 'Report' }])
+  expectFreshDecorations(markdown, source)
+
+  const opener = markdown.lines[0]!.decoration
+  const beforeLink = markdown.lines.at(-2)!.decoration
+  for (const suffix of ['!', '', 'x', '']) {
+    const next = source + suffix
+    expect(countInlineWork(markdown, next, 2)).toEqual({ lines: 1, inlineCalls: 1, inlineUnits: link.length + suffix.length })
+    expect(markdown.lines[0]!.decoration).toBe(opener)
+    expect(markdown.lines.at(-2)!.decoration).toBe(beforeLink)
+    expectFreshDecorations(markdown, next)
+  }
+})
+
+it('finds a split closer on the same row as a nested bracket pair', () => {
+  const markdown = new ComposerMarkdown()
+  const href = 'orbit://site/report'
+  const source = `[Read\n[reference](https://example.com) and report](${href})`
+  markdown.sync(source)
+  expect(markdown.lines.map(row => row.decoration.links?.map(link => link.href))).toEqual([[href], [href]])
+  markdown.sync(source + '!')
+  expectFreshDecorations(markdown, source + '!')
+})
+
+it('revisits a split-link opener when a trailing parenthesis completes its destination and on undo', () => {
+  const markdown = new ComposerMarkdown()
+  const earlierHref = 'orbit://task/earlier'
+  const href = 'orbit://site/report'
+  const source = '[An earlier\nlink](' + earlierHref + ')\n\n> [Read orbit://task/example\n> the report](' + href
+  markdown.sync(source)
+  expect(markdown.lines[0]!.decoration.links?.map(link => link.href)).toEqual([earlierHref])
+  expect(markdown.lines.at(-2)!.decoration.links?.map(link => link.href)).toEqual(['orbit://task/example'])
+
+  const closed = source + ')'
+  const units = closed.length - source.lastIndexOf('\n') - 1
+  expect(countLinkLookahead(markdown, closed)).toEqual({ lines: 2, calls: 1, units })
+  expect(markdown.lines.slice(-2).map(row => row.decoration.links?.map(link => link.href))).toEqual([[href], [href]])
+  expectFreshDecorations(markdown, closed)
+
+  expect(countLinkLookahead(markdown, source).lines).toBe(2)
+  expectFreshDecorations(markdown, source)
+})
+
 it('appends newlines and ticks locally after closed spans', () => {
   const markdown = new ComposerMarkdown()
   const text = 'Use `x` then orbit://task/demo today\n'.repeat(2000)

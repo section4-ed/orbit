@@ -53,7 +53,6 @@ struct MobileRoot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var explore: ExploreRoute?
     @Bindable private var alerts = OrbitAlerts.shared
-    @State private var showingSettings = false
     @Binding var browsing: HomeBrowsing
     @Binding var colorTheme: String
 
@@ -108,9 +107,12 @@ struct MobileRoot: View {
         .onChange(of: resultDisplayUncovered, initial: true) { _, visible in
             device.resultDisplayUncovered = visible
         }
-        .onDisappear { device.resultDisplayUncovered = false }
+        .onDisappear {
+            device.resultDisplayUncovered = false
+            device.showingSettings = false
+        }
         .environment(device)
-        .disabled(showingSettings || explore != nil || alerts.unavailable)
+        .disabled(device.showingSettings || explore != nil || alerts.unavailable)
         .alert("Allow sharing with AI services?", isPresented: $device.showingAIConsent) {
             Button("Allow") { device.allowsAISharing = true }
             Button("Not now", role: .cancel) {}
@@ -125,7 +127,7 @@ struct MobileRoot: View {
         }
         .onChange(of: phase) { _, phase in if phase != .active { explore = nil } }
         .onChange(of: device.online) { _, online in if !online { explore = nil } }
-        .sheet(isPresented: $showingSettings) {
+        .sheet(isPresented: $device.showingSettings) {
             MobileSettings(device: device, colorTheme: $colorTheme) {
                 device.forget()
                 browsing = HomeBrowsing()
@@ -204,7 +206,7 @@ struct MobileRoot: View {
     }
 
     private var resultDisplayUncovered: Bool {
-        phase == .active && device.cameraDraft == nil && !showingSettings && explore == nil && !alerts.unavailable && !device.showingAIConsent
+        phase == .active && device.cameraDraft == nil && !device.showingSettings && explore == nil && !alerts.unavailable && !device.showingAIConsent
     }
 
     private var resultDisplayEnabled: Bool { resultDisplayUncovered && device.mode == .home && device.threadID != nil }
@@ -221,7 +223,7 @@ struct MobileRoot: View {
     }
 
     private var settingsButton: some View {
-        Button { showingSettings = true } label: {
+        Button { device.showingSettings = true } label: {
             Image(systemName: "gearshape").font(.title3)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(device.scanID != nil)
@@ -233,7 +235,7 @@ struct MobileRoot: View {
             ScrollView {
                 VStack(spacing: 20) {
                     Spacer(minLength: 30)
-                    let spinning = device.connecting && device.code.isEmpty && !reduceMotion && !showingSettings
+                    let spinning = device.connecting && device.code.isEmpty && !reduceMotion && !device.showingSettings
                     PairingMark(spinning: spinning).id(spinning)
                     if !device.code.isEmpty {
                         Text("Confirm on your Mac").font(.title.bold())
@@ -587,9 +589,6 @@ private struct Board: View {
     @State private var nearbyOffset: Int?
     @State private var restoredPosition = false
 
-    private var canLoadMore: Bool {
-        device.searchID == nil && !device.boardBusy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
-    }
     private var needsMoreButton: Bool {
         guard !page.pinnedOnly, !viewedRecentExpanded, let last = page.cards.last else { return false }
         // A collapsed tail does not push the footer offscreen as each page loads.
@@ -634,8 +633,7 @@ private struct Board: View {
     private var cards: some View {
         let offset = page.nextOffset
         let canCollapse = !page.pinnedOnly
-        let autoLoad = canLoadMore && !device.homeLoadFailed && !needsMoreButton && nearbyOffset == offset
-            ? offset : nil
+        let autoLoad = needsMoreButton ? nil : device.automaticHomeOffset(nearby: nearbyOffset)
         return ScrollView {
             LazyVStack(spacing: 9) {
                 let groups = lanes
@@ -758,14 +756,14 @@ private struct Board: View {
             if device.homeLoadFailed {
                 Button("Retry loading sessions", systemImage: "arrow.clockwise") {
                     Task { await device.loadMoreHome(at: offset, retry: true) }
-                }.frame(minHeight: 44).disabled(!canLoadMore || device.loadingMoreHome)
+                }.frame(minHeight: 44).disabled(!device.canLoadMoreHome || device.loadingMoreHome)
                     .accessibilityIdentifier("home.retryLoading")
             } else if device.loadingMoreHome {
                 ProgressView("Loading sessions…").accessibilityIdentifier("home.loadingMore")
             } else if needsMoreButton {
                 Button("Load more sessions") {
                     Task { await device.loadMoreHome(at: offset) }
-                }.frame(minHeight: 44).disabled(!canLoadMore)
+                }.frame(minHeight: 44).disabled(!device.canLoadMoreHome)
             }
         }
         .onGeometryChange(for: Bool.self) { geometry in

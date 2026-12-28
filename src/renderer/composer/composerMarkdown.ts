@@ -53,6 +53,46 @@ function paragraph(line: string) {
   return { depth, heading, indent: list?.indent ?? 0, boundary: !!list || !line.trim() || heading || startsNonHeadingBlock(line) }
 }
 
+/** Track the raw bracket pairs used by readLink, including escaped brackets and nested labels. */
+function scanLinkBrackets(line: string, start: number, openers: number[], splitOpeners?: Set<number>) {
+  let unmatchedClose = false
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\') i++
+    else if (line[i] === '[') openers.push(start)
+    else if (line[i] === ']') {
+      const opener = openers.pop()
+      if (line[i + 1] !== '(') continue
+      if (opener === undefined) unmatchedClose = true
+      else if (opener < start) splitOpeners?.add(opener)
+    }
+  }
+  return unmatchedClose
+}
+
+function closesEarlierInline(line: string): boolean {
+  return line.includes('`') || (line.includes('](') && scanLinkBrackets(line, 0, []))
+}
+
+function splitLinkLookahead(source: string) {
+  let close: number | undefined
+  let offset: number | null | undefined
+  const openers: number[] = []
+  const splitOpeners = new Set<number>()
+  return (start: number, next: number) => {
+    // Each row asks in source order. Share hits, misses and bracket pairing across overlapping searches.
+    if (close === undefined || (close !== -1 && close < next)) close = source.indexOf('](', next)
+    if (close === -1) return -1
+    if (offset === undefined) offset = start
+    // Read the entire candidate row. An outer label can close after a nested bracket pair on that row.
+    while (offset !== null && offset <= close) {
+      const row = sourceLine(source, offset)
+      scanLinkBrackets(row.text, offset, openers, splitOpeners)
+      offset = row.next
+    }
+    return splitOpeners.has(start) ? close : -1
+  }
+}
+
 /** Only an unmatched opener needs a look ahead. Keep offsets relative to each source line. */
 function continuedSpan(source: string, start: number, next: number, lastClose: number, opener: string) {
   const context = paragraph(opener)
@@ -83,7 +123,7 @@ function continuedSpan(source: string, start: number, next: number, lastClose: n
   return span
 }
 
-function draftLinks(source: string, start: number, row: ReturnType<typeof sourceLine>, inline?: InlineContinuation) {
+function draftLinks(source: string, start: number, row: ReturnType<typeof sourceLine>, linkCloseAfter: ReturnType<typeof splitLinkLookahead>, inline?: InlineContinuation) {
   const links: DraftLink[] = []
   if (inline?.link) {
     links.push({ ...inline.link, continued: true, start: 0, end: inline.lines > 1 ? row.text.length : inline.end })
@@ -114,7 +154,7 @@ function draftLinks(source: string, start: number, row: ReturnType<typeof source
   // Only a literal opener can start a split label. A bracket in code or a completed link is data.
   if (bracket && nodes.some(node => node.t === 'text' && node.v.lastIndexOf('[') > node.v.lastIndexOf(']'))) {
     pending = true
-    if (row.next !== null) lastClose = Math.max(lastClose, source.indexOf('](', row.next))
+    if (row.next !== null) lastClose = Math.max(lastClose, linkCloseAfter(start, row.next))
   }
   const span = lastClose === -1 || row.next === null
     ? undefined : continuedSpan(source, start + offset, row.next, lastClose, row.text)
@@ -322,17 +362,21 @@ export class ComposerMarkdown {
     let from = this.lineAt(prefix)
     const oldLine = lines[from]
     if (previous !== null && oldLine && lines[from - 1]?.pendingInline) {
-      const newLine = sourceLine(text, oldLine.start).text
-      // Editing a delimiter or a paragraph boundary can change an earlier opener's match.
-      const oldBlock = paragraph(oldLine.decoration.text)
-      const newBlock = paragraph(newLine)
-      const continuation = lines[from - 1]?.inline
-      if (continuation?.link || newLine.includes('](') || (continuation?.lines === 1 && prefix < oldLine.start + continuation.end) ||
-        /[`[\]\r\n()]/.test(previous.slice(prefix, previous.length - suffix)) ||
-        /[`[\]\r\n()]/.test(text.slice(prefix, text.length - suffix)) ||
-        leadingWhitespace(oldLine.decoration.text) !== leadingWhitespace(newLine) ||
-        oldBlock.depth !== newBlock.depth || oldBlock.boundary !== newBlock.boundary) {
-        while (lines[from - 1]?.pendingInline) from--
+      const oldText = oldLine.decoration.text
+      const row = sourceLine(text, oldLine.start)
+      // A final row can affect preceding openers only if it could close a span from a preceding row.
+      if (from < lines.length - 1 || row.next !== null || closesEarlierInline(oldText) || closesEarlierInline(row.text)) {
+        const oldBlock = paragraph(oldText)
+        const newBlock = paragraph(row.text)
+        const continuation = lines[from - 1]?.inline
+        // Editing a delimiter or a paragraph boundary can change an earlier opener's match.
+        if (continuation?.link || row.text.includes('](') || (continuation?.lines === 1 && prefix < oldLine.start + continuation.end) ||
+          /[`[\]\r\n()]/.test(previous.slice(prefix, previous.length - suffix)) ||
+          /[`[\]\r\n()]/.test(text.slice(prefix, text.length - suffix)) ||
+          leadingWhitespace(oldText) !== leadingWhitespace(row.text) ||
+          oldBlock.depth !== newBlock.depth || oldBlock.boundary !== newBlock.boundary) {
+          while (lines[from - 1]?.pendingInline) from--
+        }
       }
     }
     const prior = lines[from - 1]
@@ -343,6 +387,7 @@ export class ComposerMarkdown {
     let before = lines[from - 1]?.after ?? initial
     let inline = lines[from - 1]?.inline
     let pendingInline = lines[from - 1]?.pendingInline ?? false
+    const linkCloseAfter = splitLinkLookahead(text)
     const changed: Line[] = []
     let offset: number | null = lines[from]?.start ?? 0
     while (offset !== null) {
@@ -366,7 +411,7 @@ export class ComposerMarkdown {
       const reusable = old?.inCode === inCode && old.decoration.text === row.text &&
         old.decoration.kind === kind && old.decoration.joins === joins && sameInline(inline, previousInline)
       const reuseLinks = reusable && !/[`[]/.test(row.text)
-      const drafts = inCode || reuseLinks ? undefined : draftLinks(text, start, row, inline)
+      const drafts = inCode || reuseLinks ? undefined : draftLinks(text, start, row, linkCloseAfter, inline)
       const decoration = reuseLinks ? old.decoration
         : { id: this.nextId++, text: row.text, kind, joins, links: drafts?.links }
       inline = reuseLinks ? old.inline : drafts?.inline

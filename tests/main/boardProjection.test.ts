@@ -11,6 +11,7 @@ import { boardLayout, makeGroup, setPinned, ungroup } from '../../src/main/store
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
 import { answerPending, openPending, setRunDone } from '../../src/main/store/runs'
+import * as ordered from '../../src/shared/ordered'
 import * as placement from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS } from '../../src/shared/outside'
 import type { ChangeEvent } from '../../src/shared/types'
@@ -39,6 +40,27 @@ function reads() {
     return { sql, count }
   }
 }
+
+it('defers sorted Home patches until the phone returns and combines repeated desktop reads', async () => {
+  const h = await pilot()
+  onTestFinished(h.dispose)
+  const { db } = h.deps
+  insert(db, 1)
+  const board = boardProjection(db, () => ({}))
+  const base = board.home(true).entries
+  const patch = vi.spyOn(ordered, 'patchOrder')
+  for (let i = 1; i <= 5; i++) {
+    db.prepare("UPDATE runs SET generated_title = ? WHERE id = 'r1'").run('Title ' + i)
+    board.changed({ kind: 'sessions', runIds: ['r1'] })
+    board.read()
+  }
+  const homePatches = () => patch.mock.calls.filter(([items]) => items === base)
+  expect(homePatches()).toHaveLength(0)
+  const latest = board.home(true)
+  expect(homePatches()).toHaveLength(1)
+  expect(latest.change?.added.map(item => item.row.title)).toEqual(['Title 5'])
+  expect(board.home(true).entries).toBe(latest.entries)
+})
 
 it('shares one named patch across the menu, dot, Home and alerts, whichever reads first', async () => {
   const h = await pilot()

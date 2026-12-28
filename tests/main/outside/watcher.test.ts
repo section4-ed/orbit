@@ -992,6 +992,7 @@ describe('SessionWatcher Codex rollout batches', () => {
     response_id: `response-${id}`, turn_id: 'fixture-turn', usage: { input_tokens: 1200, output_tokens: 50, total_tokens: 1250 },
   })
   const tables = ['ticket_scans', 'usage_scans'] as const
+  const childRecheck = ['', 0]
   const recordsAt = (ref: string) => tables.map((table) => scansOf(db, table, 'codex', ref).map(({ path, scannedTo }) => [path, scannedTo]))
   const recursive = () => vi.mocked(readdir).mock.calls.filter(([, options]) => typeof options === 'object' && options?.recursive)
     .map(([dir]) => String(dir))
@@ -1014,6 +1015,252 @@ describe('SessionWatcher Codex rollout batches', () => {
     return codexSource({ codex: caller, readHistory: async () => ({ turns: [], lastActivityAt: null, precision: 's' }), env })
   }
 
+  it('shares two Codex child requests across ticket and usage scans, and retries a failed listing independently', async () => {
+    mkdirSync(live(), { recursive: true })
+    mkdirSync(archive())
+    const s = codex({ lastActivityAt: NOW - 1000 })
+    upsertExternalSession(db, s)
+    const parent = join(live(), name(s.nativeRef))
+    const parentText = transcript('Parent without tickets or usage')
+    writeFileSync(parent, parentText)
+    const child = (id: string, folder: string, number: number, parentThreadId = s.nativeRef) => {
+      const path = join(folder, name(id))
+      const identifier = `SAMPLE-${number}`
+      const issue = { id: identifier, title: 'Fixture issue', url: `https://linear.app/example/issue/${identifier}` }
+      const call = line('response_item', {
+        type: 'function_call', call_id: id, name: 'mcp__linear__save_issue', arguments: JSON.stringify({ title: issue.title }),
+      })
+      const result = line('response_item', { type: 'function_call_output', call_id: id, output: JSON.stringify(issue) })
+      const text = metered(id) + call + result
+      writeFileSync(path, text)
+      return { thread: { id, path, parentThreadId }, scan: [path, Buffer.byteLength(text)], identifier }
+    }
+    const first = child('active-child', live(), 921)
+    const side = child('unrelated-child', live(), 922, 'interactive-side-thread')
+    const archived: typeof first.thread[] = []
+    const paths = [[parent, Buffer.byteLength(parentText)], first.scan]
+    const ticketIds = () => ticketsForSession(db, 'codex', s.nativeRef).map(({ id }) => id)
+    const cost = () => costsBySession(db).get(`codex:${s.nativeRef}`)?.usd
+    const requests: Record<'tickets' | 'usage', boolean[]> = { tickets: [], usage: [] }
+    let now = NOW
+    let failArchive = false
+    const nextPass = () => {
+      now += 1000
+      s.lastActivityAt = now - 1000
+      upsertExternalSession(db, s)
+      requests.tickets = []
+      requests.usage = []
+    }
+    const log = vi.fn()
+    const caller: CodexCaller = { call: async <T,>(method: string, input: unknown) => {
+      const params = input as ThreadListParams
+      if (!params.ancestorThreadId) return { data: [], nextCursor: null } as T
+      expect(method).toBe('thread/list')
+      expect(params).toMatchObject({ ancestorThreadId: s.nativeRef, cursor: null })
+      // The watcher commits the ticket scan before starting usage. Count requests on each side of that commit.
+      const ticketCommitted = scansOf(db, 'ticket_scans', 'codex', s.nativeRef).some(({ scannedAt }) => scannedAt === now - 1)
+      requests[ticketCommitted ? 'usage' : 'tickets'].push(params.archived!)
+      if (params.archived && failArchive) {
+        failArchive = false
+        throw new Error('child archive fixture failure')
+      }
+      return { data: params.archived ? archived : [first.thread, side.thread], nextCursor: null } as T
+    } }
+    const source = codexSource({ codex: caller, readHistory: async () => null, env: { CODEX_HOME: home() } })
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, log })
+    try {
+      await w.scan()
+      expect(requests).toEqual({ tickets: [false, true], usage: [] })
+      expect(recordsAt(s.nativeRef)).toEqual([paths, [...paths, childRecheck]])
+      expect(ticketIds()).toEqual([first.identifier])
+      const firstCost = cost()!
+      expect(firstCost).toBeGreaterThan(0)
+
+      nextPass()
+      const late = child('late-child', archive(), 923, first.thread.id)
+      archived.push(late.thread)
+      failArchive = true
+      await w.scan()
+      expect(requests).toEqual({ tickets: [false, true], usage: [false, true] })
+      expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('child archive fixture failure'))
+      expect(recordsAt(s.nativeRef)).toEqual([paths, [...paths, late.scan]])
+      expect(ticketIds()).toEqual([first.identifier])
+      expect(cost()).toBeCloseTo(firstCost * 2, 10)
+
+      nextPass()
+      await w.scan()
+      expect(requests).toEqual({ tickets: [false, true], usage: [] })
+      expect(recordsAt(s.nativeRef)).toEqual([[...paths, late.scan], [...paths, late.scan, childRecheck]])
+      expect(ticketIds().sort()).toEqual([first.identifier, late.identifier])
+      expect(cost()).toBeCloseTo(firstCost * 2, 10)
+
+      requests.tickets = []
+      requests.usage = []
+      await w.scan()
+      expect(requests).toEqual({ tickets: [], usage: [false, true] })
+      expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [...paths, late.scan]))
+      expect(cost()).toBeCloseTo(firstCost * 2, 10)
+      requests.usage = []
+      await w.scan()
+      expect(requests).toEqual({ tickets: [], usage: [] })
+    } finally {
+      w.dispose()
+      clock.mockRestore()
+    }
+  })
+
+  it.each([false, true])('rediscovers a child published between scans for an idle parent (recheck fails once: %s)', async (failOnce) => {
+    mkdirSync(live(), { recursive: true })
+    mkdirSync(archive())
+    const s = codex({ lastActivityAt: NOW - 1000 })
+    upsertExternalSession(db, s)
+    writeFileSync(join(live(), name(s.nativeRef)), metered('parent'))
+    const child = { id: 'completed-child', path: join(archive(), name('completed-child')), parentThreadId: s.nativeRef }
+    const childText = metered(child.id)
+    const requests: boolean[] = []
+    const cost = () => costsBySession(db).get(`codex:${s.nativeRef}`)
+    const log = vi.fn()
+    let now = NOW
+    let failRecheck = failOnce
+    const caller: CodexCaller = { call: async <T,>(_method: string, input: unknown) => {
+      const params = input as ThreadListParams
+      if (!params.ancestorThreadId) return { data: [], nextCursor: null } as T
+      requests.push(params.archived!)
+      if (params.archived && now > NOW && failRecheck) {
+        failRecheck = false
+        throw new Error('child recheck fixture failure')
+      }
+      const data = params.archived && now > NOW ? [child] : []
+      if (params.archived && now === NOW) {
+        // The ticket enumeration has its response. Codex exposes the finished child before usage starts.
+        writeFileSync(child.path, childText)
+        now += 1000
+      }
+      return { data, nextCursor: null } as T
+    } }
+    const source = codexSource({ codex: caller, readHistory: async () => null, env: { CODEX_HOME: home() } })
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const start = () => new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, log })
+    let w = start()
+    try {
+      await w.scan()
+      expect(requests).toEqual([false, true])
+      const firstCost = cost()?.usd ?? 0
+      expect(firstCost).toBeGreaterThan(0)
+      expect(cost()?.partial).toBe(true)
+      expect(scansOf(db, 'usage_scans', 'codex', s.nativeRef).some(({ path }) => path === child.path)).toBe(false)
+
+      w.dispose()
+      db.close()
+      db = openDb(dbPath())
+      w = start()
+      if (failOnce) {
+        await w.scan()
+        expect(requests).toEqual([false, true, false, true])
+        expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('child recheck fixture failure'))
+        expect(cost()).toMatchObject({ usd: firstCost, partial: true })
+      }
+      await w.scan()
+      const expected = failOnce ? [false, true, false, true, false, true] : [false, true, false, true]
+      expect(requests).toEqual(expected)
+      expect(scansOf(db, 'usage_scans', 'codex', s.nativeRef)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: child.path, scannedTo: Buffer.byteLength(childText) }),
+      ]))
+      expect(cost()?.usd).toBeCloseTo(firstCost * 2, 10)
+      expect(cost()?.partial).toBe(false)
+      await w.scan()
+      expect(requests).toEqual(expected)
+    } finally {
+      w.dispose()
+      clock.mockRestore()
+    }
+  })
+
+  it('keeps fresh usage ahead of a full batch of failing child rechecks', async () => {
+    mkdirSync(live(), { recursive: true })
+    const parents = Array.from({ length: 20 }, (_, i) => codex({ nativeRef: 'parent-' + i, lastActivityAt: NOW - 2000 }))
+    for (const parent of parents) {
+      upsertExternalSession(db, parent)
+      writeFileSync(join(live(), name(parent.nativeRef)), metered(parent.nativeRef))
+    }
+    let fail = false
+    let requests = 0
+    const source = sourceFor([], { CODEX_HOME: home() }, () => {
+      requests++
+      if (fail) throw new Error('synthetic listing outage')
+    })
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, log: () => {} })
+    try {
+      await w.scan()
+      expect(requests).toBe(40)
+      expect(parents.every(({ nativeRef }) => recordsAt(nativeRef)[1]!.length === 2)).toBe(true)
+      const older = claude({ lastActivityAt: NOW - 60_000 })
+      upsertExternalSession(db, older)
+      fail = true
+      const other = fakeSource('claude')
+      await scanSessionUsage(db, [source, other], { log: () => {} })
+      expect(scansOf(db, 'usage_scans', 'claude', older.nativeRef)).toHaveLength(1)
+      expect(requests).toBe(40 + 19 * 2)
+      fail = false
+      await w.scan()
+      expect(parents.every(({ nativeRef }) => recordsAt(nativeRef)[1]!.length === 1)).toBe(true)
+    } finally { w.dispose() }
+  })
+
+  it('rotates missing parent retries so an idle rollout can still finish its child check', async () => {
+    mkdirSync(live(), { recursive: true })
+    const source = sourceFor([])
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, log: () => {} })
+    const add = (nativeRef: string) => {
+      upsertExternalSession(db, codex({ nativeRef, lastActivityAt: NOW - 2000 }))
+      const path = join(live(), name(nativeRef))
+      writeFileSync(path, metered(nativeRef))
+      return path
+    }
+    try {
+      const paths = Array.from({ length: 20 }, (_, i) => add('missing-' + i))
+      await w.scan()
+      for (const path of paths) rmSync(path)
+      add('z-last')
+      await w.scan()
+      expect(recordsAt('z-last')[1]).toContainEqual(childRecheck)
+      await w.scan()
+      expect(recordsAt('z-last')[1]).not.toContainEqual(childRecheck)
+      expect(costsBySession(db).get('codex:z-last')?.usd).toBeGreaterThan(0)
+      expect(recordsAt('missing-0')[1]).toContainEqual(childRecheck)
+    } finally { w.dispose() }
+  })
+
+  it('rediscovers the current parent if a failed child listing retained a superseded archive', async () => {
+    mkdirSync(live(), { recursive: true })
+    mkdirSync(archive())
+    const s = codex({ lastActivityAt: NOW - 2000 })
+    upsertExternalSession(db, s)
+    const old = join(archive(), name(s.nativeRef) + '.zst')
+    writeFileSync(old, zstdCompressSync(Buffer.from(metered('old'))))
+    utimesSync(old, NOW / 1000 - 5, NOW / 1000 - 5)
+    let fail = false
+    const source = sourceFor([], { CODEX_HOME: home() }, () => {
+      if (fail) throw new Error('synthetic listing outage')
+    })
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, log: () => {} })
+    try {
+      await w.scan()
+      const path = join(live(), name(s.nativeRef))
+      const text = metered('current') + metered('more')
+      writeFileSync(path, text)
+      utimesSync(path, NOW / 1000, NOW / 1000)
+      fail = true
+      await scanSessionUsage(db, [source], { sessions: [s], log: () => {} })
+      expect(recordsAt(s.nativeRef)[1]).toHaveLength(3)
+      fail = false
+      await w.scan()
+      expect(recordsAt(s.nativeRef)[1]).toEqual([[path, Buffer.byteLength(text)]])
+      expect(costsBySession(db).get('codex:' + s.nativeRef)?.partial).toBe(false)
+    } finally { w.dispose() }
+  })
+
   it('shares two directory reads across observation and both record scans of a 2,000-file archive', async () => {
     mkdirSync(live(), { recursive: true })
     mkdirSync(archive())
@@ -1035,7 +1282,8 @@ describe('SessionWatcher Codex rollout batches', () => {
       expect(entries.map((result) => result.length)).toEqual([0, 2000])
       // Observation covers all 32. Both record scans use their usual 20-session budget under that same listing.
       for (const { nativeRef } of rows.slice(0, 20)) {
-        expect(recordsAt(nativeRef)).toEqual(tables.map(() => [[join(archive(), name(nativeRef) + '.zst'), Buffer.byteLength(content)]]))
+        const archiveScan = [join(archive(), name(nativeRef) + '.zst'), Buffer.byteLength(content)]
+        expect(recordsAt(nativeRef)).toEqual([[archiveScan], [archiveScan, childRecheck]])
         expect(costsBySession(db).get(`codex:${nativeRef}`)?.usd).toBeGreaterThan(0)
       }
       const ref = rows[0]!.nativeRef
@@ -1970,10 +2218,17 @@ describe('SessionWatcher waiting checks', () => {
       await w.scan()
       await w.waitingSettled()
       expect(fixture.readLatestTurn).not.toHaveBeenCalled()
+      const walks = () => vi.mocked(readdir).mock.calls.filter(([, opts]) => typeof opts === 'object' && opts?.recursive)
       vi.mocked(readdir).mockClear()
       await w.scan()
       await w.waitingSettled()
-      expect(vi.mocked(readdir).mock.calls.filter(([, opts]) => typeof opts === 'object' && opts?.recursive)).toHaveLength(0)
+      // Neither the child recheck nor waiting needs another recursive walk.
+      expect(walks()).toHaveLength(0)
+      expect(fixture.readLatestTurn).not.toHaveBeenCalled()
+      vi.mocked(readdir).mockClear()
+      await w.scan()
+      await w.waitingSettled()
+      expect(walks()).toHaveLength(0)
       writeFileSync(fixture.path, text)
       now += 5 * 60_000
       await w.scan()
@@ -2096,11 +2351,18 @@ describe('SessionWatcher waiting checks', () => {
       expect(inputs[0]).toContain('<user_request>\nUse the expanded format for the second option\n</user_request>')
       expect(inputs[0]).not.toContain('Placeholder ask')
       expect(f.readHistory).not.toHaveBeenCalled()
-      // The separate accounting scans may list children. The waiting read itself adds no such calls.
-      expect(f.pages.mock.calls.filter(([, p]) => (p as ThreadListParams).ancestorThreadId)).toHaveLength(4)
+      expect(f.readLatestTurn).toHaveBeenCalledExactlyOnceWith(f.s.nativeRef, 'verified-turn', expect.any(AbortSignal))
+      const childRequests = () => f.pages.mock.calls.flatMap(([method, input]) => {
+        const { ancestorThreadId, archived, cursor } = input as ThreadListParams
+        return ancestorThreadId ? [{ method, ancestorThreadId, archived, cursor }] : []
+      })
+      // One shared accounting listing, with zero additional requests from waiting classification.
+      const accounting = [false, true].map((archived) => ({ method: 'thread/list', ancestorThreadId: f.s.nativeRef, archived, cursor: null }))
+      expect(childRequests()).toEqual(accounting)
       appendFileSync(f.path, f.boundary('next', 'task_started'))
       finish({ waiting: false, reply: suggested })
       await w.waitingSettled()
+      expect(childRequests()).toEqual(accounting)
       expect(f.judged()).toBeNull()
       expect(replies.read({ type: 'outside', id: f.id }, {
         items: [{ kind: 'assistant', id: 'answer', text: QUESTION, at: iso(f.at) }],

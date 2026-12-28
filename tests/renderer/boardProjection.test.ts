@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { createBoardProjection } from '../../src/renderer/board/boardProjection'
+import { changesBetween } from '../../src/renderer/board/boardFamilies'
 import { boardFamilies, childPinKey, compareBoardRows, EMPTY_LAYOUT, groupCardKey, oneRowPerCard } from '../../src/shared/board'
 import { familyOf, PREVIOUS_MS, RECENT_MS } from '../../src/shared/outside'
 import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -214,4 +215,23 @@ it('changes one family and checks one row’s jobs for a title patch on 20,000 r
   expect(keys).toEqual(ids)
   expect(projection.rows.slice(0, 2)).toEqual(batch)
   expect(projection.families.slice(0, 2).map(family => family.row)).toEqual(batch)
+})
+
+it('combines family changes across projection updates before the next render', () => {
+  const projection = createBoardProjection(NOW, true)
+  const parent = row('parent')
+  const child = row('child', { parentId: parent.id })
+  const other = row('other')
+  const removed = row('removed')
+  projection.updateRows('outside', [child, other, parent, removed], undefined, NOW)
+  const before = projection.families
+  const previousParent = projection.familyOf(parent.id)!
+  const previousOther = projection.familyOf(other.id)!
+  const previousRemoved = projection.familyOf(removed.id)!
+  projection.updateRows('outside', [{ ...child, title: 'Intermediate' }], new Set([child.id]), NOW)
+  projection.updateRows('outside', [{ ...child, title: 'Final', parentId: other.id }], new Set([child.id]), NOW)
+  projection.updateRows('outside', [], new Set([removed.id]), NOW)
+  const changes = changesBetween(before, projection.families)!
+  expect(changes.removed).toEqual(new Set([previousParent, previousOther, previousRemoved]))
+  expect(new Set(changes.added)).toEqual(new Set([projection.familyOf(parent.id), projection.familyOf(other.id)]))
 })

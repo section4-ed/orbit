@@ -19,7 +19,7 @@ import { codexIndexPath, readCodexIndex } from '../codexIndex'
 import { watchedLastTurn } from '../observe'
 import { parseCodexThread } from '../thread/codex'
 import { recordOnDisk } from './records'
-import type { OutsideSession, SessionSource } from './types'
+import type { OutsideSession, SessionRecordLookup, SessionSource } from './types'
 import { nonEmpty } from './util'
 import { mapLimited } from '../../skills/common'
 import { DOT_PARENT_REF, DOT_THREAD_SOURCE } from '../../../shared/dot'
@@ -199,12 +199,12 @@ export const SUBAGENT_CODEX_SOURCES: ThreadSourceKind[] = ['subAgent', 'subAgent
  * `ancestorThreadId` from the sub-agent sources alone, sorted by path (a rollout's path carries its start time). A
  * thread spawned under a descendant that is not a sub-agent (an interactive thread with a parent, which has its own
  * card and cost) is that thread's, not this session's, so it is left out; one with no parent named is kept, as the
- * server listed it under this session. A thread with no rollout path, and the session's own record, are left out.
+ * server listed it under this session. Threads without rollout paths and the supplied `recordPath` are left out.
  * thread/list returns archived threads only when asked for them alone, and Codex archives a session's sub-agents with
  * the session, so both are listed (two listings, the same filters) and taken together, each thread once: an archived
  * session's cost keeps its sub-agents', and a rescan never forgets usage it had counted.
  */
-export async function listCodexSubRecords(codex: CodexCaller, recordPath: string, nativeRef: string, workers?: Map<string, string>): Promise<string[]> {
+export async function listCodexSubRecords(codex: CodexCaller, recordPath: string | null, nativeRef: string, workers?: Map<string, string>): Promise<string[]> {
   const params = {
     limit: CODEX_PAGE_SIZE, sortKey: 'created_at', sortDirection: 'asc', sourceKinds: SUBAGENT_CODEX_SOURCES,
     ancestorThreadId: nativeRef, modelProviders: [],
@@ -217,6 +217,29 @@ export async function listCodexSubRecords(codex: CodexCaller, recordPath: string
     }
   }
   return [...new Set(paths)].sort()
+}
+
+/** Share successful child discovery across the accounting scans using this lookup. */
+function codexRecordLookup(codex: CodexCaller, env: NodeJS.ProcessEnv): SessionRecordLookup {
+  const root = () => codexHome(env)
+  let scope: { home: string; children: Map<string, string[]> } | undefined
+  return {
+    find: rolloutFinder(env, { reusePlain: true }),
+    root,
+    subRecords: async (own, ref) => {
+      const home = root()
+      if (scope?.home !== home) scope = { home, children: new Map() }
+      const { children } = scope
+      let paths = children.get(ref)
+      const reused = paths !== undefined
+      if (paths === undefined) {
+        paths = await listCodexSubRecords(codex, null, ref)
+        if (root() === home) children.set(ref, paths)
+      }
+      // Each scanner resolves the current parent path and scopes all paths to its provider home.
+      return { paths: paths.filter((path) => path !== own), reused }
+    },
+  }
 }
 
 /** The most sub-agent rollouts whose turns codexSubagentSpans keeps, newest read last; past it the oldest is dropped. */
@@ -345,7 +368,7 @@ export function codexSource(deps: {
     // listing that fails keeps the jobs given.
     refreshJobs: async (ref, jobs) => (await codexSubagentJobs(deps.codex, ref)) ?? [...jobs],
     recordPath: (ref) => findRollout(ref, env),
-    recordLookup: () => ({ find: rolloutFinder(env, { reusePlain: true }), root: () => codexHome(env) }),
+    recordLookup: () => codexRecordLookup(deps.codex, env),
     subRecords: (own, ref) => listCodexSubRecords(deps.codex, own, ref),
     subagents: (ref, now) => readCodexSubagents(deps.codex, ref, async () => {
       const own = await findRollout(ref, env)

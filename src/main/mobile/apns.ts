@@ -5,7 +5,7 @@ import { closeSync, constants as fs, fstatSync, openSync, readFileSync } from 'n
 import { connect, constants as http2, sensitiveHeaders, type ClientHttp2Session,
   type OutgoingHttpHeaders } from 'node:http2'
 
-export type Push = (input: { token: string; subscription: string; key: string; event: string },
+export type Push = (input: { token: string; subscription: string; key: string; event: string; notificationTitle?: string },
   signal: AbortSignal) => Promise<number>
 
 const TOPIC = 'com.jinkxed.orbit.mobile.pilot'
@@ -21,6 +21,25 @@ function matches(value: unknown, pattern: RegExp): boolean {
 
 export function validPushRegistration(token: unknown, subscription: unknown) {
   return matches(token, TOKEN) && matches(subscription, SUBSCRIPTION)
+}
+
+export function validNotificationSubscription(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36 && SUBSCRIPTION.test(value.toUpperCase())
+}
+
+export function safeNotificationTitle(value: unknown) {
+  if (typeof value !== 'string' || value.length > 1024) return
+  const clean = value.replace(/\s/gu, ' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '').replace(/ +/g, ' ').trim()
+  // Do not include local paths, including relative paths, or URLs in notification labels.
+  if (!clean || /[/\\]|\b[A-Z]:\S/iu.test(clean)) return
+  let title = ''
+  let bytes = 0
+  for (const character of clean) {
+    bytes += Buffer.byteLength(character)
+    if (bytes > 120) break
+    title += character
+  }
+  return title.trimEnd()
 }
 
 function signingKey(path: string) {
@@ -83,7 +102,7 @@ type Connection = {
   idle?: ReturnType<typeof setTimeout>
 }
 
-// The optional sender keeps its signing key on the Mac and sends only the generic alert and opaque IDs.
+// The sender keeps its signing key on the Mac. A registration can supply an opted-in label.
 export function applePush(env = process.env, dial = connect): Push | undefined {
   const { ORBIT_APNS_KEY: path, ORBIT_APNS_KEY_ID: kid, ORBIT_APNS_TEAM: iss, ORBIT_APNS_ENV: mode } = env
   if (!path || !isAbsolute(path) || !kid || !iss || !/^[A-Z0-9]{10}$/.test(kid) || !/^[A-Z0-9]{10}$/.test(iss) ||
@@ -135,7 +154,7 @@ export function applePush(env = process.env, dial = connect): Push | undefined {
       used.idle.unref()
     }
 
-    return async ({ token, subscription, key, event }, signal) => {
+    return async ({ token, subscription, key, event, notificationTitle }, signal) => {
       if (signal.aborted || !validPushRegistration(token, subscription) ||
           !matches(key, HEX) || !matches(event, HEX)) return 0
       try {
@@ -156,7 +175,7 @@ export function applePush(env = process.env, dial = connect): Push | undefined {
             'apns-expiration': '0', 'apns-collapse-id': event,
             'content-type': 'application/json',
           }, JSON.stringify({
-            aps: { alert: { title: 'Orbit', body: 'A session needs your input.' }, sound: 'default' },
+            aps: { alert: { title: safeNotificationTitle(notificationTitle) ?? 'Orbit', body: 'A session needs your input.' }, sound: 'default' },
             orbit: key, event, subscription,
           }), signal)
         } finally {

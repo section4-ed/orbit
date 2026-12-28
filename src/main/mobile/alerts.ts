@@ -4,6 +4,7 @@ import type { OutsideRow } from '../../shared/types'
 import { managedRequests, startProposals } from '../managedRequests'
 import { stmt } from '../store/db'
 import { MAX_NOTIFICATIONS } from '../store/sessionNotices'
+import { safeNotificationTitle, validNotificationSubscription } from './apns'
 import type { MobileState } from './explore'
 import { attentionPush } from './push'
 import { canShow, mobileDisplay, summaryCards } from './home'
@@ -12,6 +13,9 @@ import type { MobileDeps } from './run'
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const active = (state: MobileState) => state === 'working' || state === 'needsYou'
 const reminderWindow = 60 * 60 * 1000
+const subscriptionLease = 24 * 60 * 60 * 1000
+const summaryLimit = 64 * 1024
+type SummaryReply = { status: string; explore: string; session?: string; address?: string }
 
 function reviews(deps: MobileDeps, runId: string) {
   const managed = managedRequests(deps.db).get(runId)
@@ -64,8 +68,9 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
   // Keep links from older phones valid and give both endpoints the same keys.
   const link = (session: string) => digest([peer, session])
   type Entry = ReturnType<typeof summaryCards>[number]['entry']
-  type Item = { key: string; state: MobileState; event: string; at?: number; agent?: true }
-  type Identity = { entry: Entry; item: Item; open?: Set<string> }
+  type Item = { key: string; state: MobileState; event: string; at?: number; agent?: true; title?: string }
+  type Label = { title: string; bytes: number }
+  type Identity = { entry: Entry; item: Item; open?: Set<string>; label?: Label | null }
   type Attention = { state: MobileState; reviewIds: string[]; agent: boolean }
   let attention = new WeakMap<Entry, Attention>()
   let identities = new Map<string, Identity>()
@@ -114,6 +119,8 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     runs: ReturnType<typeof display>['runs']
     sessions: Map<string, string>
     owners: ReturnType<typeof summarize>['owners']
+    selected: Identity[]
+    titled?: Item[]
     summary: ReturnType<typeof summarize>['counts'] & {
       items: Item[]; available: boolean; registeredDevice: boolean; registeredActivity: boolean; failedPush: boolean
     }
@@ -124,6 +131,7 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
   let reminderRows: { revision: number; rows: ReminderRow[] } | undefined
   let reminderSample: { sample: Sample; rows: ReminderRow[]; expiresAt: number; items: ReminderItem[] } | undefined
   let phoneOffersCopilot = false
+  let titleGrant: { subscription: string; expires: number } | undefined
   function identify({ entry, session, state, reviewIds, agent }: ReturnType<typeof summaryCards>[number] & Attention): Identity {
     const before = identities.get(session)
     if (before?.entry === entry) return before
@@ -135,6 +143,18 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
       ? before.item.event : digest([key, session, state, identity])
     const item: Item = { key, state, event, at, ...(agent && { agent: true }) }
     return { entry, item, open: open && new Set(open) }
+  }
+
+  function labelFor(identity: Identity) {
+    if (identity.label === undefined) {
+      const { run } = identity.entry
+      const { state } = identity.item
+      const title = state === 'needsYou' || state === 'idle'
+        ? safeNotificationTitle(run.sessionTitle) ?? safeNotificationTitle(run.generatedTitle) : undefined
+      // Count the added comma and field in the outer JSON string, without braces or outer quotes.
+      identity.label = title ? { title, bytes: Buffer.byteLength(JSON.stringify(JSON.stringify({ title }))) - 3 } : null
+    }
+    return identity.label
   }
 
   function snapshot() {
@@ -151,16 +171,18 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     if (sample?.runs === runs) return sample
     const { sessions, owners, counts, selected } = summarize(runs)
     const next = new Map<string, Identity>()
+    const selectedIdentities: Identity[] = []
     const items = selected.map(card => {
       const identity = identify(card)
       next.set(card.session, identity)
+      selectedIdentities.push(identity)
       return identity.item
     })
     identities = next
     const summary = {
       ...counts, items, available: false, registeredDevice: false, registeredActivity: false, failedPush: false,
     }
-    return sample = { runs, sessions, owners, summary }
+    return sample = { runs, sessions, owners, selected: selectedIdentities, summary }
   }
 
   function reminders(snapshot: Sample) {
@@ -199,14 +221,51 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     return items
   }
 
-  function response(snapshot: Sample, viewing?: string) {
+  function response(snapshot: Sample, titles: boolean, viewing?: string, session?: string, address?: string): SummaryReply {
     const due = reminders(snapshot)
-    const delivery = push && { available: true, ...push.sample(snapshot.summary.items) }
-    return JSON.stringify({ ...snapshot.summary, ...delivery, ...(due && { reminders: due }), viewing })
+    const items = titles ? snapshot.titled ??= snapshot.selected.map(identity => {
+      const label = labelFor(identity)
+      return label ? { ...identity.item, title: label.title } : identity.item
+    }) : snapshot.summary.items
+    const delivery = push && { available: true, ...push.sample(items) }
+    const delivered = delivery?.items ?? items
+    const encode = (items: Item[]) =>
+      JSON.stringify({ ...snapshot.summary, ...delivery, items, ...(due && { reminders: due }), viewing })
+    const reply = { status: 'ok', ...(session && { session }), ...(address && { address }), explore: encode(delivered) }
+    if (!titles && !address) return reply
+    const bytes = (value: SummaryReply) => Buffer.byteLength(JSON.stringify(value))
+    if (bytes(reply) < summaryLimit) return reply
+
+    // Keep receipts, reminders and routing ahead of optional titles. The address uses the same
+    // budget as explore, whose JSON is escaped again in the outer reply.
+    const genericItems = titles ? delivered.map(item => {
+      if (!item.title) return item
+      const { title, ...generic } = item
+      return generic
+    }) : delivered
+    const generic = { ...reply, explore: titles ? encode(genericItems) : reply.explore }
+    let remaining = summaryLimit - 1 - bytes(generic)
+    if (remaining < 0 && generic.address) {
+      delete generic.address
+      remaining = summaryLimit - 1 - bytes(generic)
+    }
+    if (remaining < 0) return { status: 'unavailable', explore: '{}' }
+    if (!titles) return generic
+    const fitted = delivered.map((item, index) => {
+      const cost = snapshot.selected[index]?.label?.bytes
+      if (!cost) return item
+      if (cost > remaining) return genericItems[index]!
+      remaining -= cost
+      return item
+    })
+    return { ...generic, explore: encode(fitted) }
   }
 
   return {
-    stopPush: push?.stop,
+    stopUpdates() {
+      titleGrant = undefined
+      push?.stop()
+    },
     changed(ids: string[]) {
       const board = deps.displayBoard
       if (!ids.length || !push?.active() || !deps.interactive?.() || !board || revision !== deps.controlRevision?.()) return
@@ -218,16 +277,20 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
         const identity = identify({ ...card, ...detail })
         // Keep the same request-set identity for the next poll, even if only a subset stays open.
         if (identities.has(card.session) || identities.size < 400) identities.set(card.session, identity)
-        void push.notify(identity.item)
+        void push.notify(identity.item, () => labelFor(identity)?.title)
       }
     },
-    summary() {
-      return { status: 'ok', explore: response(snapshot()) }
+    summary(subscription?: string) {
+      if (titleGrant && Date.now() >= titleGrant.expires) titleGrant = undefined
+      return response(snapshot(), !!titleGrant && titleGrant.subscription === subscription?.toUpperCase())
     },
-    foreground(request: Record<string, unknown>) {
+    foreground(request: Record<string, unknown>, address?: string) {
       // The status-only identity follows the feature offer of its foreground phone.
       phoneOffersCopilot = request.includeCopilot === true
-      push?.register(request.pushToken, request.pushSubscription, 24 * 60 * 60 * 1000)
+      const { pushSubscription } = request
+      titleGrant = request.notificationTitles === true && validNotificationSubscription(pushSubscription)
+        ? { subscription: pushSubscription.toUpperCase(), expires: Date.now() + subscriptionLease } : undefined
+      push?.register(request.pushToken, pushSubscription, subscriptionLease, !!titleGrant)
       const current = snapshot()
       let session: string | undefined
       if (typeof request.session === 'string' && /^[0-9a-f]{64}$/.test(request.session)) {
@@ -236,7 +299,7 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
         }
       }
       const viewing = typeof request.id === 'string' && current.sessions.get(request.id.split(':', 1)[0]!) === request.id ? link(request.id) : undefined
-      return { status: 'ok', session, explore: response(current, viewing) }
+      return response(current, !!titleGrant, viewing, session, address)
     },
   }
 }

@@ -7,7 +7,7 @@ type Delivery = 'pending' | 'sent' | 'local'
 
 /** One authenticated Home connection. Polls and pushes compete for the same receipt. */
 export function attentionPush(db: DatabaseSync, send: Push) {
-  let registration: { token: string; subscription: string; controller: AbortController } | undefined
+  let registration: { token: string; subscription: string; controller: AbortController; titles?: AbortController } | undefined
   let expires = 0
   let timer: NodeJS.Timeout | undefined
   let failed = false
@@ -16,6 +16,7 @@ export function attentionPush(db: DatabaseSync, send: Push) {
   function stop() {
     clearTimeout(timer)
     registration?.controller.abort()
+    registration?.titles?.abort()
     registration = undefined
     events.clear()
     failed = false
@@ -39,14 +40,19 @@ export function attentionPush(db: DatabaseSync, send: Push) {
 
   return {
     stop, active,
-    register(token: unknown, subscription: unknown, lease: number) {
+    register(token: unknown, subscription: unknown, lease: number, notificationTitles: boolean) {
       if (typeof token !== 'string' || typeof subscription !== 'string' || !validPushRegistration(token, subscription)) {
         if (registration) stop()
         return
       }
-      if (!active() || registration?.token !== token || registration.subscription !== subscription) {
+      if (!registration || !active() || registration.token !== token || registration.subscription !== subscription) {
         stop()
         registration = { token, subscription, controller: new AbortController() }
+      }
+      if (notificationTitles) registration.titles ??= new AbortController()
+      else {
+        registration.titles?.abort()
+        registration.titles = undefined
       }
       expires = Date.now() + lease
       clearTimeout(timer)
@@ -54,7 +60,7 @@ export function attentionPush(db: DatabaseSync, send: Push) {
       timer.unref()
     },
     // A poll that got here first already owns delivery (including the quiet initial baseline).
-    sample(items: Item[]) {
+    sample<T extends Item>(items: T[]) {
       const registeredDevice = active()
       for (const item of items) {
         if (item.state === 'needsYou' && !events.has(item.event)) {
@@ -69,16 +75,20 @@ export function attentionPush(db: DatabaseSync, send: Push) {
         }),
       }
     },
-    async notify({ key, event }: Item) {
+    async notify({ key, event }: Item, readTitle: () => string | undefined) {
       if (!active() || !registration || events.has(event)) return
       try {
         if (accepted(event)) return record(event, 'sent')
       } catch { return }
       const current = registration
       record(event, 'pending')
-      const { token, subscription, controller } = current
+      const { token, subscription, controller, titles } = current
+      const notificationTitle = titles && readTitle()
+      const signal = notificationTitle && titles ? titles.signal : controller.signal
       let status = 0
-      try { status = await send({ token, subscription, key, event }, controller.signal) } catch { /* Fall back to polling. */ }
+      try {
+        status = await send({ token, subscription, key, event, ...(notificationTitle && { notificationTitle }) }, signal)
+      } catch { /* Fall back to polling. */ }
       if (registration !== current) return
       failed = status !== 200
       record(event, failed ? 'local' : 'sent')

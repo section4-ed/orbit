@@ -178,6 +178,30 @@ it('rejects invalid input or a pre-aborted request before dialing', async () => 
   expect(h.dial).not.toHaveBeenCalled()
 })
 
+it('uses a bounded notification label and falls back to generic copy for path-bearing labels', async () => {
+  const h = setup()
+  const push = h.sender()!
+  const signal = new AbortController().signal
+  for (const [notificationTitle, expected] of [
+    ['  Review\n\u202e the draft ', 'Review the draft'],
+    ['🧪'.repeat(70), '🧪'.repeat(30)],
+    ['Inspect /synthetic/private', 'Orbit'],
+    ['relative\\private\\file', 'Orbit'],
+    ['\u202e\u0000', 'Orbit'],
+  ]) {
+    const result = push({ ...input, notificationTitle }, signal)
+    const stream = h.sessions[0]!.streams.at(-1)!
+    const body = stream.end.mock.calls[0]![0]
+    expect(Buffer.byteLength(body)).toBeLessThan(4096)
+    expect(JSON.parse(body)).toEqual({
+      aps: { alert: { title: expected, body: 'A session needs your input.' }, sound: 'default' },
+      orbit: input.key, event: input.event, subscription: input.subscription,
+    })
+    stream.respond(200)
+    expect(await result).toBe(200)
+  }
+})
+
 it('cancels one active stream and preserves concurrent sends on the same connection', async () => {
   const h = setup()
   const push = h.sender({ ...h.env, ORBIT_APNS_ENV: 'production' })!

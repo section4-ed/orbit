@@ -13,7 +13,7 @@ import { boardProjection } from '../../../src/main/boardProjection'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { MobileHost } from '../../../src/main/mobile/host'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
-import { getRun, setNativeRef, setRunDone } from '../../../src/main/store/runs'
+import { getRun, setGeneratedTitle, setNativeRef, setRunDone } from '../../../src/main/store/runs'
 import { deferred } from '../../deferred'
 import { pilot } from './host'
 
@@ -510,6 +510,7 @@ it('serves status updates only while controls are on and stops the helper when t
   const status = pipe()
   const restarted = pipe()
   const h = await statusHost(status, restarted)
+  setGeneratedTitle(h.deps.db, h.runId, 'Review the synthetic checklist')
   const summary = async (request: object) => {
     h.foreground.request(request)
     return response(h.foreground)
@@ -518,6 +519,8 @@ it('serves status updates only while controls are on and stops the helper when t
   expect(await summary({ action: 'summary' })).toEqual({ status: 'ok', explore: expect.any(String) })
   expect(await summary(subscribe)).not.toHaveProperty('address')
   expect(await summary(subscribe)).toMatchObject({ status: 'ok', address: 'address' })
+  const titled = await summary({ ...subscribe, notificationTitles: true, pushSubscription: randomUUID() })
+  expect(JSON.parse(titled.explore).items[0].title).toBe('Review the synthetic checklist')
 
   await h.host.setControls(false)
   expect(h.host.interactive).toBe(false)
@@ -540,8 +543,57 @@ it('serves status updates only while controls are on and stops the helper when t
   expect(await summary(subscribe)).toMatchObject({ status: 'ok', address: 'address' })
   expect(restarted.start.mock.calls).toEqual([[statusKey]])
   restarted.request({ action: 'summary' }, statusKey)
-  expect(await response(restarted)).toEqual({ status: 'ok', explore: expect.any(String) })
+  const background = await response(restarted)
+  expect(background).toEqual({ status: 'ok', explore: expect.any(String) })
+  expect(JSON.parse(background.explore).items[0]).not.toHaveProperty('title')
   expect(h.problem).not.toHaveBeenCalled()
+})
+
+it('binds local-only notification titles to the authenticated foreground subscription and its status helper', async () => {
+  const status = pipe()
+  const h = await statusHost(status)
+  const label = 'Review the synthetic checklist'
+  setGeneratedTitle(h.deps.db, h.runId, label)
+  const request = { action: 'summary', text: statusKey, notificationTitles: true, pushSubscription: randomUUID() }
+  const foreground = async (value: object, peer = 'peer') => {
+    h.foreground.request(value, peer)
+    return response(h.foreground)
+  }
+  const background = async (value: object = { action: 'summary' }) => {
+    status.request(value, statusKey)
+    return response(status)
+  }
+  const item = (reply: { explore: string }) => JSON.parse(reply.explore).items[0]
+  expect(await foreground(request, 'other')).toEqual({ status: 'denied' })
+  const baseline = item(await foreground({ action: 'summary', text: statusKey }))
+  expect(baseline).not.toHaveProperty('title')
+  expect(await background({ ...request, text: undefined })).toEqual({ status: 'denied' })
+  expect(item(await background())).toEqual(baseline)
+
+  const titled = { ...baseline, title: label }
+  const enabled = await foreground(request)
+  expect(enabled.address).toBe('address')
+  expect(JSON.parse(enabled.explore).registeredDevice).toBe(false)
+  expect(item(enabled)).toEqual(titled)
+  expect(item(await background())).toEqual(titled)
+  const other = { ...request, text: undefined, pushSubscription: randomUUID() }
+  expect(item(await foreground(other))).toEqual(titled)
+  expect(item(await background())).toEqual(baseline)
+  expect(item(await foreground({ ...other, text: statusKey }))).toEqual(titled)
+  expect(item(await background())).toEqual(titled)
+
+  for (const notificationTitles of [undefined, false]) {
+    expect(item(await foreground({ ...request, notificationTitles }))).toEqual(baseline)
+    expect(item(await background())).toEqual(baseline)
+    expect(item(await foreground(request))).toEqual(titled)
+  }
+  expect(await foreground({ action: 'unsubscribe', pushOnly: true })).toEqual({ status: 'ok' })
+  expect(item(await background())).toEqual(baseline)
+  expect(status.stop).not.toHaveBeenCalled()
+  expect(item(await foreground(request))).toEqual(titled)
+  h.host.revoke()
+  await status.closed
+  expect(status.stop).toHaveBeenCalled()
 })
 
 it('replaces the helper on key change and keeps foreground summary working through helper errors', async () => {
@@ -778,7 +830,8 @@ it('binds push to the Home peer, stops independently of Live Activity and cancel
   const status = pipe()
   const h = await pairedHost(true, status)
   const registration = { action: 'summary', text: statusKey, pushToken: 'ab'.repeat(32),
-    pushSubscription: randomUUID().toUpperCase() }
+    pushSubscription: randomUUID().toUpperCase(), notificationTitles: true }
+  setGeneratedTitle(h.deps.db, h.runId, 'Synthetic push label')
   const ask = (providerRequestId: string) => {
     h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId })
     h.board.changed({ kind: 'sessions', runIds: [h.runId] })
@@ -794,6 +847,8 @@ it('binds push to the Home peer, stops independently of Live Activity and cancel
   expect(sample.explore).not.toContain(registration.pushToken)
   ask('active')
   expect(h.sendPush).toHaveBeenCalledTimes(1)
+  expect(h.sendPush.mock.calls[0]![0]).toMatchObject({ subscription: registration.pushSubscription,
+    notificationTitle: 'Synthetic push label' })
   h.foreground.request({ action: 'unsubscribe', pushOnly: true })
   expect(await response(h.foreground)).toEqual({ status: 'ok' })
   expect(h.sendPush.mock.calls[0]![1].aborted).toBe(true)

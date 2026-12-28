@@ -115,7 +115,7 @@ struct MobileRoot: View {
             Button("Allow") { device.allowsAISharing = true }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text(aiSharingNotice + "\n\nAllow, then repeat your action to send. You can change this in Settings.")
+            Text(aiSharingNotice + "\n\nAllow, then repeat your action to send. You can change this in Settings → Privacy.")
         }
         .alert("This session is no longer available.", isPresented: $alerts.unavailable) {
             Button("OK", role: .cancel) {}
@@ -370,21 +370,28 @@ private struct MobileSettings: View {
                         }
                     }.pickerStyle(.navigationLink).accessibilityIdentifier("settings.colorTheme")
                 }.listRowBackground(theme.surface)
-                if device.online && device.mode == .home {
-                    Section {
+                Section {
+                    if device.online && device.mode == .home {
                         Button("Notifications & Live Activity", systemImage: "bell") { alerts.showing = true }
                             .accessibilityIdentifier("settings.updates")
-                    }.listRowBackground(theme.surface)
-                }
-                Section {
-                    Toggle("Allow sharing with AI services", isOn: $device.allowsAISharing)
-                        .accessibilityIdentifier("settings.aiSharing")
-                    Link("Privacy policy", destination: URL(string: "https://github.com/section4-ed/orbit/blob/main/docs/privacy.md#privacy-on-iphone")!)
-                        .accessibilityIdentifier("settings.privacy")
-                } header: {
-                    Text("Privacy")
-                } footer: {
-                    Text(aiSharingNotice + " Turning this off affects future sends from this iPhone.")
+                    }
+                    NavigationLink {
+                        Form {
+                            Section {
+                                Toggle("Allow sharing with AI services", isOn: $device.allowsAISharing)
+                                    .accessibilityIdentifier("settings.aiSharing")
+                                Link("Privacy policy", destination: URL(string: "https://github.com/section4-ed/orbit/blob/main/docs/privacy.md#privacy-on-iphone")!)
+                                    .accessibilityIdentifier("settings.privacy")
+                            } footer: {
+                                Text(aiSharingNotice + " Turning this off affects future sends from this iPhone.")
+                            }.listRowBackground(theme.surface)
+                        }
+                        .scrollContentBackground(.hidden)
+                        .background(theme.canvas)
+                        .navigationTitle("Privacy")
+                    } label: {
+                        Label("Privacy", systemImage: "hand.raised")
+                    }.accessibilityIdentifier("settings.privacyPage")
                 }.listRowBackground(theme.surface)
                 Section("Connection") {
                     LabeledContent("Status", value: connectionStatus)

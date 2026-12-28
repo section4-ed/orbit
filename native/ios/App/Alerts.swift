@@ -34,6 +34,7 @@ struct SmartAlertSummary: Decodable {
         let at: Int64?
         let agent: Bool?
         var push: String?
+        var title: String?
 
         init(key: String, state: State, event: String, at: Int64? = nil, agent: Bool? = nil) {
             self.key = key
@@ -98,18 +99,13 @@ struct AttentionPush: Sendable {
 
     func matches(_ current: UUID?) -> Bool { subscription == current?.uuidString }
     var receipt: Data { alertDigest(key + ":needsYou:" + event) }
-
-    func isViewing(peer: String, session: String) -> Bool {
-        // Both are restricted to the ASCII node key and Home card ID formats.
-        guard let pair = try? JSONEncoder().encode([peer, session]) else { return false }
-        return SHA256.hash(data: pair).map { String(format: "%02x", $0) }.joined() == key
-    }
 }
 
 struct SmartAlert: Equatable {
     enum Kind: Equatable { case completion(Int), needsYou, agentAttention, failed, reminder }
     let kind: Kind
     let link: String?
+    var sessionTitle: String? = nil
 
     var body: String {
         switch kind {
@@ -157,7 +153,8 @@ struct SmartAlertHistory: Codable, Equatable {
     private static let receiptLimit = 8192
 
     mutating func observe(_ summary: SmartAlertSummary, at now: Date, opening: String? = nil,
-                          requestedAt: Date? = nil) -> [SmartAlertDelivery] {
+                          requestedAt: Date? = nil, foreground: Bool = false,
+                          showTitles: Bool = false) -> [SmartAlertDelivery] {
         if let sampledAt, now < sampledAt { return [] }
         guard let items = summary.items else {
             previous = nil
@@ -170,18 +167,20 @@ struct SmartAlertHistory: Codable, Equatable {
         var seen = Set(receipts)
         var retry = [Data: Date]()
         var deliveries: [SmartAlertDelivery] = []
-        var completed: [(key: String, receipt: Data)] = []
-        var priorCompletions: [String: [(key: String, receipt: Data)]] = [:]
+        typealias Completion = (key: String, receipt: Data, title: String?)
+        var completed: [Completion] = []
+        var priorCompletions: [String: [Completion]] = [:]
         for item in items {
             let key = alertDigest(item.key)
             next.insert(key)
             guard item.state != .working else { continue }
             // While APNs is deciding, leave the receipt available for a later local retry.
-            if item.state == .needsYou && item.push == "pending" { continue }
+            if !foreground && item.state == .needsYou && item.push == "pending" { continue }
             let receipt = item.receipt
             let firstObservation = seen.insert(receipt).inserted
             if firstObservation { receipts.append(receipt) }
-            if item.state == .needsYou && item.push == "sent" { continue }
+            // Consume foreground events (including pending retries) without queueing them on exit.
+            if foreground || (item.state == .needsYou && item.push == "sent") { continue }
             guard let previous, let sampledAt, item.key != summary.viewing, item.key != opening else { continue }
             let retrySince = pending?[receipt]
             guard firstObservation || retrySince != nil else { continue }
@@ -199,17 +198,18 @@ struct SmartAlertHistory: Codable, Equatable {
                 }
             }
             retry[receipt] = retrySince ?? now
+            let title = showTitles ? item.title : nil
             switch item.state {
             case .needsYou:
                 let kind: SmartAlert.Kind = item.agent == true ? .agentAttention : .needsYou
-                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: kind, link: item.key), receipts: [receipt]))
+                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: kind, link: item.key, sessionTitle: title), receipts: [receipt]))
             case .failed:
                 deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: .failed, link: item.key), receipts: [receipt]))
             case .idle:
                 if let priorKey = completionKeys?[receipt] {
-                    priorCompletions[priorKey, default: []].append((item.key, receipt))
+                    priorCompletions[priorKey, default: []].append((item.key, receipt, title))
                 } else {
-                    completed.append((item.key, receipt))
+                    completed.append((item.key, receipt, title))
                 }
             case .working:
                 break
@@ -219,7 +219,7 @@ struct SmartAlertHistory: Codable, Equatable {
             let receipt = reminder.receipt
             let firstObservation = seen.insert(receipt).inserted
             if firstObservation { receipts.append(receipt) }
-            guard let sampledAt, reminder.session != summary.viewing, reminder.session != opening else { continue }
+            guard !foreground, let sampledAt, reminder.session != summary.viewing, reminder.session != opening else { continue }
             let retrySince = pending?[receipt]
             guard retrySince != nil || (firstObservation && reminder.eventDate > sampledAt) else { continue }
             retry[receipt] = retrySince ?? now
@@ -232,9 +232,11 @@ struct SmartAlertHistory: Codable, Equatable {
         pending = retry
         if receipts.count > Self.receiptLimit { receipts.removeFirst(receipts.count - Self.receiptLimit) }
         var keys: [Data: String] = [:]
-        func appendCompletions(_ group: [(key: String, receipt: Data)], priorKey: String? = nil) {
+        func appendCompletions(_ group: [Completion], priorKey: String? = nil) {
             guard let first = group.first else { return }
-            let alert = SmartAlert(kind: .completion(group.count), link: group.count == 1 ? first.key : nil)
+            let names = group.lazy.compactMap(\.title).prefix(2).joined(separator: " · ")
+            let alert = SmartAlert(kind: .completion(group.count), link: group.count == 1 ? first.key : nil,
+                                   sessionTitle: names.isEmpty ? nil : names)
             let delivery = SmartAlertDelivery(alert: alert, receipts: group.map(\.receipt), priorKey: priorKey)
             let requestKey = delivery.requestKey
             for receipt in delivery.receipts { keys[receipt] = requestKey }
@@ -325,12 +327,8 @@ import UserNotifications
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler complete: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
-        let push = AttentionPush(notification.request.content.userInfo)
-        let id = notification.request.identifier
-        Task { @MainActor in
-            let show = push.map { OrbitAlerts.shared.presentPush($0) } ?? OrbitAlerts.shared.acceptsNotification(id)
-            complete(show ? [.banner, .list, .sound] : [])
-        }
+        // iOS calls willPresent only in the foreground, for local alerts and remote pushes alike.
+        complete([])
     }
 }
 
@@ -343,12 +341,14 @@ import UserNotifications
     private struct Settings: Codable {
         var owner: Data?
         var notificationSession: UUID?
+        var notificationTitles: Bool?
         var live = false
         var liveStarted = false
         var history = SmartAlertHistory()
 
         mutating func setNotifications(_ enabled: Bool) {
             notificationSession = enabled ? UUID() : nil
+            notificationTitles = nil
             history = SmartAlertHistory()
         }
 
@@ -367,6 +367,7 @@ import UserNotifications
     }
 
     var notify: Bool { settings.notificationSession != nil }
+    var showTitles: Bool { notify && settings.notificationTitles == true }
     var live: Bool { settings.live }
     var wantsUpdates: Bool { notify || live }
     var unavailable = false
@@ -390,7 +391,6 @@ import UserNotifications
 
     private var pushToken: String?
     private var retryRegistration = Date.distantPast
-    @ObservationIgnored private weak var device: Device?
     private var destination: Destination?
 
     func registered(_ token: Data?) {
@@ -405,19 +405,10 @@ import UserNotifications
         }
         pushToken = nil
         retryRegistration = .distantPast
-        device = nil
     }
 
     func openPush(_ push: AttentionPush) {
         if push.matches(settings.notificationSession) { destination = .session(push.key) }
-    }
-
-    func presentPush(_ push: AttentionPush) -> Bool {
-        guard push.matches(settings.notificationSession), push.key != destination?.link else { return false }
-        if let session = device?.threadID, let peer = device?.credential?.identity.publicKey.rawValue {
-            return !push.isViewing(peer: peer, session: session)
-        }
-        return true
     }
 
     private var refresh = Date.distantPast
@@ -432,10 +423,6 @@ import UserNotifications
 
     private var notificationPrefix: String? {
         settings.notificationSession.map { Self.notificationPrefix + $0.uuidString + "." }
-    }
-
-    func acceptsNotification(_ id: String) -> Bool {
-        notificationPrefix.map { id.hasPrefix($0) } == true
     }
 
     func openNotification(_ link: String?, requestID: String) {
@@ -497,6 +484,20 @@ import UserNotifications
         }
     }
 
+    func setTitles(_ enabled: Bool, device: Device) {
+        guard notify, enabled != showTitles else { return }
+        invalidate()
+        settings.notificationTitles = enabled
+        if enabled {
+            pendingRemoval = nil
+        } else {
+            clearNotifications()
+            pendingRemoval = settings.owner
+            retryRemovalAt = .distantPast
+            removeUpdates(device)
+        }
+    }
+
     func resetIfUnpaired() {
         if settings.owner != nil { reset() }
     }
@@ -547,23 +548,31 @@ import UserNotifications
         removeUpdates(device)
     }
 
+    private func summaryRequest(viewed: String? = nil, link: String? = nil, publicKey: String? = nil) -> Request {
+        Request(action: "summary", id: viewed, session: link, text: publicKey,
+                includeCopilot: true, pushToken: notify ? pushToken : nil,
+                pushSubscription: settings.notificationSession?.uuidString,
+                notificationTitles: showTitles ? true : nil)
+    }
+
     private func removeUpdates(_ device: Device) {
         // Each request has its own stream. Send the opt-out immediately, even if the now-invalid
         // summary is still waiting for its reply. Never reopen an interactive connection while locked.
-        guard !notify, !removing, let owner = pendingRemoval,
+        guard !showTitles, !removing, let owner = pendingRemoval,
               Date() >= retryRemovalAt, device.online,
               device.credential.map({ alertDigest($0.address) }) == owner else { return }
         removing = true
         let attempt = revision
         retryRemovalAt = Date().addingTimeInterval(8)
         let current: @MainActor @Sendable () -> Bool = {
-            !self.notify && self.revision == attempt && self.pendingRemoval == owner &&
+            !self.showTitles && self.revision == attempt && self.pendingRemoval == owner &&
                 device.credential.map({ alertDigest($0.address) }) == owner
         }
         Task {
             defer { removing = false }
             guard current() else { return }
-            let request = Request(action: "unsubscribe", pushOnly: live)
+            // When only titles changed, keep the existing registration for generic pushes.
+            let request = notify ? summaryRequest() : Request(action: "unsubscribe", pushOnly: live)
             if let result = try? await device.mobileRead(request, current: current),
                result.status == "ok", current() {
                 pendingRemoval = nil
@@ -614,7 +623,7 @@ import UserNotifications
     }
 
     private func consume(_ summary: SmartAlertSummary, opening: String? = nil,
-                         mayStart: Bool, requestedAt: Date, current: @MainActor () -> Bool) async throws {
+                         foreground: Bool, requestedAt: Date, current: @MainActor () -> Bool) async throws {
         guard current(), !consuming else { return }
         consuming = true
         defer { consuming = false }
@@ -623,9 +632,11 @@ import UserNotifications
         let now = Date()
         let attempt = revision
         let prefix = notificationPrefix
+        let titled = showTitles
         var history = settings.history
-        let deliveries = notify ? history.observe(summary, at: now, opening: opening, requestedAt: requestedAt) : []
-        await updateLive(summary, at: now, mayStart: mayStart, saving: history)
+        let deliveries = notify ? history.observe(summary, at: now, opening: opening, requestedAt: requestedAt,
+                                                   foreground: foreground, showTitles: titled) : []
+        await updateLive(summary, at: now, mayStart: foreground, saving: history)
         guard current(), revision == attempt, let prefix, notificationPrefix == prefix, let items = summary.items else { return }
         let center = UNUserNotificationCenter.current()
         let needsYouPrefix = prefix + SmartAlertDelivery.needsYouPrefix
@@ -664,10 +675,10 @@ import UserNotifications
             try await SmartAlertEnqueue.deliver(deliveries, prefix: prefix, enqueued: enqueued, current: {
                 current() && revision == attempt
             }, ownsPrefix: {
-                notificationPrefix == prefix
+                notificationPrefix == prefix && (!titled || showTitles)
             }, add: { id, alert in
                 let content = UNMutableNotificationContent()
-                content.title = "Orbit"
+                content.title = alert.sessionTitle ?? "Orbit"
                 content.body = alert.body
                 content.sound = .default
                 if let link = alert.link { content.userInfo = ["orbit": link] }
@@ -693,7 +704,7 @@ import UserNotifications
                 UIApplication.shared.applicationState != .active
         }
         guard current() else { return }
-        try await consume(SmartAlertSummary.decode(json), mayStart: false, requestedAt: requestedAt, current: current)
+        try await consume(SmartAlertSummary.decode(json), foreground: false, requestedAt: requestedAt, current: current)
         try Task.checkCancellation()
     }
 
@@ -727,9 +738,8 @@ import UserNotifications
         guard current() else { return }
         let publicKey = StatusRefresh.prepare(owner: address)
         do {
-            let result = try await device.mobileRead(Request(action: "summary", id: viewed, session: link, text: publicKey,
-                includeCopilot: true, pushToken: notify ? pushToken : nil, pushSubscription: settings.notificationSession?.uuidString),
-                                                     current: current)
+            let request = summaryRequest(viewed: viewed, link: link, publicKey: publicKey)
+            let result = try await device.mobileRead(request, current: current)
             guard current() else { return }
             // mobileRead has checked the authenticated connection, including after the reply.
             if target == .home, destination == .home, device.pendingStart == nil {
@@ -755,7 +765,6 @@ import UserNotifications
                 return
             }
             let summary = try SmartAlertSummary.decode(json)
-            self.device = device
             if notify, summary.available == true, pushToken == nil, Date() >= retryRegistration {
                 let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
                 guard current() else { return }
@@ -773,7 +782,7 @@ import UserNotifications
                 return
             }
             // Keep resolving a tap even if a separate local delivery failed.
-            try? await consume(summary, opening: link, mayStart: true, requestedAt: requestedAt, current: current)
+            try? await consume(summary, opening: link, foreground: true, requestedAt: requestedAt, current: current)
             guard current(), link != nil, destination == target, device.pendingStart == nil else { return }
             destination = nil
             guard let id = result.session else {
@@ -821,8 +830,18 @@ struct AlertSettings: View {
                 } footer: {
                     Text(alerts.supportsSmart == false
                          ? SmartAlertSummary.unavailableNote(controlsOff: alerts.controlsOff)
-                         : "Get private alerts when a session finishes, stops unexpectedly or needs your input.")
+                         : "While you’re away, get alerts when a session finishes, stops unexpectedly or needs your input.")
                         .foregroundStyle(theme.secondary)
+                }
+                if alerts.notify {
+                    Section {
+                        Toggle("Show Session Titles", isOn: Binding(
+                            get: { alerts.showTitles }, set: { alerts.setTitles($0, device: device) }
+                        )).listRowBackground(theme.surface)
+                    } footer: {
+                        Text("Titles can appear on your Lock Screen. Your Mac includes them in background updates and sends them to Apple for push alerts.")
+                            .foregroundStyle(theme.secondary)
+                    }
                 }
                 if alerts.wantsUpdates && alerts.supportsSmart == true {
                     Text(alerts.backgroundAvailable

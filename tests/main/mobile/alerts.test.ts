@@ -8,10 +8,13 @@ import { answerStartProposal, managedRequests, onComposerRequests, proposeStart,
 import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { mobileDisplay, mobileSummary } from '../../../src/main/mobile/home'
 import { Reminders } from '../../../src/main/reminders'
-import { appendEvent, createRun, getRun, setRunStatus } from '../../../src/main/store/runs'
+import { transaction } from '../../../src/main/store/db'
+import { appendEvent, createRun, getRun, setGeneratedTitle, setRunStatus } from '../../../src/main/store/runs'
+import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { pilot } from './host'
 
 const hex = /^[0-9a-f]{64}$/
+const registration = { pushToken: 'ab'.repeat(32), pushSubscription: randomUUID().toUpperCase() }
 
 async function setup() {
   const h = await pilot()
@@ -67,6 +70,58 @@ it('returns only opaque status and keeps foreground links compatible and scoped 
   expect(other.foreground({ session: key }).session).toBeUndefined()
   expect(JSON.parse(other.summary().explore).items[0].key).not.toBe(key)
   expect(mobileAlerts(h.deps, 'phone').summary()).toEqual(h.alerts.summary())
+})
+
+it('uses only sanitized stored titles and reuses them on unchanged foreground and background polls', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  renameInOrbit(db, run.provider, run.nativeRef!, '  Weekly\n \u202eReview  ')
+  setGeneratedTitle(db, run.id, 'Safe generated title')
+  const board = boardProjection(db, () => ({}))
+  const deps = { ...h.deps, displayBoard: board }
+  const display = mobileDisplay(deps)
+  const { run: projected } = display().runs[0]!
+  const title = projected.sessionTitle
+  const saved = vi.fn(() => title)
+  Object.defineProperty(projected, 'sessionTitle', { get: saved, configurable: true })
+  const alerts = mobileAlerts(deps, 'phone', display)
+  const subscription = registration.pushSubscription
+  const enable = { notificationTitles: true, pushSubscription: subscription }
+  const read = (reply: { explore: string }) => JSON.parse(reply.explore).items[0]
+  const baseline = read(alerts.foreground({ pushSubscription: subscription }))
+  expect(baseline).not.toHaveProperty('title')
+  expect(read(alerts.foreground({ ...enable, pushSubscription: 'invalid' }))).toEqual(baseline)
+  expect(read(alerts.foreground({ ...enable, notificationTitles: 'true' }))).toEqual(baseline)
+  expect(saved).not.toHaveBeenCalled()
+  const named = { ...baseline, title: 'Weekly Review' }
+  expect(read(alerts.foreground(enable))).toEqual(named)
+  expect(read(alerts.summary(subscription))).toEqual(named)
+  expect(read(alerts.summary(randomUUID()))).toEqual(baseline)
+  expect(read(alerts.summary())).toEqual(baseline)
+  expect(read(alerts.foreground(enable))).toEqual(named)
+  expect(saved).toHaveBeenCalledTimes(1)
+
+  const time = vi.spyOn(Date, 'now')
+  onTestFinished(() => time.mockRestore())
+  const start = Date.now()
+  const hour = 60 * 60 * 1000
+  time.mockReturnValue(start + 23 * hour)
+  expect(read(alerts.foreground(enable))).toEqual(named)
+  time.mockReturnValue(start + 46 * hour)
+  expect(read(alerts.summary(subscription))).toEqual(named)
+  time.mockReturnValue(start + 47 * hour)
+  expect(read(alerts.summary(subscription))).toEqual(baseline)
+  expect(saved).toHaveBeenCalledTimes(1)
+
+  renameInOrbit(db, run.provider, run.nativeRef!, '/synthetic/private/project')
+  board.changed({ kind: 'sessions', runIds: [run.id] })
+  expect(read(alerts.foreground(enable))).toEqual({ ...baseline, title: 'Safe generated title' })
+  setGeneratedTitle(db, run.id, 'relative\\private\\file')
+  board.changed({ kind: 'sessions', runIds: [run.id] })
+  expect(read(alerts.summary(subscription))).toEqual(baseline)
+  expect(read(alerts.foreground({ ...enable, notificationTitles: false }))).toEqual(baseline)
+  expect(read(alerts.summary(subscription))).toEqual(baseline)
 })
 
 it('advances events across an unseen complete turn and consecutive questions', async () => {
@@ -326,19 +381,25 @@ it('caps item count and reply size while counting every eligible card and keepin
     instruction: 'Private '.repeat(1000), provider: 'claude', model: 'test', effort: null,
     fast: false, permissionProfile: 'auto', folder: h.root, nativeRef, status,
   })
-  const busy = card('active', 'running')
-  db.prepare('UPDATE runs SET last_event_at = 1 WHERE id = ?').run(busy.id)
-  const failed = card('failed', 'failed')
-  appendEvent(db, failed.id, { type: 'run.failed', message: 'Private failure' })
-  for (let i = 0; i < 201; i++) {
-    const ended = card('idle-' + i, 'idle')
-    appendEvent(db, ended.id, { type: 'turn.completed' })
-  }
-  const reminders = reminderFixture(db)
-  const url = runLink(busy)!
-  for (let i = 0; i < 50; i++) reminders.run(url, Date.now(), `fixture-reminder-${i}`)
-  const session = mobileSummary(h.deps).find(card => card.session.startsWith(busy.id + ':'))!.session
-  const result = mobileAlerts(h.deps, 'phone', undefined, () => 1).foreground({ id: session })
+  const busy = transaction(db, () => {
+    const busy = card('active', 'running')
+    db.prepare('UPDATE runs SET last_event_at = 1 WHERE id = ?').run(busy.id)
+    const failed = card('failed', 'failed')
+    appendEvent(db, failed.id, { type: 'run.failed', message: 'Private failure' })
+    for (let i = 0; i < 201; i++) {
+      const ended = card('idle-' + i, 'idle')
+      setGeneratedTitle(db, ended.id, '"🧪☃'.repeat(60))
+      appendEvent(db, ended.id, { type: 'turn.completed' })
+    }
+    const reminders = reminderFixture(db)
+    const url = runLink(busy)!
+    for (let i = 0; i < 50; i++) reminders.run(url, Date.now(), `fixture-reminder-${i}`)
+    return busy
+  })
+  const deps = { ...h.deps, displayBoard: boardProjection(db, () => ({})) }
+  const session = mobileSummary(deps).find(card => card.session.startsWith(busy.id + ':'))!.session
+  const alerts = mobileAlerts(deps, 'phone', undefined, () => 1)
+  const result = alerts.foreground({ id: session })
   const { items, viewing, ...counts } = JSON.parse(result.explore)
   expect(counts).toMatchObject({ working: 1, needsYou: 0, completed: 202, failed: 1 })
   expect(counts.reminders).toHaveLength(50)
@@ -347,6 +408,21 @@ it('caps item count and reply size while counting every eligible card and keepin
   expect(items[0]).toMatchObject({ key: viewing, state: 'working' })
   expect(items.slice(1).every((item: { at?: number }) => typeof item.at === 'number')).toBe(true)
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(64 * 1024)
+  const address = 'synthetic-address' + '"🧪'.repeat(500)
+  const titled = alerts.foreground({ id: session, session: viewing, notificationTitles: true,
+    pushSubscription: registration.pushSubscription }, address)
+  expect(titled).toMatchObject({ address, session })
+  const { items: titledItems, ...titledCounts } = JSON.parse(titled.explore)
+  expect(titledCounts).toEqual({ ...counts, viewing })
+  expect(titledItems.map(({ title: _title, ...item }: { title?: string }) => item)).toEqual(items)
+  const titles = titledItems.flatMap(({ title }: { title?: string }) => title ? [title] : [])
+  expect(titles.length).toBeGreaterThan(0)
+  expect(titles.length).toBeLessThan(198)
+  expect(titles.every((title: string) => Buffer.byteLength(title) <= 120 && !title.includes('\uFFFD'))).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(titled))).toBeLessThan(64 * 1024)
+  const background = alerts.summary(registration.pushSubscription)
+  expect(JSON.parse(background.explore).items.map(({ title: _title, ...item }: { title?: string }) => item)).toEqual(items)
+  expect(Buffer.byteLength(JSON.stringify(background))).toBeLessThan(64 * 1024)
 })
 
 
@@ -417,8 +493,6 @@ it('reads only the changed event or newly selected item across foreground and ba
   expect(reads()).toEqual({ turns: 200, ends: 200, requests: 0 })
 })
 
-const registration = { pushToken: 'ab'.repeat(32), pushSubscription: randomUUID().toUpperCase() }
-
 it('checks only named Home candidates and lets one path deliver each new request', async () => {
   const h = await setup()
   const { db } = h.deps
@@ -430,7 +504,7 @@ it('checks only named Home candidates and lets one path deliver each new request
   let enabled = true
   const alerts = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => enabled,
     providerShown: () => shown, sendPush }, 'phone')
-  onTestFinished(() => alerts.stopPush?.())
+  onTestFinished(alerts.stopUpdates)
   const ids = [h.runId]
   const change = () => {
     board.changed({ kind: 'sessions', runIds: ids })
@@ -472,7 +546,7 @@ it('checks only named Home candidates and lets one path deliver each new request
   expect(JSON.parse(restarted.foreground({}).explore).items[0].push).toBe('sent')
   restarted.foreground(registration)
   restarted.changed(ids)
-  restarted.stopPush?.()
+  restarted.stopUpdates()
   expect(sendPush).toHaveBeenCalledTimes(1)
   expect(db.prepare("SELECT id, hash FROM mobile_receipts WHERE id LIKE 'push:%'").all())
     .toEqual([{ id: 'push:' + item.event, hash: item.event }])
@@ -509,23 +583,29 @@ it('expires push separately from Live Activity and drops outstanding sends on re
   const board = boardProjection(h.deps.db, () => ({}))
   const sendPush = vi.fn(async (_message: unknown, _signal: AbortSignal) => 200)
   const alerts = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => true, sendPush }, 'peer')
-  onTestFinished(() => alerts.stopPush?.())
+  onTestFinished(alerts.stopUpdates)
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   onTestFinished(() => { vi.useRealTimers() })
-  alerts.foreground(registration)
+  setGeneratedTitle(h.deps.db, h.runId, 'Safe push title')
+  alerts.foreground({ ...registration, notificationTitles: true })
   const request = (id: string) => {
     h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId: id })
     board.changed({ kind: 'sessions', runIds: [h.runId] })
     alerts.changed([h.runId])
   }
   request('one')
-  alerts.foreground({ ...registration, pushToken: 'cc'.repeat(40) })
+  expect(sendPush.mock.calls[0]![0]).toMatchObject({ notificationTitle: 'Safe push title' })
+  alerts.foreground(registration)
   expect(sendPush.mock.calls[0]![1].aborted).toBe(true)
   request('two')
-  expect(sendPush).toHaveBeenCalledTimes(2)
-  vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+  expect(sendPush.mock.calls[1]![0]).not.toHaveProperty('notificationTitle')
+  alerts.foreground({ ...registration, pushToken: 'cc'.repeat(40) })
   expect(sendPush.mock.calls[1]![1].aborted).toBe(true)
   request('three')
-  expect(sendPush).toHaveBeenCalledTimes(2)
+  expect(sendPush.mock.calls[2]![0]).not.toHaveProperty('notificationTitle')
+  vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+  expect(sendPush.mock.calls[2]![1].aborted).toBe(true)
+  request('four')
+  expect(sendPush).toHaveBeenCalledTimes(3)
   expect(JSON.parse(alerts.summary().explore).registeredDevice).toBe(false)
 })

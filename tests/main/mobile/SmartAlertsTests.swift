@@ -26,6 +26,7 @@ import Foundation
 
     @MainActor static func main() async throws {
         try pushAndPoll()
+        try quietForegroundAndTitles()
         try transitionsAndRelaunch()
         suppressionAndStaleness()
         timestampedTransitions()
@@ -37,17 +38,48 @@ import Foundation
         print("Smart Alerts checks passed")
     }
 
+    private static func quietForegroundAndTitles() throws {
+        let json = """
+        {"working":0,"needsYou":1,"completed":2,"failed":0,"items":[
+          {"key":"\(first)","state":"needsYou","event":"request","title":"Review outline"},
+          {"key":"\(second)","state":"idle","event":"finished","title":"Draft agenda"},
+          {"key":"\(third)","state":"idle","event":"done","title":"Plan demo"}],
+          "reminders":[{"key":"\(fourth)","session":"\(first)","at":\(Int64((now + 1).timeIntervalSince1970 * 1000))}]}
+        """
+        let sample = try SmartAlertSummary.decode(json)
+        var history = SmartAlertHistory()
+        let start = summary([item(second, .working, "a"), item(third, .working, "b")])
+        precondition(history.observe(start, at: now).isEmpty)
+        var generic = history
+        let hidden = generic.observe(sample, at: now + 2)
+        precondition(hidden.count == 3 && hidden.allSatisfy { $0.alert.sessionTitle == nil })
+        var titled = history
+        let named = titled.observe(sample, at: now + 2, showTitles: true)
+        precondition(named.map(\.requestKey) == hidden.map(\.requestKey))
+        precondition(named.map(\.alert.sessionTitle) == ["Review outline", nil, "Draft agenda · Plan demo"])
+        precondition(named[0].alert.link == first && named.last?.alert.link == nil)
+        let stored = try JSONEncoder().encode(titled)
+        precondition(!String(decoding: stored, as: UTF8.self).contains("Draft agenda"))
+        let single = history.observe(summary([sample.items![1]]), at: now + 1, showTitles: true)
+        precondition(single.first?.alert == SmartAlert(kind: .completion(1), link: second, sessionTitle: "Draft agenda"))
+        // A retry, new requests in other sessions and reminders all go quiet while using Orbit.
+        precondition(history.observe(sample, at: now + 2, foreground: true, showTitles: true).isEmpty)
+        let saved = try JSONEncoder().encode(history)
+        history = try JSONDecoder().decode(SmartAlertHistory.self, from: saved)
+        precondition(history.observe(sample, at: now + 3).isEmpty)
+        var waiting = item(first, .needsYou, "second request")
+        waiting.push = "pending"
+        precondition(history.observe(summary([waiting]), at: now + 4, foreground: true).isEmpty)
+        waiting.push = nil
+        precondition(history.observe(summary([waiting]), at: now + 5).isEmpty)
+        precondition(history.observe(summary([item(first, .needsYou, "new")]), at: now + 6).count == 1)
+    }
+
     private static func pushAndPoll() throws {
         let session = UUID()
         let info = ["orbit": first, "event": second, "subscription": session.uuidString]
         let notification = AttentionPush(info)!
-        // Cross-check the Mac's JSON pair digest with a synthetic public key and Home card.
-        var routed = info
-        routed["orbit"] = "8f74c8d5469fe7962279c0f7ab5d334f97c55cd133a6128b06b12ca6d93c9c33"
-        let push = AttentionPush(routed)!
-        let peer = "nodekey:" + String(repeating: "a", count: 64)
-        precondition(push.isViewing(peer: peer, session: "example:card"))
-        precondition(!push.isViewing(peer: peer, session: "another:card"))
+        precondition(notification.receipt == item(first, .needsYou, second).receipt)
         precondition(notification.matches(session) && !notification.matches(nil) && !notification.matches(UUID()))
         precondition(AttentionPush(["orbit": "file:///private", "event": second, "subscription": session.uuidString]) == nil)
         var history = SmartAlertHistory()

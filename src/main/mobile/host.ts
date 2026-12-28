@@ -8,6 +8,7 @@ import { isRecord } from '../../shared/guards'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { stmt, transaction } from '../store/db'
 import { mobileAlerts } from './alerts'
+import { validNotificationSubscription } from './apns'
 import { dropWaitingFollowUps } from './controls'
 import { isLinkPreview } from './day'
 import { cancelMobileSearch } from './explore'
@@ -47,7 +48,7 @@ export function mobilePipe(bin: string, pairing = false) {
 }
 
 type Pipe = ReturnType<typeof mobilePipe>
-type StatusHelper = { peer: string; pipe: Pipe; expires: number; address?: string }
+type StatusHelper = { peer: string; pipe: Pipe; expires: number; address?: string; subscription?: string }
 const statusLeaseMs = 24 * 60 * 60 * 1000
 
 // A saved pairing whose helper stops on its own is started again after a wait that doubles from `first` to `cap`, so a
@@ -157,7 +158,7 @@ export class MobileHost {
     if (!enabled) {
       cancelMobileSearch(this.deps.db)
       dropWaitingFollowUps(this.deps.db)
-      this.alerts?.stopPush?.()
+      this.alerts?.stopUpdates()
       this.endStatus?.()
     }
     this.attempt++
@@ -168,7 +169,7 @@ export class MobileHost {
     this.cancelRetry()
     cancelMobileSearch(this.deps.db)
     dropWaitingFollowUps(this.deps.db)
-    this.alerts?.stopPush?.()
+    this.alerts?.stopUpdates()
     this.alerts = undefined
     this.grant = undefined
     this.closeNotice()
@@ -278,16 +279,17 @@ export class MobileHost {
 
     // This listener accepts a different WireGuard identity and has no Home
     // dispatcher, so it cannot resolve a link or open a session.
-    const statusAddress = (peer: string, summary: () => { status: string; explore: string }) => {
+    const statusAddress = (peer: string, subscription: string | undefined, summary: ReturnType<typeof mobileAlerts>['summary']) => {
       const existing = liveStatus()
       if (existing?.peer === peer) {
+        existing.subscription = subscription
         renewStatus(existing)
         return existing.address
       }
       stopStatus()
       try {
         const pipe = this.launch(false)
-        const current: StatusHelper = { peer, pipe, expires: 0 }
+        const current: StatusHelper = { peer, pipe, expires: 0, subscription }
         status = current
         renewStatus(current)
         const discard = () => { if (status === current) stopStatus() }
@@ -301,7 +303,7 @@ export class MobileHost {
             if (!active() || liveStatus() !== current || !this.interactive) return
             const { peer: sender, request } = JSON.parse(line)
             const result = sender === peer && isRecord(request) && request.action === 'summary' &&
-              Object.keys(request).length === 1 ? summary() : { status: 'denied' }
+              Object.keys(request).length === 1 ? summary(current.subscription) : { status: 'denied' }
             pipe.send(JSON.stringify(result))
           }
         }).then(discard, discard)
@@ -339,24 +341,21 @@ export class MobileHost {
           result = { status: 'denied' }
           if (peer === grant.peer) {
             if (request.action === 'unsubscribe') {
-              alerts.stopPush?.()
+              alerts.stopUpdates()
               if (request.pushOnly !== true) stopStatus()
               result = { status: 'ok' }
             } else if (request.action === 'summary' && !this.interactive) {
               // The answer a paired phone gets for any control while controls are off.
               result = { status: 'locked' }
             } else if (request.action === 'summary') {
-              const key = request.text
+              const { text: key, pushSubscription } = request
+              const subscription = validNotificationSubscription(pushSubscription) ? pushSubscription : undefined
               const address = typeof key === 'string' && key !== peer && /^nodekey:[0-9a-f]{64}$/.test(key)
-                ? statusAddress(key, alerts.summary) : undefined
+                ? statusAddress(key, subscription, alerts.summary) : undefined
               if (!active()) return
-              const summary = alerts.foreground(request)
+              const summary = alerts.foreground(request, address)
               result = summary
-              if (address && liveStatus()?.address === address) {
-                const reply = { ...summary, address }
-                if (Buffer.byteLength(JSON.stringify(reply)) < 64 * 1024) result = reply
-                else stopStatus()
-              }
+              if (address && !summary.address) stopStatus()
             }
           }
         } else if (peer === grant.peer && grant.target === 'home' && isRecord(request) &&

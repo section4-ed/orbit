@@ -1,6 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { CalendarPlus, RefreshCw } from 'lucide-react'
 import { HoverTooltip, Text, TooltipButton } from '@orbit/design-system'
+import { useNotifications, type NoticeBridge } from '../state/useNotifications'
+import { FooterAlerts } from './FooterAlerts'
 import { PROVIDERS } from '../../shared/types'
 import { severityOf, type ProviderUsage, type UsageKind } from '../../shared/usage'
 import { HOST_COLOR, HostMark } from '../board/brands'
@@ -36,7 +38,8 @@ const CHECKED_TICK_MS = 60_000
  * `footer` on a view with no composer (Agents, Sites): there is no empty corner beside a composer to sit in, so
  * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
-export function UsageCorner({ hidden = false, footer = false, message, onSchedule }: {
+export function UsageCorner({ bridge, hidden = false, footer = false, message, onSchedule }: {
+  bridge?: NoticeBridge
   hidden?: boolean
   footer?: boolean
   message?: ReactNode
@@ -47,7 +50,9 @@ export function UsageCorner({ hidden = false, footer = false, message, onSchedul
   const now = useNow(CHECKED_TICK_MS)
   const shown = usage ? PROVIDERS.flatMap((p) => p === 'copilot' && !usage[p]?.headline ? [] : usage[p] ?? []) : []
   const visible = !!hours || shown.length > 0
-  const present = visible || !!message
+  const { alerts } = useNotifications()
+  const showAlerts = bridge && alerts.length > 0
+  const present = visible || !!message || !!showAlerts
   const left = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLDivElement>(null)
   // Beside the composer the taller side sets the shaded band. Below it the footer
@@ -77,7 +82,10 @@ export function UsageCorner({ hidden = false, footer = false, message, onSchedul
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
       {/* Keeping this slot mounted lets the same observer follow messages appearing and disappearing. */}
-      <div ref={left} className={styles.message}>{message}</div>
+      <div ref={left} className={styles.message}>
+        {showAlerts && <FooterAlerts bridge={bridge} alerts={alerts} />}
+        {message}
+      </div>
       {visible && (
         <div ref={row} role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
           {hours && (hours === 'unset' || 'retry' in hours

@@ -1664,12 +1664,13 @@ export function registerUpdateIpc(version: string, updater: UpdateAccess<Pick<Up
  * them read is saved, and a change reaches the renderer as a 'notifications' event (the store's onChange).
  */
 export function registerNotificationsIpc(
-  notifications: Pick<Notifications, 'list' | 'markAllRead' | 'runKey'>,
+  notifications: Pick<Notifications, 'list' | 'markAllRead' | 'runKey' | 'dismissFooter'>,
   releaseNotes: () => ReleaseNotes,
   showPlace: (key: string) => void,
 ): void {
   trustedHandle('orbit:notifications:openRun', (_e, notice: unknown) => showPlace(notifications.runKey(notice)))
-  trustedHandle('orbit:notifications:list', () => notifications.list())
+  trustedHandle('orbit:notifications:dismissFooter', (_e, notice: unknown) => notifications.dismissFooter(notice))
+  trustedHandle('orbit:notifications:list', () => notifications.list(true))
   // Anything but a whole number marks no session's notification read, and anything but a version no update.
   trustedHandle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
     const sessions = isRecord(shown) && Number.isSafeInteger(shown['sessions']) ? (shown['sessions'] as number) : null

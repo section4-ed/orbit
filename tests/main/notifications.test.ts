@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearSessionNotices,
@@ -209,6 +209,29 @@ describe('Notifications from sessions', () => {
     ])
   })
 
+  it('dismisses only the selected footer message across launches, independently of the bell and later requests', () => {
+    const changed = vi.fn()
+    const store = launch('0.1.0', NONE, changed)
+    const waiting = { ...notice('Needs you', 'Question'), needsYou: true }
+    store.addSessionNotice(notice('Reminder'), 1)
+    store.addSessionNotice(waiting, 2)
+    store.addSessionNotice({ ...waiting, link: 'orbit://session/codex/other' }, 3)
+    const footer = (source: Notifications) => source.list().filter(n => n.kind === 'session' && n.footer).map(n => n.id)
+    expect(footer(store)).toEqual(['session:3', 'session:2'])
+    changed.mockClear()
+    store.dismissFooter(2)
+    store.dismissFooter(2)
+    store.dismissFooter(1)
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(unread(store)).toEqual(['Needs you', 'Needs you', 'Reminder'])
+    store.markAllRead()
+    const again = launch('0.1.0', NONE)
+    expect(footer(again)).toEqual(['session:3'])
+    again.addSessionNotice(waiting, 4)
+    again.dismissFooter(2)
+    expect(footer(again)).toEqual(['session:4', 'session:3'])
+  })
+
   it("lists one Needs you notice per session, its newest, unread again, leaving other sessions' and its sent ones", () => {
     const store = launch('0.1.0', NONE)
     const needsYou = (body: string, link = 'orbit://session/claude/abc') => ({ ...notice('Needs you', body), link, needsYou: true })
@@ -272,6 +295,20 @@ describe('Notifications from sessions', () => {
       clearSessionNotices(db, sent.link)
     }
     expect(versions(store)).toEqual(['Keep'])
+  })
+
+  it('bounds launch reconciliation to the bell and one footer batch with a backlog', () => {
+    const store = launch('dev', NONE)
+    for (let i = 0; i < MAX_NOTIFICATIONS * 4; i++)
+      store.addSessionNotice({ ...notice('Needs you'), needsYou: true, link: 'orbit://session/codex/item-' + i }, i)
+    const run = vi.spyOn(StatementSync.prototype, 'run')
+    try {
+      store.noteLaunch()
+      const checks = run.mock.contexts.filter(s => (s as StatementSync).sourceSQL.includes('DELETE FROM session_notices WHERE link'))
+      expect(checks).toHaveLength(MAX_NOTIFICATIONS * 2)
+    } finally {
+      run.mockRestore()
+    }
   })
 
   it('keeps earlier notices when a later managed turn is filed automatically', async () => {

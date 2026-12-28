@@ -88,6 +88,7 @@ import { Breadcrumb, type Crumb } from './tabs/Breadcrumb'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
 import { UsageCorner } from './usage/UsageCorner'
+import { NotificationsProvider } from './state/useNotifications'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { useSessionVoiceOn, VoiceProvider } from './voice/VoiceProvider'
@@ -142,7 +143,9 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
                     <WeekHoursProvider bridge={bridge}>
                       <UsageProvider bridge={bridge}>
                         <ScreenshotProvider bridge={bridge}>
-                          <Shell bridge={bridge} />
+                          <NotificationsProvider bridge={bridge}>
+                            <Shell bridge={bridge} />
+                          </NotificationsProvider>
                         </ScreenshotProvider>
                       </UsageProvider>
                     </WeekHoursProvider>
@@ -918,9 +921,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const footer = !hasComposer(view)
   const cleanup = view.kind === 'board' || view.kind === 'for-you' ? orbit.taskCleanup : undefined
   const usageCorner = useMemo(() => (
-    <UsageCorner hidden={covered} footer={footer} onSchedule={() => setSettingsSection('schedule')}
+    <UsageCorner bridge={bridge} hidden={covered} footer={footer} onSchedule={() => setSettingsSection('schedule')}
       message={cleanup && bridge.tasks.cleanup && <TaskCleanup api={bridge.tasks.cleanup} status={cleanup} />} />
-  ), [covered, footer, cleanup, bridge.tasks.cleanup])
+  ), [covered, footer, cleanup, bridge])
 
   // Command K (Control K off the Mac) opens search from anywhere in the window.
   useEffect(() => {

@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resolveLink } from '../../src/main/deepLink'
 import { nativeNotices, type ShowNotice } from '../../src/main/notices'
-import { Notifications } from '../../src/main/notifications'
+import { MAX_NOTIFICATIONS, Notifications } from '../../src/main/notifications'
 import { Reminders } from '../../src/main/reminders'
 import { cleanupStatus } from '../../src/main/store/taskCleanup'
 import { migrate, openDb } from '../../src/main/store/db'
@@ -99,6 +99,7 @@ it('catches up after sleep in one bell change even if macOS refuses, and does no
   expect(changed).toHaveBeenCalledOnce()
   expect(show).toHaveBeenCalledTimes(2)
   expect(bell()).toHaveLength(2)
+  expect(bell()).toMatchObject([{ footer: true }, { footer: true }])
   expect(deliveries()).toHaveLength(2)
   expect(deliveries()).toEqual(expect.arrayContaining(
     [first, second].map(({ id, link }) => ({ reminder_id: id, link, created_at: woke.getTime() })),
@@ -213,6 +214,46 @@ it('follows a replacement session id when the old conversation would no longer o
   vi.advanceTimersByTime(60_000)
   const link = show.mock.calls[0]![0].link
   expect(resolveLink(db, parseOrbitUrl(link)!)).toEqual({ type: 'run', id: caller.id })
+})
+
+it('retargets a delivered reminder once when only the new session ID opens', () => {
+  const notify = vi.fn()
+  call(request)
+  vi.advanceTimersByTime(60_000)
+  setNativeRef(db, caller.id, 'new-session', undefined, notify)
+  setNativeRef(db, caller.id, 'new-session', undefined, notify)
+  expect(notify).toHaveBeenCalledTimes(1)
+  expect(bell()).toMatchObject([{ footer: true, link: 'orbit://session/codex/new-session' }])
+})
+
+it('keeps the newest Needs you dismissal when two session links converge', () => {
+  const store = new Notifications(db, 'dev', () => ({ releases: null, error: null }))
+  const waiting = { title: 'Needs you', body: 'Question', session: 'Sample', needsYou: true }
+  store.addSessionNotice({ ...waiting, link: 'orbit://session/codex/demo' })
+  store.addSessionNotice({ ...waiting, link: 'orbit://session/codex/destination' })
+  store.dismissFooter(2)
+  setNativeRef(db, caller.id, 'destination')
+  expect(store.list(true)).toMatchObject([{ id: 'session:2', link: 'orbit://session/codex/destination' }])
+  expect(store.list(true)[0]).not.toHaveProperty('footer')
+})
+
+it('keeps pending footer alerts through bell eviction, refilling only a bounded batch', () => {
+  call(request)
+  vi.advanceTimersByTime(60_000)
+  const store = new Notifications(db, 'dev', () => ({ releases: null, error: null }))
+  const add = (i: number, needsYou: boolean) => store.addSessionNotice({
+    title: needsYou ? 'Needs you' : 'News', body: '', session: 'Demo', link: 'orbit://session/codex/demo-' + i, needsYou,
+  }, Date.now() + i)
+  for (let i = 1; i <= MAX_NOTIFICATIONS; i++) add(i, false)
+  expect(store.list()).toHaveLength(MAX_NOTIFICATIONS)
+  expect(store.list(true).at(-1)).toMatchObject({ id: 'session:1', footer: 'only' })
+  for (let i = 1; i <= MAX_NOTIFICATIONS; i++) add(MAX_NOTIFICATIONS + i, true)
+  expect(store.list(true)).toHaveLength(MAX_NOTIFICATIONS)
+  store.dismissFooter(MAX_NOTIFICATIONS * 2 + 1)
+  expect(store.list(true).at(-1)).toMatchObject({ id: 'session:1', footer: 'only' })
+  store.dismissFooter(1)
+  expect(store.list(true)).toHaveLength(MAX_NOTIFICATIONS)
+  expect(deliveries()).toEqual([])
 })
 
 it('looks up related tasks by session and run, never by scanning open tasks', () => {

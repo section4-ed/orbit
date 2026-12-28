@@ -73,6 +73,8 @@ export interface SessionNotification {
   read: boolean
   /** Orbit's notice of the session entering Needs you, not something the session sent. */
   needsYou: boolean
+  /** A delivered reminder or Needs you notice still waiting in the footer, independent of bell reads. 'only' is past the bell limit. */
+  footer?: true | 'only'
 }
 
 /** Local keys belong to Orbit's own notifications, never to links in messages or external URLs. */

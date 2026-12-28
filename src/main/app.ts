@@ -962,6 +962,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   }
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
+  const notificationsChanged = () => broadcast({ kind: 'notifications' })
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
     { claude, codex, gemini, copilot, dot },
@@ -1006,6 +1007,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
       replyDraftChanged,
+      notificationsChanged,
       onManagedTurn: (agentId, runId, turn) => {
         // Delivery publication must commit or roll back with the matched turn.
         managed.runs.turnSettled(agentId, runId, turn)
@@ -1239,7 +1241,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // logged and said in Settings), and the notifications sessions send.
   const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
   const notifications = new Notifications(db, app.getVersion(), releaseNotes, {
-    onChange: () => broadcast({ kind: 'notifications' }),
+    onChange: notificationsChanged,
   })
   // macOS notifications: a session's click opens that session; an update's brings Orbit forward, where it waits.
   const desktop = (open: (link: string) => void) =>
@@ -1305,7 +1307,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     shown: () => getSetting(db, UPDATE_SHOWN_KEY),
     markShown: (version) => setSetting(db, UPDATE_SHOWN_KEY, version),
   })
-  const reminders = new Reminders(db, () => broadcast({ kind: 'notifications' }), sessionDesktop,
+  const reminders = new Reminders(db, notificationsChanged, sessionDesktop,
     ids => broadcast({ kind: 'reminders', ids }), notifyTodos)
   stopReminders = () => {
     powerMonitor.off('resume', reminders.wake)

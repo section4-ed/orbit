@@ -4,13 +4,13 @@ import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { UNTITLED_SESSION } from '../shared/runs'
 import { formatAgo, formatWhen } from '../shared/status'
-import { keptNoticeNumber, noticeTone, type OrbitNotification, type PluginUpdateNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
+import { noticeTone, type OrbitNotification, type PluginUpdateNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
 import type { AgentNotice } from './agents/overview'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
 import { useAttended } from './state/attended'
 import { useAction } from './state/useAction'
-import { useNotifications } from './state/useNotifications'
+import { openSessionNotice, useNotifications } from './state/useNotifications'
 import { useNow } from './state/useNow'
 import dialogStyles from './dialog.module.css'
 import styles from './NotificationBell.module.css'
@@ -58,7 +58,7 @@ export const NotificationBell = memo(function NotificationBell({
   /** Restarts into the downloaded update (as the update arrow does), saying any failure on the shell's error line. */
   onInstallUpdate(): Promise<void>
 }) {
-  const { list, error: readError } = useNotifications(bridge)
+  const { list, error: readError } = useNotifications()
   const menu = useDropdown()
   const { run, error } = useAction()
   const attended = useAttended()
@@ -242,9 +242,7 @@ function ReleaseRow({ n, when }: { n: ReleaseNotification; when: string }) {
  */
 function SessionRow({ n, when, bridge, onOpened }: { n: SessionNotification; when: string; bridge: Pick<OrbitBridge, 'openLink' | 'notifications'>; onOpened(): void }) {
   const opening = useAction()
-  const open = () => n.link.startsWith('run:')
-    ? bridge.notifications.openRun(keptNoticeNumber(n))
-    : bridge.openLink(n.link, null)
+  const open = () => openSessionNotice(bridge, n)
   return (
     <li>
       <button

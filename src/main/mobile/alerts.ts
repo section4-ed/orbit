@@ -196,7 +196,7 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     if (reminderRows?.revision !== current) {
       // The Bell keeps at most MAX_NOTIFICATIONS. Read only typed deliveries, never titles or bodies.
       const rows = stmt(deps.db, `SELECT reminder_id, link, created_at FROM session_notices
-        WHERE reminder_id IS NOT NULL AND created_at > ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+        WHERE footer_only = 0 AND reminder_id IS NOT NULL AND created_at > ? ORDER BY created_at DESC, id DESC LIMIT ?`)
         .all(now - reminderWindow, MAX_NOTIFICATIONS) as unknown as ReminderRow[]
       reminderRows = { revision: current, rows }
     }

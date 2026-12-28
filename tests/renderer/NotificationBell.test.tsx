@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
+import { UsageCorner } from '../../src/renderer/usage/UsageCorner'
+import { NotificationsProvider } from '../../src/renderer/state/useNotifications'
 import { NotificationBell } from '../../src/renderer/NotificationBell'
 import { createFixtureBridge, sampleReleases, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { todayLocal } from '../../src/shared/dates'
@@ -44,11 +46,17 @@ const bell = () => screen.getByRole('button', { name: /^Notifications/ })
 const dot = () => bell().parentElement!.querySelector('[data-unread-dot]')
 const panel = () => screen.queryByRole('group', { name: 'Notifications' })
 
+const reportId = '00000002-0000-4000-8000-000000000001'
+
 type BellProps = Parameters<typeof NotificationBell>[0]
 
 /** The bell on `bridge`, each handler a no-op unless `props` gives one. */
 const renderOn = (bridge: BellProps['bridge'], props: Partial<Omit<BellProps, 'bridge'>> = {}) =>
-  render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSettings={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} {...props} />)
+  render(
+    <NotificationsProvider bridge={bridge}>
+      <NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSettings={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} {...props} />
+    </NotificationsProvider>,
+  )
 
 async function renderBell(notifications: OrbitNotification[], onAllReleaseNotes = () => {}, onSessionOpened = () => {}) {
   const bridge = createFixtureBridge({ notifications })
@@ -263,7 +271,7 @@ describe('NotificationBell following main', () => {
     const state = { now: initial }
     const list = vi.fn(async () => state.now)
     const bridge = {
-      notifications: { list, openRun: vi.fn(async () => {}), markAllRead: vi.fn(async () => {}) },
+      notifications: { list, dismissFooter: vi.fn(), openRun: vi.fn(async () => {}), markAllRead: vi.fn(async () => {}) },
       openLink: vi.fn(async () => {}),
       onChange: (cb: (e: ChangeEvent) => void) => {
         listeners.add(cb)
@@ -273,6 +281,33 @@ describe('NotificationBell following main', () => {
     const tell = async (e: ChangeEvent) => act(async () => listeners.forEach((cb) => cb(e)))
     return { bridge, state, list, tell }
   }
+
+  it('catches up once for the footer and bell after multiple hidden deliveries', async () => {
+    const { bridge, state, list, tell } = liveBridge([])
+    render(
+      <NotificationsProvider bridge={bridge}>
+        <NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSettings={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} />
+        <UsageCorner bridge={bridge} message={<button>Undo</button>} />
+      </NotificationsProvider>,
+    )
+    await act(async () => {})
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      state.now = [{ ...sent(1, 'Reminder', 'Check the order', 1, false), footer: true }]
+      await tell({ kind: 'notifications' })
+      state.now.unshift({ ...sent(2, 'Needs you', 'Question', 0, false, true), footer: true })
+      await tell({ kind: 'notifications' })
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('region', { name: 'Session alerts' })).toBeNull()
+    } finally {
+      hidden.mockRestore()
+    }
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(bell()).toHaveAccessibleName('Notifications, 2 unread')
+    expect(screen.getByRole('region', { name: 'Session alerts' })).toHaveTextContent('Question')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeVisible()
+  })
 
   it("shows and clears the dot on main's 'notifications' change, without opening the bell", async () => {
     const { bridge, state, tell } = liveBridge([note('0.1.1', true)])
@@ -393,6 +428,81 @@ describe('NotificationBell: a downloaded update', () => {
   })
 })
 
+describe('Session alerts in the footer', () => {
+  const reminder = { ...sent(3, 'Reminder', 'Check the proof', 1, false, false, 'Spring catalog'), footer: true } as const
+  const approval = { ...sent(2, 'Needs you', 'Approval', 2, false, true, 'Publish preview'), footer: true } as const
+  const region = () => screen.getByRole('region', { name: 'Session alerts' })
+
+  it('shares reads with the bell, keeps alerts after a bell read and dismisses just one without reloading sessions', async () => {
+    const bridge = createFixtureBridge({
+      settings: { 'agent.preferred': 'codex' },
+      notifications: [reminder, approval, sent(1, 'Reminder', 'Ordinary message', 3)],
+    })
+    const list = vi.spyOn(bridge.notifications, 'list')
+    const sessions = vi.spyOn(bridge.sessions, 'list')
+    const open = vi.spyOn(bridge, 'openLink').mockRejectedValueOnce(new Error('Session unavailable'))
+    render(<App bridge={bridge} />)
+    const alerts = await screen.findByRole('region', { name: 'Session alerts' })
+    expect(within(alerts).getByRole('link', { name: reminder.session })).toHaveAttribute('href', reminder.link)
+    expect(alerts).toHaveTextContent(reminder.body)
+    expect(list).toHaveBeenCalledTimes(1)
+    sessions.mockClear()
+    fireEvent.click(bell())
+    await waitFor(() => expect(dot()).toBeNull())
+    fireEvent.click(bell())
+    expect(list).toHaveBeenCalledTimes(2)
+    const next = within(alerts).getByRole('button', { name: 'Next alert, 1 of 2' })
+    next.focus()
+    fireEvent.click(next)
+    expect(next).toHaveFocus()
+    expect(alerts).toHaveTextContent(approval.body)
+    fireEvent.click(within(alerts).getByRole('link', { name: approval.session }))
+    expect(open).toHaveBeenCalledExactlyOnceWith(approval.link, null)
+    expect(await within(alerts).findByRole('alert')).toHaveTextContent('Session unavailable')
+    expect(list).toHaveBeenCalledTimes(2)
+    fireEvent.click(within(alerts).getByRole('button', { name: 'Dismiss footer alert' }))
+    await within(alerts).findByRole('link', { name: reminder.session })
+    expect(within(alerts).queryByRole('alert')).toBeNull()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(sessions).not.toHaveBeenCalled()
+    fireEvent.click(bell())
+    expect(panel()).toHaveTextContent(approval.session)
+    fireEvent.click(bell())
+    fireEvent.click(within(alerts).getByRole('button', { name: 'Dismiss footer alert' }))
+    await waitFor(() => expect(alerts).not.toBeInTheDocument())
+    expect(list).toHaveBeenCalledTimes(4)
+  })
+
+  it('names the waiting session instead of its group and leaves older footer messages out of the bell', async () => {
+    const bridge = createFixtureBridge({
+      settings: { 'agent.preferred': 'codex' },
+      runs: [run({ id: 'child', provider: 'claude', title: 'Draft email', nativeRef: 'fixture-2' })],
+      notifications: [{ ...approval, session: 'Launch team', footer: 'only' }],
+    })
+    render(<App bridge={bridge} />)
+    const link = await screen.findByRole('link', { name: 'Draft email' })
+    expect(link).toHaveAttribute('href', approval.link)
+    expect(dot()).toBeNull()
+    fireEvent.click(bell())
+    expect(panel()).not.toHaveTextContent('Launch team')
+  })
+
+  it('opens an exact local target through its saved notice when there is no provider URL', async () => {
+    const bridge = createFixtureBridge({
+      settings: { 'agent.preferred': 'codex' },
+      runs: [run({ id: reportId, provider: 'codex', title: approval.session, nativeRef: null, status: 'completed', hasOutput: true })],
+      notifications: [{ ...approval, link: 'run:' + reportId }, reminder],
+    })
+    const open = vi.spyOn(bridge.notifications, 'openRun')
+    render(<App bridge={bridge} />)
+    const alerts = await screen.findByRole('region', { name: 'Session alerts' })
+    fireEvent.click(within(alerts).getByRole('button', { name: approval.session }))
+    expect(open).toHaveBeenCalledExactlyOnceWith(2)
+    await screen.findByRole('heading', { name: approval.session })
+    expect(within(region()).getByRole('link')).toHaveAttribute('href', reminder.link)
+  })
+})
+
 describe('NotificationBell in the navigation', () => {
   /** The sample app, its bell up; `before` sees the bridge before the app does (to spy on it). */
   async function renderBellIn(before: (bridge: ReturnType<typeof createFixtureBridge>) => void = () => {}) {
@@ -437,7 +547,6 @@ describe('NotificationBell in the navigation', () => {
   })
 
   const title = 'Orbit Managed plan upgrade'
-  const reportId = '00000002-0000-4000-8000-000000000001'
   async function reportBell(id: string, beforePatch = false) {
     const report = run({
       id: reportId, provider: 'codex', title, nativeRef: null, status: 'completed', hasOutput: true,

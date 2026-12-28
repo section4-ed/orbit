@@ -96,6 +96,8 @@ In Codex sessions and shifts, **Auto** uses Codex's workspace sandbox and automa
 
 The bell lists session alerts, available updates and release notes newest first. The menu bar icon opens waiting sessions and recent alerts while the Orbit window is closed. Orbit posts desktop notifications when a session needs you or an update is ready, subject to your macOS notification settings. Opening a session or marking it done clears its existing alerts.
 
+Reminders and **Needs you** alerts also appear at the bottom left. Click the session title to open the conversation. If several alerts are waiting, use the arrow beside the count to cycle through them. Orbit shows up to 50 at a time and brings back older messages as you clear space. **×** dismisses just that footer message and leaves the alert in the bell. Reading the bell leaves the footer messages in place.
+
 Ask in a conversation, “Remind me Monday to review this.” A date alone means 9 AM in your Mac’s time zone. You can specify a time and zone, such as “Monday at 3 PM in Paris.” Orbit saves that instant on this Mac. Ask in the same conversation to list reminders, move one to another time or cancel it. A reminder can reference an existing task without changing its due date. Closing the task leaves the reminder scheduled.
 
 The reminder appears once in the bell and, if allowed, on your desktop. Click either to open the conversation. If the Mac sleeps or Orbit quits, it catches up on wake or next launch. Delivery runs locally without calling a model.

@@ -351,6 +351,7 @@ export const RECORD_RETRIES = 10
 export const APP_HELD_MS = 60_000
 
 export interface SupervisorOptions {
+  notificationsChanged?: () => void
   replyDraftChanged?: (runId: string, revision: string) => void
   /** Settle managed board state inside the turn transaction. Publish changes only after commit. */
   onManagedTurn?: (agentId: string, runId: string, turn: SettledTurn) => void
@@ -1434,7 +1435,7 @@ export class RunSupervisor {
       await this.syncLaunch(run.id, cfg)
       prior = this.requireRun(run.id).nativeRef
       relink = prior !== nativeRef
-      if (setNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged)) this.notify('onCardMoved', run)
+      if (setNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
       if (taskGroupSend) settleTaskSendDispatch(this.db, run.id)
@@ -2867,7 +2868,7 @@ export class RunSupervisor {
     // broadcast and the hooks wait for that commit, and are never told of writes it rolls back.
     // A run.started's ref is stored whatever the run's status.
     const { cardMoved, seq, ended } = transaction(this.db, () => {
-      const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged)
+      const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)
       const seq = appendEvent(this.db, runId, e)
       const expectsAnswer = e.type === 'turn.completed' && (this.finalSeen.has(runId) || e.hadFinal === true)
       const ended = this.applyRecorded(run, e)

@@ -1871,6 +1871,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         pendingPlace = n.link
         navigators.forEach(notify => notify())
       },
+      dismissFooter: async (notice) => {
+        const n = notifications.find(n => n.kind === 'session' && keptNoticeNumber(n) === notice)
+        if (n?.kind !== 'session' || !n.footer) return
+        if (n.footer === 'only') notifications = notifications.filter(item => item !== n)
+        else delete n.footer
+        emit({ kind: 'notifications' })
+      },
       markAllRead: async (through) => {
         const shown = (n: OrbitNotification) =>
           n.kind === 'release' ||

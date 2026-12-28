@@ -616,7 +616,7 @@ export function openDeliveryMessage(
  * call.
  */
 export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
-  draftChanged?: (runId: string, revision: string) => void): boolean {
+  draftChanged?: (runId: string, revision: string) => void, notificationsChanged?: () => void): boolean {
   return transaction(db, () => {
     const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
     if (!run) return false
@@ -637,8 +637,16 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
         AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE provider = ?1 AND native_ref = ?2)`)
       .get(run.provider, run.native_ref)) {
       // Coalesce identical pending requests if the destination already has one for the same time.
-      stmt(db, 'UPDATE OR REPLACE reminders SET link = ? WHERE link = ?')
-        .run(sessionLink(run.provider, nativeRef), sessionLink(run.provider, run.native_ref))
+      const oldLink = sessionLink(run.provider, run.native_ref)
+      const newLink = sessionLink(run.provider, nativeRef)
+      stmt(db, 'UPDATE OR REPLACE reminders SET link = ? WHERE link = ?').run(newLink, oldLink)
+      const moved = stmt(db, 'UPDATE session_notices SET link = ? WHERE link = ?').run(newLink, oldLink)
+      if (moved.changes) {
+        // Both keys can already have an alert. Match the bell's one latest request per session.
+        stmt(db, `DELETE FROM session_notices WHERE link = ?1 AND needs_you = 1
+          AND id < (SELECT MAX(id) FROM session_notices WHERE link = ?1 AND needs_you = 1)`).run(newLink)
+        if (notificationsChanged) afterCommit(db, notificationsChanged)
+      }
       rekeySessionLinks(db, run.provider, run.native_ref, nativeRef)
     }
     rekeyRecords(db, from, to)

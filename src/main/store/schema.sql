@@ -793,7 +793,11 @@ CREATE TABLE IF NOT EXISTS session_notices (
   -- 0 until a sending notice has been shown on the desktop (each is shown once); every other notice is shown as sent.
   shown INTEGER NOT NULL DEFAULT 1,
   -- The original scheduled reminder's ID, present only on its delivered notice.
-  reminder_id TEXT
+  reminder_id TEXT,
+  -- Closing the footer message leaves the bell and its unread state alone.
+  footer_dismissed INTEGER NOT NULL DEFAULT 0,
+  -- A pending message past the bell's retention limit lives only in the footer.
+  footer_only INTEGER NOT NULL DEFAULT 0
 );
 
 -- Like mobile history, the message index keys the append-only event log by rowid.

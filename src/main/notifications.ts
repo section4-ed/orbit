@@ -122,6 +122,8 @@ interface NoticeRow {
   read: number
   created_at: number
   needs_you: number
+  reminder_id: string | null
+  footer_dismissed: number
   sending: string | null
 }
 
@@ -186,7 +188,12 @@ export class Notifications {
         OR EXISTS (SELECT 1 FROM external_sessions WHERE provider = ?2 AND native_ref = ?3
           AND (marked_done_at > session_notices.created_at OR seen_at > session_notices.created_at))
       )`)
-      for (const { link } of stmt(this.db, 'SELECT DISTINCT link FROM session_notices').all()) {
+      // Visits and Done clear all matching rows directly. Bound launch reconciliation to the bell
+      // and the first footer batch, even with years of unattended reminders.
+      const links = stmt(this.db, `SELECT link FROM session_notices WHERE footer_only = 0
+        UNION SELECT link FROM (SELECT link FROM session_notices WHERE footer_only = 1
+          ORDER BY created_at DESC, id DESC LIMIT ?)`).all(MAX_NOTIFICATIONS)
+      for (const { link } of links) {
         if (typeof link !== 'string') continue
         const session = parseOrbitUrl(link)
         if (session) remove.run(link, session.provider, session.ref)
@@ -248,12 +255,21 @@ export class Notifications {
    */
   takeUnshownSending(): SendingNotification[] {
     const taken = transaction(this.db, () => {
-      const rows = stmt(this.db, 'SELECT * FROM session_notices WHERE shown = 0 AND sending IS NOT NULL ORDER BY id').all() as unknown as NoticeRow[]
-      stmt(this.db, 'UPDATE session_notices SET shown = 1 WHERE shown = 0').run()
+      const rows = stmt(this.db, 'SELECT * FROM session_notices WHERE footer_only = 0 AND shown = 0 AND sending IS NOT NULL ORDER BY id').all() as unknown as NoticeRow[]
+      stmt(this.db, 'UPDATE session_notices SET shown = 1 WHERE footer_only = 0 AND shown = 0').run()
       return rows.map(keptNotice).filter((n) => n.kind === 'sending')
     })
     if (taken.length) this.onChange()
     return taken
+  }
+
+  /** Only the saved notice under the close button, even if a newer one just replaced it. */
+  dismissFooter(notice: unknown): void {
+    if (typeof notice !== 'number' || !Number.isSafeInteger(notice) || notice < 1) throw new Error('Invalid notification number.')
+    const removed = stmt(this.db, 'DELETE FROM session_notices WHERE id = ? AND footer_only = 1').run(notice)
+    const result = removed.changes ? removed : stmt(this.db, `UPDATE session_notices SET footer_dismissed = 1
+      WHERE id = ? AND footer_dismissed = 0 AND (needs_you = 1 OR reminder_id IS NOT NULL)`).run(notice)
+    if (result.changes) this.onChange()
   }
 
   /** Look up the original target at click time, even before the board has its new row. */
@@ -265,11 +281,24 @@ export class Notifications {
     return localNoticeKey(this.db, row.link)
   }
 
-  /** Apply the limit after merging all kinds by time. */
-  list(): OrbitNotification[] {
+  /** The menu needs only the bell. A window also gets pending alerts displaced by other news.
+   * Keep both batches bounded, refilling from the index as sessions are opened or messages dismissed. */
+  list(includeFooter = false): OrbitNotification[] {
     const update = this.update()
     const list = [...(update ? [update] : []), ...this.releases(), ...this.keptNotices()]
-    return list.sort((a, b) => orderOf(b) - orderOf(a)).slice(0, MAX_NOTIFICATIONS)
+    list.sort((a, b) => orderOf(b) - orderOf(a))
+    const bell = list.slice(0, MAX_NOTIFICATIONS)
+    if (!includeFooter) return bell
+    let remaining = MAX_NOTIFICATIONS
+    list.forEach((n, index) => {
+      if (n.kind !== 'session' || !n.footer) return
+      remaining--
+      if (index >= MAX_NOTIFICATIONS) bell.push({ ...n, footer: 'only' })
+    })
+    if (remaining > 0) {
+      for (const n of this.keptNotices(1, remaining)) if (n.kind === 'session') bell.push({ ...n, footer: 'only' })
+    }
+    return bell
   }
 
   /**
@@ -290,8 +319,8 @@ export class Notifications {
       sessionsThrough !== null &&
       Number(
         (sessionsThrough === undefined
-          ? stmt(this.db, 'UPDATE session_notices SET read = 1 WHERE read = 0').run()
-          : stmt(this.db, 'UPDATE session_notices SET read = 1 WHERE read = 0 AND id <= ?').run(sessionsThrough)
+          ? stmt(this.db, 'UPDATE session_notices SET read = 1 WHERE footer_only = 0 AND read = 0').run()
+          : stmt(this.db, 'UPDATE session_notices SET read = 1 WHERE footer_only = 0 AND read = 0 AND id <= ?').run(sessionsThrough)
         ).changes,
       ) > 0
     if (updateRead || releasesRead || noticesRead) this.onChange()
@@ -321,8 +350,9 @@ export class Notifications {
       }))
   }
 
-  private keptNotices(): KeptNotification[] {
-    const rows = stmt(this.db, 'SELECT * FROM session_notices ORDER BY id DESC').all() as unknown as NoticeRow[]
+  private keptNotices(footerOnly = 0, limit = MAX_NOTIFICATIONS): KeptNotification[] {
+    const rows = stmt(this.db, `SELECT * FROM session_notices WHERE footer_only = ?
+      ORDER BY created_at DESC, id DESC LIMIT ?`).all(footerOnly, limit) as unknown as NoticeRow[]
     return rows.map(keptNotice)
   }
 }
@@ -337,5 +367,8 @@ function keptNotice(r: NoticeRow): KeptNotification {
   if (r.session === '' && r.link.startsWith(PLUGIN_UPDATE_LINK)) {
     return { id: keptNoticeId('plugin-update', r.id), kind: 'plugin-update', title: r.title, version: r.body, section: 'plugins', at, read }
   }
-  return { id: keptNoticeId('session', r.id), kind: 'session', title: r.title, body: r.body, session: r.session, link: r.link, at, read, needsYou: r.needs_you === 1 }
+  const needsYou = r.needs_you === 1
+  const footer = !r.footer_dismissed && (needsYou || r.reminder_id != null)
+  return { id: keptNoticeId('session', r.id), kind: 'session', title: r.title, body: r.body, session: r.session,
+    link: r.link, at, read, needsYou, ...(footer && { footer: true }) }
 }

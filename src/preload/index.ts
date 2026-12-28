@@ -331,6 +331,7 @@ const orbit: OrbitBridge = {
   },
   notifications: {
     list: () => ipcRenderer.invoke('orbit:notifications:list'),
+    dismissFooter: (notice) => ipcRenderer.invoke('orbit:notifications:dismissFooter', notice),
     openRun: (notice) => ipcRenderer.invoke('orbit:notifications:openRun', notice),
     markAllRead: (shown) => ipcRenderer.invoke('orbit:notifications:markAllRead', shown),
   },

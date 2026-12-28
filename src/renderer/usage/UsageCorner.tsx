@@ -82,7 +82,7 @@ export function UsageCorner({ bridge, hidden = false, footer = false, message, o
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
       {/* Keeping this slot mounted lets the same observer follow messages appearing and disappearing. */}
-      <div ref={left} className={styles.message}>
+      <div ref={left} className={styles.message} data-alerts={showAlerts || undefined}>
         {showAlerts && <FooterAlerts bridge={bridge} alerts={alerts} />}
         {message}
       </div>

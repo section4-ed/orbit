@@ -36,6 +36,15 @@
   overflow-wrap: anywhere;
 }
 
+/* In a shared row, truncate long alert titles before they push the figures down. */
+.message[data-alerts] {
+  flex: 1 1 220px;
+}
+
+.message[data-alerts] + .row {
+  flex: 0 1 auto;
+}
+
 /* Wrap the figures below the message only when even the widest item cannot fit beside it. */
 .row {
   flex: 1 0 min-content;

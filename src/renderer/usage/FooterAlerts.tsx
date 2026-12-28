@@ -1,5 +1,5 @@
 import { Button, Text } from '@orbit/design-system'
-import { ChevronRight, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { keptNoticeNumber, type SessionNotification } from '../../shared/notifications'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
@@ -18,17 +18,17 @@ export function FooterAlerts({ bridge, alerts }: { bridge: NoticeBridge; alerts:
   const notice = alerts[index]!
   return (
     <section className={styles.alerts} aria-label="Session alerts" aria-live="polite" aria-atomic="true">
-      <div className={styles.header}>
-        <Text variant="body-emphasis-sm" tone={notice.needsYou ? 'system-warning' : 'secondary'}>{notice.title}</Text>
-        {alerts.length > 1 && (
-          <Button size="xs" hierarchy="ghost" endIcon={<ChevronRight />} aria-label={`Next alert, ${index + 1} of ${alerts.length}`}
-            onClick={() => select({ newest, id: alerts[(index + 1) % alerts.length]!.id })}>
-            {index + 1}/{alerts.length}
-          </Button>
-        )}
-        <Dismiss key={notice.id} bridge={bridge} notice={notice} />
-      </div>
-      <Detail key={notice.id} bridge={bridge} notice={notice} />
+      <Text variant="body-xs" tone={notice.needsYou ? 'system-warning' : 'secondary'}>
+        {notice.needsYou ? 'Needs you:' : 'Reminder:'}
+      </Text>
+      <SessionTitle key={notice.id} bridge={bridge} notice={notice} />
+      {alerts.length > 1 && (
+        <Button size="xs" hierarchy="ghost" aria-label={`Next alert, ${index + 1} of ${alerts.length}`}
+          onClick={() => select({ newest, id: alerts[(index + 1) % alerts.length]!.id })}>
+          {index + 1}/{alerts.length}
+        </Button>
+      )}
+      <Dismiss key={`dismiss:${notice.id}`} bridge={bridge} notice={notice} />
     </section>
   )
 }
@@ -44,7 +44,7 @@ function Dismiss({ bridge, notice }: AlertProps) {
   </>
 }
 
-function Detail({ bridge, notice }: AlertProps) {
+function SessionTitle({ bridge, notice }: AlertProps) {
   const action = useAction()
   const open = () => void action.run(() => openSessionNotice(bridge, notice))
   // Needs you can name a group in the menu. Link the waiting member by its own name when available.
@@ -52,12 +52,11 @@ function Detail({ bridge, notice }: AlertProps) {
   const link = parseOrbitUrl(notice.link)
   const title = (link && sessionName(link)) || notice.session.trim() || UNTITLED_SESSION
   return <>
-    <Text variant="body-emphasis-sm" tone="accent-blue" className={styles.title} title={title}>
+    <Text variant="body-xs" tone="accent-blue" className={styles.title}>
       {notice.link.startsWith('run:')
-        ? <button className={shared.link} type="button" onClick={open}>{title}</button>
-        : <a className={shared.link} href={notice.link} onClick={event => { event.preventDefault(); open() }}>{title}</a>}
+        ? <button className={shared.link} title={title} type="button" onClick={open}>{title}</button>
+        : <a className={shared.link} title={title} href={notice.link} onClick={event => { event.preventDefault(); open() }}>{title}</a>}
     </Text>
-    {notice.body && <Text variant="body-xs" tone="secondary" className={styles.body} title={notice.body}>{notice.body}</Text>}
     {action.error && <Text variant="body-xs" tone="system-destructive" role="alert">{action.error}</Text>}
   </>
 }

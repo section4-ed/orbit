@@ -1,8 +1,18 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
+import { run } from './run'
 import { isCheckThread, tidyCodexThreads, type TidyCaller } from '../../scripts/codex-tidy/tidy'
 import type { Thread } from '../../src/main/providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../src/main/providers/codex/protocol/v2/ThreadListParams'
+
+it('loads the cleanup adapter through the Node script resolver without starting a provider', async () => {
+  const result = await run(process.execPath, [
+    '--experimental-transform-types', '--import', './scripts/ts-resolve.mjs', '--input-type=module',
+    '-e', "import { CodexAdapter } from './src/main/providers/codex/adapter.ts'; console.log(typeof CodexAdapter)",
+  ])
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout.trim()).toBe('function')
+})
 
 const ROOTS = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
 

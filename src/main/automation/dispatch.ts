@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { createEventBus, type Delivery } from '../../../packages/events'
+import { createEventBus, type Delivery } from '../../../packages/events/index'
 import { publicTopic, PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
 import { folderIdentity, sessionSource } from './sources'
 import { afterCommit, onRollback, transaction } from '../store/sqlite'

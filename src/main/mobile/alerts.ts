@@ -5,7 +5,8 @@ import { managedRequests, startProposals } from '../managedRequests'
 import { stmt } from '../store/db'
 import { MAX_NOTIFICATIONS } from '../store/sessionNotices'
 import type { MobileState } from './explore'
-import { mobileDisplay, summaryCards } from './home'
+import { attentionPush } from './push'
+import { canShow, mobileDisplay, summaryCards } from './home'
 import type { MobileDeps } from './run'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -59,6 +60,7 @@ function summaryEvent({ db }: MobileDeps, runId: string, state: MobileState, rev
 /** An undefined revision means the current grant does not include reminders. Advance it when the Bell changes. */
 export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDisplay(deps),
   reminderRevision?: () => number | undefined) {
+  const push = deps.sendPush && deps.displayBoard ? attentionPush(deps.db, deps.sendPush) : undefined
   // Keep links from older phones valid and give both endpoints the same keys.
   const link = (session: string) => digest([peer, session])
   type Entry = ReturnType<typeof summaryCards>[number]['entry']
@@ -122,6 +124,19 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
   let reminderRows: { revision: number; rows: ReminderRow[] } | undefined
   let reminderSample: { sample: Sample; rows: ReminderRow[]; expiresAt: number; items: ReminderItem[] } | undefined
   let phoneOffersCopilot = false
+  function identify({ entry, session, state, reviewIds, agent }: ReturnType<typeof summaryCards>[number] & Attention): Identity {
+    const before = identities.get(session)
+    if (before?.entry === entry) return before
+    const key = before?.item.key ?? link(session)
+    const { identity, at, open } = summaryEvent(deps, entry.run.id, state, reviewIds)
+    // Closing a subset of requests keeps the event the phone already saw.
+    const observed = before?.open
+    const event = observed && open?.length && open.every(id => observed.has(id))
+      ? before.item.event : digest([key, session, state, identity])
+    const item: Item = { key, state, event, at, ...(agent && { agent: true }) }
+    return { entry, item, open: open && new Set(open) }
+  }
+
   function snapshot() {
     const current = deps.controlRevision?.()
     if (current !== revision) {
@@ -136,21 +151,10 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     if (sample?.runs === runs) return sample
     const { sessions, owners, counts, selected } = summarize(runs)
     const next = new Map<string, Identity>()
-    const items = selected.map(({ entry, session, state, reviewIds, agent }) => {
-      const before = identities.get(session)
-      if (before && before.entry === entry) {
-        next.set(session, before)
-        return before.item
-      }
-      const key = before?.item.key ?? link(session)
-      const { identity, at, open } = summaryEvent(deps, entry.run.id, state, reviewIds)
-      // Closing a subset of requests keeps the event the phone already saw.
-      const observed = before?.open
-      const event = observed && open?.length && open.every(id => observed.has(id))
-        ? before.item.event : digest([key, session, state, identity])
-      const item: Item = { key, state, event, at, ...(agent && { agent: true }) }
-      next.set(session, { entry, item, open: open && new Set(open) })
-      return item
+    const items = selected.map(card => {
+      const identity = identify(card)
+      next.set(card.session, identity)
+      return identity.item
     })
     identities = next
     const summary = {
@@ -197,16 +201,33 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
 
   function response(snapshot: Sample, viewing?: string) {
     const due = reminders(snapshot)
-    return JSON.stringify({ ...snapshot.summary, ...(due && { reminders: due }), viewing })
+    const delivery = push && { available: true, ...push.sample(snapshot.summary.items) }
+    return JSON.stringify({ ...snapshot.summary, ...delivery, ...(due && { reminders: due }), viewing })
   }
 
   return {
+    stopPush: push?.stop,
+    changed(ids: string[]) {
+      const board = deps.displayBoard
+      if (!ids.length || !push?.active() || !deps.interactive?.() || !board || revision !== deps.controlRevision?.()) return
+      const show = canShow(deps, phoneOffersCopilot && deps.extended?.() === true)
+      const entries = board.homeRuns(ids).filter(({ run, own }) => show(run, own))
+      for (const card of summaryCards(entries)) {
+        const detail = attentionFor(card)
+        if (detail.state !== 'needsYou') continue
+        const identity = identify({ ...card, ...detail })
+        // Keep the same request-set identity for the next poll, even if only a subset stays open.
+        if (identities.has(card.session) || identities.size < 400) identities.set(card.session, identity)
+        void push.notify(identity.item)
+      }
+    },
     summary() {
       return { status: 'ok', explore: response(snapshot()) }
     },
     foreground(request: Record<string, unknown>) {
       // The status-only identity follows the feature offer of its foreground phone.
       phoneOffersCopilot = request.includeCopilot === true
+      push?.register(request.pushToken, request.pushSubscription, 24 * 60 * 60 * 1000)
       const current = snapshot()
       let session: string | undefined
       if (typeof request.session === 'string' && /^[0-9a-f]{64}$/.test(request.session)) {

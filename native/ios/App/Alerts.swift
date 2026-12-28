@@ -33,6 +33,7 @@ struct SmartAlertSummary: Decodable {
         let event: String
         let at: Int64?
         let agent: Bool?
+        var push: String?
 
         init(key: String, state: State, event: String, at: Int64? = nil, agent: Bool? = nil) {
             self.key = key
@@ -55,6 +56,7 @@ struct SmartAlertSummary: Decodable {
     let failed: Int
     let viewing: String?
     let items: [Item]?
+    var available: Bool?
     var agentAttention: Int?
     var reminders: [OrbitReminderUpdate]?
 
@@ -77,6 +79,31 @@ struct SmartAlertSummary: Decodable {
     }
 
     private struct InvalidSummary: Error {}
+}
+
+// Only the current opt-in can route a tap. The authenticated Mac resolves the opaque link.
+struct AttentionPush: Sendable {
+    let key: String
+    let event: String
+    let subscription: String
+
+    init?(_ info: [AnyHashable: Any]) {
+        guard let key = info["orbit"] as? String, SmartAlertSummary.isLink(key),
+              let event = info["event"] as? String, SmartAlertSummary.isLink(event),
+              let subscription = info["subscription"] as? String else { return nil }
+        self.key = key
+        self.event = event
+        self.subscription = subscription
+    }
+
+    func matches(_ current: UUID?) -> Bool { subscription == current?.uuidString }
+    var receipt: Data { alertDigest(key + ":needsYou:" + event) }
+
+    func isViewing(peer: String, session: String) -> Bool {
+        // Both are restricted to the ASCII node key and Home card ID formats.
+        guard let pair = try? JSONEncoder().encode([peer, session]) else { return false }
+        return SHA256.hash(data: pair).map { String(format: "%02x", $0) }.joined() == key
+    }
 }
 
 struct SmartAlert: Equatable {
@@ -149,9 +176,12 @@ struct SmartAlertHistory: Codable, Equatable {
             let key = alertDigest(item.key)
             next.insert(key)
             guard item.state != .working else { continue }
+            // While APNs is deciding, leave the receipt available for a later local retry.
+            if item.state == .needsYou && item.push == "pending" { continue }
             let receipt = item.receipt
             let firstObservation = seen.insert(receipt).inserted
             if firstObservation { receipts.append(receipt) }
+            if item.state == .needsYou && item.push == "sent" { continue }
             guard let previous, let sampledAt, item.key != summary.viewing, item.key != opening else { continue }
             let retrySince = pending?[receipt]
             guard firstObservation || retrySince != nil else { continue }
@@ -267,6 +297,14 @@ import UserNotifications
         return true
     }
 
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        OrbitAlerts.shared.registered(deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        OrbitAlerts.shared.registered(nil)
+    }
+
     // UIKit can restore a scene synchronously from the completion handler.
     // The async delegate trampoline may call it from a background executor.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -274,18 +312,24 @@ import UserNotifications
         let request = response.notification.request
         let id = request.identifier
         let link = request.content.userInfo["orbit"] as? String
+        let push = AttentionPush(request.content.userInfo)
         let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         Task { @MainActor in
-            if tapped { OrbitAlerts.shared.openNotification(link, requestID: id) }
+            if tapped {
+                if let push { OrbitAlerts.shared.openPush(push) }
+                else { OrbitAlerts.shared.openNotification(link, requestID: id) }
+            }
             complete()
         }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler complete: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        let push = AttentionPush(notification.request.content.userInfo)
         let id = notification.request.identifier
         Task { @MainActor in
-            complete(OrbitAlerts.shared.acceptsNotification(id) ? [.banner, .list, .sound] : [])
+            let show = push.map { OrbitAlerts.shared.presentPush($0) } ?? OrbitAlerts.shared.acceptsNotification(id)
+            complete(show ? [.banner, .list, .sound] : [])
         }
     }
 }
@@ -344,7 +388,38 @@ import UserNotifications
         }
     }
 
+    private var pushToken: String?
+    private var retryRegistration = Date.distantPast
+    @ObservationIgnored private weak var device: Device?
     private var destination: Destination?
+
+    func registered(_ token: Data?) {
+        guard notify else { return }
+        pushToken = token?.map { String(format: "%02x", $0) }.joined()
+        refresh = .distantPast
+    }
+
+    private func unregisterPush() {
+        if UIApplication.shared.isRegisteredForRemoteNotifications {
+            UIApplication.shared.unregisterForRemoteNotifications()
+        }
+        pushToken = nil
+        retryRegistration = .distantPast
+        device = nil
+    }
+
+    func openPush(_ push: AttentionPush) {
+        if push.matches(settings.notificationSession) { destination = .session(push.key) }
+    }
+
+    func presentPush(_ push: AttentionPush) -> Bool {
+        guard push.matches(settings.notificationSession), push.key != destination?.link else { return false }
+        if let session = device?.threadID, let peer = device?.credential?.identity.publicKey.rawValue {
+            return !push.isViewing(peer: peer, session: session)
+        }
+        return true
+    }
+
     private var refresh = Date.distantPast
     private var revision = UUID()
     private var notificationChoice = UUID()
@@ -416,8 +491,9 @@ import UserNotifications
         settings.setNotifications(enabled)
         if enabled { pendingRemoval = nil }
         if !enabled {
+            unregisterPush()
             clearNotifications()
-            if !wantsUpdates { stopUpdates(device) }
+            stopUpdates(device)
         }
     }
 
@@ -428,6 +504,7 @@ import UserNotifications
     func reset() {
         invalidate()
         notificationChoice = UUID()
+        unregisterPush()
         settings = Settings()
         supportsSmart = nil
         controlsOff = false
@@ -461,28 +538,33 @@ import UserNotifications
     }
 
     private func stopUpdates(_ device: Device) {
-        StatusRefresh.clear()
-        backgroundAvailable = false
+        if !live {
+            StatusRefresh.clear()
+            backgroundAvailable = false
+        }
         pendingRemoval = settings.owner
         retryRemovalAt = .distantPast
         removeUpdates(device)
     }
 
     private func removeUpdates(_ device: Device) {
-        guard !wantsUpdates, !reading, !removing, let owner = pendingRemoval,
+        // Each request has its own stream. Send the opt-out immediately, even if the now-invalid
+        // summary is still waiting for its reply. Never reopen an interactive connection while locked.
+        guard !notify, !removing, let owner = pendingRemoval,
               Date() >= retryRemovalAt, device.online,
               device.credential.map({ alertDigest($0.address) }) == owner else { return }
         removing = true
         let attempt = revision
         retryRemovalAt = Date().addingTimeInterval(8)
         let current: @MainActor @Sendable () -> Bool = {
-            !self.wantsUpdates && self.revision == attempt && self.pendingRemoval == owner &&
+            !self.notify && self.revision == attempt && self.pendingRemoval == owner &&
                 device.credential.map({ alertDigest($0.address) }) == owner
         }
         Task {
             defer { removing = false }
             guard current() else { return }
-            if let result = try? await device.mobileRead(Request(action: "unsubscribe"), current: current),
+            let request = Request(action: "unsubscribe", pushOnly: live)
+            if let result = try? await device.mobileRead(request, current: current),
                result.status == "ok", current() {
                 pendingRemoval = nil
             }
@@ -553,7 +635,17 @@ import UserNotifications
         let shown = await center.deliveredNotifications()
         let queued = await center.pendingNotificationRequests()
         guard current(), revision == attempt, notificationPrefix == prefix else { return }
-        let enqueued = Set(shown.map(\.request.identifier) + queued.map(\.identifier))
+        var enqueued = Set(shown.map(\.request.identifier) + queued.map(\.identifier))
+        let resolvedPush = shown.compactMap { notification -> String? in
+            let request = notification.request
+            guard let push = AttentionPush(request.content.userInfo) else { return nil }
+            let localID = needsYouPrefix + push.receipt.base64EncodedString()
+            guard push.matches(settings.notificationSession), unresolved.contains(localID) else { return request.identifier }
+            // After a Mac restart its in-memory delivery record is gone, but iOS may still show the push.
+            enqueued.insert(localID)
+            return nil
+        }
+        if !resolvedPush.isEmpty { center.removeDeliveredNotifications(withIdentifiers: resolvedPush) }
         let resolved = enqueued.filter { $0.hasPrefix(needsYouPrefix) && !unresolved.contains($0) }
         if !resolved.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: Array(resolved))
@@ -564,6 +656,7 @@ import UserNotifications
         let authorization = await center.notificationSettings().authorizationStatus
         guard current(), revision == attempt, notificationPrefix == prefix else { return }
         guard [.authorized, .provisional, .ephemeral].contains(authorization) else {
+            if pushToken != nil { unregisterPush() }
             note = "Allow notifications for Orbit in iPhone Settings."
             return
         }
@@ -634,7 +727,8 @@ import UserNotifications
         guard current() else { return }
         let publicKey = StatusRefresh.prepare(owner: address)
         do {
-            let result = try await device.mobileRead(Request(action: "summary", id: viewed, session: link, text: publicKey, includeCopilot: true),
+            let result = try await device.mobileRead(Request(action: "summary", id: viewed, session: link, text: publicKey,
+                includeCopilot: true, pushToken: notify ? pushToken : nil, pushSubscription: settings.notificationSession?.uuidString),
                                                      current: current)
             guard current() else { return }
             // mobileRead has checked the authenticated connection, including after the reply.
@@ -661,6 +755,15 @@ import UserNotifications
                 return
             }
             let summary = try SmartAlertSummary.decode(json)
+            self.device = device
+            if notify, summary.available == true, pushToken == nil, Date() >= retryRegistration {
+                let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                guard current() else { return }
+                if [.authorized, .provisional, .ephemeral].contains(authorization) {
+                    retryRegistration = Date().addingTimeInterval(60)
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
             backgroundAvailable = wantsUpdates && result.address.map {
                 StatusRefresh.save(address: $0, owner: address)
             } == true

@@ -48,6 +48,7 @@ interface MobileRequestSource {
 
 export interface MobileDeps extends SessionsDeps {
   displayBoard?: BoardProjection
+  sendPush?: import('./apns').Push
   supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'> &
     Partial<Pick<RunSupervisor, 'currentStopTurn' | 'interruptCurrentTurn' | 'heldFor' | 'setModel' | 'setEffort'>>
   startingChoice?: () => AgentChoice

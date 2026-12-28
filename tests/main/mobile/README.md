@@ -67,7 +67,7 @@ With compatible builds, choose **Settings → Mobile → Enable controls** on th
 - [Active sessions and approvals](../../../docs/mobile-controls.md) — Tap the model above the message field to change model or effort. Queue one follow-up with the arrow, including photos or files. Where supported, type a message and tap **Send now** to steer the running turn. Check the target before stopping a turn or answering a request.
 - [History, Activity, Files and Linked](../../../docs/mobile-explore.md) — Tap the list icon in a conversation. Use Home search to open sessions, projects or older messages beyond the current page. With expanded access, **Linked** shows available related work.
 - [GitHub Copilot](../../../docs/copilot.md#use-copilot-from-iphone) — After approving expanded access, read and reply to eligible Copilot sessions or choose **GitHub Copilot default** to start one. Copilot CLI must be available and shown on the Mac.
-- [Updates](../../../docs/mobile-updates.md) — Choose **Settings → Notifications & Live Activity**. Enable Smart Notifications or a Live Activity independently. Compatible builds can surface agent attention and eligible session reminders. iOS chooses when to refresh in the background. No push setup is required.
+- [Updates](../../../docs/mobile-updates.md) — Choose **Settings → Notifications & Live Activity**. Enable Smart Notifications or a Live Activity independently. Compatible builds can surface agent attention and eligible session reminders. iOS chooses when to refresh in the background. Local checks work without push. A configured Mac can also send requests for input through Apple push.
 
 ### Plan and Agents
 
@@ -138,6 +138,8 @@ bash tests/main/mobile/build.sh --stage-only "$MOBILE_BUILD"
 ```
 
 Open `$MOBILE_BUILD/iPhone/OrbitMobile.xcodeproj` and use the shared **OrbitMobile** scheme. Run uses Debug and Archive uses Release. In the generated project, set the signing team for both the app and its Live Activity extension. For an App Store archive, use the current team that owns the App Store Connect record. For a command-line archive, pass `DEVELOPMENT_TEAM`, `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` as Xcode build-setting overrides. Both bundles inherit the same version and build number from `iPhone/Config/Project.xcconfig`, which also contains the local defaults.
+
+For Smart Notifications, enable Push Notifications on the main app identifier only. Archive with a matching profile. Before delivery check both the final signed app with `codesign -d --entitlements - PATH_TO_APP` and its embedded profile with `security cms -D -i PATH_TO_APP/embedded.mobileprovision`. Both must show `aps-environment` as `production` for TestFlight or App Store. Verify the widget lacks that entitlement. An unsigned archive can lose the entitlement during export even when export succeeds. Stop delivery if either check fails. Test the [push and local paths](../../../docs/mobile-updates.md#push-for-requests-that-need-you) on hardware.
 
 The app declares `ITSAppUsesNonExemptEncryption` as false in its Info.plist. Recheck that declaration whenever encryption, linked libraries or distribution territories change. Verify the Boolean in the exported app before uploading.
 

@@ -56,6 +56,9 @@ it('stages the iPhone app metadata and production Swift files in their Xcode tar
 
   const config = readFileSync(join(app, 'Config/App.xcconfig'), 'utf8')
   expect(config).toMatch(/^INFOPLIST_KEY_NSCameraUsageDescription\s*=.*pairing.*photo.*message/im)
+  const entitlement = config.match(/^CODE_SIGN_ENTITLEMENTS\s*=\s*(\S+)/m)![1]
+  expect(await readPlist(join(app, entitlement))).toEqual({ 'aps-environment': 'development' })
+  expect(readFileSync(join(app, 'Config/Activity.xcconfig'), 'utf8')).not.toContain('CODE_SIGN_ENTITLEMENTS')
   const plist = config.match(/^INFOPLIST_FILE\s*=\s*(\S+)/m)![1]
   expect(await readPlist(join(app, plist))).toMatchObject({ ITSAppUsesNonExemptEncryption: false })
 

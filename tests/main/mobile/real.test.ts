@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { sessionLink } from '../../../src/shared/orbitLinks'
 import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
+import { boardProjection } from '../../../src/main/boardProjection'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { MobileHost } from '../../../src/main/mobile/host'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
@@ -400,7 +402,9 @@ it.each(['restart', 'close', 'window', 'home', 'legacy home'] as const)('persist
 const statusKey = 'nodekey:' + 'a'.repeat(64)
 const replacementKey = 'nodekey:' + 'b'.repeat(64)
 
-async function statusHost(...helpers: ReturnType<typeof pipe>[]) {
+const statusHost = (...helpers: ReturnType<typeof pipe>[]) => pairedHost(false, ...helpers)
+
+async function pairedHost(push: boolean, ...helpers: ReturnType<typeof pipe>[]) {
   const h = await fixture()
   const foreground = pipe()
   // Status updates are part of controls.
@@ -415,12 +419,14 @@ async function statusHost(...helpers: ReturnType<typeof pipe>[]) {
   const pipes = [foreground, ...helpers]
   const launch = vi.fn((_pairing: boolean) => pipes.shift()!)
   const problem = vi.fn()
-  const host = new MobileHost(h.deps, vault, launch, problem)
+  const board = boardProjection(h.deps.db, () => ({}))
+  const sendPush = vi.fn(async (_message: unknown, _signal: AbortSignal) => 200)
+  const host = new MobileHost(push ? { ...h.deps, displayBoard: board, sendPush } : h.deps, vault, launch, problem)
   host.start()
   onTestFinished(() => host.stop())
   foreground.request({ action: 'read' })
   const { cards } = JSON.parse(await foreground.receive())
-  return { ...h, host, foreground, launch, problem, card: cards[0].session }
+  return { ...h, host, foreground, launch, problem, board, sendPush, card: cards[0].session }
 }
 
 const response = async (p: ReturnType<typeof pipe>) => JSON.parse(await p.receive())
@@ -766,4 +772,51 @@ it('stops the listener a PIN was still opening when a second device cancels pair
   expect(h.problem).not.toHaveBeenCalled()
   h.host.stop()
   expect(h.mac.stop).toHaveBeenCalledTimes(1)
+})
+
+it('binds push to the Home peer, stops independently of Live Activity and cancels on revocation', async () => {
+  const status = pipe()
+  const h = await pairedHost(true, status)
+  const registration = { action: 'summary', text: statusKey, pushToken: 'ab'.repeat(32),
+    pushSubscription: randomUUID().toUpperCase() }
+  const ask = (providerRequestId: string) => {
+    h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId })
+    h.board.changed({ kind: 'sessions', runIds: [h.runId] })
+    h.host.sessionsChanged([h.runId])
+  }
+  h.foreground.request(registration, 'other')
+  expect(await response(h.foreground)).toEqual({ status: 'denied' })
+  ask('before')
+  expect(h.sendPush).not.toHaveBeenCalled()
+  h.foreground.request(registration)
+  const sample = await response(h.foreground)
+  expect(JSON.parse(sample.explore).registeredDevice).toBe(true)
+  expect(sample.explore).not.toContain(registration.pushToken)
+  ask('active')
+  expect(h.sendPush).toHaveBeenCalledTimes(1)
+  h.foreground.request({ action: 'unsubscribe', pushOnly: true })
+  expect(await response(h.foreground)).toEqual({ status: 'ok' })
+  expect(h.sendPush.mock.calls[0]![1].aborted).toBe(true)
+  expect(status.stop).not.toHaveBeenCalled()
+  status.request(registration, statusKey)
+  expect(await response(status)).toEqual({ status: 'denied' })
+  ask('off')
+  expect(h.sendPush).toHaveBeenCalledTimes(1)
+  h.foreground.request(registration)
+  await response(h.foreground)
+  ask('again')
+  expect(h.sendPush).toHaveBeenCalledTimes(2)
+  await h.host.setControls(false)
+  expect(h.sendPush.mock.calls[1]![1].aborted).toBe(true)
+  await h.host.setControls(true)
+  ask('disabled')
+  expect(h.sendPush).toHaveBeenCalledTimes(2)
+  h.foreground.request({ ...registration, text: undefined })
+  await response(h.foreground)
+  ask('last')
+  expect(h.sendPush).toHaveBeenCalledTimes(3)
+  h.host.revoke()
+  expect(h.sendPush.mock.calls[2]![1].aborted).toBe(true)
+  ask('revoked')
+  expect(h.sendPush).toHaveBeenCalledTimes(3)
 })

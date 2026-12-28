@@ -135,6 +135,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/mobile/day.test.ts`.
   iPhone Plan reads one session page without replacing Home or reading behind Search. Count reads in
   `tests/main/mobile/ReceiptTests.swift` and saved agenda reads in `tests/main/mobile/day.test.ts`.
+  Smart Notifications check only named Home runs with an active push subscription. Count projection reads
+  and sends across changes, repeat events and revocation in `tests/main/mobile/alerts.test.ts`.
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,

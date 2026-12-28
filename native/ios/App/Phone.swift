@@ -31,6 +31,9 @@ struct Request: Codable, Sendable {
     var workTarget: String?
     var includeDone: Bool?
     var includeCopilot: Bool?
+    var pushToken: String?
+    var pushSubscription: String?
+    var pushOnly: Bool?
     var trackResultSeen: Bool?
     var receiptID: String?
     var pendingReceipt: Bool?

@@ -1,6 +1,7 @@
 PRODUCT_NAME = OrbitMobile
 PRODUCT_BUNDLE_IDENTIFIER = com.jinkxed.orbit.mobile.pilot
 SKIP_INSTALL = NO
+CODE_SIGN_ENTITLEMENTS = Config/Push.entitlements
 
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 INFOPLIST_FILE = Refresh-Info.plist

@@ -90,12 +90,16 @@ export function boardReader(list: (only?: 'outside' | 'runs', ids?: string[]) =>
       rows = undefined
     }
   }
-  function named(kind: 'runs' | 'outside', ids: Iterable<string>) {
+  function named(kind: 'runs' | 'outside', ids: Iterable<string>, isolated = false) {
     const dirty = kind === 'runs' ? runs : outside
     const current = kind === 'runs' ? index.run : index.outside
     const keys = [...ids]
     if (!keys.length) return []
-    if (!rows || index.run.size + index.outside.size !== rows.length) read(true)
+    if (!rows || index.run.size + index.outside.size !== rows.length) {
+      // A named Home alert needs only these rows. Leave the full snapshot invalid for its next consumer.
+      if (isolated) return list(kind, keys)
+      read(true)
+    }
     const missing = keys.filter(id => dirty.has(id) && dirty.get(id) === undefined)
     if (missing.length) {
       const fresh = list(kind, missing)

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { runLink } from '../../../src/shared/orbitLinks'
@@ -415,4 +415,117 @@ it('reads only the changed event or newly selected item across foreground and ba
   clear()
   expect(JSON.parse(alerts.summary().explore)).toEqual(summary)
   expect(reads()).toEqual({ turns: 200, ends: 200, requests: 0 })
+})
+
+const registration = { pushToken: 'ab'.repeat(32), pushSubscription: randomUUID().toUpperCase() }
+
+it('checks only named Home candidates and lets one path deliver each new request', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const board = boardProjection(db, () => ({}))
+  const named = vi.spyOn(board, 'homeRuns')
+  const home = vi.spyOn(board, 'home')
+  const sendPush = vi.fn(async (_message: unknown, _signal: AbortSignal) => 200)
+  let shown = true
+  let enabled = true
+  const alerts = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => enabled,
+    providerShown: () => shown, sendPush }, 'phone')
+  onTestFinished(() => alerts.stopPush?.())
+  const ids = [h.runId]
+  const change = () => {
+    board.changed({ kind: 'sessions', runIds: ids })
+    alerts.changed(ids)
+  }
+  const ask = (id: string) => h.agent.emit(h.runId, { type: 'request.opened', kind: 'question',
+    prompt: { text: 'Private question' }, providerRequestId: id })
+  ask('baseline')
+  change()
+  alerts.foreground({ ...registration, pushToken: 'invalid' })
+  change()
+  expect(named).not.toHaveBeenCalled()
+  const initial = JSON.parse(alerts.foreground(registration).explore)
+  expect(initial).toMatchObject({ registeredDevice: true, available: true, needsYou: 1 })
+  home.mockClear()
+  alerts.changed([])
+  expect(named).not.toHaveBeenCalled()
+  change()
+  expect(sendPush).not.toHaveBeenCalled()
+  ask('second')
+  board.changed({ kind: 'outside', listOnly: true })
+  const sql = vi.spyOn(StatementSync.prototype, 'all')
+  change()
+  const reads = sql.mock.contexts.filter(s => (s as StatementSync).sourceSQL.includes('approval.id AS approval_id'))
+  sql.mockRestore()
+  expect(reads).toHaveLength(1)
+  expect((reads[0] as StatementSync).sourceSQL).toContain('WHERE r.id IN')
+  change()
+  expect(named.mock.calls).toEqual([[ids], [ids], [ids]])
+  expect(home).not.toHaveBeenCalled()
+  expect(sendPush).toHaveBeenCalledTimes(1)
+  const item = JSON.parse(alerts.summary().explore).items[0]
+  expect(item.push).toBe('pending')
+  expect(sendPush.mock.calls[0]![0]).toEqual({ token: registration.pushToken, subscription: registration.pushSubscription,
+    key: item.key, event: item.event })
+  await Promise.resolve()
+  expect(JSON.parse(alerts.summary().explore).items[0].push).toBe('sent')
+  const restarted = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => true, sendPush }, 'phone')
+  expect(JSON.parse(restarted.foreground({}).explore).items[0].push).toBe('sent')
+  restarted.foreground(registration)
+  restarted.changed(ids)
+  restarted.stopPush?.()
+  expect(sendPush).toHaveBeenCalledTimes(1)
+  expect(db.prepare("SELECT id, hash FROM mobile_receipts WHERE id LIKE 'push:%'").all())
+    .toEqual([{ id: 'push:' + item.event, hash: item.event }])
+  h.agent.emit(h.runId, { type: 'request.closed', providerRequestId: 'second' })
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(1)
+  shown = false
+  ask('hidden')
+  change()
+  shown = true
+  board.changed({ kind: 'sessions', runIds: ids })
+  alerts.summary()
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(1)
+  sendPush.mockResolvedValueOnce(503)
+  ask('failed')
+  change()
+  await Promise.resolve()
+  expect(JSON.parse(alerts.summary().explore)).toMatchObject({ failedPush: true })
+  expect(JSON.parse(alerts.summary().explore).items[0].push).toBeUndefined()
+  expect(sendPush).toHaveBeenCalledTimes(2)
+  enabled = false
+  named.mockClear()
+  change()
+  enabled = true
+  alerts.foreground({})
+  expect(sendPush.mock.calls[0]![1].aborted).toBe(true)
+  change()
+  expect(named).not.toHaveBeenCalled()
+})
+
+it('expires push separately from Live Activity and drops outstanding sends on replacement', async () => {
+  const h = await setup()
+  const board = boardProjection(h.deps.db, () => ({}))
+  const sendPush = vi.fn(async (_message: unknown, _signal: AbortSignal) => 200)
+  const alerts = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => true, sendPush }, 'peer')
+  onTestFinished(() => alerts.stopPush?.())
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  alerts.foreground(registration)
+  const request = (id: string) => {
+    h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId: id })
+    board.changed({ kind: 'sessions', runIds: [h.runId] })
+    alerts.changed([h.runId])
+  }
+  request('one')
+  alerts.foreground({ ...registration, pushToken: 'cc'.repeat(40) })
+  expect(sendPush.mock.calls[0]![1].aborted).toBe(true)
+  request('two')
+  expect(sendPush).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+  expect(sendPush.mock.calls[1]![1].aborted).toBe(true)
+  request('three')
+  expect(sendPush).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(alerts.summary().explore).registeredDevice).toBe(false)
 })

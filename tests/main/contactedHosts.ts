@@ -20,6 +20,8 @@ export interface ContactedHost {
 
 export const CONTACTED_HOSTS: ContactedHost[] = [
   { host: 'agentclientprotocol.com', for: 'Copilot Agent mode identifier, never requested', content: false },
+  { host: 'api.push.apple.com', for: 'Optional iPhone push alerts for requests for input', content: false, site: 'Apple push' },
+  { host: 'api.sandbox.push.apple.com', for: 'iPhone push alerts for development builds', content: false, site: 'Apple push' },
   { host: 'api.github.com', for: 'Plugin repository and release checks and archive requests', content: false, site: 'api.github.com' },
   { host: 'release-assets.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'release-assets.githubusercontent.com' },
   { host: 'objects.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'objects.githubusercontent.com' },

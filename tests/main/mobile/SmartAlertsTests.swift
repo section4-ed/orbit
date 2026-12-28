@@ -25,6 +25,7 @@ import Foundation
     }
 
     @MainActor static func main() async throws {
+        try pushAndPoll()
         try transitionsAndRelaunch()
         suppressionAndStaleness()
         timestampedTransitions()
@@ -34,6 +35,40 @@ import Foundation
         try wireCompatibility()
         try reminderAndAgentTransitions()
         print("Smart Alerts checks passed")
+    }
+
+    private static func pushAndPoll() throws {
+        let session = UUID()
+        let info = ["orbit": first, "event": second, "subscription": session.uuidString]
+        let notification = AttentionPush(info)!
+        // Cross-check the Mac's JSON pair digest with a synthetic public key and Home card.
+        var routed = info
+        routed["orbit"] = "8f74c8d5469fe7962279c0f7ab5d334f97c55cd133a6128b06b12ca6d93c9c33"
+        let push = AttentionPush(routed)!
+        let peer = "nodekey:" + String(repeating: "a", count: 64)
+        precondition(push.isViewing(peer: peer, session: "example:card"))
+        precondition(!push.isViewing(peer: peer, session: "another:card"))
+        precondition(notification.matches(session) && !notification.matches(nil) && !notification.matches(UUID()))
+        precondition(AttentionPush(["orbit": "file:///private", "event": second, "subscription": session.uuidString]) == nil)
+        var history = SmartAlertHistory()
+        precondition(deliver(&history, summary([]), at: now).isEmpty)
+        func poll(_ event: String, _ status: String, _ time: TimeInterval) throws -> [SmartAlert] {
+            let json = """
+            {"working":0,"needsYou":1,"completed":0,"failed":0,"items":[
+              {"key":"\(first)","state":"needsYou","event":"\(event)","push":"\(status)"}]}
+            """
+            let sample = try SmartAlertSummary.decode(json)
+            if event == second { precondition(notification.receipt == sample.items?.first?.receipt) }
+            return deliver(&history, sample, at: now + time)
+        }
+        let pending = try poll(second, "pending", 1)
+        let accepted = try poll(second, "sent", 2)
+        let reconnect = try poll(second, "", 3)
+        precondition(pending.isEmpty && accepted.isEmpty && reconnect.isEmpty)
+        let waiting = try poll(third, "pending", 4)
+        let failed = try poll(third, "", 5)
+        let replay = try poll(third, "", 6)
+        precondition(waiting.isEmpty && failed == [SmartAlert(kind: .needsYou, link: first)] && replay.isEmpty)
     }
 
     private static func transitionsAndRelaunch() throws {

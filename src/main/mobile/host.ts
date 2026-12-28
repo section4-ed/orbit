@@ -114,6 +114,12 @@ export class MobileHost {
   private grant?: Grant
   // Lets turning controls off stop the current connection's status helper.
   private endStatus?: () => void
+  private alerts?: ReturnType<typeof mobileAlerts>
+
+  sessionsChanged(ids: string[]) {
+    this.alerts?.changed(ids)
+  }
+
   // A cancelled pairing window left open on its notice.
   private notice?: Pipe
   get interactive() {
@@ -151,6 +157,7 @@ export class MobileHost {
     if (!enabled) {
       cancelMobileSearch(this.deps.db)
       dropWaitingFollowUps(this.deps.db)
+      this.alerts?.stopPush?.()
       this.endStatus?.()
     }
     this.attempt++
@@ -161,6 +168,8 @@ export class MobileHost {
     this.cancelRetry()
     cancelMobileSearch(this.deps.db)
     dropWaitingFollowUps(this.deps.db)
+    this.alerts?.stopPush?.()
+    this.alerts = undefined
     this.grant = undefined
     this.closeNotice()
     const close = this.close
@@ -317,6 +326,7 @@ export class MobileHost {
       void pipe.closed.then(fail)
       const display = mobileDisplay(deps)
       const alerts = grant.target === 'home' ? mobileAlerts(deps, grant.peer, display, () => this.extended ? deps.reminderRevision?.() : undefined) : undefined
+      this.alerts = alerts
       const handle = grant.target === 'home' ? mobileHome(deps, grant.peer, active, display) : mobileRun(this.deps, grant.target, grant.peer, active)
       for await (const line of pipe.lines) {
         if (!active()) return
@@ -329,7 +339,8 @@ export class MobileHost {
           result = { status: 'denied' }
           if (peer === grant.peer) {
             if (request.action === 'unsubscribe') {
-              stopStatus()
+              alerts.stopPush?.()
+              if (request.pushOnly !== true) stopStatus()
               result = { status: 'ok' }
             } else if (request.action === 'summary' && !this.interactive) {
               // The answer a paired phone gets for any control while controls are off.

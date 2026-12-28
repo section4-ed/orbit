@@ -97,6 +97,10 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
       }
       return layout
     },
+    homeRuns(ids: string[]) {
+      reader.named('runs', ids, true)
+      return ids.flatMap(id => candidates.get(id) ?? [])
+    },
     home(includeDone = false) {
       const rows = reader.read()
       const byRow = (a: HomeEntry, b: HomeEntry) => compareBoardRows(a.row, b.row)

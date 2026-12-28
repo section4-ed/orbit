@@ -1156,7 +1156,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const stopBroadcasts = onBroadcast((e) => {
     if (e.kind === 'notifications') reminderRevision++
     if (!directBoardChanges.has(e)) board.changed(e)
-    if (e.kind === 'sessions') wakeFollowUps(db, e.runIds)
+    if (e.kind === 'sessions') {
+      wakeFollowUps(db, e.runIds)
+      if (e.runIds?.length) mobile?.sessionsChanged(e.runIds)
+    }
     if (e.kind === 'thread' && e.key.startsWith('run:')) wakeFollowUps(db, [e.key.slice(4)])
     if (e.kind === 'settings') wakeFollowUps(db)
     cardEvents.changed(e)

@@ -120,7 +120,7 @@ function visibleProviders(deps: MobileDeps, includeCopilot = false) {
     : deps.providerShown?.(provider) !== false)
 }
 
-function canShow(deps: MobileDeps, includeCopilot: boolean) {
+export function canShow(deps: MobileDeps, includeCopilot: boolean) {
   const visible = new Set<Provider>(visibleProviders(deps, includeCopilot))
   return (run: Run, own: ExternalSession | null) =>
     visible.has(run.provider) && targetOf(run, true, includeCopilot) && !heldOnBoard(deps, run, own)

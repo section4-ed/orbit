@@ -78,8 +78,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).
   The Mac pairing mark stops while its window is hidden and resumes once per return
   (`tests/main/mobile/PairingTests.swift`).
-  The Home eclipse uses the board clock and stays still while hidden or covered. Count glow changes and timers
-  (`tests/renderer/HomeSky.test.tsx`).
+  The shared page eclipse uses the board clock and stays still while hidden or covered. Count glow changes and timers
+  (`tests/renderer/OrbitSky.test.tsx`, `tests/renderer/App.test.tsx`).
   Workday and hour edits update the ratio without scanning sessions. A time zone change can move the week boundary
   (`tests/main/hours.test.ts`, `tests/renderer/useBridgeRead.test.tsx`,
   `tests/renderer/RatioChip.test.tsx`).

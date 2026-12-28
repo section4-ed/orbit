@@ -8,7 +8,10 @@
     radial-gradient(ellipse at 92% 100%, color-mix(in srgb, var(--fg-accent-blue) 8%, transparent), transparent 45%);
 }
 
-.page::before, .page::after {
+.page::before {
+  top: -11vw;
+  left: -17vw;
+  color: var(--fg-accent-lilac);
   content: '';
   position: fixed;
   pointer-events: none;
@@ -20,8 +23,6 @@
   opacity: .1;
   transform: rotate(-32deg);
 }
-.page::before { top: -11vw; left: -17vw; color: var(--fg-accent-lilac); }
-.page::after { bottom: -11vw; right: -17vw; color: var(--fg-accent-blue); }
 
 .panel {
   position: relative;

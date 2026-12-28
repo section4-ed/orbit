@@ -12,7 +12,7 @@ import { errorMessage } from '../shared/errors'
 import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold, type BoardProps } from './board/Board'
 import { PreviousPosition } from './board/PreviousWork'
-import { HomeSky } from './board/HomeSky'
+import { OrbitSky } from './OrbitSky'
 import { useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
 import { SessionLinkCheck, SessionNames } from './sessionNames'
@@ -171,7 +171,6 @@ function StartDock({
   placeholder = 'Ask Claude, Codex, Gemini or Copilot to do anything',
   dockRef,
   blocked,
-  decoration,
   composerContext,
   children,
 }: {
@@ -181,7 +180,6 @@ function StartDock({
   placeholder?: string
   blocked?: string
   dockRef?: Ref<HTMLDivElement>
-  decoration?: ReactNode
   composerContext?: ReactNode
   children: ReactNode
 }) {
@@ -194,7 +192,6 @@ function StartDock({
     <div className={styles.boardView}>
       <div className={styles.boardScroll}>{children}</div>
       <div ref={dockRef} className={composerStyles.dock}>
-        {decoration}
         <div className={styles.measure}>{composerContext}{composer}</div>
       </div>
     </div>
@@ -911,6 +908,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen, terminalTarget, capabilityLanding, shownKey, finishTerminalFocus,
     family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
+  const sky = <OrbitSky clockAt={projection.clockAt} />
   const footer = !hasComposer(view)
   const cleanup = view.kind === 'board' || view.kind === 'for-you' ? orbit.taskCleanup : undefined
   const usageCorner = useMemo(() => (
@@ -1086,7 +1084,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             <main className={styles.area} ref={mainRef} tabIndex={-1}>
               {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
               <Covered.Provider value={covered}>
-                <div className={styles.content} {...coverProps(covered)}>
+                <div className={styles.content} data-footer={footer || undefined} {...coverProps(covered)}>
                   {!covered && shellLines}
                   {!viewReady ? (
                     waitingFor && (
@@ -1255,7 +1253,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'session' ? (
                     sessionPane
                   ) : (
-                    <StartDock key="board" decoration={<HomeSky clockAt={projection.clockAt} />} mode={startMode} draft={homeDraft} voice={bridge}>
+                    <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         {...sessionCards}
                         clockAt={projection.clockAt}
@@ -1287,10 +1285,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 </div>
                 {/* Keep the footer laid out under Settings so the view retains its scroll position. */}
                 {viewReady && usageCorner}
+                {viewReady && sky}
               </Covered.Provider>
               {settingsSection !== null && (!asking || agents.onboarded) && (
                 // Recovery keeps Settings mounted. First-run Settings waits for setup to finish writing its defaults.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>
+                  {!asking && sky}
                   {shellLines}
                   <SettingsPage
                     onChange={bridge.onChange}
@@ -1317,6 +1317,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {/* Setup covers the view (and Settings) the way Settings covers the view. */}
               {setupShown && (
                 <div className={styles.setupLayer}>
+                  {sky}
                   {shellLines}
                   <SetupPage saveSchedule={bridge.shifts.saveSchedule} approvalHook={bridge.approvalHook} inApplications={bridge.inApplications} state={setupShown} settings={bridge.settings} navigation={orbit} />
                 </div>

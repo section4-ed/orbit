@@ -1,7 +1,7 @@
 import { memo, useId, useLayoutEffect, useRef } from 'react'
-import { useDocumentVisible } from '../state/attended'
-import { useCovered } from '../state/covered'
-import styles from './HomeSky.module.css'
+import { useDocumentVisible } from './state/attended'
+import { useCovered } from './state/covered'
+import styles from './OrbitSky.module.css'
 
 // Local hours. The glow blends between adjacent colors over two hours, then holds.
 const phases = [
@@ -19,8 +19,8 @@ function glowAt(clockAt: number): string {
   return `color-mix(in oklab, var(--${from}), var(--${to}) ${100 * (hour - start) / (end - start)}%)`
 }
 
-/** Home shares the board's minute tick. No animation, theme subscription or separate timer. */
-export const HomeSky = memo(function HomeSky({ clockAt }: { clockAt: number }) {
+/** Every page shares the board's minute tick. No animation, theme subscription or separate timer. */
+export const OrbitSky = memo(function OrbitSky({ clockAt }: { clockAt: number }) {
   const visible = useDocumentVisible()
   const covered = useCovered()
   return <Eclipse glow={visible && !covered ? glowAt(clockAt) : null} />

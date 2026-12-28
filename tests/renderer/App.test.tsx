@@ -161,7 +161,7 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: destination })).toBeVisible()
   })
 
-  it('keeps one decorative sky on Home and pauses it behind Settings or a hidden window', async () => {
+  it('shares one sky across pages and pauses it behind Settings or a hidden window', async () => {
     await renderHome()
     const sky = () => document.querySelectorAll('[aria-hidden="true"][data-paused]')
     expect(sky()).toHaveLength(1)
@@ -169,9 +169,13 @@ describe('App', () => {
     expect(layer).toHaveAttribute('data-paused', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     expect(layer).toHaveAttribute('data-paused', 'true')
+    const active = () => document.querySelectorAll('svg[data-paused="false"]')
+    expect(active()).toHaveLength(1)
+    expect(active()[0]).not.toBe(layer)
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     try {
       fireEvent(document, new Event('visibilitychange'))
+      expect(active()).toHaveLength(0)
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
       expect(layer).toHaveAttribute('data-paused', 'true')
     } finally {
@@ -181,7 +185,15 @@ describe('App', () => {
     expect(layer).toHaveAttribute('data-paused', 'false')
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
-    expect(sky()).toHaveLength(0)
+    expect(sky()).toHaveLength(1)
+    expect(active()[0]).toBe(layer)
+    fireEvent.click(screen.getByRole('tab', { name: 'Sites' }))
+    await screen.findByRole('heading', { name: 'Sites' })
+    expect(active()[0]).toBe(layer)
+    await backHome()
+    await openCard()
+    expect(sky()).toHaveLength(1)
+    expect(active()[0]).toBe(layer)
   })
 
   it('shows the eclipse without reading the retired background preference', async () => {

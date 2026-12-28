@@ -86,6 +86,13 @@
   padding: var(--padding-3xl);
 }
 
+/* Keep the eclipse visible when a section fills the right gutter. */
+@container settings (width < 1140px) {
+  .main {
+    margin-bottom: var(--padding-2xl);
+  }
+}
+
 /* One section at a readable measure. */
 .panel {
   display: flex;

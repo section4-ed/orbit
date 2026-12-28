@@ -34,6 +34,8 @@
 /* The content area: the view's scroller, and Settings over it in its own. */
 .area {
   --composer-measure: 800px;
+  container: page / inline-size;
+  isolation: isolate;
   position: relative;
   display: flex;
   flex: 1;
@@ -50,6 +52,11 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+/* Without a dock, keep the last row and opaque plugin views clear of the horizon. */
+.content[data-footer] {
+  margin-bottom: var(--padding-3xl);
 }
 
 .setupLayer {
@@ -71,6 +78,7 @@
 }
 
 .settingsLayer {
+  isolation: isolate;
   position: absolute;
   inset: 0;
   overflow: auto;

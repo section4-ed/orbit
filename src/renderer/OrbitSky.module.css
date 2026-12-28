@@ -8,8 +8,9 @@
   --night: color-mix(in oklab, oklch(from var(--fg-accent-blue) l .115 274) 58%, var(--bg-base));
   position: absolute;
   right: 0;
-  bottom: var(--band-height);
-  width: min(320px, (100% - var(--composer-measure)) / 2);
+  bottom: 0;
+  width: clamp(112px, (100% - var(--composer-measure)) / 2, 320px);
+  z-index: -1;
   color: color-mix(in oklab, var(--glow) 82%, var(--bg-base));
   pointer-events: none;
   opacity: .8;
@@ -20,12 +21,28 @@
   opacity: .64;
 }
 
+/* A shared terminal can leave a dock without a band. Follow its bottom edge
+   above the terminal, or the standalone footer on pages without a dock. */
+:global(main) > .sky {
+  bottom: anchor(--usage-band top, anchor(--prompt-dock bottom, anchor(--usage-footer top, 0px)));
+}
+
+/* Without a prompt, fit the glow in the shallow space above the footer or terminal. */
+:global(main:has([data-no-prompt], [data-subagent-open])) > .sky,
+:global(main) > [data-footer] ~ .sky {
+  max-width: 160px;
+}
+
 /* With no room beside the composer, sit along its top-right edge in the dock padding. */
-@container (width < 1040px) {
-  .sky {
+@container page (width < 1040px) {
+  :global(main) > .sky {
     right: var(--padding-2xl);
-    bottom: calc(100% - var(--padding-lg));
+    bottom: max(anchor(--usage-footer top, 0px), anchor(--prompt-dock top, 0px) - var(--padding-lg));
     width: 112px;
-    z-index: -1;
   }
+}
+
+/* The session's dock stays mounted behind a read-only conversation. */
+:global(main:has([data-subagent-open])) > .sky {
+  bottom: anchor(--usage-footer top, 0px);
 }

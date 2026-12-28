@@ -1,7 +1,7 @@
 import { fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Covered } from '../../src/renderer/state/covered'
-import { HomeSky } from '../../src/renderer/board/HomeSky'
+import { OrbitSky } from '../../src/renderer/OrbitSky'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -11,7 +11,7 @@ afterEach(() => {
 const local = (hour: number, minute = 0) => new Date(2026, 4, 1, hour, minute).getTime()
 
 it('uses local time for the glow and keeps a still, decorative eclipse in every phase', () => {
-  const { container, rerender } = render(<HomeSky clockAt={local(0)} />)
+  const { container, rerender } = render(<OrbitSky clockAt={local(0)} />)
   const sky = container.querySelector('svg')!
   expect(sky).toHaveAttribute('aria-hidden', 'true')
   expect(container.querySelector('canvas, animate, animateTransform')).toBeNull()
@@ -21,17 +21,17 @@ it('uses local time for the glow and keeps a still, decorative eclipse in every 
     [10, 'var(--morning), var(--day) 50%'], [14, 'var(--day)'], [17, 'var(--day), var(--dusk) 50%'],
     [18, 'var(--dusk)'], [20, 'var(--dusk), var(--night) 50%'], [23, 'var(--night)'],
   ] as const) {
-    rerender(<HomeSky clockAt={local(hour)} />)
+    rerender(<OrbitSky clockAt={local(hour)} />)
     expect(sky.style.getPropertyValue('--glow')).toContain(color)
     expect(sky.innerHTML).toBe(artwork)
   }
 })
 
-it.each(['hidden', 'covered'])('shares the board clock and writes only a changed glow after Home is %s', (pause) => {
+it.each(['hidden', 'covered'])('shares the board clock and writes only a changed glow after the page is %s', (pause) => {
   vi.useFakeTimers()
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   const view = (clockAt: number, covered = false) => (
-    <Covered.Provider value={covered}><HomeSky clockAt={clockAt} /></Covered.Provider>
+    <Covered.Provider value={covered}><OrbitSky clockAt={clockAt} /></Covered.Provider>
   )
   const { container, rerender, unmount } = render(view(local(12)))
   const sky = container.querySelector('svg')!

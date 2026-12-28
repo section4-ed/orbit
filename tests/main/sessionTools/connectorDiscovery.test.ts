@@ -77,6 +77,27 @@ it('keeps labels, account details and tools private, bounds pages and treats dup
   expect(await discoverConnectors(db, parent, { service: 'Private Account' }, source)).not.toContain('Private')
 })
 
+it('keeps independent Linear issue checks available without advertising a refused project write', async () => {
+  recordTrackerRefusal(db, 'codex', 'parent', 'project change')
+  const source = vi.fn<ConnectorSource>(async () => [{ name: 'Linear', tools: ['updateissue', 'updateproject', 'listissues'] }])
+  const lookup = async (operation: string) => JSON.parse(await discoverConnectors(db, child, { service: 'Linear', operation }, source))
+  expect((await lookup('updateproject')).access).toBe('denied')
+  expect((await lookup('linear.save_project')).access).toBe('denied')
+  expect(source).not.toHaveBeenCalled()
+  expect((await lookup('listissues')).matches[0].operation).toBe('listed')
+  const issue = await lookup('updateissue')
+  expect(issue.matches[0]).toMatchObject({ operation: 'listed', access: 'unverified' })
+  expect(issue.trackerRestriction).toContain('Check tracker_permissions for independent ticket work')
+  source.mockImplementationOnce(async () => {
+    recordTrackerRefusal(db, 'claude', 'child', 'ticket change')
+    return [{ name: 'Linear', tools: ['updateissue'] }]
+  })
+  expect((await lookup('updateissue')).access).toBe('denied')
+  expect((await lookup('save_issue')).access).toBe('denied')
+  expect((await lookup('updateproject')).access).toBe('denied')
+  expect(source).toHaveBeenCalledTimes(3)
+})
+
 it('stops a known tracker before loading custom project labels', async () => {
   recordTrackerRefusal(db, 'codex', 'parent')
   const reads = vi.spyOn(StatementSync.prototype, 'get')

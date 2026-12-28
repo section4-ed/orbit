@@ -107,9 +107,9 @@ const planSchema = { type: 'object', properties: planProperties, additionalPrope
  * 2026-12-07, agy 1.5.25), so its adapter appends the instructions to its system prompt.
  */
 const DISCOVERY =
-  `Discover Orbit features by task with ${CAPABILITIES_TOOL} if listed. ` +
-  'Use this provider’s tools and tool search for services. ' +
-  'Verify account, operation and permission. Stop on refusal. '
+  `Find Orbit features by task with ${CAPABILITIES_TOOL} if listed. ` +
+  'Use this provider’s tools and tool search. ' +
+  'Verify account, operation and permission. Stop refused actions. '
 
 export const INSTRUCTIONS =
   `Delegate with ${START_TOOL} and a self-contained prompt. ` +
@@ -558,7 +558,7 @@ const TOOLS = [
     description: 'When asked to change how Orbit works on this Mac, send all requested changes together as named arguments. ' +
       'Include at least one setting, e.g. {"delegation":"balanced","replies":"off"}. Omit settings the user did not request. ' +
       'Use a direct Mac composer turn in a top-level session. Orbit asks for confirmation before saving. Never retry a declined change. ' +
-      'tickets=automatic permits all six actions across sessions at configured destinations, including sharing conversation content and deleting tickets. For closure alone use completion=verified. Check tracker_permissions before writing.',
+      'tickets=automatic permits all six actions across sessions at configured destinations, including sharing conversation content, deleting tickets and managing an assigned Linear project. For closure alone use completion=verified. Check tracker_permissions before writing.',
     inputSchema: preferenceSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (request, { runId, args, signal }) => {

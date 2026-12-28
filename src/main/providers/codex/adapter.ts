@@ -1,7 +1,7 @@
 import { ToolCallLineReader } from '../../tickets/parse'
 import type { TicketFinds } from '../../../shared/tickets'
 import { McpProgress } from '../mcpProgress'
-import { DEFAULT_TRACKER_GUIDANCE, QUEUED_TRACKER_GUIDANCE, REFUSAL } from '../../tickets/policy'
+import { DEFAULT_TRACKER_GUIDANCE, queuedTrackerGuidance } from '../../tickets/policy'
 import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { ConnectorHint, OutgoingMessage } from '../types'
 import { resumeCommand, shellWord } from '../../../shared/runs'
@@ -588,7 +588,7 @@ interface Connection {
 // treat MCP and project instructions alone as untrusted. Keep Orbit's policy separate from typed text.
 const TICKET_LABEL = 'Orbit ticket workflow'
 export function ticketPolicyContext(guidance = DEFAULT_TRACKER_GUIDANCE, queued = false): UserInput {
-  if (queued && !guidance.startsWith(REFUSAL)) guidance = QUEUED_TRACKER_GUIDANCE
+  if (queued) guidance = queuedTrackerGuidance(guidance)
   const text = `<orbit_context>\n${TICKET_LABEL}\n\n${guidance}\n</orbit_context>`
   return { type: 'text', text, text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(text) }, placeholder: TICKET_LABEL }] }
 }

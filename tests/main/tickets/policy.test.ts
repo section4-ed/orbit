@@ -14,7 +14,7 @@ import type { SessionRef } from '../../../src/main/store/scans'
 import { setSetting } from '../../../src/main/store/settings'
 import { projectApproval } from '../../../src/main/tickets/projectApproval'
 import { trackerWrite } from '../../../src/main/tickets/trackerWrite'
-import { connectorRestriction, editableTrackerPolicy, projectIdentity, saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
+import { queuedTrackerGuidance, connectorRestriction, editableTrackerPolicy, projectIdentity, saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
 import { answerMcp } from '../../../src/main/sessionTools/mcp'
 
 const FOLDER = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-tracker-')))
@@ -108,6 +108,83 @@ describe('Tracker policy', () => {
     db.prepare('UPDATE tracker_provider_refusals SET operation = ?').run('untrusted payload')
     expect(runTrackerGuidance(db, child.id)).not.toContain('untrusted')
     expect(runTrackerGuidance(db, child.id)).toContain('stop the tracker operation')
+  })
+
+  it('continues verified issue tracking after a project refusal and accumulates further refusals across resumes and handoffs', async () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project change')
+    const resumed = fixtureRun(OWN)
+    const reply = runTrackerGuidance(db, resumed.id)
+    expect(reply).toContain('Recorded operation: project change')
+    expect(connectorRestriction(db, OWN, resumed.id)?.blocks('linear', 'read')).toBe(false)
+    expect(reply).toContain('Continue independent ticket tracking only')
+    expect(reply).toContain('Create tickets, Update tickets, Comment on tickets, Complete tickets.')
+    expect(reply).toContain('verify it shipped')
+    expect(reply).toContain('Never repeat a refused action or disclosure')
+    expect(reply).not.toMatch(/Edit project details|Delete tickets|Share conversation content|request_project_tracker_approval/)
+    const queued = queuedTrackerGuidance(reply)
+    expect(queued).toContain('Recorded operation: project change')
+    expect(queued).toContain('read tracker_permissions at execution')
+    expect(queued).not.toMatch(/Demo team|remaining permissions|Complete tickets/)
+    const prompt = vi.fn(async () => true)
+    await expect(projectApproval(db, () => true, prompt)(resumed.id, {})).rejects.toThrow('provider declined')
+    expect(prompt).not.toHaveBeenCalled()
+
+    const side = { provider: 'codex', nativeRef: 'independent-tickets' } as const
+    const child = fixtureRun(side, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    expect(codexTrackerGuidance(db, side.nativeRef, child.id)).toBe(reply)
+    for (let i = 0; i < 2; i++) recordTrackerRefusal(db, side.provider, side.nativeRef, 'comment')
+    recordTrackerRefusal(db, side.provider, side.nativeRef, 'ticket change')
+    const limited = runTrackerGuidance(db, child.id)
+    expect(limited).toContain('Recorded operation: project change')
+    expect(limited).toContain('Recorded operation: comment')
+    expect(limited).toContain('Recorded operation: ticket change')
+    expect(limited).toContain('remaining permissions are Create tickets.')
+    expect(limited).not.toMatch(/Update tickets|Comment on tickets|Complete tickets/)
+    expect(runTrackerGuidance(db, resumed.id)).toBe(reply)
+
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project deletion')
+    expect(runTrackerGuidance(db, child.id)).not.toContain('remaining permissions')
+    expect(runTrackerGuidance(db, child.id)).toContain('pending tracker changes in this session')
+  })
+
+  it.each(['ticket change', 'project change'])('does not infer other permissions from the first legacy refusal (%s)', first => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(sessionRefKey(OWN.provider, OWN.nativeRef), first)
+    expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'comment')
+    expect(runTrackerGuidance(db, run.id)).toContain('Recorded operation: ' + first)
+    expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
+    const hint = connectorRestriction(db, OWN, run.id)
+    expect(hint?.blocks('linear', 'createissue')).toBe(true)
+    expect(hint?.blocks('linear', 'updateissue')).toBe(true)
+    expect(hint?.blocks('linear', 'read')).toBe(true)
+  })
+
+  it('does not coerce a malformed refusal to an actionable text category', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(sessionRefKey(OWN.provider, OWN.nativeRef), Buffer.from('|project change'))
+    expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'comment')
+    expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
+  })
+
+  it('never revives restricted actions or ambiguous issue saves after a refusal', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    setSetting(db, 'tickets.completion', 'open')
+    saveTrackerPolicy(db, OWN, { rules: { comment: 'ask', update: 'deny' } })
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project change')
+    expect(runTrackerGuidance(db, run.id)).toContain('remaining permissions are Create tickets.')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, trackerWrite('linear.save_issue'))
+    saveTrackerPolicy(db, OWN, { rules: {} })
+    expect(runTrackerGuidance(db, run.id)).toContain('remaining permissions are Comment on tickets.')
+    setSetting(db, 'tickets.mode', 'off')
+    expect(runTrackerGuidance(db, run.id)).not.toContain('remaining permissions')
   })
 
   it('keeps a parent refusal effective while a child is still attaching to the provider', async () => {
@@ -232,6 +309,14 @@ describe('Tracker policy', () => {
     setSetting(db, 'tickets.mode', 'automatic')
     const guidance = codexTrackerGuidance(db, parent.nativeRef, active.id)
     expect(guidance).toContain('Manage tickets automatically')
+    expect(guidance).toContain('Only for the existing Linear project you manage for this work')
+    expect(guidance).toContain('the user authorizes ALLOW actions without further confirmation')
+    expect(guidance).toContain('Keep tracking work after unexpected errors')
+    expect(guidance).toContain('Recheck tracker_permissions and continue independent permitted tracking')
+    expect(guidance).toContain('ALLOW: Create milestones, Edit project details')
+    expect(guidance).toContain('organize issues, Post project updates and comments, Complete the project')
+    expect(guidance).toContain('Delete milestones and project updates')
+    expect(guidance).toContain('Creating or deleting a whole project requires separate authorization')
     expect(guidance).toContain('Before proposing or creating a Linear project, even to group tickets')
     expect(guidance).toContain('Search only there, including completed projects')
     expect(guidance).toContain('every plausible match, even one')
@@ -244,7 +329,45 @@ describe('Tracker policy', () => {
     const child = fixtureRun({ provider: 'gemini', nativeRef: 'project-child' }, FOLDER, sessionRefKey(parent.provider, parent.nativeRef))
     const stopped = runTrackerGuidance(db, child.id)
     expect(stopped).toContain('Recorded operation: project creation')
+    expect(stopped).toContain('Continue independent ticket tracking only')
     expect(stopped).not.toContain('Linear project')
+  })
+
+  it('applies inherited restrictions and completion choices to managed project actions independently', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    saveTrackerPolicy(db, OWN, { rules: { comment: 'ask', delete: 'deny', conversation: 'deny' } })
+    const child = fixtureRun({ provider: 'codex', nativeRef: 'worker' }, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    setSetting(db, 'tickets.completion', 'ask')
+    const guidance = runTrackerGuidance(db, child.id)
+    expect(guidance).toContain('ALLOW: Create milestones, Edit project details')
+    expect(guidance).toContain('ASK: Post project updates and comments, Complete the project')
+    expect(guidance).toContain('DENY: Share conversation content, Delete milestones and project updates')
+    setSetting(db, 'tickets.completion', 'open')
+    saveTrackerPolicy(db, OWN, { rules: { update: 'deny', create: 'ask' } })
+    const restricted = runTrackerGuidance(db, child.id)
+    expect(restricted).toContain('ASK: Create milestones.')
+    expect(restricted).toMatch(/DENY: Edit project details[^.]+, Complete the project/)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project change')
+    expect(runTrackerGuidance(db, child.id)).not.toContain('ALLOW:')
+  })
+
+  it('limits managed project permissions to verified automatic Linear sessions', () => {
+    const grant = 'Create milestones'
+    const identity = projectIdentity(FOLDER)!
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(runTrackerGuidance(db, run.id)).not.toContain(grant)
+    saveTrackerPolicy(db, scope, { rules: {}, destination: { kind: 'Jira', name: 'Example' } }, identity)
+    expect(runTrackerGuidance(db, run.id)).not.toContain(grant)
+    saveTrackerPolicy(db, scope, project, identity)
+    expect(runTrackerGuidance(db, run.id)).toContain(grant)
+    for (const mode of ['inherit', 'requested', 'ask', 'off']) {
+      setSetting(db, 'tickets.mode', mode)
+      expect(runTrackerGuidance(db, run.id)).not.toContain(grant)
+    }
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(run.id)
+    expect(runTrackerGuidance(db, run.id)).not.toContain(grant)
   })
 
   it('covers one-off Linear work and grouping existing tickets without granting creation', () => {
@@ -595,6 +718,7 @@ describe('Ticket workflow preferences', () => {
     expect(runTrackerGuidance(db, run.id)).toContain('confirm the project destination')
     expect(await request(run.id, args)).toContain(allActions)
     expect(confirm.mock.calls[0]![0]).toContain('delete tickets')
+    expect(confirm.mock.calls[0]![0]).toContain('manage their assigned project, its milestones and updates')
     expect(confirm.mock.calls[0]![0]).toContain('share conversation content')
     expect(trackerPolicy(db, scope)).toEqual({ destination: project.destination, rules: {} })
     expect(await request(run.id, { ...args, actions: ['update', 'close'] })).toContain(allActions)
@@ -772,6 +896,7 @@ describe('Ticket workflow preferences', () => {
       'use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL',
       'Never copy session_cost output or post cost estimates to a tracker',
       'explicitly requests the ticket action',
+      'Keep tracking work after unexpected errors',
     ]) expect(reply).toMatchObject({ result: { content: [{ text: expect.stringContaining(text) }] } })
     setSetting(db, 'tickets.mode', 'off')
     expect(runTrackerGuidance(db, active.id)).not.toContain('Linear project')

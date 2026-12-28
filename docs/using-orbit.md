@@ -118,9 +118,13 @@ On the Mac, a Linear badge identifies an issue the session created. A confirmed 
 
 In **Settings → How Orbit works → Project tickets**, set **External tickets** to **Manage automatically** to allow all sessions to create, update, comment on, complete and delete tickets, and share conversation content with each project’s configured tracker. This also applies if you already had **Manage automatically** selected. **Ticket completion** defaults to **Close once verified** in this mode. You can still choose **Ask before closing** or **Leave open**.
 
+With **Manage automatically**, a session can also edit the Linear project it manages for this work, organize issues, manage milestones and post project updates without asking again. Session restrictions and completion preferences apply to the project too. Creating or deleting an entire project requires separate authorization.
+
 Use **Choose project folder** to set or change a folder’s tracker and destination. A top-level session can also ask you to confirm a missing destination once. If an older destination was saved by path alone, choose **Confirm destination** to verify the folder before automatic access starts. Automatic access applies only to that destination and ends when you switch modes. **Follow project rules** uses saved approvals. Without them, routine actions require approval and sharing conversation content and deletion are denied.
 
-Use the shield beside a session’s title to restrict that session and its children. A replaced folder needs new approval. The provider still checks its own permissions. If it refuses an operation, stop. Project approval cannot clear the refusal.
+Use the shield beside a session’s title to restrict that session and its children. A replaced folder needs new approval. The provider still checks its own permissions. Project approval cannot clear a provider refusal.
+
+If an update fails, the session should check what changed and keep tracking the rest of the work. For example, if the provider declines a Linear project change, the session can still update and close issues at the verified destination when permitted. The declined operation and disclosure stay blocked across resumes and handoffs. If the refusal covers the tracker, its scope is unknown or an older version saved an incomplete refusal history, the session keeps progress and pending changes in the conversation.
 
 Orbit no longer uses a Linear API key or posts cost estimates to tickets. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
 

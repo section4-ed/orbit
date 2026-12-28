@@ -402,12 +402,15 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   it('captures a structured tracker denial on an otherwise successful turn without inspecting free text', async () => {
     const trackerRefused = vi.fn()
     const lines = loadClaudeFixture('simple').map(line => line.type !== 'result' ? line : {
-      ...line, permission_denials: [{ tool_name: 'Read' }, { tool_name: 'mcp__linear__create_project', tool_input: { private: true } }],
+      ...line, permission_denials: [
+        { tool_name: 'Read' }, { tool_name: 'mcp__linear__create_project', tool_input: { private: true } },
+        { tool_name: 'mcp__linear__save_issue', tool_input: { id: 'EXAMPLE-1' } },
+      ],
     })
     const { adapter, waitFor, types } = setup(lines, {}, {}, { trackerRefused })
     await adapter.start(cfg(), msg('Check a synthetic project'))
     await waitFor(() => types().includes('turn.completed'))
-    expect(trackerRefused.mock.calls).toEqual([['run-1', 'project creation']])
+    expect(trackerRefused.mock.calls).toEqual([['run-1', 'project creation'], ['run-1', 'ticket change']])
   })
 
   it('can_use_tool Write maps to approval', async () => {

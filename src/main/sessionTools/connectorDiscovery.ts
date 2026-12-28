@@ -74,7 +74,7 @@ export async function discoverConnectors(
   return JSON.stringify({
     provider, matches,
     nextPage: start + pageSize < names.length ? page + 1 : undefined,
-    trackerRestriction: restriction?.note,
+    trackerRestriction: restriction?.guidance,
     note: !list && matches[0]?.access === 'setup'
       ? 'This connector needs setup or has no callable tools. Check the provider’s configuration. Respect any refusal.'
       : verify,

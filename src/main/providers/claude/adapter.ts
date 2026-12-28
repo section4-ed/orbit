@@ -2345,10 +2345,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (Array.isArray(r.permission_denials)) {
       for (const denial of r.permission_denials) {
         const operation = isRecord(denial) && trackerWrite(denial.tool_name, { input: denial.tool_input })
-        if (operation) {
-          this.opts.trackerRefused?.(runId, operation)
-          break
-        }
+        if (operation) this.opts.trackerRefused?.(runId, operation)
       }
     }
     const { dropping, heldText, authFailed } = session

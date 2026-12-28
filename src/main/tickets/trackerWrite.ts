@@ -2,7 +2,7 @@ import { isRecord, isUuid } from '../../shared/guards'
 
 // Only these categories can leave an adapter or be read back into provider context.
 // Never persist a connector label, argument, account, error message or raw tool name.
-const operations = ['ticket creation', 'ticket change', 'ticket deletion', 'project creation', 'project change',
+const operations = ['ticket creation', 'ticket change', 'ticket save', 'ticket deletion', 'project creation', 'project change',
   'project deletion', 'comment', 'tracker approval', 'cost disclosure'] as const
 export type TrackerWrite = typeof operations[number]
 export const verifiedOperation = (value: string | null) => operations.find(operation => operation === value)
@@ -46,7 +46,8 @@ export function trackerWrite(name: unknown, context: { server?: unknown; connect
   // Claude can expose a managed issue tool under an opaque server UUID.
   const opaqueIssue = isUuid(tool.split('__')[1]) && /^mcp__[^_]+__(?:save|create|update|delete)_issue$/.test(tool)
   if (!tracker.test(namespace) && !opaqueIssue) return
-  if ((opaqueIssue || linear.test(namespace)) && compact.endsWith('saveissue') && isRecord(input)) {
+  if ((opaqueIssue || linear.test(namespace)) && compact.endsWith('saveissue')) {
+    if (!isRecord(input)) return 'ticket save'
     return typeof input.id === 'string' && input.id ? 'ticket change' : 'ticket creation'
   }
   if (linear.test(namespace)) {

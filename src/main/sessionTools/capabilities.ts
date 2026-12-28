@@ -15,7 +15,7 @@ import { inShift } from '../store/shifts'
 import { parentOf } from '../store/runs'
 import { isDelegatedWorker } from './delegation'
 import { getSetting } from '../store/settings'
-import { REFUSAL, trackerBlock } from '../tickets/policy'
+import { REFUSAL, SCOPED_REFUSAL, trackerBlock } from '../tickets/policy'
 
 const LIMIT = 5
 
@@ -135,7 +135,7 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
     },
   })
   if (restriction) {
-    answer.matches = answer.matches.filter(({ id }) => id !== 'linear-projects' && !(block && id === 'connectors'))
+    answer.matches = answer.matches.filter(({ id }) => id !== 'linear-projects' && !(block && block !== SCOPED_REFUSAL && id === 'connectors'))
     answer.note = restriction
   }
   return JSON.stringify(answer)

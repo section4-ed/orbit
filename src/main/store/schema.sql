@@ -1115,7 +1115,7 @@ CREATE TABLE IF NOT EXISTS tracker_run_folders (
 -- A provider refusal cannot be reset by changing Orbit settings or reconnecting a tracker.
 CREATE TABLE IF NOT EXISTS tracker_provider_refusals (
   session_key TEXT PRIMARY KEY,
-  operation TEXT -- Reviewed category only. Older refusals have no operation.
+  operation TEXT -- Each reviewed category starts with | except a legacy first entry. NULL means unscoped.
 );
 
 -- plugin_id holds the complete repository, owner and manifest key for each installation.

@@ -51,19 +51,22 @@ import Foundation
         let start = summary([item(second, .working, "a"), item(third, .working, "b")])
         precondition(history.observe(start, at: now).isEmpty)
         var generic = history
-        let hidden = generic.observe(sample, at: now + 2)
+        // Older Macs and sessions without titles still produce the same alerts and receipts.
+        var untitled = summary(sample.items!.map { item($0.key, $0.state, $0.event) })
+        untitled.reminders = sample.reminders
+        let hidden = generic.observe(untitled, at: now + 2)
         precondition(hidden.count == 3 && hidden.allSatisfy { $0.alert.sessionTitle == nil })
         var titled = history
-        let named = titled.observe(sample, at: now + 2, showTitles: true)
+        let named = titled.observe(sample, at: now + 2)
         precondition(named.map(\.requestKey) == hidden.map(\.requestKey))
         precondition(named.map(\.alert.sessionTitle) == ["Review outline", nil, "Draft agenda · Plan demo"])
         precondition(named[0].alert.link == first && named.last?.alert.link == nil)
         let stored = try JSONEncoder().encode(titled)
         precondition(!String(decoding: stored, as: UTF8.self).contains("Draft agenda"))
-        let single = history.observe(summary([sample.items![1]]), at: now + 1, showTitles: true)
+        let single = history.observe(summary([sample.items![1]]), at: now + 1)
         precondition(single.first?.alert == SmartAlert(kind: .completion(1), link: second, sessionTitle: "Draft agenda"))
         // A retry, new requests in other sessions and reminders all go quiet while using Orbit.
-        precondition(history.observe(sample, at: now + 2, foreground: true, showTitles: true).isEmpty)
+        precondition(history.observe(sample, at: now + 2, foreground: true).isEmpty)
         let saved = try JSONEncoder().encode(history)
         history = try JSONDecoder().decode(SmartAlertHistory.self, from: saved)
         precondition(history.observe(sample, at: now + 3).isEmpty)

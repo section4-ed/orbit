@@ -153,8 +153,7 @@ struct SmartAlertHistory: Codable, Equatable {
     private static let receiptLimit = 8192
 
     mutating func observe(_ summary: SmartAlertSummary, at now: Date, opening: String? = nil,
-                          requestedAt: Date? = nil, foreground: Bool = false,
-                          showTitles: Bool = false) -> [SmartAlertDelivery] {
+                          requestedAt: Date? = nil, foreground: Bool = false) -> [SmartAlertDelivery] {
         if let sampledAt, now < sampledAt { return [] }
         guard let items = summary.items else {
             previous = nil
@@ -198,18 +197,17 @@ struct SmartAlertHistory: Codable, Equatable {
                 }
             }
             retry[receipt] = retrySince ?? now
-            let title = showTitles ? item.title : nil
             switch item.state {
             case .needsYou:
                 let kind: SmartAlert.Kind = item.agent == true ? .agentAttention : .needsYou
-                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: kind, link: item.key, sessionTitle: title), receipts: [receipt]))
+                deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: kind, link: item.key, sessionTitle: item.title), receipts: [receipt]))
             case .failed:
                 deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: .failed, link: item.key), receipts: [receipt]))
             case .idle:
                 if let priorKey = completionKeys?[receipt] {
-                    priorCompletions[priorKey, default: []].append((item.key, receipt, title))
+                    priorCompletions[priorKey, default: []].append((item.key, receipt, item.title))
                 } else {
-                    completed.append((item.key, receipt, title))
+                    completed.append((item.key, receipt, item.title))
                 }
             case .working:
                 break
@@ -336,19 +334,18 @@ import UserNotifications
     static let shared = OrbitAlerts()
     private static let notificationPrefix = "orbit.smart."
     private static let storageKey = "orbitSmartUpdates"
+    private static let permissionNote = "Allow notifications for Orbit in iPhone Settings."
     private typealias Live = Activity<OrbitActivity>
 
     private struct Settings: Codable {
         var owner: Data?
         var notificationSession: UUID?
-        var notificationTitles: Bool?
         var live = false
         var liveStarted = false
         var history = SmartAlertHistory()
 
         mutating func setNotifications(_ enabled: Bool) {
             notificationSession = enabled ? UUID() : nil
-            notificationTitles = nil
             history = SmartAlertHistory()
         }
 
@@ -367,7 +364,6 @@ import UserNotifications
     }
 
     var notify: Bool { settings.notificationSession != nil }
-    var showTitles: Bool { notify && settings.notificationTitles == true }
     var live: Bool { settings.live }
     var wantsUpdates: Bool { notify || live }
     var unavailable = false
@@ -465,7 +461,7 @@ import UserNotifications
                 let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
                 guard current() else { return }
                 guard allowed else {
-                    note = "Allow notifications for Orbit in iPhone Settings."
+                    note = Self.permissionNote
                     return
                 }
             } catch {
@@ -481,20 +477,6 @@ import UserNotifications
             unregisterPush()
             clearNotifications()
             stopUpdates(device)
-        }
-    }
-
-    func setTitles(_ enabled: Bool, device: Device) {
-        guard notify, enabled != showTitles else { return }
-        invalidate()
-        settings.notificationTitles = enabled
-        if enabled {
-            pendingRemoval = nil
-        } else {
-            clearNotifications()
-            pendingRemoval = settings.owner
-            retryRemovalAt = .distantPast
-            removeUpdates(device)
         }
     }
 
@@ -548,31 +530,36 @@ import UserNotifications
         removeUpdates(device)
     }
 
-    private func summaryRequest(viewed: String? = nil, link: String? = nil, publicKey: String? = nil) -> Request {
-        Request(action: "summary", id: viewed, session: link, text: publicKey,
-                includeCopilot: true, pushToken: notify ? pushToken : nil,
-                pushSubscription: settings.notificationSession?.uuidString,
-                notificationTitles: showTitles ? true : nil)
+    private func notificationsAllowed() async -> Bool {
+        guard notify else { return false }
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        return [.authorized, .provisional, .ephemeral].contains(status)
+    }
+
+    private func summaryRequest(viewed: String?, link: String?, publicKey: String?, allowed: Bool) -> Request {
+        let subscription = allowed ? settings.notificationSession?.uuidString : nil
+        return Request(action: "summary", id: viewed, session: link, text: publicKey,
+                       includeCopilot: true, pushToken: subscription == nil ? nil : pushToken,
+                       pushSubscription: subscription, notificationTitles: subscription == nil ? nil : true)
     }
 
     private func removeUpdates(_ device: Device) {
         // Each request has its own stream. Send the opt-out immediately, even if the now-invalid
         // summary is still waiting for its reply. Never reopen an interactive connection while locked.
-        guard !showTitles, !removing, let owner = pendingRemoval,
+        guard !notify, !removing, let owner = pendingRemoval,
               Date() >= retryRemovalAt, device.online,
               device.credential.map({ alertDigest($0.address) }) == owner else { return }
         removing = true
         let attempt = revision
         retryRemovalAt = Date().addingTimeInterval(8)
         let current: @MainActor @Sendable () -> Bool = {
-            !self.showTitles && self.revision == attempt && self.pendingRemoval == owner &&
+            !self.notify && self.revision == attempt && self.pendingRemoval == owner &&
                 device.credential.map({ alertDigest($0.address) }) == owner
         }
         Task {
             defer { removing = false }
             guard current() else { return }
-            // When only titles changed, keep the existing registration for generic pushes.
-            let request = notify ? summaryRequest() : Request(action: "unsubscribe", pushOnly: live)
+            let request = Request(action: "unsubscribe", pushOnly: live)
             if let result = try? await device.mobileRead(request, current: current),
                result.status == "ok", current() {
                 pendingRemoval = nil
@@ -632,10 +619,9 @@ import UserNotifications
         let now = Date()
         let attempt = revision
         let prefix = notificationPrefix
-        let titled = showTitles
         var history = settings.history
         let deliveries = notify ? history.observe(summary, at: now, opening: opening, requestedAt: requestedAt,
-                                                   foreground: foreground, showTitles: titled) : []
+                                                   foreground: foreground) : []
         await updateLive(summary, at: now, mayStart: foreground, saving: history)
         guard current(), revision == attempt, let prefix, notificationPrefix == prefix, let items = summary.items else { return }
         let center = UNUserNotificationCenter.current()
@@ -663,19 +649,19 @@ import UserNotifications
             center.removeDeliveredNotifications(withIdentifiers: Array(resolved))
         }
 
-        guard !deliveries.isEmpty || showing else { return }
-        let authorization = await center.notificationSettings().authorizationStatus
+        guard !deliveries.isEmpty else { return }
+        let allowed = await notificationsAllowed()
         guard current(), revision == attempt, notificationPrefix == prefix else { return }
-        guard [.authorized, .provisional, .ephemeral].contains(authorization) else {
+        guard allowed else {
             if pushToken != nil { unregisterPush() }
-            note = "Allow notifications for Orbit in iPhone Settings."
+            note = Self.permissionNote
             return
         }
         do {
             try await SmartAlertEnqueue.deliver(deliveries, prefix: prefix, enqueued: enqueued, current: {
                 current() && revision == attempt
             }, ownsPrefix: {
-                notificationPrefix == prefix && (!titled || showTitles)
+                notificationPrefix == prefix
             }, add: { id, alert in
                 let content = UNMutableNotificationContent()
                 content.title = alert.sessionTitle ?? "Orbit"
@@ -736,9 +722,18 @@ import UserNotifications
                 UIApplication.shared.applicationState == .active
         }
         guard current() else { return }
+        // iOS permission can change between launches even when the saved subscription is unchanged.
+        let allowed = await notificationsAllowed()
+        guard current() else { return }
+        if notify && !allowed {
+            if pushToken != nil { unregisterPush() }
+            note = Self.permissionNote
+        } else if note == Self.permissionNote {
+            note = ""
+        }
         let publicKey = StatusRefresh.prepare(owner: address)
         do {
-            let request = summaryRequest(viewed: viewed, link: link, publicKey: publicKey)
+            let request = summaryRequest(viewed: viewed, link: link, publicKey: publicKey, allowed: allowed)
             let result = try await device.mobileRead(request, current: current)
             guard current() else { return }
             // mobileRead has checked the authenticated connection, including after the reply.
@@ -765,13 +760,9 @@ import UserNotifications
                 return
             }
             let summary = try SmartAlertSummary.decode(json)
-            if notify, summary.available == true, pushToken == nil, Date() >= retryRegistration {
-                let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-                guard current() else { return }
-                if [.authorized, .provisional, .ephemeral].contains(authorization) {
-                    retryRegistration = Date().addingTimeInterval(60)
-                    UIApplication.shared.registerForRemoteNotifications()
-                }
+            if allowed, summary.available == true, pushToken == nil, Date() >= retryRegistration {
+                retryRegistration = Date().addingTimeInterval(60)
+                UIApplication.shared.registerForRemoteNotifications()
             }
             backgroundAvailable = wantsUpdates && result.address.map {
                 StatusRefresh.save(address: $0, owner: address)
@@ -830,18 +821,8 @@ struct AlertSettings: View {
                 } footer: {
                     Text(alerts.supportsSmart == false
                          ? SmartAlertSummary.unavailableNote(controlsOff: alerts.controlsOff)
-                         : "While you’re away, get alerts when a session finishes, stops unexpectedly or needs your input.")
+                         : "While you’re away, get alerts when a session finishes, stops unexpectedly or needs your input. Session titles can appear on your Lock Screen and are shared with Apple for push alerts.")
                         .foregroundStyle(theme.secondary)
-                }
-                if alerts.notify {
-                    Section {
-                        Toggle("Show Session Titles", isOn: Binding(
-                            get: { alerts.showTitles }, set: { alerts.setTitles($0, device: device) }
-                        )).listRowBackground(theme.surface)
-                    } footer: {
-                        Text("Titles can appear on your Lock Screen. Your Mac includes them in background updates and sends them to Apple for push alerts.")
-                            .foregroundStyle(theme.secondary)
-                    }
                 }
                 if alerts.wantsUpdates && alerts.supportsSmart == true {
                     Text(alerts.backgroundAvailable

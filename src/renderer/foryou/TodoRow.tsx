@@ -85,6 +85,7 @@ export function TodoRow({
 }: TodoRowProps) {
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
+  const restoreEditFocus = useRef(false)
   const naming = useInlineEdit('', (name) => void run(() => onNewGroup(todo.id, name)))
   const [pointerMenu, setPointerMenu] = useState<{ x: number; y: number } | null>(null)
   const more = useDropdown<HTMLButtonElement>()
@@ -172,13 +173,22 @@ export function TodoRow({
           )}
         </span>
         {!edit.editing ? (
-          <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
+          <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}
+            ref={button => {
+              if (!button || !restoreEditFocus.current) return
+              restoreEditFocus.current = false
+              button.focus({ preventScroll: true })
+            }}>
             <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
               {todo.text}
             </Text>
           </button>
         ) : (
-          <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps} />
+          <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps}
+            onKeyDown={event => {
+              if (event.key === 'Escape') restoreEditFocus.current = true
+              edit.inputProps.onKeyDown(event)
+            }} />
         )}
         <div className={styles.taskActions}>
           {open ? (

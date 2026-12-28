@@ -11,6 +11,7 @@ import { stmt, transaction } from '../store/sqlite'
 import { getMark, type Mark, type NewTodoInput, queueInput, setMark } from '../store/followups'
 import { USER_EVENTS, USER_MESSAGE } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
+import { intakeWasOn } from './intakeSettings'
 import { readForYouMode } from './settings'
 
 /** A queued turn's answer keeps at most this many characters, from the end (where the outcome usually is). */
@@ -143,12 +144,18 @@ function publishTurn(db: DatabaseSync, id: string, result: TurnResult): void {
 }
 
 /** The mark covers what was seen, including work old enough to skip or observed while Tasks was off. */
-function turnInputs(target: QueueTarget, history: ProviderHistory, previous: Mark | undefined, since: number | null, state?: AppState) {
+function turnInputs(
+  db: DatabaseSync, target: QueueTarget, history: ProviderHistory, previous: Mark | undefined, since: number | null,
+  observedAt: number, state?: AppState,
+) {
   const endings = endingsAfter(history, previous ?? NO_MARK)
   if (previous && !endings.length) return { mark: undefined, inputs: [] }
   const mark = markOf(endings.at(-1))
   if (since === null) return { mark, inputs: [] }
-  const fresh = previous ? endings : endings.filter(({ turn }) => Date.parse(turn.endedAt) >= since)
+  const fresh = endings.filter(({ turn }) => {
+    const at = Date.parse(turn.endedAt)
+    return (previous !== undefined || at >= since) && intakeWasOn(db, at, history.precision, observedAt)
+  })
   const inputs = fresh.map((ending, index): NewTodoInput => {
     const app = index === fresh.length - 1 && ending.index === history.turns.length - 1 ? state : undefined
     return {
@@ -172,8 +179,8 @@ export function publishObservedTurns(db: DatabaseSync, target: QueueTarget, hist
     const previous = getMark(db, target)
     if (previous === null) return
     const since = readForYouMode(db) === 'off' ? null : enabledAt(db)
-    const { inputs, mark } = turnInputs(target, history, previous, since, state)
     const queuedAt = Date.now()
+    const { inputs, mark } = turnInputs(db, target, history, previous, since, queuedAt, state)
     for (const input of inputs) {
       if (stmt(db, 'SELECT 1 FROM todo_inputs WHERE provider = ? AND native_ref = ? AND turn_key = ?')
         .get(input.provider, input.native_ref, input.turn_key)) continue
@@ -247,7 +254,7 @@ export async function prepareTurn(db: DatabaseSync, resultRef: string, readHisto
     }
   }
   const turns = history.turns.slice(0, boundary + 1)
-  const settled = turnInputs(target, { ...history, turns }, mark, since)
+  const settled = turnInputs(db, target, { ...history, turns }, mark, since, queuedAt)
   transaction(db, () => {
     const changed = stmt(db, 'UPDATE task_turn_results SET payload = ? WHERE id = ? AND payload = ?')
       .run(JSON.stringify({ inputs: settled.inputs, queuedAt } satisfies ReadyTurn), resultRef, row.payload)

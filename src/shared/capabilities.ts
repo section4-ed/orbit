@@ -33,13 +33,11 @@ export const CAPABILITIES = [
     'Compare with the last completed check in this managed conversation.', 'Use the same managed conversation and comparable evidence.',
     'A first or detached run may have no baseline. Check again after changing folder or model. Say when evidence is missing.', 'scope', ['managed-schedule', READ_TOOL, 'managed-triggers'], 2),
   feature('managed-triggers', 'Orbit', 'Run after another agent',
-    ['agent trigger', 'agent dependency', 'chain agents', 'output ready', 'run after another agent', 'run after an agent',
-      'briefing wait', 'wait for research', 'wait for the report', 'schedule dependency', 'after the report', 'after research',
-      'finishes start', 'when an agent finishes', ...MANAGED_TRIGGER_EXAMPLES].join('|'), 'agents',
+    'agent trigger|agent dependency|dependent agent|schedule dependency|agent output ready', 'agents',
     'Start a managed agent after a successful run of another agent, using its final answer.',
     `In Agents, open Manage triggers on the receiving agent. In a session, use ${EVENT_TOOLS.request} if listed and review the proposal in the composer. Both agents need approved plans in the same project.`,
     'The final answer goes to the receiving provider. Existing schedules run independently unless you review and pause them.',
-    'review', [EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule', 'managed-history', EVENT_TOOLS.list, EVENT_TOOLS.history], 2),
+    'review', [EVENT_TOOLS.catalog, EVENT_TOOLS.request, EVENT_TOOLS.verify, 'managed-schedule', 'managed-history', EVENT_TOOLS.list, EVENT_TOOLS.history, EVENT_TOOLS.sources, EVENT_TOOLS.explain], 3),
   feature('managed-schedule', 'Orbit', 'Schedule recurring checks', 'weekly checks daily routine weekday morning briefing repeat scheduled reports automation', 'agents',
     'Use a local Orbit Managed schedule and its conversation for recurring work.', agent,
     'Review the schedule before enabling it. Orbit must be running on this Mac.', 'review', ['managed-triggers', PLAN_TOOL, 'managed-history', REMINDER_TOOL], 2),
@@ -91,6 +89,14 @@ export const CAPABILITIES = [
     'Read the approved local events and their supported actions, including starting a managed agent and creating an Orbit notification.', running,
     'Catalog entries describe supported automation. Subscription setup, eligibility and delivery require separate checks. Sources are local to Orbit.',
     'none', ['managed-triggers', EVENT_TOOLS.list, EVENT_TOOLS.request, EVENT_TOOLS.verify]),
+  feature(EVENT_TOOLS.sources, tool, 'Find local event sources', 'event sources|eligible sources|trigger sources|what can trigger', 'agents',
+    'Find available sources for a public topic in this session’s project.', running,
+    'Check each page. A candidate still needs review before activation.',
+    'scope', ['managed-triggers', EVENT_TOOLS.catalog, EVENT_TOOLS.request]),
+  feature(EVENT_TOOLS.explain, tool, 'Explain an automation outcome', 'why did my automation fail|explain subscription|diagnose trigger|overlapping schedules|redundant schedules|duplicate schedules|missed handoff', 'agents',
+    'Compare source, delivery and receiving evidence for a saved link in this project.', running,
+    'An earlier delivery may belong to a different attempt. Missing evidence remains unknown.',
+    'scope', ['managed-triggers', EVENT_TOOLS.list, EVENT_TOOLS.history]),
   feature(EVENT_TOOLS.list, tool, 'List event subscriptions', 'event subscriptions|list subscriptions|show subscriptions|existing triggers|configured triggers|active subscriptions|find subscriptions', 'agents',
     'List existing event subscriptions within the caller’s managed-agent scope.', running,
     'A saved subscription provides configuration evidence. Check its current setup and delivery separately.',
@@ -186,32 +192,108 @@ const phraseStopWords = new Set([...stopWords, 'have', 'please', 'then'])
 const variants = new Map(Object.entries({
   agents: 'agent', events: 'event', actions: 'action', dependencies: 'dependency', schedules: 'schedule',
   subscriptions: 'subscription', triggers: 'trigger', reports: 'report', briefings: 'briefing',
-  waits: 'wait', waiting: 'wait', starts: 'start', starting: 'start',
+  results: 'result', outputs: 'output', answers: 'answer', tasks: 'task', shifts: 'shift',
+  chaining: 'chain', sequencing: 'sequence',
+  waits: 'wait', waiting: 'wait', starts: 'start', started: 'start', starting: 'start',
+  runs: 'run', running: 'run', fails: 'fail', failed: 'fail', ends: 'end', ended: 'end',
   finishes: 'finish', finished: 'finish', finishing: 'finish',
-  complete: 'finish', completes: 'finish', completed: 'finish', completion: 'finish',
+  complete: 'finish', completes: 'finish', completed: 'finish', completion: 'finish', succeeds: 'finish', succeeded: 'finish',
   subscribes: 'subscribe', subscribing: 'subscribe',
 }))
 const phraseWords = (tokens: string[]) => tokens.filter(word => word.length >= 3 && !phraseStopWords.has(word))
   .map(word => variants.get(word) ?? word)
+
+const agentWord = /\bagent\b/i
+const outputWord = '(?:output|report|result|answer|findings)'
+const output = new RegExp(`\\b${outputWord}\\b`, 'i')
+const outcome = /\b(?:(?:is|has|are|was|have) )?(done|finish|ready|end|fail)\b/i
+const negated = /\b(?:not|never|isnt|arent|wasnt|hasnt|havent|wont|doesnt|didnt)(?: yet)?$/i
+const receiver = /\b(?:agent|briefing|digest|newsletter|summary|writer|reviewer)$/i
+const label = /^(?:(?:the|my|our) )?(?:[a-z0-9]|[A-Z][\w-]*(?: [A-Z][\w-]*)*)$/
+const condition = /\b(?:as soon as|after|when|once|if)\b/i
+const start = /\b(?:start|launch|run|prepare|kick off|trigger) (.+)$/i
+const notify = /\b(?:notify|alert|ping|tell me|let me know|give me a heads up|send me a notification)\b/i
+const reuse = new RegExp(`\\b(?:use|reuse|consume) .*(?:\\bagent (?:final )?${outputWord}\\b|\\b${outputWord} (?:from|of|by) .*\\bagent\\b)`, 'i')
+
+function eventOutcome(clause: string) {
+  const state = outcome.exec(clause)
+  if (!state) return
+  const subject = clause.slice(0, state.index).trim()
+  if (subject && !negated.test(subject)) return { subject, failed: state[1].toLowerCase() === 'fail' }
+}
+
+function followsCompletion(target: string, source: string) {
+  const managedReceiver = receiver.test(target)
+  if (!managedReceiver && !label.test(target)) return false
+  if (managedReceiver && /^(?:(?:the|my|our) )?(?:research|(?:[\w-]+ ){0,3}report)$/i.test(source)) return true
+  const event = eventOutcome(source)
+  if (!event || event.failed) return false
+  const { subject } = event
+  return managedReceiver || agentWord.test(subject) || output.test(subject) || label.test(subject)
+}
+
+/** Match a source and action together. Names in the query are never resolved by discovery. */
+function automationIntent(query: string): string | undefined {
+  const text = (query.replace(/['’]/g, '').match(/[a-z0-9-]+/gi) ?? [])
+    .map(word => variants.get(word.toLowerCase()) ?? word).join(' ')
+  if (/\b(?:why|what happened)\b/i.test(text) && /\b(?:agent|automation|briefing|trigger|subscription|scheduled run)\b/i.test(text) &&
+      /\b(?:(?:not|never|fail to|didnt(?: \w+){0,5}) (?:run|start|fire)|missed (?:a |the |its )?run)\b/i.test(text))
+    return EVENT_TOOLS.explain
+
+  if (/\b(?:dont|do not|never) (?:notify|alert|tell|wait|start|launch|run|chain|use|send)\b/i.test(text)) return
+
+  const [before, after] = text.split(condition, 2).map(clause => clause.trim())
+  if (after) {
+    const laterNotice = notify.exec(after)
+    const source = notify.test(before) ? after : laterNotice ? after.slice(0, laterNotice.index) : ''
+    const event = eventOutcome(source)
+    if (event && (agentWord.test(event.subject) || (!event.failed &&
+        (receiver.test(event.subject) || /\b(?:report|shift|task)$/i.test(event.subject))))) return EVENT_TOOLS.request
+
+    const firstStart = start.exec(before)
+    const laterStart = start.exec(after)
+    if ((firstStart && followsCompletion(firstStart[1], after)) ||
+        (laterStart && followsCompletion(laterStart[1], after.slice(0, laterStart.index)))) return 'managed-triggers'
+  }
+
+  const handoff = /\b(?:feed|pass|pipe|route|send|forward|hand off) (.+?) (?:into|to|as input for) (.+)$/i.exec(text)
+  if (handoff && output.test(handoff[1]) && receiver.test(handoff[2])) return 'managed-triggers'
+  if (reuse.test(text) || /\b(?:chain|sequence) (?!of\b)(?:\w+ ){0,4}agent\b/i.test(text) ||
+      /\b(?:connect|link) (?:the )?(?:two|2|a pair of) (?:managed )?agent\b/i.test(text)) return 'managed-triggers'
+
+  const wait = /\bwait (for|until|till) (.+)$/i.exec(text)
+  if (wait) {
+    const [, relation, source] = wait
+    const event = eventOutcome(source)
+    if (relation.toLowerCase() === 'for' && receiver.test(text.slice(0, wait.index).trim()) &&
+        /^(?:(?:the|my|our) )?research$/i.test(source)) return 'managed-triggers'
+    if ((event && !event.failed && /\breport$/i.test(event.subject)) ||
+        (relation.toLowerCase() === 'for' && /\breport(?: from .+)?$/i.test(source))) return 'managed-triggers'
+  }
+
+  if (/\brun after (?:an?|another|the) agent\b/i.test(text)) return 'managed-triggers'
+}
 
 const index = CAPABILITIES.map(entry => {
   const title = words(entry.title)
   // Automation phrases carry intent. Individual words like “run” and “wait” do not.
   const phrases = isAutomationCapability(entry.id) ? entry.synonyms.split('|').map(phrase => {
     const tokens = phraseWords(words(phrase))
-    return { text: ` ${tokens.join(' ')} `, score: 4 * tokens.length + 2 }
+    return { text: ` ${tokens.join(' ')} `, score: 4 * tokens.length + 2, standalone: tokens.length === 1 }
   }) : []
   return { entry, title: new Set(title), titleText: title.join(' '), terms: new Set(words(entry.id + ' ' + entry.synonyms)), phrases }
 })
 
 /** Keep local ranking independent of tool presence. A missing prerequisite is itself useful information. */
 export function findCapabilities(topic: string): Capability[] {
-  const query = topic.slice(0, 512).trim().toLowerCase()
+  const input = topic.slice(0, 512).trim()
+  const query = input.toLowerCase()
   const tokens = words(query)
   const terms = new Set(tokens.filter(word => word.length >= 3 && !stopWords.has(word)))
   if (!terms.size) return []
   const queryText = tokens.join(' ')
   const phraseText = ` ${phraseWords(tokens).join(' ')} `
+  const automation = automationIntent(input)
   const eventCatalogQuery = publicTopic(query) || Object.hasOwn(EVENT_ACTIONS, query)
   // A provider project write is separate from browsing linked work or granting project access.
   const project = terms.has('linear') && (terms.has('project') || terms.has('projects'))
@@ -220,9 +302,12 @@ export function findCapabilities(topic: string): Capability[] {
   return index.map(({ entry, title, titleText, terms: aliases, phrases }) => {
     if (entry.id === query || titleText === queryText || (eventCatalogQuery && entry.id === EVENT_TOOLS.catalog))
       return { entry, score: Infinity }
+    if (entry.id === automation) return { entry, score: Number.MAX_SAFE_INTEGER }
     if (phrases.length) {
       let score = 0
-      for (const phrase of phrases) if (phraseText.includes(phrase.text)) score = Math.max(score, phrase.score)
+      for (const { text, standalone, score: weight } of phrases) {
+        if (standalone ? phraseText === text : phraseText.includes(text)) score = Math.max(score, weight)
+      }
       return { entry, score }
     }
     let score = tracker && entry.id === 'connectors' ? 4 : 0

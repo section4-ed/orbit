@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { eventSources } from '../../../src/main/automation/inspection'
 import { eventBus, listen } from '../../../src/main/automation/dispatch'
 import { sourceFolder } from '../../../src/main/automation/sources'
 import { directoryIdentity } from '../../../src/main/paths'
@@ -125,12 +126,17 @@ it('uses the task’s recorded execution folder and falls back after a failed at
   })
   subscribe('task.completed', source)
   subscribe('task.completed', source, other)
+  const candidates = (path: string) => eventSources(db, { folder: path, folderId: directoryIdentity(path)! },
+    'task.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries
   recordSend(db, id, 'sent', run.id, null)
+  expect(candidates(other)).toEqual([{ source }])
+  expect(candidates(folder)).toEqual([])
   expect(sourceFolder(db, 'task.completed', source)).toBe(other)
   expect(closeTodo(db, id, 'chad', 'closed')).toBe(true)
 
   reopenTodo(db, id, 'chad')
   setRunStatus(db, run.id, 'failed')
+  expect(candidates(folder)).toEqual([{ source }])
   expect(sourceFolder(db, 'task.completed', source)).toBe(folder)
   expect(closeTodo(db, id, 'chad', 'closed')).toBe(true)
   expect(eventBus(db).pending().map((delivery) => delivery.scope)).toEqual([directoryIdentity(other), directoryIdentity(folder)])
@@ -207,4 +213,77 @@ it('rolls back shift transitions when publication fails and emits on retry', () 
   db.exec('DROP TRIGGER fail_publication')
   expect(finishSettledRuns(db, 20)).toEqual([run.id])
   expect(eventBus(db).pending()).toHaveLength(2)
+})
+
+it('bounds task source checks and excludes mixed shifts, removed items and private content', () => {
+  const project = { folder, folderId: directoryIdentity(folder)! }
+  const first = task()
+  for (let i = 0; i < 24; i++) task()
+  for (let i = 0; i < 25; i++) setTaskGroupFolder(db, task().group, other)
+  const reads = countSourceReads(/LEFT JOIN runs sent/)
+  const page = eventSources(db, project, 'task.completed', Number.MAX_SAFE_INTEGER, () => undefined)
+  expect(page.entries).toHaveLength(24)
+  expect(reads()).toBe(24)
+  expect(eventSources(db, project, 'task.completed', page.nextCursor!, () => undefined).entries).toEqual([{ source: first.source }])
+  const candidate = item()
+  item(other)
+  createRun(db, NIGHT_GROUP_ID, null)
+  expect(eventSources(db, project, 'shift.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries).toEqual([])
+  expect(eventSources(db, project, 'shift.item.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries)
+    .toEqual([{ source: 'shift-item:' + candidate.id }])
+})
+
+it('seeks by project before resolving Task and Shift owners', () => {
+  const project = { folder, folderId: directoryIdentity(folder)! }
+  const local = task()
+  item()
+  const shift = createRun(db, NIGHT_GROUP_ID, null)
+  for (let i = 0; i < 40; i++) {
+    closeTodo(db, task().id, 'chad', 'closed')
+    item()
+    stopRun(db, createRun(db, NIGHT_GROUP_ID, null).id, 10)
+    setTaskGroupFolder(db, task().group, other)
+    item(other)
+    createRun(db, NIGHT_GROUP_ID, null)
+  }
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  for (const [topic, source] of [['task.completed', local.source], ['shift.completed', 'shift:' + shift.id]] as const) {
+    all.mockClear()
+    expect(eventSources(db, project, topic, Number.MAX_SAFE_INTEGER, () => undefined).entries).toEqual([{ source }])
+    const query = (all.mock.contexts[0] as StatementSync).sourceSQL
+    const args = all.mock.calls[0]
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(...args).map(row => String(row.detail))
+    expect(plan).toEqual([expect.stringMatching(/SEARCH active_event_sources USING INDEX event_sources_page .*rowid</)])
+    let visited = 0
+    db.function('count_candidate', value => { visited++; return value })
+    const counted = db.prepare(query.replace('|| id AS source', '|| count_candidate(id) AS source'))
+    expect(counted.all(...args)).toHaveLength(1)
+    expect(visited).toBe(1)
+    for (let i = 0; i < 55; i++) {
+      if (topic === 'task.completed') task()
+      else {
+        item()
+        createRun(db, NIGHT_GROUP_ID, null)
+      }
+    }
+    visited = 0
+    const page = counted.all(...args)
+    expect(page).toHaveLength(25)
+    expect(visited).toBe(25)
+    visited = 0
+    const next = counted.all(folder, page[23].cursor, 25)
+    expect(visited).toBe(25)
+    expect(next[0].source).toBe(page[24].source)
+  }
+})
+
+it('resolves run changes by linked source keys without scanning open tasks', () => {
+  for (let i = 0; i < 40; i++) task()
+  const sql = String(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'source_runs_insert'").get()!.sql)
+  const plans = [...sql.matchAll(/SELECT 'task',[^;]+?(?=ON CONFLICT)/g)].map(([query]) =>
+    db.prepare('EXPLAIN QUERY PLAN ' + query.replaceAll('new.id', '?')).all('unrelated').map(row => String(row.detail)))
+  expect(plans).toHaveLength(2)
+  expect(plans[0]).toContain('SEARCH t USING INDEX idx_todos_run (run_id=?)')
+  expect(plans[1]).toContain('SEARCH t USING INDEX idx_todos_source (source_provider=? AND source_ref=?)')
+  expect(plans[1]).toContain('SEARCH external_sessions USING INDEX idx_external_sessions_run (run_id=?)')
 })

@@ -182,11 +182,12 @@ export interface ManagedState {
 export const MANAGED_ACTIONS = ['configure', 'approve', 'enable', 'pause', 'run_now', 'revise', 'rename', 'archive', 'detach'] as const
 export type ManagedAction = (typeof MANAGED_ACTIONS)[number]
 export type ManagedDraft = Revision & { definition: AgentPlan }
+export type RevisionConnection = EventIntent & { id: string; subscriptionId: string; sourceName: string; targetName: string }
 export type ManagedRequest = {
   id: string
   action: ManagedAction
   event?: EventReview
-  disconnected?: Array<EventIntent & { id: string; subscriptionId: string; sourceName: string; targetName: string }>
+  disconnected?: RevisionConnection[]
   draft: ManagedDraft
   config: ManagedConfig | null
   moveFrom?: string

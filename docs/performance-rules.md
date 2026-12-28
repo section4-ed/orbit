@@ -98,7 +98,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
 - **Local event delivery follows subscriptions.** Match the project, source and topic by index. Keep one deadline
   for pending retries and no recurring event timer. Count scoped wakes, claims, exhausted intake retries and payload cleanup in
   `tests/main/automation/dispatch.test.ts`, source reads in `tests/main/store/automationSources.test.ts`,
-  turn preparation and deduplication in `tests/main/foryou/queue.test.ts`, and Plan reads and writes in
+  delayed off-mode endings and bounded history reads in `tests/main/foryou/queue.test.ts`,
+  rejected stale Calendar approvals before reading answers in `tests/main/managedRuns.test.ts` and
+  `tests/main/automation/calendar.test.ts`, turn preparation and deduplication in `tests/main/foryou/queue.test.ts`, and Plan reads and writes in
   `tests/main/automation/calendar.test.ts` and `tests/renderer/DayWorkspace.test.tsx`. Count fan-out and due lookups in `tests/main/localEvents.test.ts`,
   dispatch reservations and provider starts across restarts in `tests/main/store/taskGroups.test.ts` and
   `tests/main/taskGroups/orchestrate.test.ts`, resume and scoped source reads in `tests/main/managedRuns.test.ts`, and hidden editor refreshes in
@@ -148,7 +150,13 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `SmartAlertsTests.swift` and `ControlsTests.swift`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
-  Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
+  Count impact reads only on Save draft in `tests/renderer/ManagedAgents.test.tsx`.
+  Count at most 24 candidate checks per source page in `tests/main/sessionTools/managedPlans.test.ts`
+  and `tests/main/store/automationSources.test.ts`. “Seeks by project before resolving Task and Shift owners”
+  checks indexed reads across projects and history, including later pages. The active source index
+  backfills open work once, then updates with its owner in the same transaction. “Resolves run changes
+  by linked source keys without scanning open tasks” checks both write paths in the same suite. Count repeated intent lookups without provider
+  calls in `tests/main/sessionTools/capabilities.test.ts`. Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
   Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
 - **Composer work follows the edit and the destination.** Count Markdown lines, visible decorations and file

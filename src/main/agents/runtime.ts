@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Revision } from '../../shared/portableAgents'
 import { isAutomationProvider, type ChangeEvent } from '../../shared/types'
 import type { HousekeeperJobs, HousekeeperSource } from '../housekeeper-jobs'
@@ -7,6 +8,7 @@ import { slackScreen } from '../managedSlack'
 import { PortableAgents } from '../portableAgents'
 import { ManagedAgentConversation } from '../sessionTools/managedAgents'
 import type { SessionsDeps } from '../sessions'
+import { onRollback, transaction } from '../store/sqlite'
 import { recoverPlanHandoffs } from './instructionUpgrade'
 import { upgradeManagedPlans } from './planUpgrade'
 
@@ -59,9 +61,21 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
     portable,
     runs,
     conversation,
-    saveAgent(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string) {
-      const draft = portable.save(raw, previous, imported, sourceRunId, templateKey)
-      if (previous) runs.draftSaved(draft.id)
+    saveImpact(previous: Revision) {
+      portable.current(previous)
+      return runs.revisionImpact(previous.id)
+    },
+    saveAgent(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string, reviewedImpact: unknown = []) {
+      const draft = previous === undefined ? portable.save(raw, undefined, imported, sourceRunId, templateKey)
+        : transaction(sessions.db, () => {
+          const impact = runs.revisionImpact(previous.id)
+          if (!isDeepStrictEqual(impact, reviewedImpact))
+            throw new Error('Connections changed. Choose Save draft to review them again.')
+          const saved = portable.save(raw, previous, imported, sourceRunId, templateKey)
+          onRollback(sessions.db, () => portable.rollbackRevision(saved))
+          runs.draftSaved(saved.id)
+          return saved
+        })
       broadcast({ kind: 'portable', savedId: draft.id })
       return draft
     },

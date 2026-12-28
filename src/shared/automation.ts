@@ -41,6 +41,8 @@ export interface EventReview extends EventIntent {
 
 export const EVENT_TOOLS = {
   catalog: 'orbit_events',
+  sources: 'list_event_sources',
+  explain: 'explain_event_subscription',
   list: 'list_event_subscriptions',
   request: 'request_event_subscription',
   verify: 'verify_event_subscription',

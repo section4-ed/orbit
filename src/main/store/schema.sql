@@ -143,10 +143,12 @@ CREATE TABLE IF NOT EXISTS managed_attempts (
   at INTEGER NOT NULL,
   trigger TEXT NOT NULL,
   audience TEXT,
+  report_gate TEXT,
   outcome TEXT NOT NULL,
   run_id TEXT,
   message_seq INTEGER,
   after_seq INTEGER,
+  dispatch_token TEXT,
   failure TEXT,
   provider TEXT,
   model TEXT
@@ -1037,6 +1039,7 @@ CREATE TABLE IF NOT EXISTS shift_items (
   -- gone. Null until then, a branch holding work held nowhere else included.
   tidied_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_event_sources_shift_items ON shift_items(folder) WHERE removed_at IS NULL AND (phase IS NULL OR phase IN ('waiting','working','needs_you','checking'));
 CREATE INDEX IF NOT EXISTS shift_items_group ON shift_items(group_id);
 CREATE INDEX IF NOT EXISTS shift_items_shift_run ON shift_items(shift_run_id);
 CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
@@ -1127,6 +1130,7 @@ CREATE TABLE IF NOT EXISTS tracker_run_folders (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
   directory TEXT -- NULL after a confirmed change, distinct from a run started before folder tracking
 );
+CREATE INDEX IF NOT EXISTS idx_event_sources_tracker_run_folders ON tracker_run_folders(directory);
 
 -- A provider refusal cannot be reset by changing Orbit settings or reconnecting a tracker.
 CREATE TABLE IF NOT EXISTS tracker_provider_refusals (

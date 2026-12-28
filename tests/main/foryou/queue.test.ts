@@ -331,6 +331,45 @@ describe('queueTurnEndings', () => {
     queueTurnEndings(db, target, record([turn(1)]))
     expect(queueTurnEndings(db, target, record([turn(1), turn(2, { endedAt: null })]))).toBe(0)
   })
+
+  it('skips whole-second endings when intake was off during any part of the recorded second', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 60_500)
+      const target = trackedTarget(nextRef(), 'codex')
+      const history = (...turns: ProviderHistoryTurn[]): ProviderHistory => ({ ...record(turns), precision: 's' })
+      expect(queueTurnEndings(db, target, history(turn(60)))).toBe(1)
+
+      vi.setSystemTime(BASE + 61_250)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      vi.setSystemTime(BASE + 62_750)
+      setSetting(db, FOR_YOU_MODE_KEY, 'suggests')
+      vi.setSystemTime(BASE + 63_500)
+      expect(queueTurnEndings(db, target, history(turn(60), turn(61), turn(62), turn(63)))).toBe(1)
+      expect(inputs().map(row => row.turn_key)).toEqual([keyOf(turn(60)), keyOf(turn(63))])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resumes an older database already set to off without admitting unseen history before re-enable', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 61_500)
+      const target = trackedTarget()
+      publishObservedTurns(db, target, record([turn(61)]))
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(FOR_YOU_MODE_KEY, 'off')
+      reopen()
+
+      vi.setSystemTime(BASE + 63_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+      publishObservedTurns(db, target, record([turn(61), turn(62), turn(63)]))
+      claimTurns()
+      expect(inputs().map(row => row.turn_key)).toEqual([keyOf(turn(61)), keyOf(turn(63))])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('observation', () => {
@@ -389,6 +428,55 @@ describe('observation', () => {
       expect.objectContaining({ final_text: 'Placeholder answer 60', app_summary: null }),
       expect.objectContaining({ final_text: 'Placeholder answer 61', wrap_up: 'Placeholder wrap-up' }),
     ])
+  })
+
+  it('skips delayed off-mode endings across reopen with one bounded read of the changed record', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 61_500)
+      const target = trackedTarget(nextRef(), 'codex')
+      const first = turn(61, { turnId: 'first' })
+      let history: ProviderHistory = { ...record([first]), lastActivityAt: first.endedAt, precision: 's' }
+      const d = { ...deps(async () => history), listed: new Set(['codex'] as const) }
+      await observeTrackedSessions(db, d)
+      expect(d.readHistory.mock.calls).toEqual([['codex', target.nativeRef, undefined]])
+      expect(deliveries()).toHaveLength(1)
+
+      vi.setSystemTime(BASE + 63_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      reopen()
+      vi.setSystemTime(BASE + 64_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      vi.setSystemTime(BASE + 65_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+      vi.setSystemTime(BASE + 66_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      vi.setSystemTime(BASE + 68_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'suggests')
+      vi.setSystemTime(BASE + 69_000)
+      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+      reopen()
+
+      vi.setSystemTime(BASE + 70_000)
+      await observeTrackedSessions(db, d)
+      expect(d.readHistory).toHaveBeenCalledTimes(1)
+      const last = turn(69, { turnId: 'last' })
+      history = { ...history, lastActivityAt: last.endedAt, turns: [first, turn(62), turn(63), turn(64), turn(65), turn(66), turn(67), turn(68), last] }
+      upsertExternalSession(db, { ...target, lastActivityAt: BASE + 69_000, startedAt: null, firstMessage: 'Placeholder ask' })
+      await observeTrackedSessions(db, d)
+      await observeTrackedSessions(db, d)
+      expect(d.readHistory).toHaveBeenCalledTimes(2)
+      expect(d.readHistory).toHaveBeenLastCalledWith('codex', target.nativeRef, 'first')
+      expect(JSON.parse(sessionMark(target.id)!)).toEqual({ key: keyOf(last), endedAt: last.endedAt, turnId: 'last' })
+
+      const readHistory = vi.fn()
+      for (const delivery of deliveries()) await prepareTurn(db, delivery.resultRef, readHistory)
+      expect(readHistory).not.toHaveBeenCalled()
+      claimTurns()
+      expect(inputs().map(row => row.turn_key)).toEqual([first, turn(62), turn(65), turn(68), last].map(keyOf))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a record due when publishing its turn fails before the signature commits', async () => {
@@ -624,23 +712,85 @@ describe('Orbit runs', () => {
     }
   })
 
-  it('can resolve a delayed eligible turn after the off-mode mark moves past it', async () => {
+  it.each(['ms', 's'] as const)('can resolve a delayed eligible turn after the off-mode mark moves past it (%s)', async (precision) => {
     const run = newRun(nextRef())
     markNewRun(db, run)
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(BASE + 61_500)
       transaction(db, () => publishRunTurn(db, run, 1, {}))
-      vi.setSystemTime(BASE + 62_500)
+      vi.setSystemTime(BASE + 61_750)
       setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      vi.setSystemTime(BASE + 62_500)
       transaction(db, () => publishRunTurn(db, run, 2, {}))
-      const readHistory = vi.fn(async () => record([turn(61), turn(62), turn(63)]))
+      const readHistory = vi.fn(async () => ({ ...record([turn(61), turn(62), turn(63)]), precision }))
       await prepareTurn(db, deliveries()[0]!.resultRef, readHistory)
       claimTurns()
       expect(inputs()).toEqual([expect.objectContaining({ final_text: 'Placeholder answer 61' })])
       expect(db.prepare('SELECT followups_through AS mark FROM runs WHERE id = ?').get(run.id)?.mark)
         .toBe(JSON.stringify({ key: null, endedAt: iso(BASE + 62_500) }))
       expect(readHistory).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips a live turn that finished while off when its receipt first arrives after resume', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 61_000)
+      const { sup, claude } = fakeSupervisor()
+      const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+
+      vi.setSystemTime(BASE + 61_250)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      const finished = turn(61, { endedAt: iso(BASE + 61_500) })
+      vi.setSystemTime(BASE + 61_750)
+      setSetting(db, FOR_YOU_MODE_KEY, 'edits')
+      vi.setSystemTime(BASE + 61_900)
+      claude.emit(run.id, { type: 'message', role: 'assistant', text: finished.assistantFinal!, final: true })
+      claude.emit(run.id, { type: 'turn.completed', completedAt: finished.endedAt! })
+      expect(getRun(db, run.id)?.status).toBe('idle')
+      expect(claude.callsOf('readHistory')).toHaveLength(0)
+
+      reopen()
+      const receipt = deliveries()[0]!
+      const readHistory = vi.fn(async () => record([finished]))
+      await prepareTurn(db, receipt.resultRef, readHistory)
+      await prepareTurn(db, receipt.resultRef, readHistory)
+      expect(readHistory.mock.calls).toEqual([['claude', run.nativeRef]])
+      claimTurns()
+      expect(inputs()).toEqual([])
+      expect(deliveries()).toEqual([])
+      expect(db.prepare('SELECT followups_through AS mark FROM runs WHERE id = ?').get(run.id)?.mark)
+        .toBe(JSON.stringify({ key: keyOf(finished), endedAt: finished.endedAt }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('filters whole-second history from a live receipt without a completion timestamp at the saved turn boundary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(BASE + 60_500)
+      const run = { ...newRun(nextRef()), provider: 'codex' as const }
+      markNewRun(db, run)
+      const target: QueueTarget = { kind: 'run', id: run.id, provider: run.provider, nativeRef: run.nativeRef!, title: run.title, folder }
+      const first = turn(60, { turnId: 'first' })
+      publishObservedTurns(db, target, { ...record([first]), precision: 's' })
+
+      vi.setSystemTime(BASE + 61_250)
+      setSetting(db, FOR_YOU_MODE_KEY, 'off')
+      vi.setSystemTime(BASE + 62_750)
+      setSetting(db, FOR_YOU_MODE_KEY, 'suggests')
+      vi.setSystemTime(BASE + 63_500)
+      const last = turn(63, { turnId: 'last' })
+      transaction(db, () => publishRunTurn(db, run, 1, { turnId: 'last' }))
+      const readHistory = vi.fn(async (): Promise<ProviderHistory> => ({ ...record([first, turn(61), turn(62), last]), precision: 's' }))
+      for (const delivery of deliveries()) await prepareTurn(db, delivery.resultRef, readHistory)
+      expect(readHistory.mock.calls).toEqual([['codex', run.nativeRef, 'first']])
+      claimTurns()
+      expect(inputs().map(row => row.turn_key)).toEqual([keyOf(first), keyOf(last)])
     } finally {
       vi.useRealTimers()
     }

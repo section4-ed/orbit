@@ -59,7 +59,7 @@ function fixture() {
     const attemptId = randomUUID()
     claimManagedAttempt(db, id, config, { id: attemptId, at: at(time), trigger: 'scheduled' })
     const boundary = message('user', 'Synthetic Calendar prompt')
-    dispatchManagedAttempt(db, attemptId, run.id, boundary, boundary)
+    dispatchManagedAttempt(db, attemptId, run.id, boundary, boundary, token)
     message('assistant', rendered)
     db.prepare("UPDATE managed_attempts SET outcome = 'completed', message_seq = NULL WHERE id = ?").run(attemptId)
     publishCalendarSnapshot(db, attemptId, token, parseDaySnapshot(JSON.stringify(response), 'calendar'))
@@ -160,6 +160,22 @@ it.each(['no active account', 'different active account', 'offline', 'revoked', 
     expect(readPlanDay(db)).toEqual(saved)
     expect(pending()).toHaveLength(0)
   })
+
+it.each(['missing', 'superseded'])('rejects a calendar reference with %s dispatch approval before reading its answer', (scenario) => {
+  const { db, settle, pending } = fixture()
+  const saved = initializePlanDay(db, null)
+  settle()
+  const [delivery] = pending()
+  // A receipt from an older build may have recorded the current token at settlement.
+  db.prepare('UPDATE managed_attempts SET dispatch_token = ? WHERE id = ?')
+    .run(scenario === 'missing' ? null : randomUUID(), JSON.parse(delivery!.resultRef).attemptId)
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  consume(db, delivery!, 'plan', consumeCalendar)
+  expect(gets.mock.contexts.filter(s => /FROM managed_attempts a/.test((s as StatementSync).sourceSQL))).toHaveLength(1)
+  expect(gets.mock.contexts.filter(s => /SELECT payload FROM events/.test((s as StatementSync).sourceSQL))).toHaveLength(0)
+  expect(readPlanDay(db)).toEqual(saved)
+  expect(pending()).toHaveLength(0)
+})
 
 it('keeps an existing meeting identity when a freshly enabled agent restores a revoked account', () => {
   const { db, settle, pending, bind } = fixture()

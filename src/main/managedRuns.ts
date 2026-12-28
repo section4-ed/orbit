@@ -1,5 +1,6 @@
 import { publishCalendarSnapshot } from './automation/calendar'
-import { PUBLIC_EVENTS, type EventIntent, type EventReview } from '../shared/automation'
+import { eventSources, explainDelivery } from './automation/inspection'
+import { PUBLIC_EVENTS, type PublicTopic, type EventIntent, type EventReview } from '../shared/automation'
 import { agentSource, destination, intentOf, localSource, owner, parseIntent } from './automation/subscriptions'
 import { consume } from './automation/dispatch'
 import { keepNotice } from './store/sessionNotices'
@@ -688,6 +689,46 @@ export class ManagedRuns {
     })
   }
 
+  sources(project: ManagedProject, topic: PublicTopic, cursor: number) {
+    return eventSources(this.sessions.db, project, topic, cursor, id => {
+      try {
+        const binding = this.read(id)
+        if (binding?.folder === project.folder && binding.folderId === project.folderId)
+          return this.triggerAgent({ id, revision: binding.revision }, binding).name
+      } catch { /* Stale approvals cannot publish. */ }
+    })
+  }
+
+  private eligibility(project: ManagedProject, link: Subscription) {
+    const intent = intentOf(link)
+    const target = owner(link.target)
+    try {
+      const b = this.read(target)
+      if (b && b.folder === project.folder && b.folderId === project.folderId && !b.slackCheck) {
+        this.triggerAgent({ id: target, revision: b.revision }, b)
+        this.validateSource(intent, b)
+        if (intent.action === 'agent.run') this.checkModel(b)
+        const { time, cadence, days, cron } = b
+        const scheduleEnabled = hasManagedSchedule(b) && b.enabledAt !== null
+        const independentClock = intent.action === 'agent.run' && scheduleEnabled
+          ? { time, cadence, days, cron, timeZone: timeZone() } : null
+        return { eligible: true, revision: b.revision, scheduleEnabled, independentClock }
+      }
+    } catch { /* A saved grant can outlive a folder or model. */ }
+    return { eligible: false }
+  }
+
+  explain(project: ManagedProject, id: string) {
+    const { bus } = this.events
+    const link = bus.subscription(project.folderId, id)
+    if (!link) return { subscription: 'not_found' }
+    const status = this.eligibility(project, link)
+    if (!status.eligible) return { subscription: 'ineligible' }
+    const history = bus.subscriptionHistory(project.folderId, id)
+    return { subscription: 'eligible', independentClock: status.independentClock,
+      ...explainDelivery(this.sessions.db, project, link, history, this.preparing) }
+  }
+
   subscriptions(project: ManagedProject, id?: string, history = false) {
     const { bus } = this.events
     const scope = project.folderId
@@ -699,16 +740,7 @@ export class ManagedRuns {
       const target = owner(link.target)
       const entry = { subscriptionId: link.id, ...intent, id: target }
       if (!id) return entry
-      try {
-        const b = this.read(target)
-        if (b && b.folder === project.folder && b.folderId === scope && !b.slackCheck) {
-          this.triggerAgent({ id: target, revision: b.revision }, b)
-          this.validateSource(intent, b)
-          if (intent.action === 'agent.run') this.checkModel(b)
-          return { ...entry, eligible: true, revision: b.revision, scheduleEnabled: b.enabledAt !== null }
-        }
-      } catch { /* A saved grant can outlive a folder or model. */ }
-      return { ...entry, eligible: false }
+      return { ...entry, ...this.eligibility(project, link) }
     })
     return { version: 1, entries, truncated: list.length > 100 }
   }
@@ -878,25 +910,31 @@ export class ManagedRuns {
     }
     if (run.status !== 'idle' || run.error || run.stopUnfinished || hasManagedReview(db, runId)) return
     if (calendar) {
-      const reader = calendarReader(db, this.now())
       if (binding.enabledAt === null || binding.enabledAt > turn.at) return
-      const answer = reader.current(turn.at) ? reader.read(runId, turn.afterSeq) : undefined
+      const { dispatchToken } = turn
+      const sameApproval = dispatchToken !== null && dispatchToken === binding.token
+      const reader = sameApproval ? calendarReader(db, this.now()) : undefined
+      const answer = reader?.current(turn.at) ? reader.read(runId, turn.afterSeq) : undefined
       // Providers can report the supplied capture instant to whole seconds.
       const fresh = answer && answer.snapshot.capturedAt >= Math.floor(turn.at / 1000) * 1000
-      if (!fresh || answer.snapshot.coverage !== 'complete') {
-        const failure = fresh ? PARTIAL_CALENDAR : 'Calendar sync did not return a current schedule for this account.'
+      if (!sameApproval || !fresh || answer.snapshot.coverage !== 'complete') {
+        const failure = !sameApproval ? 'Calendar sync approval could not be confirmed.'
+          : fresh ? PARTIAL_CALENDAR : 'Calendar sync did not return a current schedule for this account.'
         stmt(db, "UPDATE managed_attempts SET outcome = 'failed', failure = ? WHERE id = ?").run(failure, turn.id)
         return setManagedResult(db, runId, 'failed')
       }
       if (!answer.dataOnly) return
       if (!turn.unconfirmed && !this.sessions.waitingFor?.(runId).length)
-        publishCalendarSnapshot(db, turn.id, binding.token, answer.snapshot)
+        publishCalendarSnapshot(db, turn.id, dispatchToken, answer.snapshot)
     }
     const confirmed = !turn.unconfirmed && !this.sessions.waitingFor?.(runId).length
     const markDone = confirmed && turn.latest && auto && !pinnedOnBoard(db, sessionCardKey(run.provider, run.nativeRef, runId))
     if (!calendar && confirmed && (audience || (markDone && canAutoDone(db, runId)))) {
       const answer = finalAnswerSince(db, runId, turn.afterSeq, true)?.trim()
-      if (audience && binding.folderId && answer?.endsWith('\n' + SUCCESS_LINE) && !hasOpenPendingForRun(db, runId)) {
+      const marked = answer?.endsWith('\n' + SUCCESS_LINE)
+      if (audience && !marked)
+        stmt(db, "UPDATE managed_attempts SET report_gate = 'missing_report_or_marker' WHERE id = ?").run(turn.id)
+      if (audience && binding.folderId && marked && answer && !hasOpenPendingForRun(db, runId)) {
         const hash = createHash('sha256').update(answer).digest('hex')
         // A personal follow-up can overlap this check's children. Later checks can start unrelated work.
         const active = this.activeSideSessions(run)
@@ -1163,7 +1201,7 @@ export class ManagedRuns {
     const at = this.now()
     const attemptId = randomUUID()
     const onDispatch = (runId: string, seq: number) =>
-      dispatchManagedAttempt(this.sessions.db, attemptId, runId, seq, lastEventSeq(this.sessions.db, runId))
+      dispatchManagedAttempt(this.sessions.db, attemptId, runId, seq, lastEventSeq(this.sessions.db, runId), binding.token)
     let first: { runId: string; delivery: 'pending' | 'prevented' | 'started' } | undefined
     let paused = false
     let handedOff = false

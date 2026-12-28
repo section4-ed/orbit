@@ -27,7 +27,7 @@ const callTool = (name: string, args?: unknown) => ({
 })
 const baseTools = [START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL]
 const optionalTools = [
-  REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'orbit_events', 'list_event_subscriptions', 'request_event_subscription',
+  REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'orbit_events', 'list_event_sources', 'explain_event_subscription', 'list_event_subscriptions', 'request_event_subscription',
   'verify_event_subscription', 'event_delivery_history', 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
   'request_managed_agent_action', 'request_managed_folder_repair', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
 ]

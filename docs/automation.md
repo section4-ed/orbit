@@ -23,6 +23,31 @@ Search returns reviewed descriptions even when a session cannot act. The session
 
 Revoke through **Agents → Manage agent → Manage triggers** or request the same connection with `enabled` set to false. Revocation cancels pending rows. Prompts already sent stay in their conversations. A plan revision removes affected links. Review the impact, reread each changed agent and request fresh connections individually. A new approval only covers future work.
 
+## Find a source and explain a missed run
+
+Ask “Which agents can send a report to Briefing?” in the project session. Read `orbit_events` for
+the allowed responses, then call `list_event_sources` with `topic` set to `agent.output.ready`.
+Each call checks up to 24 candidates. Follow `nextCursor` as `cursor` until null, even on an empty page.
+Agent names are data. Other sources return typed IDs only, keeping task text and prompts private.
+Confirm the ID if there are several plausible matches. Candidates can change before review.
+A shift ID refers to one run. It cannot subscribe to future runs of a schedule.
+
+For “Why didn’t Briefing run?”, find the saved link with `list_event_subscriptions` and pass its
+`subscriptionId` to `explain_event_subscription` in the same project. Read eligibility first.
+A missing link may be revoked or outside the project. If eligible, compare the latest agent attempt
+with the latest retained delivery. Only `matchesDelivery` ties them together. A newer attempt can
+lack a report or its completion marker even while an earlier delivery shows success. Look for
+`subscribedAtStart`, `reportGate`, retry time, receiving outcome or a saved local notice.
+Times are epoch milliseconds. A saved notice does not prove someone read it.
+Older records can lack evidence. Use `event_delivery_history` for earlier deliveries.
+Neither inspection tool starts work or retries a send.
+
+For a schedule audit, list the project’s subscriptions and explain each agent link.
+A non-null `independentClock` identifies a receiver with both an active clock and an event trigger.
+Check the schedule and time zone with the user. The clock may serve a separate purpose.
+Pausing it removes time-based starts and leaves the approved trigger in place. Use the normal
+managed schedule review for changes. Report incomplete results if the list was truncated.
+
 ## What can trigger a response
 
 | Event | Source | Allowed response |

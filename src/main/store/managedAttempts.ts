@@ -42,9 +42,9 @@ export function recordManagedStart(db: DatabaseSync, id: string, runId: string) 
   attachManagedAttempt(db, id, runId)
 }
 
-export function dispatchManagedAttempt(db: DatabaseSync, id: string, runId: string, seq: number, afterSeq: number) {
-  stmt(db, 'UPDATE managed_attempts SET run_id = ?, message_seq = ?, after_seq = ? WHERE id = ?')
-    .run(runId, seq, afterSeq, id)
+export function dispatchManagedAttempt(db: DatabaseSync, id: string, runId: string, seq: number, afterSeq: number, dispatchToken: string) {
+  stmt(db, 'UPDATE managed_attempts SET run_id = ?, message_seq = ?, after_seq = ?, dispatch_token = ? WHERE id = ?')
+    .run(runId, seq, afterSeq, dispatchToken, id)
 }
 
 export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'handed_off' | 'failed' | 'quiet' | 'filtered', error?: string) {
@@ -59,6 +59,8 @@ export const PARTIAL_CALENDAR = 'Calendar sync returned only part of today’s s
 export interface SettledTurn {
   /** Only links approved when this attempt began can receive its result. */
   audience?: Array<{ id: string; target: string }>
+  /** Approval checked immediately before dispatch. Existing attempts may have no record of it. */
+  dispatchToken: string | null
   id: string
   latest: boolean
   unconfirmed?: boolean
@@ -87,13 +89,13 @@ export function finishManagedTurn(
   // A follow-up steered into this turn can be the last prompt recovered. Only a new turn supersedes the attempt.
   const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq, a.message_seq AS messageSeq, a.at AS startedAt, a.audience,
     a.id = (SELECT id FROM managed_attempts WHERE agent_id = a.agent_id ORDER BY rowid DESC LIMIT 1) AS latest,
-    msg.at, json_extract(msg.payload, '$.requestId') AS requestId
+    a.dispatch_token AS dispatchToken, msg.at, json_extract(msg.payload, '$.requestId') AS requestId
     FROM managed_attempts a JOIN events msg ON msg.run_id = a.run_id AND msg.seq = a.message_seq
     WHERE a.run_id = ?1 AND a.message_seq IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM events WHERE run_id = a.run_id AND seq > a.message_seq AND type = 'message'
         AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.steer') IS NULL
         AND json_extract(payload, '$.historical') IS NULL
-    )`).all(runId) as { id: string; agentId: string; audience: string | null; afterSeq: number; messageSeq: number; startedAt: number; latest: number; at: number; requestId: string | null }[]
+    )`).all(runId) as { id: string; agentId: string; audience: string | null; dispatchToken: string | null; afterSeq: number; messageSeq: number; startedAt: number; latest: number; at: number; requestId: string | null }[]
   for (const attempt of attempts) {
     const starts = stmt(db, `SELECT json_extract(payload, '$.turnId') AS turnId, json_extract(payload, '$.replayed') AS replayed
       FROM events WHERE run_id = ? AND seq > ? AND type = 'turn.started' ORDER BY seq LIMIT 2`)
@@ -116,7 +118,7 @@ export function finishManagedTurn(
       .run(outcome, outcome === 'failed' ? failureText(evidence.message) : null, retryRecovery ? 1 : 0, attempt.id)
     onSettled?.(attempt.agentId, runId, {
       ...(attempt.audience && { audience: JSON.parse(attempt.audience) }),
-      id: attempt.id, latest: !!attempt.latest, unconfirmed: evidence.unconfirmed, outcome, afterSeq: attempt.afterSeq, messageSeq: attempt.messageSeq, at: attempt.startedAt,
+      id: attempt.id, dispatchToken: attempt.dispatchToken, latest: !!attempt.latest, unconfirmed: evidence.unconfirmed, outcome, afterSeq: attempt.afterSeq, messageSeq: attempt.messageSeq, at: attempt.startedAt,
     })
   }
 }
@@ -148,10 +150,14 @@ function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject
     .all(agentId, project?.folder ?? null, project?.folderId ?? null, limit) as HistoryRow[]
 }
 
+export function attemptOutcome(id: string, outcome: ManagedAttempt['outcome'], preparing: string | undefined) {
+  return outcome === 'starting' && id !== preparing ? 'interrupted' : outcome
+}
+
 function attempt({ id, at, trigger, runId, provider, nativeRef, outcome }: HistoryRow, preparing: string | undefined): ManagedAttempt {
   return {
     id, at, trigger, runId,
-    outcome: outcome === 'starting' && id !== preparing ? 'interrupted' : outcome,
+    outcome: attemptOutcome(id, outcome, preparing),
     sessionLink: provider ? runLink({ provider, nativeRef }) : null,
   }
 }

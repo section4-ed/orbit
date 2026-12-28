@@ -8,7 +8,7 @@ import { planTemplates } from '../../src/shared/workflowTemplates'
 import { Agents } from '../../src/renderer/agents/Agents'
 import { asStructured, compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
-import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
+import type { ManagedBridge, ManagedState, RevisionConnection } from '../../src/shared/managedRuns'
 import type { CalendarBridge } from '../../src/shared/calendarAgent'
 import { buildInboxPrompt } from '../../src/shared/planWorkflows'
 import type { ChangeEvent } from '../../src/shared/types'
@@ -22,6 +22,7 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calenda
   const api: PortableBridge = {
     managed,
     list: vi.fn(async () => ({ drafts: [...drafts], problems: [], model: 'test-model', localSchedules: { ...localSchedules } })),
+    saveImpact: vi.fn(async () => []),
     save: vi.fn(),
     history: vi.fn(),
     archive: vi.fn(async ({ id }) => {
@@ -192,6 +193,62 @@ it('converts a v2 draft explicitly and edits, previews and saves structured sect
   vi.mocked(api.save).mockResolvedValueOnce({ id: 'a', revision: 2, definition, updatedAt: '' })
   await click('Save draft')
   expect(api.save).toHaveBeenCalledExactlyOnceWith(definition, { id: 'a', revision: 1 }, undefined)
+  expect(api.saveImpact).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('reads draft connection impact only on Save draft and requires confirmation for the reviewed list', async () => {
+  const { api, chatDraft, update } = localExecution()
+  const ref = { id: 'a', revision: 1 }
+  const connection: RevisionConnection = {
+    subscriptionId: 'incoming', id: 'a', topic: 'agent.output.ready', action: 'agent.run',
+    source: 'research', sourceName: 'Research', targetName: PLAN.name,
+  }
+  const bell: RevisionConnection = {
+    subscriptionId: 'bell', id: 'briefing', topic: 'agent.run.failed', action: 'notification.create',
+    source: 'a', sourceName: PLAN.name, targetName: 'Briefing',
+  }
+  vi.mocked(api.saveImpact).mockResolvedValue([connection, bell])
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  const name = screen.getByLabelText('Name')
+  const definition = { ...PLAN, name: 'Updated release watcher' }
+  fireEvent.change(name, { target: { value: definition.name } })
+  await update({ kind: 'managed-preference', agentId: 'another-agent' })
+  expect(api.saveImpact).not.toHaveBeenCalled()
+
+  await click('Save draft')
+  const review = within(await screen.findByRole('dialog', { name: /remove connections/i }))
+  const [incoming, notice] = review.getAllByRole('listitem')
+  expect(incoming).toHaveTextContent('Successful final report · Research → Release watcher')
+  expect(notice).toHaveTextContent('Confirmed failed turn · Release watcher → Orbit bell for Briefing')
+  await waitFor(() => expect(review.getByRole('button', { name: 'Keep editing' })).toHaveFocus())
+  expect(api.saveImpact).toHaveBeenCalledExactlyOnceWith(ref)
+  expect(api.save).not.toHaveBeenCalled()
+  fireEvent.click(review.getByRole('button', { name: 'Keep editing' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save draft' })).toHaveFocus())
+  expect(name).toHaveValue(definition.name)
+  expect(api.save).not.toHaveBeenCalled()
+
+  await click('Save draft')
+  vi.mocked(api.save).mockRejectedValueOnce(new Error('Connections changed. Choose Save draft to review them again.'))
+  await click('Remove and save draft')
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(definition, ref, undefined, undefined, [connection, bell])
+  expect(await screen.findByText(/^Connections changed/)).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(name).toHaveValue(definition.name)
+
+  vi.mocked(api.saveImpact).mockResolvedValueOnce([bell])
+  vi.mocked(api.save).mockResolvedValueOnce({ ...ref, revision: 2, definition, updatedAt: '' })
+  await click('Save draft')
+  const nextReview = within(await screen.findByRole('dialog', { name: /remove connections/i }))
+  expect(nextReview.getAllByRole('listitem')).toHaveLength(1)
+  expect(nextReview.getByRole('listitem')).toHaveTextContent('Orbit bell for Briefing')
+  expect(vi.mocked(api.saveImpact).mock.calls).toEqual([[ref], [ref], [ref]])
+  expect(api.save).toHaveBeenCalledTimes(1)
+  await click('Remove and save draft')
+  expect(api.save).toHaveBeenLastCalledWith(definition, ref, undefined, undefined, [bell])
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save draft' })).toBeNull())
 })
 
 it('discloses example testing, compares paired results, and clears replies for edited plans', async () => {

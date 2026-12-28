@@ -109,6 +109,8 @@ const KEYS = {
  * same as its template type in SettingKey.
  */
 const FAMILIES: { pattern: RegExp; spec: SettingSpec }[] = [
+  // Tasks intake mode changes, ordered by epoch milliseconds (foryou/intakeSettings.ts).
+  { pattern: /^foryou\.intakeMode\.\d{16}$/, spec: main('on-off') },
   // When this Mac first launched each version (notifications.ts).
   { pattern: /^notifications\.installed\.[^\s]+$/, spec: main() },
   // Each provider's built-in commands, as last read (skills/catalog.ts).
@@ -135,6 +137,7 @@ export type WindowFamilyKey = `delegation.run.${string}`
 export type SettingKey =
   | FixedKey
   | WindowFamilyKey
+  | `foryou.intakeMode.${string}`
   | `capabilities.run.${string}`
   | `notifications.installed.${string}`
   | `commands.builtins.3.${Provider}`

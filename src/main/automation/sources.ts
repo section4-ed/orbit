@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { directoryIdentity } from '../paths'
+import { taskProjects } from '../store/eventSourceIndex'
 import { stmt } from '../store/sqlite'
 
 export function folderIdentity(folder: string | null | undefined) {
@@ -22,17 +23,8 @@ function projectFolder(folder: string | null | undefined): string | undefined {
   if (folder && folder !== '/' && !folder.includes('\0') && isAbsolute(folder) && resolve(folder) === folder) return folder
 }
 
-// A sent task belongs to the folder that took the work. Otherwise use its recorded source or its group's fallback.
 function taskFolder(db: DatabaseSync, id: string): string | undefined {
-  const row = stmt(db, `SELECT CASE WHEN t.run_id IS NOT NULL AND sent.status IS NOT 'failed' THEN sent.folder
-      ELSE coalesce(ti.folder, e.folder, filed.folder, g.folder) END AS folder
-    FROM todos t
-    LEFT JOIN runs sent ON sent.id = t.run_id
-    LEFT JOIN todo_inputs ti ON ti.native_ref = t.source_ref AND ti.turn_key = t.source_turn AND ti.provider = t.source_provider
-    LEFT JOIN external_sessions e ON e.provider = t.source_provider AND e.native_ref = t.source_ref
-    LEFT JOIN runs filed ON filed.id = e.run_id
-    LEFT JOIN task_groups g ON g.id = t.group_id AND g.deleted_at IS NULL
-    WHERE t.id = ? AND t.deleted_at IS NULL`).get(id) as { folder: string | null } | undefined
+  const row = stmt(db, taskProjects() + ' AND t.id = ?').get(id) as { folder: string | null } | undefined
   return projectFolder(row?.folder)
 }
 

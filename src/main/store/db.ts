@@ -7,6 +7,7 @@ import type { Provider } from '../../shared/types'
 import { ensurePrivateDir } from '../fsAtomic'
 import { dbPath, orbitHome } from '../paths'
 import { migrateHoursCandidates } from './agentTurns'
+import { dropEventSourceIndex, installEventSourceIndex } from './eventSourceIndex'
 import { installFolderIndex } from './folderIndex'
 import { dropCard } from './board'
 import { prepareScopedMessageIndex } from './messageIndex'
@@ -218,7 +219,10 @@ export function migrate(db: DatabaseSync): void {
     // Keep source IDs and row order: prompts batch equal-time inputs in insertion order and tasks retain their source IDs.
     const unqualifiedInputs = db.prepare(`SELECT 1 FROM pragma_index_list('todo_inputs') AS idx
       WHERE idx.origin = 'u' AND (SELECT group_concat(name) FROM pragma_index_info(idx.name)) = 'native_ref,turn_key'`).get()
-    if (unqualifiedInputs) db.exec('DROP INDEX IF EXISTS idx_todo_inputs_pending; ALTER TABLE todo_inputs RENAME TO todo_inputs_unqualified')
+    if (unqualifiedInputs) {
+      dropEventSourceIndex(db)
+      db.exec('DROP INDEX IF EXISTS idx_todo_inputs_pending; ALTER TABLE todo_inputs RENAME TO todo_inputs_unqualified')
+    }
     db.exec(schema)
     if (unqualifiedInputs) db.exec(`INSERT INTO todo_inputs
       (rowid, id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
@@ -240,7 +244,8 @@ export function migrate(db: DatabaseSync): void {
         AND NOT EXISTS (SELECT 1 FROM reminders WHERE task_id = t.id)`)
   })
   addMissingColumns(db, 'managed_attempts', [
-    { column: 'audience', decl: 'TEXT' },
+    { column: 'report_gate', decl: 'TEXT' },
+    { column: 'audience', decl: 'TEXT' }, { column: 'dispatch_token', decl: 'TEXT' },
     { column: 'failure', decl: 'TEXT' }, { column: 'provider', decl: 'TEXT' }, { column: 'model', decl: 'TEXT' },
   ])
   addMissingColumns(db, 'tracker_provider_refusals', [{ column: 'operation', decl: 'TEXT' }])
@@ -362,6 +367,7 @@ export function migrate(db: DatabaseSync): void {
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
   dropCoworkEra(db)
   migrateHoursCandidates(db)
+  installEventSourceIndex(db)
 }
 
 /**

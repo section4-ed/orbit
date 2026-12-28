@@ -63,6 +63,19 @@ describe('capability registry', () => {
     ['when my research finishes start my morning briefing', 'managed-triggers'],
     ['replace the 8 AM schedule with a dependency on research', 'managed-triggers'],
     ['When our research completes, then start the briefing', 'managed-triggers'],
+    ['configure dependent agents', 'managed-triggers'], ['When the report is done prepare a digest', 'managed-triggers'],
+    ['Have the editor trigger my reviewer once it finishes', 'managed-triggers'],
+    ['Run Briefing after the report', 'managed-triggers'], ['Have Briefing wait for research', 'managed-triggers'],
+    ['chain two agents', 'managed-triggers'], ['sequence a pair of managed agents', 'managed-triggers'],
+    ['connect two managed agents', 'managed-triggers'],
+    ['use the output of another agent', 'managed-triggers'], ['reuse the upstream agent’s final answer', 'managed-triggers'],
+    ['start B when A is done', 'managed-triggers'], ['Once Cedar finishes, launch Birch', 'managed-triggers'],
+    ['wait until the report is ready', 'managed-triggers'], ['Wait for the inventory report from Cedar', 'managed-triggers'],
+    ['send research results into newsletter', 'managed-triggers'], ['Feed the audit findings to the digest agent', 'managed-triggers'],
+    ['notify if agent fails', EVENT_TOOLS.request], ['Alert me when the inventory agent has failed', EVENT_TOOLS.request],
+    ['tell me when night shift finishes', EVENT_TOOLS.request], ['Once a project task is completed, let me know', EVENT_TOOLS.request],
+    ['let me know when the briefing succeeds', EVENT_TOOLS.request],
+    ['why did briefing not run', EVENT_TOOLS.explain], ['Why didn’t the inventory agent start?', EVENT_TOOLS.explain],
     ['Events', EVENT_TOOLS.catalog], ['event actions', EVENT_TOOLS.catalog],
     ['agent.output.ready', EVENT_TOOLS.catalog], ['notification.create', EVENT_TOOLS.catalog],
     ['subscribe', EVENT_TOOLS.request], ['subscribing', EVENT_TOOLS.request], ['subscribe to events', EVENT_TOOLS.request],
@@ -72,7 +85,14 @@ describe('capability registry', () => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
   })
 
-  it.each(['run the tests', 'create another reminder'])('keeps automation out of %s', (topic) => {
+  it.each([
+    'run the tests', 'create another reminder', 'wait for the worker reply', 'run the tests after lunch',
+    'start the app when the download is done', 'wait until the build output is ready', 'explain chain of thought to an agent',
+    'use the agent to write a report', 'connect an agent to Slack', 'send research results to Slack', 'email me if the agent fails',
+    'tell me when the package arrives', 'do not notify me if the agent fails', 'notify me if the agent does not finish',
+    'start the digest when the report is not ready', 'why did my script not run',
+    'add a calendar event tomorrow', 'subscribe to the newsletter',
+  ])('keeps automation out of %s', (topic) => {
     const matches = findCapabilities(topic)
     expect(matches.some(({ id }) => isAutomationCapability(id))).toBe(false)
     if (topic.includes('reminder')) expect(matches[0]?.id).toBe('set_reminder')
@@ -119,15 +139,22 @@ describe('capability registry', () => {
       const all = vi.spyOn(StatementSync.prototype, 'all')
       const iterate = vi.spyOn(StatementSync.prototype, 'iterate')
       const run = vi.spyOn(StatementSync.prototype, 'run')
-      for (let i = 0; i < 10; i++) {
-        const result = sessionCapabilities(db, id, { topic: 'have the briefing wait for the research report from example-research', alternatives: true }, eventTools,
+      const topics = [
+        ['have the briefing wait for the research report from example-research', 'managed-triggers'],
+        ['start example-summarizer agent when example-collector agent is done', 'managed-triggers'],
+        ['alert me if the example-collector agent fails', EVENT_TOOLS.request],
+        ['tell me when night shift finishes', EVENT_TOOLS.request],
+        ['why did the example-summarizer agent not run', EVENT_TOOLS.explain],
+      ]
+      for (const [topic, expected] of [...topics, ...topics]) {
+        const result = sessionCapabilities(db, id, { topic, alternatives: true }, eventTools,
           { commands: { skillHint }, sites, linear, updater })
         const { matches, automation } = JSON.parse(result)
-        expect(matches[0].id).toBe('managed-triggers')
+        expect(matches[0].id).toBe(expected)
         expect(automation).toMatchObject({ explainable: true, configurable: true, executable: false, verifiable: true })
-        expect(result).not.toMatch(/fixture-|example-research/)
+        expect(result).not.toMatch(/fixture-|example-(research|summarizer|collector)/)
       }
-      expect(get.mock.calls).toEqual(Array.from({ length: 10 }, () => [id]))
+      expect(get.mock.calls).toEqual(Array.from({ length: topics.length * 2 }, () => [id]))
       expect(all).not.toHaveBeenCalled()
       expect(iterate).not.toHaveBeenCalled()
       expect(run).not.toHaveBeenCalled()

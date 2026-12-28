@@ -16,6 +16,8 @@ import { slackScreen } from '../../src/main/managedSlack'
 import * as calendar from '../../src/main/agents/calendar'
 import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
+import { CALENDAR_SNAPSHOT_READY } from '../../src/main/automation/calendar'
+import { eventBus } from '../../src/main/automation/dispatch'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { setPinned } from '../../src/main/store/board'
 import { sessionPlacement } from '../../src/shared/outside'
@@ -2418,6 +2420,41 @@ it('identifies a linked Calendar handoff by ID even after a structured revision'
   ])
 })
 
+it('rejects a calendar answer without reading it when a name revision keeps the dispatched run', async () => {
+  await managed.enableCalendar(config)
+  const [draft] = agents.list().drafts
+  const dispatched = managed.state(draft)
+  const runId = dispatched.runId!
+  const complete = () => {
+    const text = JSON.stringify({ version: 1, day: '2026-12-18', zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      capturedAt: new Date(clock).toISOString(), account: { provider: 'google', id: 'sample', label: 'Work' },
+      coverage: 'complete', calendars: [], occurrences: [], evidence: [] })
+    provider.emit(runId, { type: 'message', role: 'assistant', final: true, text })
+    provider.emit(runId, { type: 'turn.completed' })
+  }
+  const pendingSnapshots = () => eventBus(db).pending().filter(delivery => delivery.topic === CALENDAR_SNAPSHOT_READY)
+
+  managed.revise(draft, { ...calendarPlan, name: 'Schedule check' })
+  const revised = agents.get(draft.id)
+  expect(managed.state(revised)).toMatchObject({ runId, binding: { approved: true, enabled: true } })
+  expect(token(revised)).not.toBe(dispatched.binding!.token)
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  try {
+    complete()
+    expect(onManagedTurn).toHaveBeenCalledWith(draft.id, runId)
+    expect(pendingSnapshots()).toHaveLength(0)
+    expect(gets.mock.contexts.filter(s => /SELECT payload FROM events/.test((s as StatementSync).sourceSQL))).toHaveLength(0)
+  } finally { gets.mockRestore() }
+  expect(managed.calendarStatus().snapshot).toBeUndefined()
+
+  clock = local(18, 9)
+  await managed.tick()
+  expect(provider.callsOf('send')).toHaveLength(1)
+  complete()
+  expect(pendingSnapshots()).toHaveLength(1)
+  expect(managed.calendarStatus().snapshot?.capturedAt).toBe(clock)
+})
+
 it('enables one Calendar Agent, reads only its completed turn and reuses its hourly schedule', async () => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const text = JSON.stringify({ version: 1, day: '2026-12-18', zone, capturedAt: new Date(clock).toISOString(),
@@ -2742,6 +2779,19 @@ it('replaces the briefing clock with one cross-provider report and saves one bel
   expect(managed.eventTriggers(briefing).history).toMatchObject([{ state: 'claimed', bell: true }, { state: 'claimed', bell: false }])
   expect(provider.callsOf('start')).toHaveLength(1)
   expect(codex.callsOf('start')).toHaveLength(1)
+  const project = projectFolder(config.folder)
+  const links = eventBus(db).forScope(project.folderId)
+  const results = links.map(link => managed.explain(project, link.id))
+  expect(results).toEqual(expect.arrayContaining([
+    expect.objectContaining({ delivery: 'claimed', receiver: expect.objectContaining({ outcome: 'completed' }) }),
+    expect.objectContaining({ delivery: 'claimed', noticeSaved: true }),
+  ]))
+  expect(JSON.stringify(results)).not.toMatch(/Research data|Private summary/)
+  const reportLink = links.find(link => link.source === research.id)!
+  db.prepare("UPDATE managed_attempts SET outcome = 'starting' WHERE agent_id IN (?, ?)").run(research.id, briefing.id)
+  expect(managed.explain(project, reportLink.id)).toMatchObject({
+    latestSource: { outcome: 'interrupted', matchesDelivery: true }, receiver: { outcome: 'interrupted' },
+  })
   const notices = db.prepare('SELECT * FROM session_notices').all()
   expect(notices).toHaveLength(1)
   expect(JSON.stringify(notices)).not.toMatch(/Research data|Private summary/)
@@ -2787,6 +2837,11 @@ it.each(['Run complete.', 'Which project?', 'Some text\nRun complete.\nPlease he
   managed.setEventTrigger(target, token(target), source, true)
   await managed.runNow(source, token(source))
   completeReport(managed.state(source).runId!, text)
+  const project = projectFolder(config.folder)
+  const link = eventBus(db).forScope(project.folderId)[0]
+  expect(managed.explain(project, link.id)).toMatchObject({
+    delivery: 'no_retained_delivery', latestSource: { reportGate: 'missing_report_or_marker', matchesDelivery: false },
+  })
   expect(managed.eventTriggers(target).history).toEqual([])
 })
 
@@ -2817,6 +2872,11 @@ it('defers a busy receiver without starting another session and fails closed on 
   completeReport(managed.state(a).runId!)
   managed.start()
   await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].reason).toMatch(/busy/))
+  const project = projectFolder(config.folder)
+  const link = eventBus(db).forScope(project.folderId)[0]
+  expect(managed.explain(project, link.id)).toMatchObject({
+    delivery: 'pending', dueAt: expect.any(Number), reason: expect.stringMatching(/busy/), latestSource: { matchesDelivery: true },
+  })
   managed.setEventTrigger(b, token(b), a, false)
   expect(managed.eventTriggers(b).history[0].state).toBe('failed')
   expect(provider.callsOf('start')).toHaveLength(2)

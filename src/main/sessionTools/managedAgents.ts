@@ -1,4 +1,5 @@
-import { automationCatalog, type EventTool } from '../../shared/automation'
+import { automationCatalog, publicTopic, type EventTool } from '../../shared/automation'
+import { sessionSource } from '../automation/sources'
 import { parseIntent } from '../automation/subscriptions'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -248,6 +249,22 @@ export class ManagedAgentConversation {
     }
     if (investigation && investigation.folderId !== project?.folderId)
       throw new Error('Only the investigated agent in its verified project is available.')
+    if (tool === 'list_event_sources' || tool === 'explain_event_subscription') {
+      const launch = sessionSource(this.db, runId)
+      if (!project || !launch || project.folder !== launch.folder || project.folderId !== launch.scope)
+        throw new Error('Use a new Orbit session started in the verified project.')
+      if (tool === 'list_event_sources') {
+        only(args, ['topic', 'cursor'])
+        const cursor = args.cursor === undefined ? Number.MAX_SAFE_INTEGER : args.cursor
+        if (typeof args.topic !== 'string' || !publicTopic(args.topic) ||
+            typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor <= 0)
+          throw new Error('Choose a public topic and a valid page cursor.')
+        return JSON.stringify(this.managed.sources(project, args.topic, cursor))
+      }
+      only(args, ['subscriptionId'])
+      if (!isUuid(args.subscriptionId)) throw new Error('Use a saved subscription ID.')
+      return JSON.stringify(this.managed.explain(project, args.subscriptionId))
+    }
     if (tool === 'list_event_subscriptions' || tool === 'verify_event_subscription' || tool === 'event_delivery_history') {
       const list = tool === 'list_event_subscriptions'
       only(args, list ? ['projectFolder'] : ['projectFolder', 'subscriptionId'])

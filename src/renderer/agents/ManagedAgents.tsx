@@ -9,6 +9,8 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Button, HStack, Input, Text, Textarea, useDropdown, VStack } from '@orbit/design-system'
 import { FileText, ArrowUpRight } from 'lucide-react'
 import { asStructured, compilePlan, taskInstructions } from '../../shared/agentPlan'
+import { PUBLIC_EVENTS } from '../../shared/automation'
+import type { RevisionConnection } from '../../shared/managedRuns'
 import {
   HOSTS,
   ARCHIVE_AGENT_EFFECT,
@@ -326,6 +328,8 @@ function DraftEditor({
   const [archiving, setArchiving] = useState(false)
   const [discard, setDiscard] = useState<'close' | { after?: () => void } | false>(false)
   const [scheduleDirty, setScheduleDirty] = useState(false)
+  const [impact, setImpact] = useState<RevisionConnection[] | null>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
   const { busy, error, run } = useAction()
   const current = editing.current
   const imported = editing.imported || current?.imported
@@ -340,7 +344,7 @@ function DraftEditor({
     after?.()
   }
   useImperativeHandle(exitRef, () => after => {
-    if (busy) return
+    if (busy || impact) return
     if (unsaved) setDiscard({ after })
     else leave(after)
   })
@@ -348,6 +352,7 @@ function DraftEditor({
     set(next)
     setPreview(null)
     setDiscard(false)
+    setImpact(null)
   }
   const updateExample = (i: number, input: string) =>
     d.schemaVersion === 1 && update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
@@ -374,6 +379,15 @@ function DraftEditor({
   const ready = template ? !!scope.trim() && !!structured && (d.schemaVersion === 3 || !!d.instructions.trim()) && !validation
     : d.schemaVersion === 3 ? !validation
     : !!d.name.trim() && !!d.instructions.trim() && (d.schemaVersion !== 1 || d.examples.every(e => e.input.trim()))
+  const saveDefinition = async (reviewedImpact?: RevisionConnection[]) => {
+    const saved = reviewedImpact
+      ? await api.save(d, previous, imported, undefined, reviewedImpact)
+      : await api.save(d, previous, imported)
+    if (managed) {
+      update(saved.definition)
+      installed(saved)
+    } else close()
+  }
   const save = async () => {
     if (enableCalendar) {
       const data = await savedDay(calendar.plan)
@@ -385,11 +399,9 @@ function DraftEditor({
     } else if (template && structured) {
       installed(await api.save(parsePortableDefinition(structured), undefined, undefined, editing.templateKey))
     } else {
-      const saved = await api.save(d, previous, imported)
-      if (managed) {
-        update(saved.definition)
-        installed(saved)
-      } else close()
+      const connections = previous ? await api.saveImpact(previous) : []
+      if (connections.length) setImpact(connections)
+      else await saveDefinition()
     }
   }
   const feedback = (
@@ -404,7 +416,7 @@ function DraftEditor({
   )
   const saveActions = (
     <>
-      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!enableCalendar && !ready}
+      {(!current || changed) && <Button ref={saveButton} hierarchy="primary" size="sm" disabled={!enableCalendar && !ready}
         aria-describedby={validation ? validationId : undefined} onClick={() => void run(save)}>
         {enableCalendar ? 'Enable Calendar Agent' : template ? 'Install as draft' : 'Save draft'}
       </Button>}
@@ -452,6 +464,14 @@ function DraftEditor({
     <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion !== 1 || undefined}
       data-structured={panel === 'edit' && d.schemaVersion === 3 || undefined}>
       {discard && discard !== 'close' && <DiscardConfirm keep={() => setDiscard(false)} discard={() => leave(discard.after)} />}
+      {impact && <SaveImpactConfirm connections={impact} busy={busy} keep={() => setImpact(null)} restoreFocus={() => saveButton.current?.focus()}
+        confirm={() => void run(async () => {
+          try {
+            await saveDefinition(impact)
+          } finally {
+            setImpact(null)
+          }
+        })} />}
       {panel === 'edit' ? (
         <>
           <div className={styles.draft}>
@@ -702,6 +722,52 @@ function DiscardConfirm({ keep, discard }: { keep(): void; discard(): void }) {
             <HStack gap="gap-lg" justify="end">
               <Dialog.Close asChild><Button hierarchy="ghost">Keep editing</Button></Dialog.Close>
               <Button hierarchy="primary" onClick={discard}>Discard changes</Button>
+            </HStack>
+          </VStack>
+        </Dialog.Content>
+      </DialogPortal>
+    </Dialog.Root>
+  )
+}
+
+function SaveImpactConfirm({ connections, busy, keep, confirm, restoreFocus }: {
+  connections: RevisionConnection[]
+  busy: boolean
+  keep(): void
+  confirm(): void
+  restoreFocus(): void
+}) {
+  const keepButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!busy) keepButton.current?.focus()
+  }, [busy])
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open && !busy) keep() }}>
+      <DialogPortal>
+        <Dialog.Overlay className={dialog.overlay} />
+        <Dialog.Content
+          className={`${dialog.content} ${dialog.confirm}`}
+          data-scrollable
+          onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}
+          onEscapeKeyDown={event => { if (busy) event.preventDefault() }}
+          onPointerDownOutside={event => { if (busy) event.preventDefault() }}
+        >
+          <VStack gap="padding-2xl">
+            <Dialog.Title asChild><Text variant="heading-h3" as="h2">Remove connections and save draft?</Text></Dialog.Title>
+            <Dialog.Description asChild>
+              <Text variant="body-sm">Saving this revision removes these connections. Each needs a new approval to restore it.</Text>
+            </Dialog.Description>
+            <ul className={styles.connectionList}>
+              {connections.map(link => (
+                <Text as="li" variant="body-sm" key={link.subscriptionId}>
+                  <strong>{PUBLIC_EVENTS[link.topic].evidence}</strong> · {link.sourceName} → {link.action === 'agent.run'
+                    ? link.targetName : 'Orbit bell for ' + link.targetName}
+                </Text>
+              ))}
+            </ul>
+            <HStack gap="gap-lg" justify="end">
+              <Dialog.Close asChild><Button ref={keepButton} hierarchy="ghost" disabled={busy}>Keep editing</Button></Dialog.Close>
+              <Button hierarchy="destructive" disabled={busy} onClick={confirm}>Remove and save draft</Button>
             </HStack>
           </VStack>
         </Dialog.Content>

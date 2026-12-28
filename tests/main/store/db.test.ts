@@ -676,6 +676,22 @@ describe('store', () => {
     }
   })
 
+  it('preserves existing managed attempts without assigning them a dispatch approval', () => {
+    const old = openDb(dbPath())
+    old.exec(`ALTER TABLE managed_attempts DROP COLUMN dispatch_token;
+      INSERT INTO managed_runs (agent_id, binding) VALUES ('example-agent', '{"token":"current-approval"}');
+      INSERT INTO managed_attempts (id, agent_id, folder, at, trigger, outcome, after_seq)
+        VALUES ('previous', 'example-agent', '/example', 1, 'scheduled', 'completed', 1)`)
+    old.close()
+    const db = openDb(dbPath())
+    try {
+      expect(db.prepare('SELECT id, outcome, after_seq, dispatch_token FROM managed_attempts').all())
+        .toEqual([{ id: 'previous', outcome: 'completed', after_seq: 1, dispatch_token: null }])
+    } finally {
+      db.close()
+    }
+  })
+
   it('backfills managed starts and persistent sessions with first-prompt evidence and keeps them after archive', () => {
     const old = openDb(dbPath())
     old.exec(`ALTER TABLE runs DROP COLUMN started_by_managed_agent;

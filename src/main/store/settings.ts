@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { DetectedAgents } from '../../shared/agents'
+import { FOR_YOU_MODE_KEY } from '../../shared/foryou'
 import { SENDING, sendingsOf, setupDone } from '../../shared/sending'
 import type { SettingKey } from '../../shared/settingKeys'
+import { recordIntakeModeChange } from '../foryou/intakeSettings'
 import { afterCommit, stmt, transaction } from './sqlite'
 import { keepNotice } from './sessionNotices'
 
@@ -43,6 +45,7 @@ export function setSetting(db: DatabaseSync, key: SettingKey, value: string): vo
   transaction(db, () => {
     const afterSetup = setupDone(ctx.get)
     const before = ids.filter((id) => afterSetup || !SENDING[id].afterSetup).map((id) => [id, SENDING[id].to(ctx)] as const)
+    if (key === FOR_YOU_MODE_KEY) recordIntakeModeChange(db, getSetting(db, key), value)
     write()
     let kept = false
     for (const [id, was] of before) {

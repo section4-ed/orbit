@@ -313,3 +313,10 @@ label.approval {
   display: block;
   margin-bottom: var(--gap-xs);
 }
+.connectionList {
+  display: grid;
+  gap: var(--gap-sm);
+  margin: 0;
+  padding-inline-start: var(--padding-2xl);
+  overflow-wrap: anywhere;
+}

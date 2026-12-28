@@ -884,6 +884,68 @@ describe('registerIpc before the launch check finishes', () => {
     })
   })
 
+  it('checks the current desktop revision impact before saving and rolls back a failed save', async () => {
+    const { eventBus } = await import('../../src/main/automation/dispatch')
+    const bus = eventBus(db)
+    const claude = new FakeAdapter('claude')
+    registerIpc(db, supervisor(claude), NO_JOBS, {
+      agents: { ...AGENTS, current: () => everyAgent('unknown') },
+      providerShown: provider => provider === 'claude',
+    })
+    const save = 'orbit:portable:save'
+    const plan = { schemaVersion: 2, name: 'Briefing', instructions: 'Summarize the research.' }
+    const create = async (name: string) => await call(save, { ...plan, name }) as import('../../src/shared/portableAgents').AgentDraft
+    const draft = await create(plan.name)
+    const source = await create('Research')
+    const target = await create('Dispatch')
+    const folder = realpathSync(root)
+    const config = { folder, provider: 'claude', model: DEFAULT_MODEL.claude.model, time: '09:30' }
+    const { project, timeZone } = await call('orbit:managed:reviewFolder', folder) as {
+      project: import('../../src/shared/managedRuns').ManagedProject; timeZone: string
+    }
+    await call('orbit:managed:configure', draft, null, config, project, { enable: true, timeZone })
+    const scope = project.folderId
+    const topic = 'agent.output.ready'
+    bus.subscribe({ id: 'unrelated', scope, topic, source: source.id, target: target.id })
+    const impact = () => call('orbit:portable:saveImpact', draft)
+    const edited = { ...plan, instructions: 'Summarize the highlights.' }
+    const revise = (review?: unknown) => call(save, edited, draft, undefined, undefined, review)
+    await expect(impact()).resolves.toEqual([])
+    bus.subscribe({ id: 'incoming', scope, topic, source: source.id, target: draft.id })
+    await expect(revise()).rejects.toThrow(/Connections changed/)
+    await expect(revise([])).rejects.toThrow(/Connections changed/)
+    const initial = await impact()
+    expect(initial).toEqual([{ id: draft.id, subscriptionId: 'incoming', source: source.id, sourceName: 'Research',
+      targetName: 'Briefing', topic, action: 'agent.run' }])
+    bus.subscribe({ id: 'outgoing', scope, topic, source: draft.id, target: target.id })
+    bus.subscribe({ id: 'bell', scope, topic, source: source.id, target: 'bell:' + draft.id })
+    await expect(revise(initial)).rejects.toThrow(/Connections changed/)
+    const reviewed = await impact()
+    expect(reviewed).toEqual([
+      ...(initial as object[]),
+      { id: target.id, subscriptionId: 'outgoing', source: draft.id, sourceName: 'Briefing', targetName: 'Dispatch', topic, action: 'agent.run' },
+      { id: draft.id, subscriptionId: 'bell', source: source.id, sourceName: 'Research', targetName: 'Briefing', topic, action: 'notification.create' },
+    ])
+    const history = () => call('orbit:portable:history', draft.id)
+    const state = (ref: unknown) => call('orbit:managed:state', ref)
+    await expect(history()).resolves.toEqual([draft])
+    await expect(state(draft)).resolves.toMatchObject({ binding: { approved: true, enabled: true } })
+    db.exec("CREATE TEMP TRIGGER reject_pause BEFORE UPDATE ON managed_runs BEGIN SELECT RAISE(ABORT, 'cannot pause'); END")
+    await expect(revise(reviewed)).rejects.toThrow(/cannot pause/)
+    db.exec('DROP TRIGGER reject_pause')
+    await expect(history()).resolves.toEqual([draft])
+    await expect(impact()).resolves.toEqual(reviewed)
+    bus.unsubscribe('outgoing')
+    await expect(revise(reviewed)).rejects.toThrow(/Connections changed/)
+    const saved = await revise(await impact())
+    expect(saved).toMatchObject({ id: draft.id, revision: 2, definition: edited })
+    expect(bus.subscriptions().map(link => link.id)).toEqual(['unrelated'])
+    await expect(state(saved)).resolves.toMatchObject({ binding: { approved: false, enabled: false } })
+    await expect(history()).resolves.toEqual([saved, draft])
+    await expect(impact()).rejects.toThrow(/agent changed/)
+    expect(claude.calls).toEqual([])
+  })
+
   it('enables a reviewed schedule in the approval write and rejects invalid or stale approvals', async () => {
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, {

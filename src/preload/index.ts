@@ -240,7 +240,9 @@ const orbit: OrbitBridge = {
   },
   portable: {
     list: (ids, mode) => ipcRenderer.invoke('orbit:portable:list', ids, mode),
-    save: (d, previous, imported, templateKey) => ipcRenderer.invoke('orbit:portable:save', d, previous, imported, templateKey),
+    saveImpact: previous => ipcRenderer.invoke('orbit:portable:saveImpact', previous),
+    save: (d, previous, imported, templateKey, reviewedImpact) =>
+      ipcRenderer.invoke('orbit:portable:save', d, previous, imported, templateKey, reviewedImpact),
     managed: {
       conversation: (id, requestOnly) => ipcRenderer.invoke('orbit:managed:conversation', id, requestOnly),
       answer: (id, request, accept) => ipcRenderer.invoke('orbit:managed:answer', id, request, accept),

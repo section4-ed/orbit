@@ -1,0 +1,70 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Delivery, Subscription } from '../../../packages/events'
+import { PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
+import type { ManagedAttempt, ManagedProject } from '../../shared/managedRuns'
+import { attemptOutcome } from '../store/managedAttempts'
+import { stmt } from '../store/sqlite'
+import { agentSource, intentOf, localSource, owner } from './subscriptions'
+
+// Bound candidates before resolving folder identity or reading an approved draft.
+// The cursor advances even across a page of excluded candidates.
+const PAGE = 24
+const queries = {
+  agent: "SELECT rowid AS cursor, agent_id AS source FROM managed_runs WHERE json_extract(binding, '$.folderId') = ?",
+  task: "SELECT rowid AS cursor, 'task:' || id AS source FROM active_event_sources WHERE kind = 'task' AND folder = ?",
+  shift: "SELECT rowid AS cursor, 'shift:' || id AS source FROM active_event_sources WHERE kind = 'shift' AND folder = ?",
+  item: `SELECT rowid AS cursor, 'shift-item:' || id AS source FROM shift_items
+    WHERE folder = ? AND removed_at IS NULL AND (phase IS NULL OR phase IN ('waiting','working','needs_you','checking'))`,
+  session: "SELECT rowid AS cursor, 'run:' || run_id AS source FROM tracker_run_folders WHERE directory = ?",
+}
+
+export function eventSources(db: DatabaseSync, project: ManagedProject, topic: PublicTopic, cursor: number,
+  approvedName: (id: string) => string | undefined) {
+  const kind = agentSource(topic) ? 'agent' : topic === 'task.completed' ? 'task' : topic === 'shift.completed' ? 'shift'
+    : topic === 'shift.item.completed' ? 'item' : 'session'
+  const scope = kind === 'agent' || kind === 'session' ? project.folderId : project.folder
+  const rows = stmt(db, queries[kind] + ' AND cursor < ? ORDER BY cursor DESC LIMIT ?')
+    .all(scope, cursor, PAGE + 1) as { source: string; cursor: number }[]
+  const entries: { source: string; name?: string }[] = []
+  for (const { source } of rows.slice(0, PAGE)) {
+    if (kind === 'agent') {
+      const name = approvedName(source)
+      if (name) entries.push({ source, name })
+    } else if (localSource(db, topic, source) === project.folder) entries.push({ source })
+  }
+  return { topic, actions: PUBLIC_EVENTS[topic].actions, entries, nextCursor: rows.length > PAGE ? rows[PAGE - 1].cursor : null }
+}
+
+export function explainDelivery(db: DatabaseSync, project: ManagedProject, link: Subscription, rows: Delivery[],
+  preparing: ReadonlyMap<string, string>) {
+  const { topic, action } = intentOf(link)
+  const { folder, folderId } = project
+  // A newer source attempt can have produced no event. Never attribute an older delivery to it.
+  const latest = agentSource(topic) ? stmt(db, `SELECT id, at, outcome, report_gate AS reportGate,
+      EXISTS (SELECT 1 FROM json_each(audience) WHERE json_extract(value, '$.id') = ?) AS subscribed
+    FROM managed_attempts WHERE agent_id = ? AND folder = ? AND folder_id = ? ORDER BY rowid DESC LIMIT 1`)
+    .get(link.id, link.source, folder, folderId) : undefined
+  const delivery = rows[0]
+  const latestSource = latest && {
+    at: latest.at, subscribedAtStart: !!latest.subscribed,
+    outcome: attemptOutcome(String(latest.id), latest.outcome as ManagedAttempt['outcome'], preparing.get(link.source)),
+    reportGate: topic === 'agent.output.ready' && latest.subscribed ? latest.reportGate : null,
+    matchesDelivery: !!delivery && delivery.event === (topic === 'agent.run.failed' ? 'failure:' : '') + latest.id,
+  }
+  if (!delivery) return { topic, action, latestSource, delivery: 'no_retained_delivery' }
+  const { state, attempt, reason, due, retries, finishedAt } = delivery
+  const receiving = state === 'claimed' && action === 'agent.run' && attempt
+    ? stmt(db, `SELECT at, outcome FROM managed_attempts
+        WHERE id = ? AND agent_id = ? AND folder = ? AND folder_id = ? AND trigger = 'event'`)
+      .get(attempt, owner(link.target), folder, folderId)
+    : undefined
+  const receiver = receiving && attempt ? {
+    at: receiving.at,
+    outcome: attemptOutcome(attempt, receiving.outcome as ManagedAttempt['outcome'], preparing.get(owner(link.target))),
+  } : state === 'claimed' && action === 'agent.run' ? 'unknown' : undefined
+  return {
+    topic, action, latestSource, delivery: state, reason, retries, finishedAt,
+    dueAt: state === 'pending' ? due : undefined, receiver,
+    noticeSaved: action === 'notification.create' ? state === 'claimed' : undefined,
+  }
+}

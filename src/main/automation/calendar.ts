@@ -31,7 +31,8 @@ export function consumeCalendar(db: DatabaseSync, resultRef: string): void {
     FROM managed_attempts a JOIN managed_runs m ON m.agent_id = a.agent_id
     WHERE a.id = ? AND a.outcome = 'completed' AND a.after_seq IS NOT NULL
       AND a.agent_id = (SELECT value FROM settings WHERE key = ?)
-      AND a.run_id = json_extract(m.binding, '$.runId') AND json_extract(m.binding, '$.token') = ?
+      AND a.run_id = json_extract(m.binding, '$.runId')
+      AND a.dispatch_token = ? AND a.dispatch_token = json_extract(m.binding, '$.token')
       AND json_extract(m.binding, '$.enabledAt') <= a.at`).get(ref.attemptId, CALENDAR_KEY, ref.bindingToken) as
     { at: number; runId: string; afterSeq: number; enabledAt: number } | undefined
   if (!attempt) return

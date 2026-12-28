@@ -9,7 +9,7 @@ import { emptySections, type PlanSections } from '../../../src/shared/agentPlan'
 import { DEFAULT_MODEL } from '../../../src/shared/models'
 import { REVIEWER, type Revision } from '../../../src/shared/portableAgents'
 import { macOSBlocks } from '../../../src/main/folderGrant'
-import { ManagedRuns } from '../../../src/main/managedRuns'
+import { ManagedRuns, projectFolder } from '../../../src/main/managedRuns'
 import { PortableAgents } from '../../../src/main/portableAgents'
 import { bindSessionTools } from '../../../src/main/sessionTools/bind'
 import { ManagedAgentConversation } from '../../../src/main/sessionTools/managedAgents'
@@ -205,6 +205,7 @@ it('discovers public actions, reviews a schedule replacement and verifies and re
   const catalog = await call('orbit_events', {})
   expect(JSON.parse(catalog).events['agent.output.ready'].actions).toEqual(['agent.run', 'notification.create'])
   expect(catalog).not.toMatch(/session.turn.completed|calendar.snapshot.ready|publish_event/)
+  db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
   const source = configured('Research')
   const target = configured('Briefing', true)
   const { result, review } = await connect(source, target, { pauseSchedule: true })
@@ -218,6 +219,10 @@ it('discovers public actions, reviews a schedule replacement and verifies and re
   expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
     .toMatchObject([{ eligible: true, scheduleEnabled: false, id: target.id }])
   expect(JSON.parse(await call('event_delivery_history', { subscriptionId }))).toEqual([])
+  expect(JSON.parse(await call('explain_event_subscription', { subscriptionId })))
+    .toMatchObject({ subscription: 'eligible', delivery: 'no_retained_delivery', independentClock: null })
+  db.prepare('UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(caller)
+  await expect(call('explain_event_subscription', { subscriptionId })).rejects.toThrow(/verified project/)
   const revoke = await connect(source, target, { enabled: false })
   await chat.answer(caller, revoke.review.id, true)
   await revoke.result
@@ -265,4 +270,48 @@ it('rejects stale source grants, cancellation, private topics and cycles without
   cancellation.abort()
   await expect(cancelled.result).resolves.toContain('cancelled')
   expect(managed.state(target).binding?.triggerCount).toBe(0)
+})
+
+it('pages verified source agents without loading unrelated drafts or accepting private topics', async () => {
+  const record = db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)')
+  await expect(call('list_event_sources', { topic: 'project.changed' })).rejects.toThrow(/verified project/)
+  record.run(caller, projectFolder(folder).folderId)
+  for (const topic of ['session.attention.required', 'project.changed'])
+    expect(JSON.parse(await call('list_event_sources', { topic })).entries).toEqual([{ source: 'run:' + caller }])
+  const first = configured('First')
+  for (let i = 0; i < 24; i++) configured('Candidate ' + i)
+  const topic = 'agent.output.ready'
+  const get = vi.spyOn(agents, 'get')
+  const page = JSON.parse(await call('list_event_sources', { topic }))
+  expect(page.entries).toHaveLength(24)
+  expect(get).toHaveBeenCalledTimes(24)
+  expect(JSON.parse(await call('list_event_sources', { topic, cursor: page.nextCursor }))).toMatchObject({
+    entries: [{ source: first.id, name: 'First' }], nextCursor: null,
+  })
+  const other = join(root, 'another')
+  mkdirSync(other)
+  const outside = session(other)
+  record.run(outside, projectFolder(other).folderId)
+  expect(JSON.parse(await call('list_event_sources', { topic }, outside)).entries).toEqual([])
+  await expect(call('list_event_sources', { topic, projectFolder: folder }, outside)).rejects.toThrow()
+  await expect(call('list_event_sources', { topic: 'calendar.snapshot.ready' })).rejects.toThrow()
+  await expect(call('list_event_sources', { topic, cursor: -1 })).rejects.toThrow()
+  expect(JSON.parse(await call('explain_event_subscription', { subscriptionId: randomUUID() }))).toEqual({ subscription: 'not_found' })
+})
+
+it('distinguishes an active independent clock from coincident schedules without changing either', async () => {
+  db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
+  const source = configured('Daily', true)
+  const target = configured('Digest', true)
+  configured('Independent', true)
+  const proposal = await connect(source, target)
+  await chat.answer(caller, proposal.review.id, true)
+  await proposal.result
+  const changes = () => db.prepare('SELECT total_changes() AS n').get()!.n
+  const before = changes()
+  const { entries } = JSON.parse(await call('list_event_subscriptions', {}))
+  expect(entries).toHaveLength(1)
+  const info = JSON.parse(await call('explain_event_subscription', { subscriptionId: entries[0].subscriptionId }))
+  expect(info.independentClock).toMatchObject({ time: '09:00', timeZone: expect.any(String) })
+  expect(changes()).toBe(before)
 })

@@ -327,7 +327,20 @@ describe('Tracker policy', () => {
   it('creates no native writer storage and rejects obsolete setup fields', () => {
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'tracker_linear_%'").all()).toEqual([])
     expect(() => parseTrackerPolicy(scope, { ...project, destination: { ...project.destination, linear: {} } })).toThrow('Reopen')
-    expect(runTrackerGuidance(db, run.id)).toContain('Never copy session_cost')
+  })
+
+  it('follows authorized Linear cost instructions while preserving a provider refusal', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain('A ticket template can request a cost before closing.')
+    expect(guidance).not.toMatch(/Never copy session_cost|Never share .*costs/)
+    expect(queuedTrackerGuidance(guidance)).toContain('read tracker_permissions at execution')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, trackerWrite('mcp__orbit__session_cost'))
+    const restricted = runTrackerGuidance(db, run.id)
+    expect(restricted).toContain('Recorded operation: cost disclosure.')
+    expect(restricted).toContain('Never repeat a refused action or disclosure')
+    expect(restricted).not.toContain('Post session_cost')
   })
 
   it.each([true, false])('retires account-scoped grants without widening permissions (identity %s)', async withIdentity => {
@@ -1020,10 +1033,11 @@ describe('Ticket workflow preferences', () => {
       'omit the optional `estimate` field entirely on the first attempt',
       'team estimates are disabled or unknown',
       'even if a template or workspace convention calls for it',
+      'For planning, use the team’s known scale.',
       'Never guess estimates or send the field',
       'Linear project',
       'use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL',
-      'Never copy session_cost output or post cost estimates to a tracker',
+      'Orbit’s Linear cost ban is lifted. Post session_cost to Linear when requested and authorized.',
       'explicitly requests the ticket action',
       'Keep tracking work after unexpected errors',
     ]) expect(reply).toMatchObject({ result: { content: [{ text: expect.stringContaining(text) }] } })

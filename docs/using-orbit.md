@@ -128,7 +128,9 @@ Use the shield beside a session’s title to restrict that session and its child
 
 If an update fails, the session should check what changed and keep tracking the rest of the work. For example, if a provider declines an edit to the Linear project record, a session in automatic mode can still post an independent progress update, manage milestones and organize issues when permitted. The refused operation and disclosure stay blocked across resumes and handoffs. Older versions grouped these actions under “project change”. The session must verify the original decision before acting within that group and leave uncertain changes pending. A tracker-wide or unidentified refusal still stops external tracking.
 
-Orbit no longer uses a Linear API key or posts cost estimates to tickets. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
+If you or your ticket template ask for a cost before closing a Linear issue, the agent can post the session’s estimated cost through the provider connector when permitted. The estimate includes side sessions and may be partial. Linear’s **Estimate** field is for planning work on the team’s scale.
+
+Orbit no longer uses a Linear API key. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
 
 ## Manage plugins
 

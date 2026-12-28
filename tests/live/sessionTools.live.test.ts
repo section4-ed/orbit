@@ -361,9 +361,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
   it('antigravity reads Orbit\'s instructions, on a new session and on one resumed with the tools', { timeout: 480_000 }, async () => {
     const ask =
       'Do not call any tool. From your instructions about Orbit, quote word for word (1) the sentence that says how to ' +
-      'link a file the user should look at, and (2) the sentence that says whether to copy session cost into a tracker. Write NONE ' +
+      'link a file the user should look at, and (2) the sentence that says when to post session_cost. Write NONE ' +
       'for any you do not have.'
-    const quoted = ['as a Markdown link to its absolute path', 'Never copy session cost into a tracker.']
+    const quoted = ['as a Markdown link to its absolute path', 'Post session_cost to Linear when requested and authorized.']
     // Typed out, so the model is seen quoting the real text; checked against it, so a rewording fails here, not as a miss.
     for (const sentence of quoted) expect(INSTRUCTIONS).toContain(sentence)
     const expectQuoted = async (seen: ReturnType<typeof record>, run: string, label: string) => {

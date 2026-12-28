@@ -3,6 +3,7 @@ import {
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
+import { TICKET_COST_GUIDANCE } from './trackerPermissions'
 import { isHookProvider } from './approvalHook'
 import { EVENT_ACTIONS, publicTopic, EVENT_TOOLS } from './automation'
 import { isChromeProvider } from './chrome'
@@ -65,7 +66,7 @@ export const CAPABILITIES = [
   feature(WAIT_TOOL, tool, 'Wait for a session', 'wait worker reply finish result', 'delegation',
     'Collect the reply when an assigned turn ends.', running, 'A long wait may return while the worker is still running.', 'scope', [LIST_TOOL]),
   feature(COST_TOOL, tool, 'Check session usage', 'cost spending tokens estimate Copilot credits', 'general',
-    'Inspect session cost estimates or reported Copilot tokens and credits.', running, 'Usage may be partial. Never copy the result into a tracker.', 'scope', [TRACKER_POLICY_TOOL], 2),
+    'Inspect session cost estimates or reported Copilot tokens and credits.', running, `Usage may be partial. ${TICKET_COST_GUIDANCE}`, 'scope', [TRACKER_POLICY_TOOL], 3),
   feature(PLAN_TOOL, tool, 'Draft a managed agent', 'create assistant migrate interview template agent builder structured plan examples success criteria', 'agents',
     'Save a structured plan for review with sources, steps, rules, examples, output, boundaries and success criteria.', running,
     'A draft does not grant access, schedule work or run the job.', 'scope', ['managed-schedule', 'managed-history'], 2),
@@ -118,8 +119,8 @@ export const CAPABILITIES = [
     'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
     'Requires confirmation on this Mac. Automatic ticket management allows all six actions, including sharing conversation content and deleting tickets, and covers assigned Linear projects.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL], 3),
   feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket Linear project matching', 'behavior',
-    'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on managing assigned Linear projects, matching existing projects and optional Linear issue estimates.',
-    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 10),
+    'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on managing assigned Linear projects, matching existing projects, ticket costs and optional Linear issue estimates.',
+    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 11),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'behavior',
     'Confirm the project destination in automatic mode or request routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL], 2),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',

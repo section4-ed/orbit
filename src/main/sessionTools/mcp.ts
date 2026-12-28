@@ -5,7 +5,7 @@ import { PUBLIC_EVENTS, EVENT_ACTIONS, type EventTool } from '../../shared/autom
  * the tools come in as SessionToolHandlers.
  */
 import { MAX_PLAN_EXAMPLES, MAX_PLAN_INPUT, PLAN_TEST_ACTUAL_MAX, type PlanSections } from '../../shared/agentPlan'
-import { ROUTINE_ACTIONS, TRACKER_KINDS } from '../../shared/trackerPermissions'
+import { ROUTINE_ACTIONS, TICKET_COST_GUIDANCE, TRACKER_KINDS } from '../../shared/trackerPermissions'
 import { WORKER_ROLES } from '../../shared/delegation'
 import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
@@ -123,8 +123,8 @@ export const INSTRUCTIONS =
   `${READ_TOOL} reads a session's latest answer or its transcript, by its orbit:// link or by words from its title: ` +
   "on its own, the sessions on this session's card and those in its folders; any other only when the user names it in their message this turn, by its link or its title. " +
   'Use only native orbit:// session links returned by Orbit. Link confirmed task sources. Otherwise give the task title as plain text. Show each file as a Markdown link to its absolute path: Orbit shows linked images in the thread. ' +
-  `Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
-  'Use this provider’s tools for authorized ticket writes. Omit `estimate` on routine Linear writes. ' +
+  `Before each ticket write, check ${TRACKER_POLICY_TOOL} if listed. ${TICKET_COST_GUIDANCE} ` +
+  'Use this provider’s tools for authorized writes. Omit `estimate` on routine Linear writes. ' +
   `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or unattended work finishes, fails or needs them. ` +
   'Read managed agents by ID with projectFolder. List if needed. Require explicit requests or composer approval. Verify results. ' +
   // An Antigravity resume may retain the original instructions without the original tools.
@@ -360,8 +360,7 @@ const TOOLS = [
     name: COST_TOOL,
     title: 'Session cost',
     description:
-      'What this session cost so far at API list prices, the side sessions it started included, read up to now (this ' +
-      'turn too), for the user in Orbit. Never copy this output into a tracker.',
+      'Session usage and estimated cost at API list prices through this turn, including side sessions. Usage may be partial.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (cost, { runId }) => cost(runId)),

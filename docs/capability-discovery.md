@@ -32,7 +32,9 @@ A side session can receive exact requirements such as `requiredCapabilities: ["c
 
 Orbit stores a project’s tracker destination and approved actions. Each session uses its provider’s connector and verifies the account, operation and permissions before acting. Ticket recognition and card links work independently. The optional Linear plugin has separate setup and access checks.
 
-For routine Linear issue writes, omit the optional `estimate` field entirely from the first request, even if a template or workspace convention calls for it. This applies especially when team estimates are disabled or unknown. Never guess a value. Keep session usage and cost estimates out of trackers.
+For routine Linear issue writes, omit the optional `estimate` field entirely from the first request, even if a template or workspace convention calls for it. For planning, use the field only when estimates are enabled and you know the team’s scale. Never guess a value.
+
+When the user or ticket template requests it, an authorized agent can report `session_cost` on a Linear issue. Preserve any partial usage or pricing caveats. Reading the cost does not grant permission to post it.
 
 Orbit sends this guidance in Codex turn context and through the existing MCP tracker instructions and `tracker_permissions` response. New and resumed sessions, including managed checks and delegated work, use the same provider paths.
 

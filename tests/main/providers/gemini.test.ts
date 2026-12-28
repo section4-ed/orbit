@@ -2389,7 +2389,12 @@ describe('Orbit\'s session tools', () => {
     await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
     expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [orbitServer('run-7')], _meta: appended, additionalDirectories: [skillsFor(WS)] })
     await adapter.resume({ ...cfg({ runId: 'run-8', sessionTools: true }), nativeRef: SESSION })
-    expect(agent().sent('session/resume')[0]!['params']).toEqual({
+    // Antigravity keeps the original system prompt too, which may still forbid Linear cost posts.
+    const resumed = agent().sent('session/resume')[0]!['params']
+    expect(resumed).toMatchObject({
+      _meta: { antigravity: { systemPrompt: { append: expect.stringContaining('Orbit’s Linear cost ban is lifted.') } } },
+    })
+    expect(resumed).toEqual({
       sessionId: SESSION,
       cwd: WS,
       mcpServers: [orbitServer('run-8')],

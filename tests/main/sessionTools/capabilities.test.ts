@@ -401,6 +401,9 @@ describe('capability registry', () => {
       expect(sites).not.toHaveBeenCalled()
       linear.mockReturnValue('revoked')
       expect(lookup('linear-projects').access).toBe('denied')
+      expect(lookup('session_cost')).toMatchObject({
+        access: 'available', limitation: 'Usage may be partial. Orbit’s Linear cost ban is lifted. Post session_cost to Linear when requested and authorized.',
+      })
       expect(lookup('tracker_permissions')).toMatchObject({
         access: 'available', approval: 'none', purpose: expect.stringContaining('optional Linear issue estimates'),
       })

@@ -6,7 +6,7 @@ import { isAbsolute, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
 import { ticketCompletion, TICKET_MODES, type TicketCompletion, type TicketMode } from '../../shared/ticketBehavior'
-import { isTrackerDecision, LINEAR_ESTIMATE_GUIDANCE, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
+import { isTrackerDecision, LINEAR_ESTIMATE_GUIDANCE, ROUTINE_ACTIONS, TICKET_COST_GUIDANCE, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { isCliProvider, type CliProvider } from '../../shared/types'
@@ -427,7 +427,7 @@ const common =
   'Keep tracking work after unexpected errors. ' + uncertainWrite + ' Omit unauthorized extras such as private links. ' +
   'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal +
   ' Recheck tracker_permissions and continue independent permitted tracking. Never repeat the refused effect or disclosure. If blocked, record progress and pending tracker changes in this session. ' +
-  'Never copy session_cost output or post cost estimates to a tracker. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
+  TICKET_COST_GUIDANCE + ' A ticket template can request a cost before closing. Keep costs out of other trackers. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
 
 export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
   stopAfterRefusal + ' Keep progress and pending tracker changes in this session when blocked.'

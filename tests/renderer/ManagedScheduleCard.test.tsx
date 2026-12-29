@@ -4,6 +4,7 @@ import type { ManagedBridge, ManagedConfig, ManagedConversation, ManagedDraft, M
 import { asStructured, compilePlan, type StructuredPlan } from '../../src/shared/agentPlan'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
+import { scheduleLabel } from '../../src/renderer/agents/ManagedScheduleFields'
 import { ManagedScheduleCard } from '../../src/renderer/composer/ManagedScheduleCard'
 
 const draft: ManagedDraft = {
@@ -371,13 +372,55 @@ it('makes the two schedules and the single replacement click explicit', async ()
   expect(screen.queryByRole('button', { name: '1 agent' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Review request' }))
   const dialog = within(screen.getByRole('dialog'))
-  expect(dialog.getByText(/Approve the first agent’s instructions/)).toBeVisible()
-  expect(dialog.getByText('Pause this schedule')).toBeVisible()
-  expect(dialog.getByText('Former check')).toBeVisible()
-  expect(dialog.getByText(draft.definition.name)).toBeVisible()
+  expect(dialog.getByText(/approves the instructions and settings for Release check/)).toBeVisible()
+  const enable = within(dialog.getByText('Enable').parentElement!)
+  expect(enable.getByText(draft.definition.name)).toBeVisible()
+  expect(enable.getByText(scheduleLabel(config))).toBeVisible()
+  const pause = within(dialog.getByText('Pause').parentElement!)
+  expect(pause.getByText('Former check')).toBeVisible()
+  expect(pause.getByText(scheduleLabel({ ...config, time: '08:00' }))).toBeVisible()
+  expect(dialog.getByText(/UTC/)).toBeVisible()
+  expect(dialog.getByText('Summarize release notes.')).toBeVisible()
+  expect(dialog.getByText('Full instructions · Revision 3')).toBeVisible()
   expect(api.answer).not.toHaveBeenCalled()
   fireEvent.click(dialog.getByRole('button', { name: 'Replace schedule' }))
   expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'swap', true)
+})
+
+it('keeps both plans on demand and the incoming settings visible before dismissing a replacement', async () => {
+  const { api, conversation, update } = mount()
+  const plan = asStructured(draft.definition)
+  plan.plan.objective = 'Track important changes.'
+  plan.plan.steps = ['Compare the release dates.']
+  const old = { ...draft, id: 'old', definition: { ...draft.definition, name: 'Old check', instructions: 'Collect tags.' } }
+  conversation.request = {
+    id: 'swap', action: 'enable', draft: { ...draft, definition: plan }, timeZone: 'America/New_York',
+    config: { ...config, effort: 'high', slackCheck: { channelId: 'C0123456789', match: 'Release requests' } },
+    replace: { draft: old, config: { ...config, model: 'old-model' } },
+  }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.queryByText(/approves the instructions/)).toBeNull()
+  expect(dialog.getAllByText(/Weekdays at/)).toHaveLength(2)
+  expect(dialog.getByText(/America\/New_York/)).toBeVisible()
+  for (const text of ['Track important changes.', 'Release requests', config.folder, 'High', 'Auto']) {
+    expect(dialog.getByText(text)).toBeVisible()
+  }
+  expect(dialog.getByText(/C0123456789/)).toBeVisible()
+  expect(dialog.queryByText('Compare the release dates.')).toBeNull()
+  expect(dialog.queryByText('Collect tags.')).toBeNull()
+  fireEvent.click(dialog.getByText('Full plan · Revision 3'))
+  expect(await dialog.findByText('Compare the release dates.')).toBeVisible()
+  fireEvent.click(dialog.getByText('Compiled prompt'))
+  expect(dialog.getByLabelText('Compiled prompt text').textContent).toBe(compilePlan(plan))
+  fireEvent.click(dialog.getByText('Old check · Plan and settings'))
+  expect(await dialog.findByText('Collect tags.')).toBeVisible()
+  expect(dialog.getByText(/old-model/)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+  expect(api.state).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Dismiss request' }))
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'swap', false)
 })
 
 it('shows proposed instructions and continued scheduling before accepting a revision', async () => {

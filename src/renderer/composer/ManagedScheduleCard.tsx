@@ -57,8 +57,8 @@ function reviewCopy(request: ManagedRequest) {
   if (request.replace) return {
     action: 'Replace schedule',
     effect: request.action === 'configure'
-      ? 'Approve the first agent’s instructions and settings, enable its schedule and pause the second schedule.'
-      : 'Enable the first schedule and pause the second in one step.',
+      ? 'This also approves the instructions and settings for ' + request.draft.definition.name + '.'
+      : 'Both schedules change together. You can still run the paused agent manually.',
   }
   if (request.action === 'configure' && request.enable)
     return { action: 'Approve and enable', effect: 'Approve these instructions and settings and enable scheduled runs.' }
@@ -100,16 +100,12 @@ function RequestReview({ request }: { request: ManagedRequest }) {
         <Text className={styles.identity} variant="body-sm">Moving from <strong>{request.moveFrom}</strong>. The next run starts a new session.</Text>
       )}
       {proposed && <Text className={styles.identity} variant="body-sm">Editing {draft.definition.name} · Revision {draft.revision}</Text>}
-      {config ? <ManagedScheduleReview draft={next} previous={previous} config={config} timeZone={timeZone} /> : (
+      {config ? <ManagedScheduleReview draft={next} previous={previous} config={config} timeZone={timeZone} replace={replace} /> : (
         <>
           <Text className={styles.identity} variant="body-emphasis-sm">{next.definition.name}</Text>
           <ManagedInstructions draft={next} previous={previous} />
         </>
       )}
-      {replace && <>
-        <Text variant="body-emphasis-sm" as="h3">Pause this schedule</Text>
-        <ManagedScheduleReview draft={replace.draft} config={replace.config} timeZone={timeZone} />
-      </>}
     </>
   )
 }

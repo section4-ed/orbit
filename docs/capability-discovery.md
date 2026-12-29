@@ -32,6 +32,12 @@ A side session can receive exact requirements such as `requiredCapabilities: ["c
 
 Orbit stores a project’s tracker destination and approved actions. Each session uses its provider’s connector and verifies the account, operation and permissions before acting. Ticket recognition and card links work independently. The optional Linear plugin has separate setup and access checks.
 
+The [Linear operation catalog](../src/shared/linearCapabilities.ts) defines the provider capabilities used for ticket and project work. Each entry has a stable requirement ID, reviewed tool names and a decision category. Add a mapping there and test its exact names, refusal behavior and handoff. Topic search helps find entries. Only a structured operation identifies the action. A status change also needs evidence from the actual arguments.
+
+Use `orbit_capabilities` with an exact ID such as `connector.linear.create_project` or `connector.linear.create_project_update`. The first creates a project. The second posts progress. Service lookup can return the same ID alongside the provider evidence. Either path can report unverified access. Check `tracker_permissions` in the acting session before writing.
+
+Assign each change and its verification to one session. A worker comparing existing projects can declare `connector.linear.read` and return evidence. The lead checks the current destination, user request and provider decisions before creating anything. An explicit independent project request can proceed in the requesting session after a verified issue-only refusal. Delegation never carries that authorization. Keep plugin reads and context proposals under the [plugin contract](plugin-architecture.md).
+
 For routine Linear issue writes, omit the optional `estimate` field entirely from the first request, even if a template or workspace convention calls for it. For planning, use the field only when estimates are enabled and you know the team’s scale. Never guess a value.
 
 When the user or ticket template requests it, an authorized agent can report `session_cost` on a Linear issue. Preserve any partial usage or pricing caveats. Reading the cost does not grant permission to post it.

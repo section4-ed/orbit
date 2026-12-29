@@ -43,6 +43,8 @@ unverified. Discovery never scans history, starts a provider, refreshes a catalo
 executes a workflow. Recheck live scope and authorization in the action itself. Test both an unavailable
 feature and a successful lookup in `tests/main/sessionTools/capabilities.test.ts`.
 
+For provider operations, use one reviewed mapping for capability IDs, connector names and refusal categories. Keep authorization in the live session and plugin access in the host. See [ticket routing](capability-discovery.md#ticket-routing) for the Linear example.
+
 ## Orbit addresses
 
 [Orbit links](../src/shared/orbitLinks.ts) identify sessions by `orbit://session/<provider>/<nativeRef>` and other objects by `orbit://<kind>/<id>`. Use a stable, opaque ID for a task, site, agent, group, meeting, project, shift or reminder. IDs are case-sensitive and contain 1–128 ASCII letters, digits, underscores or hyphens. Keep the ID through renames and moves. Map provider keys containing URLs or paths to local IDs before linking. Never put a Site URL, title or credentials in an address.

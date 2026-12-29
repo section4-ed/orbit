@@ -61,6 +61,22 @@ it('routes an incomplete inventory to permitted verification without treating a 
   expect(source).toHaveBeenCalledTimes(5)
 })
 
+it('links exact connector operations to the catalog without probing a restricted write', async () => {
+  const source = vi.fn<ConnectorSource>(async () => [{ name: 'Linear', tools: ['createproject'] }])
+  const lookup = async (operation: string) => JSON.parse(await discoverConnectors(db, parent, { service: 'Linear', operation }, source))
+  expect((await lookup('createproject')).matches[0]).toMatchObject({ capability: 'connector.linear.create_project', access: 'unverified', operation: 'listed' })
+  expect((await lookup('preview_createproject')).matches[0].capability).toBeUndefined()
+  recordTrackerRefusal(db, 'codex', 'parent', `ticket status change:${'a'.repeat(64)}`)
+  expect(await lookup('linear.CreateProject')).toMatchObject({ matches: [], access: 'unverified', note: expect.stringContaining('explicit user request') })
+  expect((await lookup('list_createproject')).access).toBe('denied')
+  for (const read of ['get_workspace', 'list_milestones']) {
+    expect((await lookup(read)).matches[0]).toMatchObject({ capability: 'connector.linear.read', access: 'unverified' })
+  }
+  recordTrackerRefusal(db, 'codex', 'parent', 'project creation')
+  expect((await lookup('create_project')).access).toBe('denied')
+  expect(source).toHaveBeenCalledTimes(4)
+})
+
 it('keeps labels, account details and tools private, bounds pages and treats duplicates as ambiguous', async () => {
   const names = ['Zoom', 'Gmail', 'Private Account', 'Notion', 'Slack', 'Figma', 'Google Drive', 'Gmail']
   const source = async () => names.map(name => ({ name, enabled: true, tools: ['internal_tool'] }))

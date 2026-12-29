@@ -1,3 +1,4 @@
+import { linearCapability } from '../../shared/linearCapabilities'
 import { sessionRefKey } from '../../shared/board'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -16,7 +17,7 @@ import { inShift } from '../store/shifts'
 import { parentOf } from '../store/runs'
 import { isDelegatedWorker } from './delegation'
 import { getSetting } from '../store/settings'
-import { launchDirectory, REFUSAL, SCOPED_REFUSAL, trackerBlock } from '../tickets/policy'
+import { connectorRestriction, launchDirectory, REFUSAL, SCOPED_REFUSAL } from '../tickets/policy'
 
 const LIMIT = 5
 
@@ -80,13 +81,25 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
   const trackerTopic = args.id === undefined && typeof args.topic === 'string' &&
     /\b(?:linear|jira|issues?|tickets?|tracker)\b/i.test(args.topic)
   let restriction: string | undefined
-  const trackerRestriction = () => restriction ??= trackerBlock(db, session, runId) ?? ''
+  let guard: ReturnType<typeof connectorRestriction>
+  const trackerRestriction = () => {
+    if (restriction === undefined) {
+      guard = connectorRestriction(db, session, runId, folder)
+      restriction = guard?.guidance ?? ''
+    }
+    return restriction
+  }
   const block = (trackerTopic || args.id === 'linear-projects') && trackerRestriction()
   let child: boolean | undefined
   let worker: boolean | undefined
   const answer = discoveryAnswer(args, {
     provider, exposed,
     evidence(id) {
+      const operation = linearCapability(id)
+      if (operation && trackerRestriction()) {
+        const decision = guard?.check('linear', operation.name)
+        if (decision) return { access: decision.access, guidance: decision.note }
+      }
       if (id === PROJECT_APPROVAL_TOOL && trackerRestriction()) {
         return { access: 'denied', guidance: restriction === REFUSAL ? 'Provider refusal. Stop the tracker operation.' : restriction }
       }

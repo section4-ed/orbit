@@ -87,6 +87,11 @@ it('checks the original bulk refusal once on demand and preserves its scope with
   const unrelated = randomUUID()
   const [same, other] = await Promise.all([check([issues[30]!.id, unrelated]), check([unrelated])])
   expect(same).toContain('Update tickets')
+  expect(same).toContain('only if the user explicitly requested it')
+  expect(same).toContain('Search only there, including completed projects')
+  expect(same).toContain('Reuse a clear match')
+  expect(same).toContain('Moving tickets requires update permission')
+  expect(same).not.toContain('Never create or delete a project')
   expect(same).not.toContain('Complete tickets')
   expect(other).toContain('Complete tickets')
   expect(other).not.toContain(issues[0]!.id)
@@ -94,8 +99,28 @@ it('checks the original bulk refusal once on demand and preserves its scope with
   expect(db.prepare('SELECT operation FROM tracker_provider_refusals').get()?.operation).toBe('|ticket change')
   expect(opened).toHaveBeenCalledTimes(1)
   recordTrackerRefusal(db, 'codex', ref, 'ticket change')
-  expect(await check([unrelated])).not.toMatch(/Update tickets|Complete tickets/)
+  expect(await check([unrelated])).not.toMatch(/Update tickets|Complete tickets|only if the user explicitly requested it/)
   expect(opened).toHaveBeenCalledTimes(1)
+})
+
+it.each([true, false])('checks a later single edit on restart (ordered timestamps %s)', async ordered => {
+  const { check, run, rows, save, issues } = fixture()
+  const turn = randomUUID()
+  const id = 'later'
+  appendEvent(db, run.id, { type: 'turn.started', turnId: turn })
+  appendEvent(db, run.id, { type: 'tool.started', name: 'codex_apps.linear.UpdateIssue', itemId: id, summary: '' })
+  appendEvent(db, run.id, { type: 'turn.completed', turnId: turn })
+  const first = rows[4]!
+  if (!('item' in first)) throw new Error('Missing fixture receipt')
+  const now = Date.now()
+  rows.push({ type: 'task_started', turn_id: turn },
+    { ...first, turn_id: turn, started_at_ms: now, completed_at_ms: ordered ? now : now - 1, item: { ...first.item, tool: 'linear.UpdateIssue', id } },
+    { type: 'task_complete', turn_id: turn })
+  save()
+  const guidance = await check([issues[0]!.id])
+  if (ordered) expect(guidance).toContain('only if the user explicitly requested it')
+  else expect(guidance).toContain('Never create or delete a project')
+  expect(guidance).not.toContain('Complete tickets')
 })
 
 it('rechecks a missing record on a later explicit request', async () => {
@@ -105,9 +130,19 @@ it('rechecks a missing record on a later explicit request', async () => {
   expect(await check()).toContain('Update tickets')
 })
 
-it.each(['conflicting receipt', 'different item', 'different turn', 'different reason', 'second denial', 'missing receipt', 'mixed edit', 'unfinished turn', 'wrong session', 'old bare record', 'new refusal during read'])(
+it.each(['unmapped start', 'unmapped receipt', 'conflicting receipt', 'different item', 'different turn', 'different reason', 'second denial', 'missing receipt', 'mixed edit', 'unfinished turn', 'wrong session', 'old bare record', 'new refusal during read'])(
   'keeps an uncertain refusal broad with %s', async kind => {
     const { check, run, ref, failed, rows, save, message } = fixture()
+    if (kind === 'unmapped start') {
+      db.prepare(`UPDATE events SET payload = json_set(payload, '$.name', 'codex_apps.linear.UpdateIssueLabels')
+        WHERE type = 'tool.started' AND json_extract(payload, '$.itemId') = 'first'`).run()
+      rows.splice(4, 1)
+    }
+    if (kind === 'unmapped receipt') {
+      db.prepare(`DELETE FROM events WHERE type = 'tool.started' AND json_extract(payload, '$.itemId') = 'first'`).run()
+      const first = rows[4]!
+      if ('item' in first) first.item.tool = 'linear.UpdateIssueLabels'
+    }
     if (kind === 'conflicting receipt') db.prepare(`UPDATE events SET payload = json_set(payload, '$.name', 'codex_apps.linear.UpdateIssue')
       WHERE type = 'tool.started' AND json_extract(payload, '$.itemId') = 'first'`).run()
     if (kind === 'different turn') {

@@ -10,6 +10,7 @@ import { isChromeProvider } from './chrome'
 import { PROVIDER_TRAITS } from './providerTraits'
 import type { Provider } from './types'
 import { feature, type Approval, type Capability } from './capabilityDefinition'
+import { linearCapabilities } from './linearCapabilities'
 import { desktopCapabilities } from './desktopCapabilities'
 
 export type { Capability, CapabilityDestination } from './capabilityDefinition'
@@ -55,8 +56,8 @@ export const CAPABILITIES = [
     'Find linked contributions by outcome and return local session links with brief reasons.', 'Use an active Orbit session with a verified launch folder.',
     'Only eligible sessions on the same provider in the exact launch folder can appear. Delegated workers cannot use this lookup.', 'scope', ['linked-work', READ_TOOL]),
   feature(START_TOOL, tool, 'Delegate a task', 'delegate parallel start worker side session independent review', 'delegation',
-    'Start a worker with its own instructions.', 'Use an eligible provider, model and folder. Declare required commands and capabilities.',
-    'Delegation limits and project permissions apply. Browser sign-in must be verified separately.', 'scope', [LIST_TOOL, 'browser']),
+    'Start a worker with its own instructions.', 'Use an eligible provider, model and folder. Declare required commands and exact capability IDs. Assign one writer per change.',
+    'Delegation limits and project permissions apply. Browser sign-in must be verified separately.', 'scope', [LIST_TOOL, 'browser'], 2),
   feature(PARENT_TOOL, tool, 'Send work to a new independent parent session', 'start top level standalone lead card handoff separate conversation transfer', 'delegation',
     'Hand work to a new session on its own card, even from a child or delegated worker.',
     'Ask directly or retry the preceding request on Mac or a paired iPhone with Home access, outside a Shift.',
@@ -122,8 +123,8 @@ export const CAPABILITIES = [
     'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
     'Requires confirmation on this Mac. Automatic ticket management allows all six actions, including sharing conversation content and deleting tickets, and covers assigned Linear projects.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL], 3),
   feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket Linear project matching', 'behavior',
-    'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on managing assigned Linear projects, matching existing projects, ticket costs and optional Linear issue estimates. Check specific Linear issues after a scoped refusal and verify earlier Codex bulk decisions.',
-    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 13),
+    'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on managing assigned Linear projects, separately authorized creation, matching existing projects, ticket costs and optional Linear issue estimates. Check specific Linear issues after a scoped refusal and verify earlier Codex bulk decisions.',
+    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL, 'connector.linear.create_project'], 14),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'behavior',
     'Confirm the project destination in automatic mode or request routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL], 2),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',
@@ -169,6 +170,7 @@ export const CAPABILITIES = [
   feature('browser', 'Provider', 'Check browser access', 'browser web login sign in', 'providers',
     'Check browser availability with the chosen provider.', 'Verify browser tools, account and site access before use.',
     'Orbit cannot verify general browser access.', 'review', ['chrome']),
+  ...linearCapabilities,
   ...desktopCapabilities,
 ] as const
 
@@ -288,7 +290,9 @@ const index = CAPABILITIES.map(entry => {
     const tokens = phraseWords(words(phrase))
     return { text: ` ${tokens.join(' ')} `, score: 4 * tokens.length + 2, standalone: tokens.length === 1 }
   }) : []
-  return { entry, title: new Set(title), titleText: title.join(' '), terms: new Set(words(entry.id + ' ' + entry.synonyms)), phrases }
+  // A provider name or a noun alone should not fill search results with writes.
+  const verb = 'effect' in entry ? title[0] : undefined
+  return { entry, verb, title: new Set(title), titleText: title.join(' '), terms: new Set(words(entry.id + ' ' + entry.synonyms)), phrases }
 })
 
 /** Keep local ranking independent of tool presence. A missing prerequisite is itself useful information. */
@@ -306,7 +310,7 @@ export function findCapabilities(topic: string): Capability[] {
   const project = terms.has('linear') && (terms.has('project') || terms.has('projects'))
   const tracker = (project || ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word))) &&
     ['create', 'file', 'update', 'close', 'comment', 'complete'].some(word => terms.has(word))
-  return index.map(({ entry, title, titleText, terms: aliases, phrases }) => {
+  return index.map(({ entry, verb, title, titleText, terms: aliases, phrases }) => {
     if (entry.id === query || titleText === queryText || (eventCatalogQuery && entry.id === EVENT_TOOLS.catalog))
       return { entry, score: Infinity }
     if (entry.id === automation) return { entry, score: Number.MAX_SAFE_INTEGER }
@@ -317,8 +321,12 @@ export function findCapabilities(topic: string): Capability[] {
       }
       return { entry, score }
     }
+    if (verb && (!terms.has('linear') || !terms.has(verb))) return { entry, score: 0 }
     let score = tracker && entry.id === 'connectors' ? 4 : 0
-    for (const word of terms) score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
+    for (const word of terms) {
+      if (verb && word === 'linear') continue
+      score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
+    }
     return { entry, score }
   }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.entry)
 }

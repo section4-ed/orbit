@@ -273,6 +273,20 @@ describe('start_side_session', () => {
     expect(runCount()).toBe(2)
   })
 
+  it('keeps scoped project creation with the lead and rechecks project requirements at delivery', async () => {
+    const { recordTrackerRefusal } = await import('../../../src/main/tickets/policy')
+    const parent = await session()
+    const requireOperation = (name: string) => start(parent.id, { prompt: 'Fixture task', requiredCapabilities: ['connector.linear.' + name] })
+    recordTrackerRefusal(db, 'claude', parent.nativeRef!, `ticket status change:${'a'.repeat(64)}`)
+    await expect(requireOperation('create_project')).rejects.toThrow(/tracker_permissions/)
+    await expect(requireOperation('read')).resolves.toContain('could not verify access')
+    const duringLaunch = vi.fn(async () => { recordTrackerRefusal(db, 'claude', parent.nativeRef!, 'project update posting') })
+    adapters.claude.checkModel = duringLaunch
+    await expect(requireOperation('create_project_update')).rejects.toThrow(/provider declined/)
+    expect(duringLaunch).toHaveBeenCalledTimes(1)
+    expect(runCount()).toBe(2)
+  })
+
   it('checks explicit bindings once before launch, without probing external access or changing provider', async () => {
     const parent = await session()
     const exposedTools = vi.fn(() => ['notify'])

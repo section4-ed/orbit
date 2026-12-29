@@ -113,10 +113,11 @@ async function verify(db: DatabaseSync, runId: string, ref: string, check: Check
     FROM events WHERE run_id = ? AND type = 'tool.started'`).all(runId)
   for (const call of calls) {
     const op = trackerWrite(call.name)
+    if (op === 'unmapped') return
     if (op !== 'ticket change' && op !== 'ticket save') continue
-    if (call.name !== 'codex_apps.' + tool || typeof call.id !== 'string' || typeof call.at !== 'number') return
-    const at = decision.calls.get(call.id)
-    if (at === undefined || Math.abs(call.at - at) > 1000) return
+    if (typeof call.id !== 'string' || typeof call.at !== 'number') return
+    const receipt = decision.calls.get(call.id)
+    if (!receipt || call.name !== 'codex_apps.' + receipt.tool || Math.abs(call.at - receipt.at) > 1000) return
     decision.calls.delete(call.id)
     if (call.id === decision.id && (Number(call.seq) <= Number(start.seq) || Number(call.seq) >= Number(denial.seq))) return
   }
@@ -125,7 +126,7 @@ async function verify(db: DatabaseSync, runId: string, ref: string, check: Check
 }
 
 function findDecision(text: string, ref: string) {
-  const calls = new Map<string, number>()
+  const calls = new Map<string, { tool: string; at: number }>()
   let found: { id: string; end: number; reason: string; write: ScopedWrite; turn: string } | undefined
   let completed = false
   let ordinal = 0
@@ -152,14 +153,19 @@ function findDecision(text: string, ref: string) {
     if (p.type !== 'item_completed' || !isRecord(p.item) || p.item.type !== 'McpToolCall') continue
     const item = p.item
     const op = trackerWrite(item.tool, { server: item.server, connector: item.appName })
+    if (op === 'unmapped') return
     if (op !== 'ticket change' && op !== 'ticket save') continue
-    if (!turn || p.turn_id !== turn || p.thread_id !== ref || item.server !== 'codex_apps' || item.tool !== tool ||
+    if (!turn || p.turn_id !== turn || p.thread_id !== ref || item.server !== 'codex_apps' ||
+        (item.tool !== tool && item.tool !== 'linear.UpdateIssue') ||
         item.appName !== 'Linear' || item.readOnlyHint !== false || typeof item.id !== 'string' || !item.id || calls.has(item.id)) return
-    if (typeof p.started_at_ms !== 'number') return
-    calls.set(item.id, p.started_at_ms)
+    // Orbit timestamps delivery and Codex timestamps execution. Allow the
+    // existing dispatch skew between them, never reversed provider events.
+    if (typeof p.started_at_ms !== 'number' || typeof p.completed_at_ms !== 'number' ||
+        p.completed_at_ms < p.started_at_ms) return
+    calls.set(item.id, { tool: item.tool, at: p.started_at_ms })
     if (item.status === 'completed' && isRecord(item.result) && item.result.isError === false && !item.error) continue
-    if (found || item.status !== 'failed' || item.result || !isRecord(item.error) || typeof item.error.message !== 'string' ||
-        typeof p.completed_at_ms !== 'number' || p.completed_at_ms < p.started_at_ms) return
+    if (item.tool !== tool || found || item.status !== 'failed' || item.result || !isRecord(item.error) ||
+        typeof item.error.message !== 'string') return
     const raw = /^This action was rejected due to unacceptable risk\.\nReason: (.+?)\nDo not bypass this rejection through a workaround or indirect execution\./s.exec(item.error.message)?.[1]
     const reason = raw?.replace(/\s+/g, ' ').trim()
     if (!reason || reason.length > 800 || /\[redacted\]|\[attachment omitted\]|…$/i.test(reason)) return

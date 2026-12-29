@@ -496,10 +496,12 @@ async function startSideSession(
       }
       const restriction = connectorRestriction(deps.db, { provider: current.provider, nativeRef: parent.nativeRef },
         runId, parent.folder, project?.folder ?? null)
-      if (restriction && connectorRequirements.some(name => {
+      if (!restriction) return
+      for (const name of connectorRequirements) {
         const [, service, operation] = name.split('.')
-        return restriction.blocks(service!, operation)
-      })) throw new Error(restriction.note)
+        const decision = restriction.check(service!, operation)
+        if (decision) throw new Error(decision.note)
+      }
     }
     checkTracker()
     const directed = project?.outsideFence

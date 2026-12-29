@@ -1,3 +1,4 @@
+import { claudeLinearReads } from '../../shared/linearCapabilities'
 import type { HousekeepingTask } from './types'
 
 /**
@@ -8,42 +9,7 @@ import type { HousekeepingTask } from './types'
  */
 export const LINEAR = {
   server: /linear/i,
-  readTools: [
-    'get_attachment',
-    'get_diff',
-    'get_diff_threads',
-    'get_document',
-    'get_initiative',
-    'get_issue',
-    'get_issue_status',
-    'get_milestone',
-    'get_notifications',
-    'get_project',
-    'get_release',
-    'get_release_note',
-    'get_team',
-    'get_template',
-    'get_user',
-    'get_workspace',
-    'list_comments',
-    'list_custom_views',
-    'list_cycles',
-    'list_diffs',
-    'list_documents',
-    'list_initiative_labels',
-    'list_initiatives',
-    'list_issue_labels',
-    'list_issue_statuses',
-    'list_issues',
-    'list_milestones',
-    'list_project_labels',
-    'list_projects',
-    'list_release_notes',
-    'list_releases',
-    'list_teams',
-    'list_users',
-    'search_documentation',
-  ],
+  readTools: claudeLinearReads,
 } as const
 
 /** The Linear reads the ticket refresh may call; Linear's other read tools are denied by name. */

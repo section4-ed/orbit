@@ -9,6 +9,8 @@ import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, type SessionToolHa
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
+import { linearCapabilities, linearOperation } from '../../../src/shared/linearCapabilities'
+import { trackerWrite } from '../../../src/main/tickets/trackerWrite'
 import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
@@ -38,6 +40,46 @@ describe('capability registry', () => {
     }
     expect(capabilityVersion(CAPABILITIES.slice(1))).not.toBe(CAPABILITY_VERSION)
     expect(capabilityVersion(CAPABILITIES.map((c, i) => i ? c : { ...c, revision: c.revision + 1 }))).not.toBe(CAPABILITY_VERSION)
+  })
+
+  it('uses the exact same Linear operations for provider names, registry IDs and requirements', () => {
+    for (const entry of linearCapabilities) {
+      expect(capabilityById(entry.id)).toBe(entry)
+      expect(entry.id).toBe('connector.linear.' + entry.name)
+      for (const name of [entry.name, ...entry.aliases]) {
+        for (const spelling of [name, name.replaceAll('_', '')]) {
+          expect(linearOperation(spelling)).toBe(entry)
+          const effect = entry.effect === 'read' ? undefined : entry.effect
+          expect(trackerWrite('mcp__linear__' + spelling)).toBe(effect)
+          expect(trackerWrite('linear.' + spelling)).toBe(effect)
+        }
+      }
+    }
+    expect(trackerWrite('linear.CreateProjectUpdate')).toBe('project update posting')
+    expect(trackerWrite('linear.PreviewCreateProject')).not.toBe('project creation')
+    expect(trackerWrite('linear.create_project_label')).not.toBe('project creation')
+    expect(trackerWrite('linear.BulkUpdateIssuePreview')).not.toBe('ticket change')
+    expect(capabilityById('connector.linear.create_projects')).toBeUndefined()
+    expect(findCapabilities('create a Linear project').slice(0, 5).map(c => c.id)).toContain('connector.linear.create_project')
+    expect(findCapabilities('link a session to a Linear issue').some(c => c.id === 'connector.linear.create_issue')).toBe(false)
+  })
+
+  it('separates project creation from a scoped ticket denial and honors subsequent refusals by exact ID', () => {
+    const db = openDb(':memory:')
+    try {
+      const run = createRun(db, { provider: 'codex', nativeRef: 'lead', folder: '/demo', model: 'fixture', instruction: 'test', permissionProfile: 'auto', effort: null })
+      const lookup = (id: string) => JSON.parse(sessionCapabilities(db, run.id, { id }, exposed, {})).matches[0]
+      const id = 'connector.linear.create_project'
+      expect(lookup(id)).toMatchObject({ owner: 'Provider', access: 'unverified' })
+      recordTrackerRefusal(db, 'codex', 'lead', trackerWrite('linear.UpdateIssue', { input: { issue: { id: crypto.randomUUID() }, state: { type: 'completed' } } }))
+      expect(lookup(id)).toMatchObject({ access: 'unverified', guidance: expect.stringContaining('explicit user request') })
+      expect(lookup('connector.linear.save_project').access).toBe('denied')
+      recordTrackerRefusal(db, 'codex', 'lead', 'project creation')
+      expect(lookup(id).access).toBe('denied')
+      expect(lookup('connector.linear.create_project_update').access).toBe('unverified')
+      recordTrackerRefusal(db, 'codex', 'lead')
+      expect(lookup('connector.linear.create_project_update').access).toBe('denied')
+    } finally { db.close() }
   })
 
   it.each([

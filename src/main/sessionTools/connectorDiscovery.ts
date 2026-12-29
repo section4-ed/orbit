@@ -2,7 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isCliProvider, type CliProvider } from '../../shared/types'
 import type { ConnectorHint } from '../providers/types'
 import { stmt } from '../store/db'
-import { connectorRestriction, REFUSAL } from '../tickets/policy'
+import { linearBinding } from '../tickets/trackerWrite'
+import { connectorRestriction } from '../tickets/policy'
 
 // Only public service names can appear in a listing. An exact lookup can match a
 // private server too, but neither its name nor any provider text goes into the reply.
@@ -34,9 +35,8 @@ export async function discoverConnectors(
   const session = typeof run.native_ref === 'string' ? { provider, nativeRef: run.native_ref } : null
   const folder = typeof run.folder === 'string' ? run.folder : null
   const operation = typeof args.operation === 'string' ? args.operation : undefined
-  const blocked = (note: string) => JSON.stringify({ provider, access: note === REFUSAL ? 'denied' : 'unverified', matches: [], note })
-  const before = list ? undefined : connectorRestriction(db, session, runId, folder)
-  if (before?.blocks(requested, operation)) return blocked(before.discoveryNote(requested, operation))
+  const before = list ? undefined : connectorRestriction(db, session, runId, folder)?.check(requested, operation)
+  if (before) return JSON.stringify({ provider, matches: [], ...before })
   const hints = await snapshot(runId, provider).catch(() => undefined)
   signal?.throwIfAborted()
   const current = caller()
@@ -44,7 +44,8 @@ export async function discoverConnectors(
     throw new Error('Session changed during discovery.')
   }
   const restriction = connectorRestriction(db, session, runId, folder)
-  if (!list && restriction?.blocks(requested, operation)) return blocked(restriction.discoveryNote(requested, operation))
+  const after = !list && restriction?.check(requested, operation)
+  if (after) return JSON.stringify({ provider, matches: [], ...after })
   const grouped = new Map<string, ConnectorHint | null>()
   for (const hint of hints ?? []) {
     const name = key(hint.name)
@@ -62,6 +63,7 @@ export async function discoverConnectors(
       && hint?.tools?.includes(args.operation)
     return {
       service: labels.get(name) ?? 'Requested service',
+      capability: name === 'linear' && operation ? linearBinding(operation, name)?.id : undefined,
       observed: grouped.has(name),
       evidence: hint === null ? 'ambiguous' : !hint ? 'none' : hint.tools ? 'tools' : 'service',
       enabled: hint?.enabled ?? null,

@@ -1,4 +1,4 @@
-import { codeReviewOperation, issueHashes, scopedWrite, trackerWrite, verifiedOperation, type TrackerWrite } from './trackerWrite'
+import { codeReviewOperation, linearBinding, issueHashes, scopedWrite, trackerWrite, verifiedOperation, type TrackerWrite } from './trackerWrite'
 import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -258,7 +258,10 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
     }
     key = ancestry.source ?? parentOf(db, key)
   }
-  return { refused: unknownRefusal || refusedOperations.size > 0 || edits.size > 0 || completions.size > 0, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete: !!key }
+  // A separate project request cannot undo a scoped issue decision. Any
+  // additional or unidentified denial keeps whole-project writes blocked.
+  const localIssuesOnly = !!initialKey && visited.size === 1 && !key && !unknownRefusal && !refusedOperations.size && !!(edits.size || completions.size)
+  return { localIssuesOnly, refused: unknownRefusal || refusedOperations.size > 0 || edits.size > 0 || completions.size > 0, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete: !!key }
 }
 
 // Honor ordinary subfolder/.. paths, but never collapse a symlink into a different project.
@@ -291,7 +294,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   else if (destination) for (const action of trackerActions) standingRules[action] = 'allow'
   const sessionRestrictions = new Set<TrackerAction>()
   const revisions = [global.revision, project?.revision ?? '']
-  const { refused, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete } = trackerRestrictions(db, session, runId, key => {
+  const { localIssuesOnly, refused, edits, completions, refusedOperations, unknownRefusal, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
@@ -323,9 +326,11 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   const editBlocked = overlaps(edits)
   const completionBlocked = overlaps(completions)
   let canCheckIssues = false
+  let separateProjectCreation = false
   if (refused) {
     const scoped = !unknownRefusal && !scopeBlocked && destination?.kind === 'Linear' && !!project?.identity && !project.restricted
     if (scoped && automatic) {
+      separateProjectCreation = localIssuesOnly && rules.create === 'allow'
       for (const [operation, action, label] of managedWrites) {
         if (rules[action] === 'allow' && !refusedOperations.has(operation)) managed.push(label)
       }
@@ -341,7 +346,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
     }
   }
   const ticketScope = { canCheckIssues, edits: !!edits.size, completions: !!completions.size, checked: !!checked, editBlocked, completionBlocked }
-  return { destination, rules, managed, ticketScope, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, revision: JSON.stringify(revisions) }
+  return { destination, rules, managed, separateProjectCreation, ticketScope, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperations, legacyProjectRefusal, inheritedTicketChanges, inheritedProjectChanges, revision: JSON.stringify(revisions) }
 }
 
 const ticketOperations: Partial<Record<TrackerAction, TrackerWrite>> = {
@@ -349,7 +354,7 @@ const ticketOperations: Partial<Record<TrackerAction, TrackerWrite>> = {
 }
 
 // Project actions use the same session restrictions as their ticket equivalents.
-// No deletion, disclosure, whole-project creation or ambiguous save after a refusal.
+// These are existing-project actions only. Creation needs separate user intent.
 const managedWrites = [
   ['milestone creation', 'create', 'Create milestones'],
   ['milestone edit', 'update', 'Edit milestones'],
@@ -394,42 +399,42 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
   }
   const ticketScope = restrictions.edits.size || restrictions.completions.size
   const guidance = !unknownRefusal && !incomplete ? SCOPED_REFUSAL : note
-  return { note, guidance, discoveryNote(service: string, operation?: string) {
-    // Do not advertise a potentially refused tool or claim the provider denied
-    // every operation that once shared its category. Delegation stays blocked.
-    if (guidance === SCOPED_REFUSAL && labelKey(service) === 'linear') {
-      const write = trackerWrite(operation, { server: 'linear' })
-      if (ticketScope && write === 'ticket change' && !refusedOperations.has(write)) return SCOPED_REFUSAL + ' ' + issueCheck
-      if (refusedOperations.has('project change') && write && !refusedOperations.has(write) && managedWrites.some(([op]) => op === write)) {
-        return SCOPED_REFUSAL + ' ' + broadProjectWarning
-      }
-    }
-    return note
-  }, blocks(service: string, operation?: string) {
+  // A withheld requirement cannot launch a worker. Discovery can distinguish
+  // an actual refusal from an operation requiring more evidence in the lead.
+  const stop = { access: refused ? 'denied' : 'unverified', note } as const
+  const pending = (reason: string) => ({ access: 'unverified', note: SCOPED_REFUSAL + ' ' + reason } as const)
+  function check(service: string, operation?: string) {
     const name = labelKey(service)
     const parts = name.split(/[^a-z0-9]+/)
     if (name === 'linear' && !incomplete && !unknownRefusal) {
-      // Discovery is evidence only. The live policy still decides which actions are permitted.
-      if (!operation || operation === 'read') return false
-      const write = trackerWrite(operation, { server: name })
-      if ((write === 'ticket save' || write === 'ticket change') && ticketScope) return true
-      if (write === 'ticket save') return refusedOperations.has('ticket creation') || refusedOperations.has('ticket change')
-      if (write && managedWrites.some(([operation]) => operation === write)) {
-        // Broad older records cannot establish the exact operation for a worker.
-        return refusedOperations.has('project change') || refusedOperations.has(write)
+      if (!operation) return
+      const effect = linearBinding(operation, name)?.effect
+      if (!effect) return stop
+      if (effect === 'read') return
+      if (refusedOperations.has(effect)) return stop
+      if (effect === 'project creation' && restrictions.localIssuesOnly) return pending(projectRequest)
+      if (effect === 'ticket change' && ticketScope) return pending(issueCheck)
+      if (effect === 'ticket save') {
+        if (ticketScope || refusedOperations.has('ticket creation') || refusedOperations.has('ticket change')) return stop
+        return
       }
-      if (write) return !Object.values(ticketOperations).includes(write) || refusedOperations.has(write)
-      return !/^(?:linear[._])?(?:get|list|search|retrieve|describe)[a-z_]+$/i.test(operation)
+      if (managedWrites.some(([operation]) => operation === effect)) {
+        if (refusedOperations.has('project change')) return pending(broadProjectWarning)
+        return
+      }
+      if (!Object.values(ticketOperations).includes(effect)) return stop
+      return
     }
-    if (parts.includes('linear') || parts.includes('jira') || parts.includes('asana')) return true
-    if (operation && /(?:^|[^a-z])(?:tickets?|issues?)(?:$|[^a-z])/i.test(operation)) return true
+    if (parts.includes('linear') || parts.includes('jira') || parts.includes('asana')) return stop
+    if (operation && /(?:^|[^a-z])(?:tickets?|issues?)(?:$|[^a-z])/i.test(operation)) return stop
     // Only look up custom destinations when the built-in rules haven't already blocked the operation.
     if (name === 'other' || parts.some(part => trackerNames.has(part))) {
-      if (!operation) return true
-      if (!codeReviewOperation(operation, service) && (/issue|ticket|comment|page/i.test(operation) || trackerWrite(operation, { server: name }))) return true
+      if (!operation) return stop
+      if (!codeReviewOperation(operation, service) && (/issue|ticket|comment|page/i.test(operation) || trackerWrite(operation, { server: name }))) return stop
     }
-    return customLabels().has(name)
-  } }
+    if (customLabels().has(name)) return stop
+  }
+  return { guidance, check, blocks: (service: string, operation?: string) => !!check(service, operation) }
 }
 
 export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, nativeRef: string, operation?: TrackerWrite): void {
@@ -475,6 +480,8 @@ export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: str
   if (refused) return unknownRefusal || incomplete ? REFUSAL : SCOPED_REFUSAL
   return incomplete ? UNKNOWN_TRACKER_SCOPE : undefined
 }
+
+const projectRequest = 'Check tracker_permissions in the requesting session. Creating a project requires a separate explicit user request. A handoff grants no permission.'
 
 const linearProjectGuidance =
   'Before proposing or creating a Linear project, even to group tickets, verify the authorized workspace and team. If unclear, pause. Search only there, including completed projects. ' +
@@ -541,6 +548,9 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     if (edits) recorded.push('Recorded operation: ticket edit.')
     if (completions) recorded.push('Recorded operation: ticket status change.')
     const remaining = ROUTINE_ACTIONS.filter(action => rules[action] === 'allow')
+    if (!destination && (edits || completions)) {
+      return [REFUSAL, ...recorded, 'Keep writes pending. Verify the tracker destination in Settings → How Orbit works before checking independent work.'].join(' ')
+    }
     if (!destination || (!remaining.length && !managed.length && !policy.ticketScope.canCheckIssues)) return [REFUSAL, ...recorded].join(' ')
     // Only this first line, with reviewed categories and no grants, may travel in a queue.
     const warning = [SCOPED_REFUSAL, ...recorded, policy.legacyProjectRefusal &&
@@ -560,7 +570,10 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
       remaining.length ? 'For tickets the remaining permissions are ' + remaining.map(action => TRACKER_ACTIONS[action]).join(', ') + '.' : 'No ticket writes.',
       managed.length && 'Verify the workspace, team and project identity. Only for the existing Linear project you manage for this work, continue these independent actions under the same completion rules as tickets.',
       managed.length && policy.refusedOperations.has('project change') && broadProjectWarning,
-      managed.length && 'The only eligible independent project actions are ' + managed.join(', ') + '. Never create or delete a project, delete items or include private links.',
+      managed.length && 'Permitted actions on the assigned project include ' + managed.join(', ') + '.',
+      managed.length && (policy.separateProjectCreation
+        ? 'You may create a separate Linear project only if the user explicitly requested it and it is independent of every refusal. An explicit request already given is sufficient. Never delete a project, delete items or include private links. ' + linearProjectGuidance
+        : 'Never create or delete a project, delete items or include private links.'),
       'Never share conversation content, private material or costs. Keep any blocked changes in the session.',
       remaining.length && mode && modeGuidance[mode],
       rules.close === 'allow' && bulkEvidence,

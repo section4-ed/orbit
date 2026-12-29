@@ -293,7 +293,7 @@ const TOOLS = [
         requiredCommands: { type: 'array', maxItems: 16, items: { type: 'string' }, description: 'Executable names that must already be on the selected provider\'s PATH. Include only hard requirements, without paths or arguments.' },
         requiredCapabilities: {
           type: 'array', maxItems: 16, items: { type: 'string' },
-          description: 'Capabilities the task explicitly requires. Use an exact Orbit tool ID to require its binding. Use connector.<service>.<operation> for provider requirements such as connector.linear.read. Verify inside the worker. This cannot guarantee approval. Use chrome only for Orbit-managed Chrome, whose setting Orbit can check. Use browser for general browser access. Orbit cannot verify general access or sign-in, so direct the side session to verify them before use.',
+          description: 'Capabilities the task explicitly requires. Use an exact Orbit tool ID to require its binding. Use connector.<service>.<operation> for provider requirements such as connector.linear.read. Use exact Linear capability IDs. Delegate evidence gathering and keep one writer responsible for each change and its verification. Verify inside the worker. This cannot guarantee approval. Use chrome only for Orbit-managed Chrome, whose setting Orbit can check. Use browser for general browser access. Orbit cannot verify general access or sign-in, so direct the side session to verify them before use.',
         },
         wait: { type: 'boolean', description: WAIT_DESCRIPTION },
       },

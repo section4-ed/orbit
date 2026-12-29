@@ -2,7 +2,7 @@ import { ToolCallLineReader } from '../../tickets/parse'
 import type { TicketFinds } from '../../../shared/tickets'
 import { McpProgress } from '../mcpProgress'
 import { DEFAULT_TRACKER_GUIDANCE, queuedTrackerGuidance } from '../../tickets/policy'
-import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
+import { linearBinding, trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { ConnectorHint, OutgoingMessage } from '../types'
 import { resumeCommand, shellWord } from '../../../shared/runs'
 import { withoutDelegation } from '../../../shared/orbitContext'
@@ -3177,7 +3177,7 @@ export class CodexAdapter implements ProviderAdapter {
           // The review omits arguments. Retain only the classified operation for
           // the live item. Conflicting starts cannot establish a narrower denial.
           if (this.conn === conn && item.status === 'inProgress' && item.id && typeof item.tool === 'string' &&
-              /update_?issue$/i.test(item.tool) && (item.server === 'linear' ||
+              linearBinding(item.tool)?.effect === 'ticket change' && (item.server === 'linear' ||
                 (item.server === 'codex_apps' && (item.tool.startsWith('linear.') || item.appContext?.appName === 'Linear')))) {
             const reviews = s.linearReviews ??= new Map()
             const write = trackerWrite(item.tool, { server: 'linear', input: item.arguments }) ?? 'ticket change'

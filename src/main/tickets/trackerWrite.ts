@@ -1,15 +1,17 @@
+import { linearCapabilities, linearOperation } from '../../shared/linearCapabilities'
 import { createHash } from 'node:crypto'
 import { isRecord, isUuid } from '../../shared/guards'
 
 // Only reviewed categories may enter provider context. Scoped decisions also
 // carry one-way issue fingerprints locally for matching explicit permission checks.
 // Never persist a connector label, argument, account, error message or raw tool name.
-const operations = ['ticket creation', 'ticket change', 'ticket save', 'ticket deletion', 'project creation', 'project change',
-  'project deletion', 'project edit', 'milestone creation', 'milestone edit', 'milestone deletion',
-  'project update posting', 'project update edit', 'project update deletion', 'comment', 'tracker approval', 'cost disclosure'] as const
+const operations = [...linearCapabilities.map(entry => entry.effect).filter(effect => effect !== 'read'),
+  'tracker approval', 'cost disclosure'] as const
 type TicketEffect = 'ticket edit' | 'ticket status change'
 export type ScopedWrite = `${TicketEffect}:${string}`
-export type TrackerWrite = typeof operations[number] | ScopedWrite
+// Unmapped provider denials use the existing unknown refusal record (NULL).
+// Never persist an unreviewed label or guess a narrower category.
+export type TrackerWrite = typeof operations[number] | ScopedWrite | 'unmapped'
 const issueLimit = 100
 
 export function issueHashes(ids: unknown) {
@@ -26,11 +28,10 @@ export function scopedWrite(value: string) {
 
 // Names are not workflow types. Block every status transition, including closure,
 // for the affected issues. Mixed writes keep the broader restriction.
-function linearUpdate(tool: string, input: unknown): ScopedWrite | undefined {
-  const match = /^(?:mcp__codex_apps__linear_|linear[._])?(bulk)?update_?issue$/i.exec(tool)
-  if (!match || !isRecord(input)) return
-  const field = match[1] ? 'issues' : 'issue'
-  const issues = match[1] ? input.issues : [input.issue]
+function linearUpdate(bulk: boolean, input: unknown): ScopedWrite | undefined {
+  if (!isRecord(input)) return
+  const field = bulk ? 'issues' : 'issue'
+  const issues = bulk ? input.issues : [input.issue]
   if (!Array.isArray(issues) || issues.length > issueLimit) return
   const hashes = issueHashes(issues.map(issue => isRecord(issue) && Object.keys(issue).length === 1 && issue.id))
   if (!hashes) return
@@ -67,6 +68,13 @@ export function codeReviewOperation(name: string, server?: unknown): boolean {
   return /pullrequest|mergerequest|reviewcomment|pendingreview|prcomment|prreview/i.test(operation.replace(/[_ ./-]/g, ''))
 }
 
+// Strip transport wrappers only. A similar suffix or a title is never a binding.
+export function linearBinding(name: string, server?: unknown) {
+  let bare = name.toLowerCase().replace(/^mcp__.+?__/, '')
+  if (typeof server === 'string' && bare.startsWith(server.toLowerCase() + '.')) bare = bare.slice(server.length + 1)
+  return linearOperation(bare.replace(/^(?:codex_apps[.])?linear[._]/, ''))
+}
+
 /** Classify a structured decision only. A failed call or a discovery hint is not a decision. */
 export function trackerWrite(name: unknown, context: { server?: unknown; connector?: unknown; input?: unknown } = {}): TrackerWrite | undefined {
   if (typeof name !== 'string') return
@@ -85,24 +93,22 @@ export function trackerWrite(name: unknown, context: { server?: unknown; connect
   // Claude can expose a managed issue tool under an opaque server UUID.
   const opaqueIssue = isUuid(tool.split('__')[1]) && /^mcp__[^_]+__(?:save|create|update|delete)_issue$/.test(tool)
   if (!tracker.test(namespace) && !opaqueIssue) return
-  if ((opaqueIssue || linear.test(namespace)) && compact.endsWith('saveissue')) {
-    if (!isRecord(input)) return 'ticket save'
-    return typeof input.id === 'string' && input.id ? 'ticket change' : 'ticket creation'
-  }
-  if (linear.test(namespace)) {
-    const scoped = input !== undefined && linearUpdate(name, input)
-    if (scoped) return scoped
-    if (compact.endsWith('createproject')) return 'project creation'
-    if (compact.endsWith('deleteproject')) return 'project deletion'
-    // Older rows combined all of these as "project change". Keep that category readable.
-    if (compact.endsWith('updateproject')) return 'project edit'
-    if (/(?:save|restore)project$/.test(compact)) return 'project change'
-    if (compact.endsWith('createprojectmilestone')) return 'milestone creation'
-    if (compact.endsWith('updateprojectmilestone')) return 'milestone edit'
-    if (compact.endsWith('deleteprojectmilestone')) return 'milestone deletion'
-    if (compact.endsWith('createprojectupdate')) return 'project update posting'
-    if (compact.endsWith('updateprojectupdate')) return 'project update edit'
-    if (compact.endsWith('deleteprojectupdate')) return 'project update deletion'
+  if (linear.test(namespace) || opaqueIssue) {
+    const binding = linearBinding(name, server)
+    if (!binding) return 'unmapped'
+    if (binding.effect === 'read') return
+    if (binding.effect === 'ticket save') {
+      if (!isRecord(input)) return 'ticket save'
+      return typeof input.id === 'string' && input.id ? 'ticket change' : 'ticket creation'
+    }
+    // Only the reviewed update payloads can narrow a refusal to issue IDs.
+    if (binding.name === 'bulk_update_issue' || binding.name === 'update_issue') {
+      const operation = name.toLowerCase().replace(/^(?:mcp__codex_apps__linear_|linear[._])/, '')
+      if (operation === binding.name || operation === binding.name.replaceAll('_', '')) {
+        return linearUpdate(binding.name === 'bulk_update_issue', input) ?? binding.effect
+      }
+    }
+    return binding.effect
   }
   if (/(?:create|add)(?:issue|ticket|task)$/.test(compact)) return 'ticket creation'
   if (/delete(?:issue|ticket|task)$/.test(compact)) return 'ticket deletion'

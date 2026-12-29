@@ -73,6 +73,7 @@ describe('Tracker policy', () => {
     expect(check()).not.toContain('Complete tickets')
     expect(codexTrackerGuidance(db, ref.nativeRef, child.id)).not.toMatch(/readable-source|Update tickets|Complete tickets/)
     expect(check()).toContain('readable-source')
+    expect(check()).toContain('Never create or delete a project')
     const hidden = runTrackerGuidance(db, child.id, () => [], [other])
     expect(hidden).toContain('no readable source')
     expect(hidden).not.toMatch(/Create tickets|Comment on tickets|Update tickets|Complete tickets|Organize issues|Create milestones|sample-parent/)
@@ -87,7 +88,7 @@ describe('Tracker policy', () => {
     expect(db.prepare('SELECT operation FROM tracker_provider_refusals').get()?.operation).not.toContain(issues[0]!.id)
     const restriction = connectorRestriction(db, ref, child.id)
     expect(restriction?.blocks('linear', 'updateissue')).toBe(true)
-    expect(restriction?.discoveryNote('linear', 'updateissue')).toContain('linearIssueIds')
+    expect(restriction?.check('linear', 'updateissue')?.note).toContain('linearIssueIds')
     const edit = trackerWrite('linear.updateissue', { input: { issue: { id: other }, title: 'Demo' } })
     recordTrackerRefusal(db, ref.provider, ref.nativeRef, edit)
     expect(check([other])).not.toMatch(/Update tickets|Organize issues/)
@@ -101,6 +102,35 @@ describe('Tracker policy', () => {
     recordTrackerRefusal(db, ref.provider, ref.nativeRef)
     expect(check()).toContain('The provider declined a tracker action')
     expect(queuedTrackerGuidance(check())).not.toContain('readable-source')
+  })
+
+  it('keeps separate project creation conditional on the verified scope and every decision', () => {
+    const decision = trackerWrite('linear.UpdateIssue', { input: { issue: { id: randomUUID() }, state: { type: 'completed' } } })
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, decision)
+    const guidance = () => runTrackerGuidance(db, run.id)
+    const request = 'only if the user explicitly requested it'
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(guidance()).not.toContain(request)
+    expect(guidance()).toContain('Verify the tracker destination')
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    expect(guidance()).toContain(request)
+    expect(guidance()).toContain('Never delete a project')
+    expect(queuedTrackerGuidance(guidance())).not.toContain(request)
+    saveTrackerPolicy(db, OWN, { rules: { create: 'deny' } })
+    expect(guidance()).not.toContain(request)
+    saveTrackerPolicy(db, OWN, { rules: {} })
+    expect(guidance()).toContain(request)
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project creation')
+    expect(guidance()).toContain('Never create or delete a project')
+    expect(guidance()).not.toContain(request)
+  })
+
+  it('holds an unmapped Linear refusal without inferring a different operation', () => {
+    const unknown = trackerWrite('linear.CustomCreateProject')
+    expect(unknown).toBe('unmapped')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, unknown)
+    expect(db.prepare('SELECT operation FROM tracker_provider_refusals').get()?.operation).toBeNull()
+    expect(connectorRestriction(db, OWN, run.id)?.blocks('linear', 'create_project')).toBe(true)
   })
 
   it('keeps ambiguous and mixed updates broad', () => {

@@ -373,6 +373,7 @@ function localExecution(onRefresh?: () => Promise<void>) {
   }
   const managed: ManagedBridge = {
     conversation: vi.fn(),
+    requestAgain: vi.fn(),
     answer: vi.fn(),
     state: vi.fn(async () => ({ ...state })),
     chooseFolder: vi.fn(async () => CONFIG.folder),

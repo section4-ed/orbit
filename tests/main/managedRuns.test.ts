@@ -12,6 +12,7 @@ import * as runsStore from '../../src/main/store/runs'
 import type { ChangeEvent } from '../../src/shared/types'
 import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
+import { answerTyped } from '../../src/main/typedAnswers'
 import { slackScreen } from '../../src/main/managedSlack'
 import * as calendar from '../../src/main/agents/calendar'
 import { calendarPlan } from '../../src/shared/calendarAgent'
@@ -1046,6 +1047,201 @@ it.each(['stop', 'idle stop', 'complete'])('cancels an unanswered review on turn
   expect(managed.state(draft).binding?.enabled).toBe(false)
 })
 
+it('lets the managed conversation recover a cancelled replacement only through fresh review', async () => {
+  config = { ...config, provider: 'codex', model: CODEX_MODEL, time: '06:00' }
+  const old = approve(true)
+  await managed.runNow(old, token(old))
+  const id = managed.state(old).runId!
+  codex.emit(id, { type: 'message', role: 'assistant', text: 'Report delivered.', final: true })
+  codex.emit(id, { type: 'turn.completed' })
+  await supervisor.continueRun(id, { text: 'Replace this check with a morning brief.', images: [] })
+  const next = agents.save(MORNING_BRIEF, undefined, false, id)
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const { folder: _folder, ...settings } = config
+  const result = chat.call(id, 'request', {
+    ...settings, id: next.id, revision: next.revision, action: 'configure', bindingVersion: null, enable: true,
+    replace: { id: old.id, revision: old.revision, bindingVersion: token(old) },
+  })
+  const original = chat.conversation(id).request!
+  codex.emit(id, { type: 'turn.completed' })
+  await expect(result).resolves.toContain('cancelled')
+  const notice = chat.conversation(id, true).cancelled!
+  expect(notice).toMatchObject({ reason: 'cancelled', name: MORNING_BRIEF.name })
+  expect(chat.conversation(id).cancelled).toEqual(notice)
+  expect(() => chat.requestAgain(managedChat(), notice.id)).toThrow(/current/)
+  await expect(chat.answer(id, original.id, true)).rejects.toThrow(/expired/)
+  await expect(chat.answer(id, notice.id, true)).rejects.toThrow(/expired/)
+  const first = chat.requestAgain(id, notice.id)
+  expect(first).toEqual({ ...original, id: expect.any(String) })
+  const review = chat.requestAgain(id, notice.id)
+  await expect(chat.answer(id, first.id, true)).rejects.toThrow(/expired/)
+  expect(hasManagedReview(db, id)).toBe(false)
+  expect(chat.conversation(id).request).toBeNull()
+  expect(managed.state(old).binding?.enabled).toBe(true)
+  expect(managed.state(next).binding).toBeNull()
+  await chat.answer(id, review.id, true)
+  expect(managed.state(old).binding?.enabled).toBe(false)
+  expect(managed.state(next).binding?.enabled).toBe(true)
+  expect(chat.conversation(id).cancelled).toBeUndefined()
+  await expect(chat.answer(id, review.id, true)).rejects.toThrow(/expired/)
+})
+
+it('requires a fresh native decision after Stop and checks settings without reading session history', async () => {
+  const run = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Review schedules',
+  })
+  const draft = approve(true)
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const args = { id: draft.id, revision: draft.revision, bindingVersion: token(draft), action: 'pause' }
+  const result = chat.call(run.id, 'request', args)
+  await supervisor.interrupt(run.id)
+  await expect(result).resolves.toContain('cancelled')
+  expect(() => chat.call(run.id, 'request', args)).toThrow(/stopped/)
+  const notice = chat.conversation(run.id).cancelled!
+  const state = vi.spyOn(managed, 'state')
+  const review = chat.requestAgain(run.id, notice.id)
+  await chat.answer(run.id, review.id, true)
+  expect(state).not.toHaveBeenCalled()
+  expect(managed.state(draft).binding?.enabled).toBe(false)
+})
+
+it.each([false, true])('checks the completed attempt for a recovered move (another check: %s)', async another => {
+  const { chat, ref } = proposals()
+  const draft = approve(true)
+  await managed.runNow(draft, token(draft))
+  const caller = managed.state(draft).runId!
+  provider.emit(caller, { type: 'turn.completed' })
+  await supervisor.continueRun(caller, { text: 'Compare project folders.', images: [] })
+  const destinationFolder = join(root, 'destination')
+  mkdirSync(destinationFolder)
+  const result = chat.call(caller, 'request', { ...ref(draft), action: 'configure', destinationFolder })
+  provider.emit(caller, { type: 'turn.completed' })
+  await expect(result).resolves.toContain('cancelled')
+  const review = chat.requestAgain(caller, chat.conversation(caller).cancelled!.id)
+  if (another) {
+    await managed.runNow(draft, token(draft))
+    provider.emit(caller, { type: 'turn.completed' })
+    await expect(chat.answer(caller, review.id, true)).rejects.toThrow(/changed/)
+    expect(managed.state(draft).binding?.folder).toBe(config.folder)
+    return
+  }
+  await chat.answer(caller, review.id, true)
+  expect(managed.state(draft).binding?.folder).toBe(destinationFolder)
+})
+
+it('shows connections removed by a model change and rejects changes after review', async () => {
+  const { caller, chat, propose, view } = proposals()
+  const draft = approve()
+  const source = approve(true)
+  const second = approve(true)
+  managed.setEventTrigger(draft, token(draft), source, true)
+  const abort = new AbortController()
+  const result = propose(draft, 'configure', { provider: 'codex', model: CODEX_MODEL, time: '07:00' }, abort.signal)
+  expect(view()?.disconnected).toHaveLength(1)
+  abort.abort()
+  await expect(result).resolves.toContain('cancelled')
+  const notice = chat.conversation(caller).cancelled!
+  const retry = chat.requestAgain(caller, notice.id)
+  managed.setEventTrigger(draft, token(draft), second, true)
+  await expect(chat.answer(caller, retry.id, true)).rejects.toThrow(/changed/)
+  expect(managed.revisionImpact(draft.id)).toHaveLength(2)
+  expect(managed.state(draft).binding?.provider).toBe('claude')
+})
+
+it('preserves a new review opportunity when a busy session blocks the configuration transaction', async () => {
+  const { caller, chat, propose } = proposals()
+  const draft = approve()
+  const abort = new AbortController()
+  const result = propose(draft, 'configure', { provider: 'codex', model: CODEX_MODEL, time: '07:00' }, abort.signal)
+  abort.abort()
+  await expect(result).resolves.toContain('cancelled')
+  const retry = () => chat.requestAgain(caller, chat.conversation(caller).cancelled!.id)
+  const first = retry()
+  await managed.runNow(draft, token(draft))
+  await expect(chat.answer(caller, first.id, true)).rejects.toThrow(/busy/)
+  provider.emit(managed.state(draft).runId!, { type: 'turn.completed' })
+  await expect(chat.answer(caller, first.id, true)).rejects.toThrow(/expired/)
+  await chat.answer(caller, retry().id, true)
+  expect(managed.state(draft).binding?.provider).toBe('codex')
+})
+
+it.each(['Looks good', 'Looks good to me', 'Do not approve it', 'I don’t approve'])('requires a click for a withdrawn request reissued after “%s”', async text => {
+  const run = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Review schedules',
+  })
+  const draft = approve()
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const args = { id: draft.id, revision: draft.revision, bindingVersion: token(draft), action: 'approve' }
+  const first = chat.call(run.id, 'request', args)
+  provider.emit(run.id, { type: 'turn.completed' })
+  await expect(first).resolves.toContain('cancelled')
+  chat.requestAgain(run.id, chat.conversation(run.id).cancelled!.id)
+  await replyToSession(sessions(), { type: 'run', id: run.id }, { text, images: [], composerRequest: text })
+  provider.emit(run.id, { type: 'turn.started' })
+  expect(currentComposerRequest(db, getRun(db, run.id)!)?.text).toBe(text)
+  const second = chat.call(run.id, 'request', args)
+  const review = chat.conversation(run.id).request!
+  expect(review?.action).toBe('approve')
+  const answerManaged = vi.fn()
+  expect(await answerTyped({ db, answerManaged, answerPending: vi.fn() }, run.id, 'yes')).toBe(false)
+  expect(answerManaged).not.toHaveBeenCalled()
+  expect(chat.conversation(run.id).request?.id).toBe(review.id)
+  await chat.answer(run.id, review.id, false)
+  await expect(second).resolves.toContain('dismissed')
+  const third = chat.call(run.id, 'request', args)
+  const next = chat.conversation(run.id).request!
+  expect(next?.action).toBe('approve')
+  expect(next.id).not.toBe(review.id)
+  await chat.answer(run.id, next.id, true)
+  await expect(third).resolves.toContain('accepted')
+})
+
+it('keeps the review button requirement after a different agent replaces the notice', async () => {
+  const { caller, chat, propose, answer } = proposals()
+  const draft = approve()
+  const other = approve()
+  const abort = new AbortController()
+  const first = propose(draft, 'approve', {}, abort.signal)
+  abort.abort()
+  await expect(first).resolves.toContain('cancelled')
+  const different = propose(other, 'approve')
+  expect(chat.conversation(caller).cancelled).toBeUndefined()
+  const deps = { db, answerManaged: chat.answer.bind(chat), answerPending: vi.fn() }
+  expect(await answerTyped(deps, caller, 'yes')).toBe(true)
+  await expect(different).resolves.toContain('accepted')
+  const retry = propose(draft, 'approve')
+  expect(await answerTyped(deps, caller, 'yes')).toBe(false)
+  expect(await answerTyped(deps, caller, 'no')).toBe(true)
+  await expect(retry).resolves.toContain('dismissed')
+  const again = propose(draft, 'approve')
+  expect(await answerTyped(deps, caller, 'yes')).toBe(false)
+  await answer()
+  await expect(again).resolves.toContain('accepted')
+  const fresh = propose(draft, 'approve')
+  expect(await answerTyped(deps, caller, 'yes')).toBe(true)
+  await expect(fresh).resolves.toContain('accepted')
+})
+
+it('rechecks settings before opening and applying a recovered request and never recovers a refusal', async () => {
+  const { caller, chat, propose, answer } = proposals()
+  const draft = approve()
+  const abort = new AbortController()
+  const result = propose(draft, 'enable', {}, abort.signal)
+  abort.abort()
+  await expect(result).resolves.toContain('cancelled')
+  const notice = chat.conversation(caller).cancelled!
+  const review = chat.requestAgain(caller, notice.id)
+  managed.configure(draft, token(draft), { ...config, time: '14:00' })
+  expect(() => chat.requestAgain(caller, notice.id)).toThrow(/changed/)
+  await expect(chat.answer(caller, review.id, true)).rejects.toThrow(/changed/)
+  expect(managed.state(draft).binding?.enabled).toBe(false)
+  const replacement = propose(draft, 'enable')
+  expect(chat.conversation(caller).cancelled).toBeUndefined()
+  await answer(false)
+  await expect(replacement).resolves.toContain('dismissed')
+  expect(chat.conversation(caller).cancelled).toBeUndefined()
+})
+
 it('broadcasts idle request expiry and an old deadline cannot clear a replacement', async () => {
   vi.useFakeTimers()
   try {
@@ -1071,6 +1267,16 @@ it('broadcasts idle request expiry and an old deadline cannot clear a replacemen
     expect(hasManagedReview(db, caller)).toBe(false)
     expect(chat.conversation(caller).request).toBeNull()
     await expect(chat.answer(caller, replacement, true)).rejects.toThrow(/expired or was already answered/)
+    const notice = chat.conversation(caller).cancelled!
+    expect(notice.reason).toBe('expired')
+    const fresh = chat.requestAgain(caller, notice.id)
+    vi.advanceTimersByTime(30 * 60_000)
+    await expect(chat.answer(caller, fresh.id, true)).rejects.toThrow(/expired/)
+    const renewed = chat.conversation(caller).cancelled!
+    expect(renewed.id).not.toBe(notice.id)
+    await chat.answer(caller, renewed.id, false)
+    await expect(chat.answer(caller, fresh.id, true)).rejects.toThrow(/expired/)
+    expect(chat.conversation(caller).cancelled).toBeUndefined()
     expect(managed.state(draft).binding?.enabled).toBe(false)
   } finally {
     vi.useRealTimers()

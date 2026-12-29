@@ -12,6 +12,22 @@
   margin-bottom: var(--gap-md);
 }
 
+.cancelled {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-sm) var(--gap-lg);
+  padding: var(--padding-sm) var(--padding-md);
+  margin-bottom: var(--gap-md);
+  background: var(--bg-elevation-1);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-md);
+}
+
+.cancelled > .identity {
+  flex: 1 1 14rem;
+}
+
 .decision {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

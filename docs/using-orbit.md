@@ -181,6 +181,11 @@ See [the plugin guide](plugins.md) for packaging and approval details.
 
 From a started Mac session with managed-agent tools, ask to create, update or move an agent for another project. This works with housekeeping off. Name the project or give its folder path if the name is ambiguous. For a proposal, check the full path and settings in **Review request** before confirming. An explicit request can authorize the change directly. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The requesting session keeps its original folder permissions and can see run history only in its own project. See [managed agent actions](managed-session-actions.md) for review rules.
 
+If a managed agent request expires or the turn ends before you answer, open the conversation
+that made the request and choose **Request again** above the composer. Review the details
+and confirm the change there. **Dismiss notice** clears the notice. After a restart or a change
+to the agent’s settings, ask the agent for a new proposal.
+
 ## Edit a managed agent
 
 In **Agents**, choose **Manage agent** on an agent card. Start with the objective. Expand the sections for sources, ordered steps, when/then rules, examples, boundaries and success criteria. Describe the output you want. **Compiled prompt** shows the reusable instructions sent to the provider. Orbit adds current run context separately. Entering a source grants no access.

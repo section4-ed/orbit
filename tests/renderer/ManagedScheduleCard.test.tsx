@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import type { ManagedBridge, ManagedConfig, ManagedConversation, ManagedDraft, ManagedState } from '../../src/shared/managedRuns'
+import type { ManagedBridge, ManagedConfig, ManagedConversation, ManagedDraft, ManagedRequest, ManagedState } from '../../src/shared/managedRuns'
 import { asStructured, compilePlan, type StructuredPlan } from '../../src/shared/agentPlan'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { scheduleLabel } from '../../src/renderer/agents/ManagedScheduleFields'
 import { ManagedScheduleCard } from '../../src/renderer/composer/ManagedScheduleCard'
+import { Covered } from '../../src/renderer/state/covered'
 
 const draft: ManagedDraft = {
   id: 'agent',
@@ -17,8 +18,10 @@ const config: ManagedConfig = {
 }
 
 const project = { folder: '/canonical/project', folderId: 'device:inode' }
+const cancelled = { id: 'withdrawn', name: draft.definition.name, reason: 'cancelled' } as const
+const retried: ManagedRequest = { id: 'fresh', action: 'pause', draft, config, timeZone: 'America/New_York' }
 
-function mount(drafts = [draft], watched = false) {
+function mount(drafts = [draft], watched = false, side = false) {
   const conversation: ManagedConversation = { drafts, request: null }
   const state: ManagedState = {
     binding: { ...config, token: 'saved', revision: 3, approved: true, enabled: true },
@@ -32,16 +35,22 @@ function mount(drafts = [draft], watched = false) {
     state: vi.fn(async () => ({ ...state })),
     ...(watched && { stopState: vi.fn(async () => {}) }),
     answer: vi.fn(async () => {}),
+    requestAgain: vi.fn(async () => retried),
     chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => ({ project, timeZone: state.timeZone })), configure: vi.fn(async () => {}), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
   const bar = document.createElement('div')
-  const { container } = render(<ManagedScheduleCard reviewSlot={bar} api={api} runId="run" openRun={vi.fn()} onChange={(listener) => {
+  const onChange = (listener: (event: ChangeEvent) => void) => {
     listeners.add(listener)
     return () => { listeners.delete(listener) }
-  }} />)
+  }
+  const card = <ManagedScheduleCard reviewSlot={bar} api={api} runId="run" openRun={vi.fn()} onChange={onChange}
+    side={side ? { title: 'Fixture side session', reportError: vi.fn(), restoreFocus: vi.fn() } : undefined} />
+  const view = (covered: boolean) => <Covered.Provider value={covered}>{card}</Covered.Provider>
+  const { container, rerender } = render(view(false))
   container.append(bar)
   return {
     api, state, conversation, container, bar,
+    cover: (covered: boolean) => rerender(view(covered)),
     update: (...events: ChangeEvent[]) => act(async () => events.forEach(event => listeners.forEach(listener => listener(event)))),
   }
 }
@@ -140,24 +149,52 @@ it('leaves an open schedule alone while changing the conversation style', async 
   expect(api.state).toHaveBeenCalledTimes(2)
 })
 
-it('defers the schedule read when a request expires while hidden and catches up once', async () => {
+it('shows an expired request notice after one conversation read on return from hidden', async () => {
   const { api, conversation, update } = mount()
   fireEvent.click(await screen.findByRole('button', { name: '1 agent' }))
   await screen.findByText('Active')
   conversation.request = { id: 'proposal', action: 'enable', draft, config, timeZone: 'America/New_York' }
   await update({ kind: 'managed-request', runId: 'run' })
+  expect(api.conversation).toHaveBeenCalledTimes(2)
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   try {
     conversation.request = null
+    conversation.cancelled = { ...cancelled, id: 'proposal', reason: 'expired' }
     await update({ kind: 'managed-request', runId: 'run' })
-    await update({ kind: 'managed' })
+    await update({ kind: 'managed' }, { kind: 'managed-request', runId: 'run' })
+    expect(api.conversation).toHaveBeenCalledTimes(2)
     expect(api.state).toHaveBeenCalledTimes(1)
     hidden.mockReturnValue(false)
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.conversation).toHaveBeenCalledTimes(3)
+    expect(api.conversation).toHaveBeenLastCalledWith('run', true)
     expect(api.state).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }))
+    const notice = within(screen.getByRole('region', { name: 'Agent request notice' }))
+    expect(notice.getByRole('status')).toHaveTextContent('The agent request for Release check expired.')
   } finally {
     hidden.mockRestore()
   }
+})
+
+it('defers composer conversation reads under Settings and catches up once', async () => {
+  const { api, conversation, cover, update } = mount()
+  await screen.findByRole('button', { name: '1 agent' })
+  cover(true)
+  conversation.drafts = []
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' }, { kind: 'portable' })
+  await update({ kind: 'managed-request', runId: 'other-run' }, { kind: 'managed-request', runId: 'run' })
+  expect(vi.mocked(api.conversation).mock.calls).toEqual([['run', false]])
+  expect(screen.queryByRole('region', { name: 'Agent request notice' })).toBeNull()
+
+  cover(false)
+  expect(await screen.findByRole('region', { name: 'Agent request notice' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: '1 agent' })).toBeNull()
+  expect(vi.mocked(api.conversation).mock.calls).toEqual([['run', false], ['run', false]])
+  cover(true)
+  cover(false)
+  expect(api.conversation).toHaveBeenCalledTimes(2)
 })
 
 it.each([true, false])('shows the trusted folder and whether repair resumes scheduling (%s)', async enable => {
@@ -195,6 +232,145 @@ it('keeps approval scoped to the exact pending request and dismisses explicitly'
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(review).toBeVisible()
   expect(api.conversation).toHaveBeenLastCalledWith('run', true)
+})
+
+it('opens a fresh review without approving and keeps the notice after closing it', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.getByRole('status')).toHaveTextContent('The agent request for Release check was cancelled.')
+  const retry = screen.getByRole('button', { name: 'Request again' })
+  retry.focus()
+  fireEvent.click(retry)
+  const review = await screen.findByRole('dialog', { name: 'Pause schedule' })
+  expect(review).toHaveAccessibleDescription(/Dismiss request clears the notice\. Closing this review keeps it available\./)
+  const dialog = within(review)
+  expect(dialog.getByText(draft.definition.instructions)).toBeVisible()
+  expect(api.requestAgain).toHaveBeenCalledExactlyOnceWith('run', cancelled.id)
+  expect(api.answer).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Close dialog' }))
+  await waitFor(() => expect(retry).toHaveFocus())
+  expect(api.answer).not.toHaveBeenCalled()
+  expect(screen.getByRole('region', { name: 'Agent request notice' })).toBeVisible()
+
+  vi.mocked(api.requestAgain).mockResolvedValueOnce({ ...retried, id: 'fresh-again' })
+  fireEvent.click(retry)
+  const next = within(await screen.findByRole('dialog', { name: 'Pause schedule' }))
+  fireEvent.click(next.getByRole('button', { name: 'Pause schedule' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'fresh-again', true)
+})
+
+it.each(['notice', 'review'] as const)('dismisses the %s with its own request ID', async kind => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  if (kind === 'review') fireEvent.click(screen.getByRole('button', { name: 'Request again' }))
+  fireEvent.click(await screen.findByRole('button', { name: kind === 'review' ? 'Dismiss request' : 'Dismiss notice' }))
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', kind === 'review' ? retried.id : cancelled.id, false)
+  delete conversation.cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.queryByRole('region', { name: 'Agent request notice' })).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('reports stale recovery and leaves the renewed notice available for explicit dismissal', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  const retry = screen.getByRole('button', { name: 'Request again' })
+  vi.mocked(api.requestAgain).mockRejectedValueOnce(new Error('This request changed.'))
+  fireEvent.click(retry)
+  expect(await screen.findByRole('alert')).toHaveTextContent('This request changed.')
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  fireEvent.click(retry)
+  const dialog = within(await screen.findByRole('dialog', { name: 'Pause schedule' }))
+  expect(dialog.queryByRole('alert')).toBeNull()
+  const answer = deferred<void>()
+  vi.mocked(api.answer).mockReturnValueOnce(answer.promise)
+  fireEvent.click(dialog.getByRole('button', { name: 'Pause schedule' }))
+  conversation.cancelled = { ...cancelled, id: 'renewed', reason: 'expired' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => answer.reject(new Error('This review expired. Choose Request again.')))
+  expect(screen.getByRole('alert')).toHaveTextContent('This review expired. Choose Request again.')
+  expect(screen.getByRole('status')).toHaveTextContent('Release check expired.')
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', retried.id, true)
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }))
+  expect(api.answer).toHaveBeenNthCalledWith(2, 'run', 'renewed', false)
+  delete conversation.cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.queryByRole('button', { name: 'Dismiss notice' })).toBeNull()
+})
+
+it('keeps the next live review and its dismissal separate from a stale recovered confirmation', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(screen.getByRole('button', { name: 'Request again' }))
+  const recovered = within(await screen.findByRole('dialog', { name: 'Pause schedule' }))
+  const answer = deferred<void>()
+  vi.mocked(api.answer).mockReturnValueOnce(answer.promise)
+  fireEvent.click(recovered.getByRole('button', { name: 'Pause schedule' }))
+  delete conversation.cancelled
+  conversation.request = { ...retried, id: 'new-live', action: 'enable' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Dismiss notice' })).toBeNull()
+  await act(async () => answer.reject(new Error('This review expired.')))
+  expect(screen.getByRole('alert')).toHaveTextContent('Earlier request · This review expired.')
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', retried.id, true)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review request' }))
+  const live = screen.getByRole('dialog', { name: 'Enable schedule' })
+  expect(live).toHaveAccessibleDescription('Orbit will run this revision while the app is open, catching up only the latest missed time today.')
+  expect(within(live).queryByRole('alert')).toBeNull()
+  fireEvent.click(within(live).getByRole('button', { name: 'Dismiss request' }))
+  expect(api.answer).toHaveBeenNthCalledWith(2, 'run', 'new-live', false)
+  conversation.request = null
+  await update({ kind: 'managed-request', runId: 'run' })
+})
+
+it('drops an open retry when the cancelled record changes', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(screen.getByRole('button', { name: 'Request again' }))
+  expect(await screen.findByRole('dialog', { name: 'Pause schedule' })).toBeVisible()
+  conversation.cancelled = { ...cancelled, id: 'other-withdrawn', name: 'Another check' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent('Another check')
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('ignores a slow retry response overtaken by a new request', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  const fresh = deferred<ManagedRequest>()
+  vi.mocked(api.requestAgain).mockReturnValueOnce(fresh.promise)
+  fireEvent.click(screen.getByRole('button', { name: 'Request again' }))
+  conversation.request = { ...retried, id: 'unrelated', action: 'enable' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  await act(async () => fresh.resolve(retried))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Agent request notice' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Review request' }))
+  expect(screen.getByRole('dialog', { name: 'Enable schedule' })).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('keeps the notice out of side session request-only cards', async () => {
+  const { api, conversation, update } = mount([], false, true)
+  conversation.cancelled = cancelled
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(api.conversation).toHaveBeenLastCalledWith('run', true)
+  expect(screen.queryByRole('region', { name: 'Agent request notice' })).toBeNull()
+  conversation.request = retried
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.getByRole('button', { name: 'Review request' })).toBeVisible()
 })
 
 it('blocks review approval if the model loses the selected effort and allows choosing the default', async () => {

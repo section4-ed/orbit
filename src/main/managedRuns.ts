@@ -177,6 +177,12 @@ function approved(binding: LocalRun, ref: Revision, plan: AgentPlan) {
   return binding.revision === ref.revision && binding.digest === digest(plan)
 }
 
+function configurationChange(prior: LocalRun | null, project: ManagedProject, config: ManagedConfig, ref: Revision, plan: AgentPlan) {
+  const sameSession = prior?.folder === project.folder && prior.folderId === project.folderId &&
+    prior.provider === config.provider && prior.model === config.model && (prior.effort ?? null) === (config.effort ?? null)
+  return { sameSession, disconnect: !!prior && (!sameSession || !approved(prior, ref, plan) || !!prior.slackCheck !== !!config.slackCheck) }
+}
+
 function savedSchedule(binding: LocalRun, draft: ManagedDraft) {
   const { time, cadence, days, cron } = binding
   const enabled = binding.enabledAt !== null && approved(binding, draft, draft.definition)
@@ -557,6 +563,11 @@ export class ManagedRuns {
       throw new Error('The managed session has unexpected permissions or folders. Restore its settings or choose a new session.')
   }
 
+  configurationImpact(draft: ManagedDraft, project: ManagedProject, config: ManagedConfig) {
+    const { disconnect } = configurationChange(this.read(draft.id), project, config, draft, draft.definition)
+    return disconnect ? this.revisionImpact(draft.id) : undefined
+  }
+
   configure(ref: Revision, token: unknown, raw: unknown, expectedProject?: ManagedProject, enable = false,
     options: { finishedAttempt?: string; repairZone?: string } = {}) {
     const plan = this.draft(ref)
@@ -572,8 +583,7 @@ export class ManagedRuns {
     const project = projectFolder(config.folder)
     if (expectedProject && (project.folder !== expectedProject.folder || project.folderId !== expectedProject.folderId))
       throw new Error('The project folder changed. Review it again.')
-    const sameSession = prior?.folder === project.folder && prior.folderId === project.folderId &&
-      prior.provider === config.provider && prior.model === config.model && (prior.effort ?? null) === (config.effort ?? null)
+    const { sameSession, disconnect } = configurationChange(prior, project, config, ref, plan)
     if (!sameSession) this.checkDetach(ref.id, prior?.runId, options.finishedAttempt)
     const sameCheck = prior?.folderId === project.folderId && config.slackCheck &&
       prior.slackCheck?.channelId === config.slackCheck.channelId && prior.slackCheck.match === config.slackCheck.match
@@ -584,14 +594,13 @@ export class ManagedRuns {
     const now = this.now()
     const enabledAt = enable ? (keepSlot ? prior.enabledAt : null) ?? now : null
     transaction(this.sessions.db, () => {
-      if (prior && (!sameSession || !approved(prior, ref, plan) || !!prior.slackCheck !== !!config.slackCheck))
-        this.disconnect(ref.id)
+      if (disconnect) this.disconnect(ref.id)
       this.write(ref.id, {
         ...config, ...project, autoDone: prior?.autoDone, token: randomUUID(), revision: ref.revision, digest: digest(plan), enabledAt,
         lastDay: prior?.lastDay ?? null, lastTime: prior?.lastTime,
         slackSince: prior && prior.folderId !== project.folderId ? now : prior?.slackSince,
         ...(sameCheck && { slackCursor: prior.slackCursor, slackPending: prior.slackPending }),
-        runId: sameSession ? prior.runId : null, last: sameSession ? prior.last : null,
+        runId: prior && sameSession ? prior.runId : null, last: prior && sameSession ? prior.last : null,
       })
     })
     const owner = getSetting(this.sessions.db, CALENDAR_KEY)
@@ -1185,9 +1194,15 @@ export class ManagedRuns {
     return this.readState(ref, project, this.models(), timeZone(), undefined, observe)
   }
 
+  /** Reviewing configuration needs the binding but no attempt history or session tree. */
+  reviewSettings(draft: ManagedDraft) {
+    const { binding, models, timeZone: zone } = this.readState(draft, null, this.models(), timeZone(), draft.definition, undefined, true)
+    return { binding, models, timeZone: zone }
+  }
+
   private readState(
     ref: Revision, project: ManagedProject | null | undefined, models: ManagedState['models'], zone: string,
-    displayed?: AgentPlan, observe?: (scope: ManagedEditorScope) => void,
+    displayed?: AgentPlan, observe?: (scope: ManagedEditorScope) => void, settingsOnly = false,
   ): ManagedState {
     const result: ManagedState = {
       models, timeZone: zone, binding: null, nextAt: null, runId: null, busy: false, canRun: false, status: null, lastAt: null, lastAttempt: null, error: null, history: [],
@@ -1208,6 +1223,7 @@ export class ManagedRuns {
       }
       const enabled = b.enabledAt !== null && isApproved
       const binding: ManagedBinding = { ...configOf(b), autoDone: this.autoDone(ref.id, b), token: b.token, revision: b.revision, approved: isApproved, enabled }
+      if (settingsOnly) return { ...result, binding }
       if (!displayed && project === undefined && (isApproved || folderError) && !b.slackCheck) {
         if (ref.id === getSetting(this.sessions.db, CALENDAR_KEY)) binding.triggersUnavailable = true
         else binding.triggerCount = stmt(this.sessions.db, `SELECT count(*) AS n FROM local_event_subscriptions s

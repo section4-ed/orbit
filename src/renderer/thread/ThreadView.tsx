@@ -891,8 +891,8 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
                 ))}
               </section>
             )}
-            {!child && !copilot && !data?.planUpgrade && data?.run?.origin === 'orbit' && managed && (
-              <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot}
+            {!child && !data?.planUpgrade && data?.run?.origin === 'orbit' && managed && (
+              <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot} hideDrafts={copilot}
                 onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
             {!child && !data?.planUpgrade && data?.run && isOrbitDriven(data.run) && (

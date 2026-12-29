@@ -150,6 +150,16 @@ const show = (t: SessionThread, ref: SessionRef = t.ref) => {
   return { ...f, onShow, view }
 }
 
+it('shows a cancelled request in a Copilot conversation without exposing the draft editor', async () => {
+  const f = fakeBridge(thread({ provider: 'copilot', run: run({ id: 'r1', provider: 'copilot' }) }))
+  const conversation = vi.fn(async () => ({ drafts: [], request: null, cancelled: { id: 'notice', name: 'Briefing', reason: 'cancelled' } }))
+  Object.assign(f.bridge, { portable: { managed: { conversation } } })
+  render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+  expect(await screen.findByRole('button', { name: 'Request again' })).toBeVisible()
+  expect(conversation).toHaveBeenCalledExactlyOnceWith('r1', true)
+  expect(screen.queryByRole('button', { name: '1 agent' })).toBeNull()
+})
+
 it('opens the current agent request from the fixed bar without approving or re-reading it', async () => {
   const f = fakeBridge(thread())
   const answer = vi.fn()

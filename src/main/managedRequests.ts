@@ -11,8 +11,9 @@ export type Pending = {
   token: string | null
   replaceToken?: string
   finishedAttempt?: string
+  reissued?: boolean
   resolve(result: string): void
-  cancel(): void
+  cancel(reason?: 'expired'): void
   cleanup(): void
   expiresAt: number
 }

@@ -361,7 +361,7 @@ export interface IpcOptions {
   sessions: SessionsDeps
   managed: {
     runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'revise' | 'setAutoDone' | 'eventTriggers' | 'setEventTrigger' | 'schedule' | 'state'>
-    conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState'>
+    conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState' | 'requestAgain'>
     portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list' | 'rollbackRevision'>
     retryPlan: ManagedRuntime['retryPlan']
     saveImpact: ManagedRuntime['saveImpact']
@@ -1132,6 +1132,7 @@ export function registerIpc(
   })
   handle('orbit:calendar:pause', (_e, id: string) => managed.pauseCalendar(id))
   handle('orbit:managed:conversation', (_e, runId: string, requestOnly?: boolean) => managedConversation.conversation(runId, requestOnly))
+  handle('orbit:managed:requestAgain', (_e, runId: string, notice: string) => managedConversation.requestAgain(runId, notice))
   handle('orbit:managed:answer', (_e, runId: string, requestId: string, accept: unknown) => {
     if (typeof accept !== 'boolean') throw new Error('Choose whether to apply this request.')
     return managedConversation.answer(runId, requestId, accept)

@@ -88,7 +88,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Session reply drafts save only edited text and refresh the affected composer. Count reads, writes and
   notifications in `tests/renderer/ThreadView.test.tsx`, `tests/main/mobile/replyDrafts.test.ts`,
   `tests/main/ipc.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
-  Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
+  Composer proposal updates reuse loaded drafts. Count reads when a review expires while hidden in
+  “shows an expired request notice after one conversation read on return from hidden” and
+  “defers composer conversation reads under Settings and catches up once”
+  (`tests/renderer/ManagedScheduleCard.test.tsx`).
   The one-time managed plan upgrade bounds provider sends, skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents

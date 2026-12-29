@@ -253,6 +253,7 @@ const orbit: OrbitBridge = {
       ipcRenderer.invoke('orbit:portable:save', d, previous, imported, templateKey, reviewedImpact),
     managed: {
       conversation: (id, requestOnly) => ipcRenderer.invoke('orbit:managed:conversation', id, requestOnly),
+      requestAgain: (id, notice) => ipcRenderer.invoke('orbit:managed:requestAgain', id, notice),
       answer: (id, request, accept) => ipcRenderer.invoke('orbit:managed:answer', id, request, accept),
       state: (ref, runId, watch) => ipcRenderer.invoke('orbit:managed:state', ref, runId, watch),
       stopState: watch => ipcRenderer.invoke('orbit:managed:stopState', watch),

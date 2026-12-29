@@ -197,6 +197,10 @@ export type ManagedRequest = {
   replace?: { draft: ManagedDraft; config: ManagedConfig }
   timeZone: string
 }
-export type ManagedConversation = { drafts: ManagedDraft[]; request: ManagedRequest | null }
+export type ManagedConversation = {
+  drafts: ManagedDraft[]
+  request: ManagedRequest | null
+  cancelled?: { id: string; name: string; reason: 'cancelled' | 'expired' }
+}
 
 export type { ManagedBridge } from './agentBridge'

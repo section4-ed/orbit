@@ -15,6 +15,7 @@ import { useManagedState } from '../agents/useManagedState'
 import { ApprovalHeading } from '../thread/ApprovalControls'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
+import { useCovered } from '../state/covered'
 import { useAction } from '../state/useAction'
 import { latestRead } from '../state/useBridgeRead'
 import { visibleReads } from '../state/visibleReads'
@@ -116,23 +117,35 @@ type ScheduleBridge = {
   openRun(id: string): void
 }
 
-export function ManagedScheduleCard({ runId, api, onChange, openRun, side, reviewSlot }: ScheduleBridge & {
+export function ManagedScheduleCard({ runId, api, onChange, openRun, side, reviewSlot, hideDrafts = false }: ScheduleBridge & {
+  hideDrafts?: boolean
   runId: string
   reviewSlot?: HTMLElement | null
   side?: { title: string; reportError(message: string): void; restoreFocus(): void }
 }) {
-  const requestOnly = !!side
+  const requestOnly = !!side || hideDrafts
+  const covered = useCovered()
   const [conversation, setConversation] = useState<ManagedConversation | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
   const [editorId, setEditorId] = useState<string>()
   const [reviewingFrom, setReviewingFrom] = useState<{ id: string; bar: boolean }>()
+  const [recovery, setRecovery] = useState<{ cancelledId: string; request?: ManagedRequest }>()
+  const [actionTarget, setActionTarget] = useState<string>()
   const answer = useAction()
+  const uncovered = useRef(!covered)
+  const pendingReads = useRef<ReturnType<typeof visibleReads>>()
   const row = useRef<HTMLElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
   const barButton = useRef<HTMLButtonElement>(null)
   const beforeRefresh = useRef<{ control: Element; bar: boolean }>()
+  useLayoutEffect(() => {
+    uncovered.current = !covered
+    pendingReads.current?.setActive(!covered)
+  }, [covered])
   useEffect(() => {
-    const reads = visibleReads()
+    const reads = pendingReads.current = visibleReads()
+    reads.setActive(uncovered.current)
     // Proposal changes leave draft membership alone. Keep a full read pending until it wins.
     let drafts: ManagedDraft[] | undefined
     let queued = false
@@ -142,14 +155,17 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
     }, (result) => {
       if (queued) return
       drafts ??= result.drafts
-      const next = { drafts, request: result.request }
+      const next = { drafts, request: result.request, cancelled: result.cancelled }
       const control = document.activeElement
       const bar = control === barButton.current
       beforeRefresh.current = control && (bar || row.current?.contains(control)) ? { control, bar } : undefined
       setConversation(next)
+      setRecovery((current) => current && current.cancelledId === next.cancelled?.id && !next.request ? current : undefined)
       setEditorId((id) => id && next.drafts.some((draft) => draft.id === id) ? id : undefined)
       setReadError(null)
-    }, (err) => setReadError(errorMessage(err)))
+    }, (err) => {
+      if (!queued) setReadError(errorMessage(err))
+    })
     const off = onChange((event) => {
       if (!requestOnly && event.kind === 'portable') drafts = undefined
       else if (event.kind !== 'managed-request' || event.runId !== runId) return
@@ -159,6 +175,7 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
     reads.request(reread)
     return () => {
       reads.dispose()
+      pendingReads.current = undefined
       dispose()
       off()
     }
@@ -170,13 +187,18 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
   const first = drafts[0]
   const count = drafts.length
   const request = conversation?.request
-  const reviewing = !!request && request.id === reviewingFrom?.id
+  const cancelled = side || request ? undefined : conversation?.cancelled
+  const recoveredReview = recovery?.request
+  const review = recoveredReview ?? (request?.id === reviewingFrom?.id ? request : undefined)
   const timing = useMemo(() => request?.config &&
     [scheduleLabel(request.config), scheduleZone(request.config, request.timeZone)].filter(Boolean).join(' · '), [request])
   const error = readError ?? answer.error
+  const errorFromEarlierRequest = !readError && !!request && actionTarget !== request.id
+  const reviewError = readError ?? (actionTarget === review?.id ? answer.error : null)
   const restoreFocus = (bar: boolean) => {
     if (side) return side.restoreFocus()
     if (!bar && reviewButton.current) return reviewButton.current.focus()
+    if (!bar && retryButton.current) return retryButton.current.focus()
     if (barButton.current) return barButton.current.focus()
     // The shortcut disappears with its request. Continue at the next available action.
     reviewSlot?.parentElement?.querySelector<HTMLButtonElement>('button:not(:disabled, [aria-hidden="true"])')?.focus()
@@ -186,16 +208,27 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
     beforeRefresh.current = undefined
     if (prior && !prior.control.isConnected && document.activeElement === document.body) restoreFocus(prior.bar)
   }, [conversation])
-  if (!count && !request && !error) return null
-  const decide = (proposal: ManagedRequest, accept: boolean) => answer.run(async () => {
+  if (!count && !request && !cancelled && !error) return null
+  const requestAgain = (cancelledId: string) => answer.run(async () => {
+    setActionTarget(cancelledId)
+    const opening = { cancelledId }
+    setRecovery(opening)
+    const fresh = await api.requestAgain(runId, cancelledId)
+    // A change event may have withdrawn the notice while the click was in flight.
+    setRecovery((current) => current === opening ? { ...opening, request: fresh } : current)
+  })
+  const decide = (requestId: string, accept: boolean) => answer.run(async () => {
+    setActionTarget(requestId)
     try {
-      await api.answer(runId, proposal.id, accept)
+      await api.answer(runId, requestId, accept)
+      if (requestId === recoveredReview?.id) setRecovery(undefined)
     } catch (err) {
       // A retryable error belongs in the dialog. Only carry it into the parent if
-      // the proposal is gone (applying can fail after its card disappears).
-      if (side) {
-        const current = row.current && await api.conversation(runId, true).catch(() => null)
-        if (current?.request?.id !== proposal.id) side.reportError(`${proposal.draft.definition.name} · ${errorMessage(err)}`)
+      // the proposal is gone or the conversation is out of view.
+      if (side && request?.id === requestId) {
+        const canRead = row.current && uncovered.current && !document.hidden
+        const current = canRead ? await api.conversation(runId, true).catch(() => null) : null
+        if (current?.request?.id !== requestId) side.reportError(`${request.draft.definition.name} · ${errorMessage(err)}`)
       }
       throw err
     }
@@ -228,40 +261,57 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
           </div>
         </section>
       )}
+      {cancelled && (
+        <section className={styles.cancelled} aria-label="Agent request notice" ref={row}>
+          <Text variant="body-sm" tone="secondary" role="status" className={styles.identity}>
+            The agent request for <strong>{cancelled.name}</strong> {cancelled.reason === 'expired' ? 'expired.' : 'was cancelled.'}
+          </Text>
+          <div className={styles.actions}>
+            <Button ref={retryButton} hierarchy="secondary" size="xs" disabled={answer.busy} aria-haspopup="dialog"
+              onClick={() => void requestAgain(cancelled.id)}>Request again</Button>
+            <Button hierarchy="ghost" size="xs" disabled={answer.busy}
+              onClick={() => void decide(cancelled.id, false)}>Dismiss notice</Button>
+          </div>
+        </section>
+      )}
       {/* Keep an open editor and its unsaved fields if a proposal arrives mid-edit. */}
       {editing && (
         <ScheduleSettings runId={runId} draft={editing} drafts={drafts} api={api} onChange={onChange}
           openRun={openRun} editAgent={setEditorId} fallbackFocus={() => restoreFocus(true)} />
       )}
-      {reviewing && (
-        <ScheduleDialog wide={!!request.config || isPlanRevision(request)} title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
-          close={() => setReviewingFrom(undefined)} fallbackFocus={() => restoreFocus(reviewingFrom.bar)}>
-          <div className={styles.reviewBody} data-plan={isPlanRevision(request) || undefined}>
-            {request.event && <Text variant="body-sm">
-              <strong>{PUBLIC_EVENTS[request.event.topic].evidence}</strong> · {request.event.sourceLabel} → {request.event.action === 'notification.create'
-                ? 'Orbit bell' : request.draft.definition.name + ' · ' + request.config?.provider + ' · ' + request.config?.model}
+      {review && (
+        <ScheduleDialog wide={!!review.config || isPlanRevision(review)} title={reviewCopy(review).action} busy={answer.busy}
+          description={reviewCopy(review).effect + (recoveredReview ? ' Dismiss request clears the notice. Closing this review keeps it available.' : '')}
+          close={() => recoveredReview ? setRecovery(undefined) : setReviewingFrom(undefined)}
+          fallbackFocus={() => restoreFocus(!recoveredReview && !!reviewingFrom?.bar)}>
+          <div className={styles.reviewBody} data-plan={isPlanRevision(review) || undefined}>
+            {review.event && <Text variant="body-sm">
+              <strong>{PUBLIC_EVENTS[review.event.topic].evidence}</strong> · {review.event.sourceLabel} → {review.event.action === 'notification.create'
+                ? 'Orbit bell' : review.draft.definition.name + ' · ' + review.config?.provider + ' · ' + review.config?.model}
             </Text>}
-            {request.event?.reports && <Text variant="body-sm">
-              {request.event.reports.days.map(day => DAY_SHORT[day]).join(', ')} before {request.event.reports.deadline} ({request.event.reports.timeZone})
+            {review.event?.reports && <Text variant="body-sm">
+              {review.event.reports.days.map(day => DAY_SHORT[day]).join(', ')} before {review.event.reports.deadline} ({review.event.reports.timeZone})
             </Text>}
-            {!!request.disconnected?.length && <div>
+            {!!review.disconnected?.length && <div>
               <Text variant="body-emphasis-sm">These connections will be removed. Review each one again to restore it.</Text>
-              {request.disconnected.map(link => <Text key={link.subscriptionId} variant="body-sm">
+              {review.disconnected.map(link => <Text key={link.subscriptionId} variant="body-sm">
                 {PUBLIC_EVENTS[link.topic].evidence} · {link.sourceName} → {link.action === 'agent.run' ? link.targetName : 'Orbit bell'}
               </Text>)}
             </div>}
-            <RequestReview request={request} />
+            <RequestReview request={review} />
           </div>
           <div className={styles.footer}>
-            {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
+            {reviewError && <Text variant="body-sm" tone="system-destructive" role="alert">{reviewError}</Text>}
             <Button hierarchy="ghost" disabled={answer.busy}
-              onClick={() => void decide(request, false)}>Dismiss request</Button>
+              onClick={() => void decide(review.id, false)}>Dismiss request</Button>
             <Button hierarchy="primary" disabled={answer.busy || !!readError}
-              onClick={() => void decide(request, true)}>{reviewCopy(request).action}</Button>
+              onClick={() => void decide(review.id, true)}>{reviewCopy(review).action}</Button>
           </div>
         </ScheduleDialog>
       )}
-      {error && !reviewing && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
+      {error && !review && <Text variant="body-sm" tone="system-destructive" role="alert">
+        {errorFromEarlierRequest ? `Earlier request · ${error}` : error}
+      </Text>}
     </>
   )
 }

@@ -1,11 +1,12 @@
 import type { CalendarBridge } from './calendarAgent'
 import type { StructuredPlan } from './agentPlan'
 import type { AgentChoice } from './types'
-import type { AgentTriggers, ManagedConfig, ManagedConversation, ManagedProject, ManagedState, RevisionConnection } from './managedRuns'
+import type { AgentTriggers, ManagedConfig, ManagedConversation, ManagedProject, ManagedRequest, ManagedState, RevisionConnection } from './managedRuns'
 import type { AgentDefinition, AgentDraft, DraftList, Host, PlanReview, PortableDefinition, Revision, TestResult } from './portableAgents'
 
 export interface ManagedBridge {
   conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
+  requestAgain(runId: string, noticeId: string): Promise<ManagedRequest>
   answer(runId: string, requestId: string, accept: boolean): Promise<void>
   state(draft: Revision, conversationRunId?: string, watch?: string): Promise<ManagedState>
   stopState?(watch: string): Promise<void>

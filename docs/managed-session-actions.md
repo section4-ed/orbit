@@ -5,9 +5,23 @@ meant creating another check, names could collide, and the caller had no
 answer to its proposal. Keep one pending request per session. A click in the
 composer review, a typed yes, or the user's own request applies it. Recheck scope, folder identity, revision,
 settings version and timezone when it applies. Return the outcome to the waiting
-tool. Cancellation or expiry withdraws a pending proposal.
+tool. Cancellation or expiry withdraws a pending proposal. Keep the tool call open until
+it returns and verify the outcome before telling the user a change went through.
 
-- **Event subscriptions.** [Connection proposals](automation.md#example-conversation) and revisions that remove connections require the specific review button. A typed yes cannot apply them.
+If the turn ends before review, the originating conversation shows **Request again**.
+This opens a new Mac review with its own confirmation button. The original request is
+invalid. Resubmitting the same action for the same agent also requires
+the review button. A typed yes cannot approve either retry. Orbit checks the project, plan,
+run settings and any replacement schedule again before showing and applying the change.
+If they changed, ask for a new proposal. Dismissing an active request leaves no retry.
+If a busy session blocks a configuration change, choose **Request again** once it is idle.
+Orbit keeps the latest notice per conversation in memory for up to 50 conversations.
+A new request in that conversation, dismissal or restarting Orbit clears the notice.
+Clearing the notice in a conversation does not approve a retry. Until confirmation
+or restart, Orbit remembers the last 1,024 withdrawn actions by conversation, agent
+and action type, without keeping a second copy of their contents.
+
+- **Event subscriptions.** [Connection proposals](automation.md#example-conversation) and changes that remove connections require the specific review button. A typed yes cannot apply them.
 - **Plan revisions.** Read the saved definition before revising it. Supply only changed fields in
   `plan`. Each supplied list replaces that whole list. Omitted fields survive, including
   `instructions`, which holds the additional freeform text. Orbit shows all instruction revisions

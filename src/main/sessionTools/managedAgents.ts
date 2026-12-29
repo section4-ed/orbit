@@ -31,7 +31,16 @@ import { waitBudgetMs } from './launch'
 
 type Project = ReturnType<typeof projectFolder>
 type Tool = keyof typeof MANAGED_TOOLS | EventTool
-type Proposal = Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt'>
+type Proposal = Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt' | 'reissued'>
+type Prepared = { proposal: Proposal; provider: CliProvider; allowIntent: boolean }
+const actionKey = (runId: string, view: ManagedRequest) => JSON.stringify([runId, view.draft.id, view.action])
+type Missed = {
+  notice: NonNullable<ManagedConversation['cancelled']>
+  proposal: Proposal
+  tool: Tool
+  args: Record<string, unknown>
+  review?: { id: string; expiresAt: number }
+}
 
 const REF = ['id', 'revision', 'bindingVersion']
 const REQUEST_LIFETIME_MS = 30 * 60_000
@@ -61,6 +70,12 @@ function revisePlan(definition: ManagedDraft['definition'], args: Record<string,
 /** The session tool can only stage a proposal. Only the native composer has access to answer(). */
 export class ManagedAgentConversation {
   private readonly pending: Map<string, Pending>
+  // A cancelled tool call never becomes live again. Keep only the most recent
+  // proposal per conversation, in memory and outside typed answers and Needs you.
+  private readonly missed = new Map<string, Missed>()
+  // Dismissing or replacing a notice must not turn the same words into approval.
+  // Keep only action identifiers, independent of the recoverable proposals.
+  private readonly withdrawn = new Set<string>()
 
   constructor(
     private readonly db: DatabaseSync,
@@ -72,11 +87,12 @@ export class ManagedAgentConversation {
     this.pending = managedRequests(db)
   }
 
-  private caller(runId: string) {
+  private caller(runId: string, source: 'tool' | 'recovery') {
     const run = getRun(this.db, runId)
     if (!run || run.origin !== 'orbit' || !isCliProvider(run.provider) || !run.nativeRef)
       throw new Error('Open a started Orbit session to manage agents.')
-    return { folder: run.folder, provider: run.provider, ended: run.stopping || isTerminal(run.status) }
+    // Only the user's native review can originate after Stop. Never race a Stop in progress.
+    return { folder: run.folder, provider: run.provider, ended: run.stopping || (source === 'tool' && isTerminal(run.status)) }
   }
 
   private project(folder: string): Project | null {
@@ -151,6 +167,9 @@ export class ManagedAgentConversation {
 
   archive(ref: Revision) {
     this.managed.archive(ref)
+    for (const [runId, { proposal: { view } }] of this.missed) {
+      if (view.draft.id === ref.id || view.replace?.draft.id === ref.id) this.clearMissed(runId)
+    }
     for (const [runId, { view }] of this.pending) {
       if (view.draft.id === ref.id || view.replace?.draft.id === ref.id) this.removeProposal(runId, view.id)
     }
@@ -159,7 +178,7 @@ export class ManagedAgentConversation {
   private proposal(runId: string) {
     const request = this.pending.get(runId)
     if (request && request.expiresAt <= Date.now()) {
-      this.removeProposal(runId, request.view.id)
+      request.cancel('expired')
       return undefined
     }
     return request
@@ -169,14 +188,15 @@ export class ManagedAgentConversation {
     const run = getRun(this.db, runId)
     if (!run || run.origin !== 'orbit' || !isCliProvider(run.provider)) return { drafts: [], request: null }
     const request = this.proposal(runId)?.view ?? null
-    if (requestOnly) return { drafts: [], request }
+    const cancelled = this.missed.get(runId)?.notice
+    if (requestOnly) return { drafts: [], request, cancelled }
     const project = this.project(run.folder)
     return {
       drafts: this.records(project, this.managed.investigation(runId)).flatMap(record => {
         const draft = record.sourceRunId === runId ? asManaged(record) : this.scoped(record, runId, project)?.draft
         return draft ? [draft] : []
       }),
-      request,
+      request, cancelled,
     }
   }
 
@@ -212,7 +232,13 @@ export class ManagedAgentConversation {
   call(runId: string, tool: Exclude<Tool, 'request' | 'repair' | 'request_event_subscription'>, args: Record<string, unknown>): string
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal): string | Promise<string>
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal) {
-    const run = this.caller(runId)
+    const result = this.prepare(runId, tool, args)
+    if (typeof result === 'string') return result
+    return this.review(runId, result, tool, args, signal)
+  }
+
+  private prepare(runId: string, tool: Tool, args: Record<string, unknown>, source: 'tool' | 'recovery' = 'tool'): string | Prepared {
+    const run = this.caller(runId, source)
     if (tool === 'orbit_events') {
       only(args, [])
       return JSON.stringify(automationCatalog)
@@ -232,7 +258,8 @@ export class ManagedAgentConversation {
         config: { ...config, folder: destination.folder },
         ...(destination.folder !== config.folder && { moveFrom: config.folder }),
       }
-      return this.review(runId, run.provider, { view, caller, project: caller, destination, token }, false, signal)
+      view.disconnected = this.managed.configurationImpact(draft, destination, view.config!)
+      return { proposal: { view, caller, project: caller, destination, token }, provider: run.provider, allowIntent: false }
     }
     const investigation = this.managed.investigation(runId)
     if (investigation && tool.includes('event_')) throw new Error('Use a project session to manage subscriptions.')
@@ -275,7 +302,11 @@ export class ManagedAgentConversation {
     }
     if (tool !== 'request' && tool !== 'request_event_subscription') only(args, ['id', 'revision', 'projectFolder'])
     const draft = this.scopedDraft(runId, project, args)
-    const { models, binding, ...state } = this.managed.state(draft, caller)
+    const settingsOnly = tool === 'request_event_subscription' ||
+      (tool === 'request' && args.action !== 'run_now' && args.destinationFolder === undefined)
+    const { models, binding, ...state } = settingsOnly
+      ? { ...this.managed.reviewSettings(draft), busy: false, canRun: false, runId: null }
+      : this.managed.state(draft, caller)
     const bindingVersion = binding?.token ?? null
     if (tool === 'request_event_subscription') {
       only(args, [...REF, 'projectFolder', 'topic', 'source', 'action', 'enabled', 'pauseSchedule', 'reports'])
@@ -285,7 +316,7 @@ export class ManagedAgentConversation {
         throw new Error('Choose whether to enable this subscription.')
       const event = this.managed.reviewEvent(draft, parseIntent(args), args.enabled, args.pauseSchedule === true)
       const view: ManagedRequest = { id: randomUUID(), action: 'configure', draft, config: binding, event, timeZone: state.timeZone }
-      return this.review(runId, run.provider, { view, caller, project, destination: project, token: bindingVersion }, false, signal)
+      return { proposal: { view, caller, project, destination: project, token: bindingVersion }, provider: run.provider, allowIntent: false }
     }
     if (tool !== 'request') {
       const { token: _token, ...settings } = binding ?? {}
@@ -349,6 +380,9 @@ export class ManagedAgentConversation {
         finishedAttempt = this.managed.detachableAttempt(draft.id)
       }
     }
+    if ((action === 'configure' || action === 'approve') && view.config)
+      view.disconnected = this.managed.configurationImpact(draft, destination, view.config)
+    if (action === 'archive' || action === 'detach') view.disconnected = this.managed.revisionImpact(draft.id)
     let replaceToken: string | undefined
     if (args.replace !== undefined) {
       if (investigation) throw new Error('An investigation cannot replace another agent’s schedule.')
@@ -356,7 +390,7 @@ export class ManagedAgentConversation {
         throw new Error('Replacement requires enabling a schedule.')
       only(args.replace, REF)
       const old = this.scopedDraft(runId, destination, args.replace)
-      const previous = this.managed.state(old, caller).binding
+      const previous = this.managed.reviewSettings(old).binding
       if (old.id === draft.id || !previous?.enabled || previous.token !== args.replace.bindingVersion)
         throw new Error('Read a different active schedule to replace.')
       view.replace = { draft: old, config: previous }
@@ -366,31 +400,53 @@ export class ManagedAgentConversation {
     // Scheduling alone does not grant a new Slack source or remove an existing filter.
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
     const planEdit = action === 'revise'
-    return this.review(runId, run.provider, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt }, !investigation && !checkChanged && !planEdit && !view.disconnected?.length, signal)
+    return {
+      proposal: { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt },
+      provider: run.provider, allowIntent: !investigation && !checkChanged && !planEdit && !view.disconnected?.length,
+    }
   }
 
-  private review(runId: string, provider: CliProvider, proposal: Proposal, allowIntent: boolean, signal?: AbortSignal) {
+  private review(runId: string, { provider, proposal, allowIntent }: Prepared, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal) {
     if (this.proposal(runId)) throw new Error('This session already has a request. Review or dismiss it in Orbit.')
     signal?.throwIfAborted()
     const { view } = proposal
-    // The user's own words in this turn asked for it: they are the approval, so it applies as a click would.
-    const words = allowIntent && userWords(this.db, getRun(this.db, runId)!)
-    // Interviews and investigations ask for recommendations. Always show their proposals first.
+    // Repeating a withdrawn action needs a fresh click, even if the provider
+    // submits it as a new tool call while interpreting the user's response.
+    const key = actionKey(runId, view)
+    const reissued = this.withdrawn.has(key)
+    const words = allowIntent && !reissued && userWords(this.db, getRun(this.db, runId)!)
     if (words && userAskedFor(words.texts, view) && !requiresAgentReview(this.db, runId)) {
+      this.clearMissed(runId)
       return this.apply(runId, proposal)
         .then(() => accepted(view) + ' The user asked for it in their message, so it applied without a separate review.')
     }
     const lifetime = Math.min(REQUEST_LIFETIME_MS, waitBudgetMs(provider))
     return new Promise<string>((resolve) => {
-      const cancel = () => this.removeProposal(runId, view.id, 'cancelled')
-      const timer = setTimeout(() => this.removeProposal(runId, view.id), lifetime).unref()
+      const cancel = (reason: 'cancelled' | 'expired' = 'cancelled') => {
+        if (this.pending.get(runId)?.view.id !== view.id) return
+        this.withdrawn.delete(key)
+        if (this.withdrawn.size >= 1024) this.withdrawn.delete(this.withdrawn.values().next().value!)
+        this.withdrawn.add(key)
+        if (this.missed.size >= 50) this.clearMissed(this.missed.keys().next().value!)
+        const notice = { id: randomUUID(), name: view.draft.definition.name, reason }
+        // A named project was resolved when the user saw the request. Keep its
+        // exact target instead of searching project history for that name again.
+        const inputs = { ...args }
+        if (args.projectFolder !== undefined) inputs.projectFolder = proposal.project.folder
+        if (args.destinationFolder !== undefined) inputs.destinationFolder = proposal.destination.folder
+        this.missed.set(runId, { notice, proposal, tool, args: inputs })
+        this.removeProposal(runId, view.id, reason)
+      }
+      const abort = () => cancel()
+      const timer = setTimeout(() => cancel('expired'), lifetime).unref()
       const cleanup = () => {
         clearTimeout(timer)
-        signal?.removeEventListener('abort', cancel)
+        signal?.removeEventListener('abort', abort)
       }
-      this.pending.set(runId, { ...proposal,
+      this.missed.delete(runId)
+      this.pending.set(runId, { ...proposal, reissued,
         expiresAt: Date.now() + lifetime, resolve, cancel, cleanup })
-      signal?.addEventListener('abort', cancel, { once: true })
+      signal?.addEventListener('abort', abort, { once: true })
       this.changed(runId)
     })
   }
@@ -410,8 +466,64 @@ export class ManagedAgentConversation {
     return { folder: project.folder, provider: model.provider, model: model.id, effort, ...managedSchedule(args, check) }
   }
 
+  private clearMissed(runId: string) {
+    if (this.missed.delete(runId)) this.changed(runId)
+  }
+
+  // Rebuild from the same inputs under today's scope, never from renderer data.
+  // Reject any change to the targets or effects, including the schedule being replaced.
+  private rebuild(runId: string, missed: Missed) {
+    const fresh = this.prepare(runId, missed.tool, missed.args, 'recovery')
+    // Moving the caller's own schedule no longer needs the busy exception
+    // once its follow-up ends. Still require the same completed attempt.
+    if (typeof fresh !== 'string' && missed.proposal.finishedAttempt && !fresh.proposal.finishedAttempt)
+      fresh.proposal.finishedAttempt = this.managed.detachableAttempt(missed.proposal.view.draft.id)
+    if (typeof fresh === 'string' || !isDeepStrictEqual(missed.proposal, {
+      ...fresh.proposal, view: { ...fresh.proposal.view, id: missed.proposal.view.id },
+    })) throw new Error('The request changed. Ask the agent for a new proposal.')
+    return fresh.proposal
+  }
+
+  requestAgain(runId: string, noticeId: string): ManagedRequest {
+    const missed = this.missed.get(runId)
+    if (!missed || missed.notice.id !== noticeId) throw new Error('This notice is no longer current.')
+    const { view } = this.rebuild(runId, missed)
+    missed.review = { id: view.id, expiresAt: Date.now() + REQUEST_LIFETIME_MS }
+    return view
+  }
+
   async answer(runId: string, requestId: string, accept: boolean) {
     const request = this.proposal(runId)
+    const missed = this.missed.get(runId)
+    if (missed && !accept && missed.notice.id === requestId) return this.clearMissed(runId)
+    if (missed?.review && missed.review.id === requestId) {
+      if (!accept) return this.clearMissed(runId)
+      if (missed.review.expiresAt <= Date.now()) {
+        missed.review = undefined
+        missed.notice = { ...missed.notice, id: randomUUID(), reason: 'expired' }
+        this.changed(runId)
+        throw new Error('This review expired. Choose Request again.')
+      }
+      const fresh = this.rebuild(runId, missed)
+      if (!fresh.view.event && (fresh.view.action === 'configure' || fresh.view.action === 'approve')) {
+        // A busy session can reject configuration. Its transaction rolls back,
+        // so keep the notice available but consume this confirmation once.
+        missed.review = undefined
+        try {
+          await this.confirm(runId, fresh, 'recovery')
+          if (this.missed.get(runId) === missed) this.clearMissed(runId)
+        } catch (err) {
+          if (this.missed.get(runId) === missed) {
+            missed.notice = { ...missed.notice, id: randomUUID() }
+            this.changed(runId)
+          }
+          throw err
+        }
+        return
+      }
+      this.clearMissed(runId)
+      return this.confirm(runId, fresh, 'recovery')
+    }
     if (!request || request.view.id !== requestId) {
       this.changed(runId)
       throw new Error('This request expired or was already answered.')
@@ -421,7 +533,7 @@ export class ManagedAgentConversation {
     this.removeProposal(runId, requestId, accept ? 'accepted' : 'dismissed')
     if (!accept) return
     try {
-      await this.apply(runId, request)
+      await this.confirm(runId, request, 'tool')
       request.resolve(accepted(request.view))
     } catch (error) {
       request.resolve('Request accepted but failed. Read the current state before retrying.')
@@ -429,17 +541,24 @@ export class ManagedAgentConversation {
     }
   }
 
-  private async apply(runId: string, request: Proposal) {
+  private async confirm(runId: string, request: Proposal, source: 'tool' | 'recovery') {
+    await this.apply(runId, request, source)
+    this.withdrawn.delete(actionKey(runId, request.view))
+  }
+
+  private async apply(runId: string, request: Proposal, source: 'tool' | 'recovery' = 'tool') {
     const { caller, project, destination } = request
     const { draft, action, config, timeZone, proposed, enable, replace } = request.view
     const recheck = (expected: Project, current: Project | null) => {
       if (current?.folder !== expected.folder || current.folderId !== expected.folderId)
         throw new Error('The project or agent changed. Request the action again.')
     }
-    const run = this.caller(runId)
+    const run = this.caller(runId, source)
     if (run.ended) throw new Error('This turn has stopped.')
     const origin = run.folder
     const configure = () => {
+      if (!config || !isDeepStrictEqual(request.view.disconnected, this.managed.configurationImpact(draft, destination, config)))
+        throw new Error('Connections changed. Review this configuration again.')
       const options = request.view.folderRepair ? { repairZone: timeZone } : { finishedAttempt: request.finishedAttempt }
       this.managed.configure(draft, request.token, config, destination, enable, options)
       if (destination !== project)
@@ -460,11 +579,13 @@ export class ManagedAgentConversation {
       const current = this.scoped(record, runId, scope)?.draft
       if (!current || !isDeepStrictEqual(planContent(current.definition), planContent(expected.definition)))
         throw new Error('The project or agent changed. Request the action again.')
-      const state = this.managed.state(expected)
+      const state = this.managed.reviewSettings(expected)
       if (state.timeZone !== timeZone || (state.binding?.token ?? null) !== token)
         throw new Error('The timezone or run settings changed. Request the action again.')
     }
     check(draft, request.token, project)
+    if ((action === 'archive' || action === 'detach') && !isDeepStrictEqual(request.view.disconnected, this.managed.revisionImpact(draft.id)))
+      throw new Error('Connections changed. Review the request again.')
     if (request.view.event) {
       if (this.managed.investigation(runId)) throw new Error('Use a project session to manage subscriptions.')
       this.managed.applyEvent(draft, request.token, request.view.event)

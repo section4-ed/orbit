@@ -48,6 +48,8 @@ Try **Decisions waiting on me** for an executive review or **Overnight inbox** t
 
 Installation grants no access and starts no work. Check which sources your provider can read, choose a project folder and model, and review the saved instructions and Auto permissions before approving the revision. The templates request private reports. Their wording cannot enforce access limits. Leave the time blank for manual runs, or set a time to enable the schedule on approval. Clear **Enable schedule on approval** to keep it paused.
 
+Choose **Provider Watch** under **Productivity** for a private briefing on material changes from AI providers. Edit the providers, products, interests and approved official sources in **Sources and scope**. Install as a draft, then choose manual runs or set your cadence in the existing schedule setup. The first check covers the past seven days unless you specify a date range. Keep the same managed conversation so later checks can compare with the last completed report, carry forward gaps in coverage and skip changes already reported. Each finding links to an official source and describes documented availability. The report leaves out local installation checks and routine update reminders.
+
 Each install has a new identity and revision history. Reopen it from **Agents → Overview** to edit, approve, duplicate, export or archive it. A later release can change the gallery only. To try a revised template, install another copy. File imports remain references.
 
 ### Refresh the bundled catalog

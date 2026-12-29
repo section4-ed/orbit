@@ -22,7 +22,7 @@ import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
 import type { SiteGroup, SiteLayout, SitePin } from './siteGroups'
 import type { StandingList } from './standing'
-import type { AgentActionResult, AgentAuth, AgentDetection, UpdatableProvider } from './agents'
+import type { AgentActionResult, AgentAuth, AgentDetection, CliUpdate, UpdatableProvider } from './agents'
 import type { CommandListing, CommandTarget } from './commands'
 import type { UsageSnapshot } from './usage'
 import type { DiscoveredModels } from './models'
@@ -154,6 +154,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * ChatGPT app). One per provider at a time: a second call joins the first. Fails with the end of what it printed.
      */
     update(provider: UpdatableProvider): Promise<AgentActionResult>
+    updates(): Promise<CliUpdate[]>
+    applyUpdate(provider: CliProvider, installed: string, available: string): Promise<void>
     /**
      * Whether Claude Code says it is signed in, the only sign-in Orbit shows (Codex and Antigravity sign in on their
      * own). Read once and kept until a sign-in or a fresh detection.
@@ -165,7 +167,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * Stops the provider's install, update or sign-in under way: its processes are killed, it answers ok false with its
      * output and "Stopped", and the next one starts afresh.
      */
-    stop(provider: CliProvider): Promise<void>
+    stop(provider: CliProvider, updateOnly?: boolean): Promise<void>
   }
   themes: {
     /** The theme files in ORBIT_HOME/themes, checked: their themes, and every rejected file with why. */

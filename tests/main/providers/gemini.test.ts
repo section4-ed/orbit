@@ -1693,6 +1693,18 @@ describe('GeminiAdapter', () => {
       expect(t.of('run.failed')).toEqual([])
     })
 
+    it('uses a new child after a CLI update while the active turn finishes on its original child', async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg(), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      t.adapter.cliUpdated()
+      await t.adapter.resume({ ...cfg({ runId: 'run-2' }), nativeRef: 'other-session' })
+      expect(t.agents.map(a => a.killed)).toEqual([false, false])
+      await finishTurn(t)
+      await t.waitFor(() => t.agents[0]!.killed)
+      expect(t.agents[1]!.killed).toBe(false)
+    })
+
     it('dispose ends a retired child still running a turn, with the current one', async () => {
       const t = setup(WRITE_AND_RUN)
       await t.adapter.start(cfg(), msg('write it'))
@@ -2051,6 +2063,16 @@ describe('GeminiAdapter', () => {
       await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })
       expect(t.agents).toHaveLength(2)
       expect(t.agents[1]!.sent('session/resume')).toHaveLength(1)
+    })
+
+    it('preserves the tool-less session between Tasks batches across an update until released', async () => {
+      const t = setup(toolless(), {}, resumeReports(), { toollessHome: home() })
+      await t.adapter.resume({ ...cfg({ runId: 'tasks', tools: 'none' }), nativeRef: SESSION })
+      t.adapter.cliUpdated()
+      expect(t.adapter.runsAgent('tasks')).toBe(true)
+      expect(t.agents[0]!.killed).toBe(false)
+      await t.adapter.stop('tasks')
+      expect(t.agents[0]!.killed).toBe(true)
     })
 
     // Asked for the session tools too: a tool-less run (the Tasks session) gets no orbit server either.

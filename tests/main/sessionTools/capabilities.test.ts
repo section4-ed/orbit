@@ -237,6 +237,13 @@ describe('capability registry', () => {
     expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
   })
 
+  it('describes provider updates without probing the local installation during discovery', () => {
+    const scope = { provider: 'claude' as const, exposed: [] }
+    const id = 'cli-updates'
+    expect(discoveryAnswer({ id }, scope).matches[0]).toMatchObject({ id, access: 'unverified', approval: 'review' })
+    expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
+  })
+
   it('limits live MCP progress to supported adapters without claiming a particular tool is reporting', () => {
     for (const provider of ['claude', 'codex', 'gemini'] as const) {
       const answer = discoveryAnswer({ id: 'live-mcp-progress' }, { provider, exposed })

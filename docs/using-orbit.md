@@ -103,6 +103,10 @@ Ask in a conversation, “Remind me Monday to review this.” A date alone means
 
 The reminder appears once in the bell and, if allowed, on your desktop. Click either to open the conversation. If the Mac sleeps or Orbit quits, it catches up on wake or next launch. Delivery runs locally without calling a model.
 
+Orbit checks for provider updates in the background about once a day while the window is visible. It checks public version feeds for installed providers you show, without sending local versions or starting an AI session. An update appears at the bottom left after session alerts. Dismiss it to skip that version. If you update in Terminal, return to Orbit to refresh the notice.
+
+Choose **Update** for a recognized native Claude Code or Antigravity install, or copy the command to run yourself. Orbit checks the installed version again afterward. For supported Homebrew installs and Copilot CLI, copy the suggested command. For bundled Codex, **Open ChatGPT** and check for updates in the app. Orbit skips custom binary overrides, unrecognized installations and versions it cannot verify. To follow announcements separately, install **Provider Watch** from **Agents → Templates**.
+
 Use **Settings → General → Check for updates** to recheck the Mac app manually. Orbit downloads an available release in the background. The manual **Restart to update** button checks for a newer release before installing. You can also ask a session to check for updates, then ask to restart into the staged version when idle and confirm the request in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
 
 ## Choose how Orbit works

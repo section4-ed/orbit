@@ -219,6 +219,7 @@ interface Connection {
   loaded: Map<string, string[]>
   /** Starts, resumes and messages being prepared on this child: a retired child never ends under one (endIfRetired). */
   holders: number
+  toolLessRuns: Set<string>
   /** Rejects with why the child is gone, once it is. */
   ended: Promise<never>
   end: (err: Error) => void
@@ -635,6 +636,7 @@ export class GeminiAdapter implements ProviderAdapter {
     session.conn.guards.delete(session.sessionId)
     session.conn.commands.delete(session.sessionId)
     this.hub.forget(session.runId)
+    if (session.conn.toolLessRuns.delete(session.runId)) this.endIfRetired(session.conn)
   }
 
   /**
@@ -653,7 +655,11 @@ export class GeminiAdapter implements ProviderAdapter {
    * whose output closed is dying: onChildGone fails its runs mid-turn.
    */
   private endIfRetired(conn: Connection): void {
-    if (this.retiredConns.has(conn) && !conn.gone && !conn.rpc.closed && conn.rpc.inFlight === 0 && conn.holders === 0) this.disposeConnection(conn)
+    if (!this.retiredConns.has(conn) || conn.gone || conn.rpc.closed || conn.rpc.inFlight || conn.holders) return
+    // Tasks owns its live session between batches. Leave it on the old child until stop()
+    // releases it, even when there is no turn in flight. New sessions use the new child.
+    if (conn.toolLessRuns.size) return
+    this.disposeConnection(conn)
   }
 
   /** The child for `kind` (connect), held until releaseChild: a retire meanwhile does not end it (endIfRetired). */
@@ -822,6 +828,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private addSession(conn: Connection, cfg: RunConfig, sessionId: string, options: ConfigOption[] | undefined): Session {
     const session: Session = { runId: cfg.runId, sessionId, conn, cfg: { ...cfg, effort: geminiEffort(cfg.model, cfg.effort) }, options, turn: null, sending: Promise.resolve(), draining: null }
     this.hub.forget(cfg.runId)
+    if (conn.kind === 'none') conn.toolLessRuns.add(cfg.runId)
     this.sessions.set(cfg.runId, session)
     this.sessionToRun.set(sessionId, cfg.runId)
     return session
@@ -1060,6 +1067,12 @@ export class GeminiAdapter implements ProviderAdapter {
     }
   }
 
+  /** A replacement CLI serves new sessions. Let each old child's active turns drain. */
+  cliUpdated(): void {
+    this.bin.reset()
+    for (const conn of Object.values(this.conns)) if (conn) this.retire(conn)
+  }
+
   /** The child for `kind`, spawned when there is none; the tool-less one only once its agent definition is written. */
   private async connect(kind: Kind, stop: AbortSignal): Promise<Connection> {
     if (!this.conns[kind] || this.conns[kind].gone) {
@@ -1100,6 +1113,7 @@ export class GeminiAdapter implements ProviderAdapter {
       permissionDeliveries: new Map(),
       loaded: new Map(),
       holders: 0,
+      toolLessRuns: new Set(),
       ended,
       end,
       stderrTail: collectStderr(child.stderr),
@@ -1145,6 +1159,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
   /** Forgets the sessions, guards and requests of a child that is gone. */
   private clearSessions(conn: Connection): void {
+    conn.toolLessRuns.clear()
     conn.guards.clear()
     conn.commands.clear()
     conn.permissionDeliveries.clear()

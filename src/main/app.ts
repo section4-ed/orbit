@@ -27,6 +27,7 @@ import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
 import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
 import { readImageFile, serveLocalImage, thumbnailMayTouch } from './localImages'
+import { createCliUpdates } from './install/cliUpdates'
 import { createAgents, defaultAgentChoice, providerShown } from './agents'
 import { assertShiftProvider, parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
@@ -1479,6 +1480,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     ensurePlanDay: planDay.read,
     briefingRows: board.read,
     mcpProgress,
+    cliUpdates: createCliUpdates(() =>
+      MANAGES_USER_HOOKS && readsUsage(process.env, SMOKE) && !pluginAcceptance && !quitGuard.quitting && inView() ? visibleProviders() : []),
     agents, agentRuns, env: envAdopted, ready, sessions, managed, completion,
     quitting: () => quitGuard.quitting,
     scanOutside: async () => {
@@ -1516,10 +1519,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
     // An updated CLI may list new models: its list is read again, Claude's under its new version (claudeVersionSeen
     // reads once per version), so the next model menu does not read it a second time.
-    onAgentUpdated: (provider) =>
+    onAgentUpdated: (provider) => {
+      if (provider === 'gemini') geminiAdapter.cliUpdated()
       void (provider === 'claude' ? supervisor.cliVersion('claude').then((v) => modelService.claudeVersionSeen(v)) : modelService.refresh([provider])).catch(
         (err: unknown) => console.error(`[orbit] reading ${provider}'s models after its update failed: ${errorMessage(err)}`),
-      ),
+      )
+    },
     // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
     dot: dotStatus,

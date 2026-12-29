@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { realpathSync, statSync, type Stats } from 'node:fs'
 import { access, mkdtemp, rename, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -86,7 +87,7 @@ export async function chatGptRunning(read: (args: string[]) => Promise<string | 
  * What OpenAI's ChatGPT app must satisfy, as one codesign designated requirement: a certificate chain Apple issued, its
  * bundle id, and OpenAI's Developer ID team in the signing certificate. `--verify` alone accepts any valid signature.
  */
-const CHATGPT_REQUIREMENT = 'anchor apple generic and identifier "com.openai.codex" and certificate leaf[subject.OU] = "2DC432GLL2"'
+export const CHATGPT_REQUIREMENT = 'anchor apple generic and identifier "com.openai.codex" and certificate leaf[subject.OU] = "2DC432GLL2"'
 
 /**
  * Installs the ChatGPT app, refused while ChatGPT runs: downloads its disk image, attaches it read-only (no Finder
@@ -259,6 +260,30 @@ export function appInstallDeps(detect: () => Promise<DetectedAgents>, trash: (pa
     detect,
     env: process.env,
     home,
+  }
+}
+
+export function executableKey(info: Stats): string {
+  return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
+}
+
+export interface ConfirmedCli { file: string; identity: string }
+
+export function matchesCli(bin: string, target: ConfirmedCli): boolean {
+  return realpathSync(bin) === target.file && executableKey(statSync(target.file)) === target.identity
+}
+
+// A footer click is tied to an observed binary. Recheck the link immediately before
+// spawning its resolved target. No shell, project working directory or feed arguments.
+export function confirmedUpdater(target: ConfirmedCli): RunCli {
+  return async (provider, args, stop) => {
+    refuseUnderTest(`${provider} update`)
+    const bin = await (provider === 'claude' ? resolveClaudeBin() : resolveGeminiBin())
+    if (stop?.aborted) return { code: null, output: '' }
+    if (!matchesCli(bin, target)) throw new Error('The selected executable changed. Check again.')
+    return readToEnd(spawn(target.file, args, {
+      cwd: homedir(), env: provider === 'claude' ? claudeChildEnv() : process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    }), stop)
   }
 }
 

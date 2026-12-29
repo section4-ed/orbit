@@ -98,7 +98,9 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { answerTyped } from './typedAnswers'
 import { warmTerminalEnv, type ShellRuns } from './shell'
-import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
+import { unlessAborted } from './timeout'
+import type { createCliUpdates } from './install/cliUpdates'
+import { CHATGPT_APP, type ConfirmedCli, confirmedUpdater, matchesCli, appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
 import { type StoppableByKey, stoppableByKey } from './serial'
 import { terminalKey } from '../shared/terminal'
 import { cleanUpWithTerminals } from './terminal/cleanup'
@@ -347,6 +349,7 @@ export interface IpcOptions {
   ensurePlanDay?: () => Promise<import('../shared/planStorage').PlanDayRecord>
   mcpProgress?: McpProgress
   /** Agent detection: the launch one, and Check again. */
+  cliUpdates?: ReturnType<typeof createCliUpdates>
   agents: Pick<Agents, 'detect'> & Partial<Pick<Agents, 'current'>>
   /** The terminal's environment is in (PATH included): agent detection waits for this alone, not for `ready`. */
   env?: Promise<unknown>
@@ -424,7 +427,7 @@ export interface IpcOptions {
    */
   install?: (provider: CliProvider, detect: () => Promise<DetectedAgents>, stop: AbortSignal) => Promise<AgentActionResult>
   /** Updates an installed agent CLI by its own `update` command, `stop` being its Stop; without one, updateAgent with the app's deps. */
-  update?: (provider: UpdatableProvider, stop: AbortSignal) => Promise<AgentActionResult>
+  update?: (provider: UpdatableProvider, stop: AbortSignal, file?: ConfirmedCli) => Promise<AgentActionResult>
   /** An update from Orbit worked: that CLI's models are read again. */
   onAgentUpdated?: (provider: UpdatableProvider) => void
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
@@ -457,6 +460,7 @@ export function registerIpc(
   jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'> & Partial<Pick<HousekeeperJobs, 'replies'>>,
   {
     agents,
+    cliUpdates,
     mcpProgress,
     env = Promise.resolve(),
     ready: launch,
@@ -481,7 +485,7 @@ export function registerIpc(
     agentRuns = stoppableByKey<string>(),
     claudeAuth = createClaudeAuth(runClaude, agentRuns),
     install = (provider, detect, stop) => installAgent(provider, appInstallDeps(detect, (path) => shell.trashItem(path)), stop),
-    update = (provider, stop) => updateAgent(provider, appRunCli, stop),
+    update = (provider, stop, file) => updateAgent(provider, file ? confirmedUpdater(file) : appRunCli, stop),
     onAgentUpdated,
     onClaudeVersion,
     mobile, updateMobileWork,
@@ -725,14 +729,62 @@ export function registerIpc(
   })
   // Updating an installed agent CLI (Settings > Providers' Update), in the same run as an install, with the same Stop. One
   // that worked reads that CLI's models again. Codex has none: the ChatGPT app keeps its bundled CLI current.
+  const footerKey = (p: CliProvider) => `footer-update:${p}`
+  const runUpdate = (provider: UpdatableProvider, expected?: { installed: string; available: string; signal: AbortSignal }) =>
+    agentRuns.run(cliKey(provider), async (stop) => {
+      let result: AgentActionResult
+      if (expected) {
+        // Only the creator of this shared run owns its Stop. Release its key
+        // synchronously so a retry cannot join a cancelled confirmation.
+        const cancel = () => { if (!stop.aborted) agentRuns.stop(cliKey(provider)) }
+        expected.signal.addEventListener('abort', cancel, { once: true })
+        try {
+          const target = await cliUpdates?.confirm(provider, expected.installed, expected.available, stop)
+          if (stop.aborted || quitting()) throw new Error('Update stopped.')
+          if (target?.action !== 'native') throw new Error('Update information changed. Check again.')
+          result = await update(provider, stop, target.cli)
+          if (stop.aborted) throw new Error('Update stopped.')
+        } finally {
+          expected.signal.removeEventListener('abort', cancel)
+        }
+      } else {
+        result = await update(provider, stop)
+      }
+      if (result.ok) onAgentUpdated?.(provider)
+      return result
+    })
   handle('orbit:agents:update', (_e, p: unknown) => {
     if (quitting()) throw new Error(QUITTING)
     const provider = providerArg(p)
     if (!isUpdatable(provider)) throw new Error(`${PROVIDER_NAME[provider]} updates with its own app`)
-    return agentRuns.run(cliKey(provider), async (stop) => {
-      const result = await update(provider, stop)
-      if (result.ok) onAgentUpdated?.(provider)
-      return result
+    return runUpdate(provider)
+  })
+  handle('orbit:agents:updates', () => cliUpdates?.list() ?? [])
+  handle('orbit:agents:applyUpdate', async (_e, p: unknown, installed: unknown, available: unknown) => {
+    if (quitting()) throw new Error(QUITTING)
+    const provider = providerArg(p)
+    if (!cliUpdates || typeof installed !== 'string' || typeof available !== 'string') throw new Error('Invalid update')
+    if (provider === 'codex') {
+      const target = await cliUpdates.confirm(provider, installed, available)
+      if (quitting() || target?.action !== 'chatgpt' || target.bundle.some((part, index) => !matchesCli(index === 0 ? CHATGPT_APP : part.file, part))) throw new Error('Update information changed. Check again.')
+      const error = await shell.openPath(CHATGPT_APP)
+      if (error) throw new Error(error)
+      return
+    }
+    if (!isUpdatable(provider)) throw new Error('Use the package manager for this update.')
+    // Stop owns this click, including verification. If it joined an existing Settings
+    // update, stop waiting without cancelling that independent operation.
+    return agentRuns.run(footerKey(provider), async signal => {
+      try {
+        const result = await unlessAborted(runUpdate(provider, { installed, available, signal }), signal)
+        if (!result.ok) throw new Error(result.output || 'Update stopped.')
+        if (!await unlessAborted(cliUpdates.verify(provider, available, signal), signal)) {
+          throw new Error('Could not verify the new version. Check Settings → Providers.')
+        }
+      } catch (err) {
+        if (signal.aborted) throw new Error('Update stopped.')
+        throw err
+      }
     })
   })
   handle('orbit:agents:claudeAuth', () => claudeAuth.status())
@@ -740,8 +792,12 @@ export function registerIpc(
     if (quitting()) throw new Error(QUITTING)
     return agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop))
   })
-  handle('orbit:agents:stop', (_e, p: unknown) => {
+  handle('orbit:agents:stop', (_e, p: unknown, updateOnly: unknown) => {
     const provider = providerArg(p)
+    if (updateOnly === true) {
+      agentRuns.stop(footerKey(provider))
+      return
+    }
     agentRuns.stop(cliKey(provider))
     agentRuns.stop(`signIn:${provider}`)
   })

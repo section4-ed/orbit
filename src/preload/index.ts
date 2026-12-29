@@ -81,9 +81,11 @@ const orbit: OrbitBridge = {
     detect: (fresh) => ipcRenderer.invoke('orbit:agents:detect', fresh === true),
     install: (provider) => ipcRenderer.invoke('orbit:agents:install', provider),
     update: (provider) => ipcRenderer.invoke('orbit:agents:update', provider),
+    updates: () => ipcRenderer.invoke('orbit:agents:updates'),
+    applyUpdate: (provider, installed, available) => ipcRenderer.invoke('orbit:agents:applyUpdate', provider, installed, available),
     claudeAuth: () => ipcRenderer.invoke('orbit:agents:claudeAuth'),
     claudeSignIn: () => ipcRenderer.invoke('orbit:agents:claudeSignIn'),
-    stop: (provider) => ipcRenderer.invoke('orbit:agents:stop', provider),
+    stop: (provider, updateOnly) => ipcRenderer.invoke('orbit:agents:stop', provider, updateOnly === true),
   },
   themes: {
     list: () => ipcRenderer.invoke('orbit:themes:list'),

@@ -211,3 +211,13 @@ export function agentFor(stored: CliProvider | null, preferred: CliProvider, d: 
 /** A picker's options: the agents in `list` not found missing, plus `current` (shown even when missing). */
 export const runnable = <P extends CliProvider>(list: readonly P[], current: string | null, d: DetectedAgents | null): P[] =>
   list.filter((p) => p === current || d?.[p] !== 'missing')
+
+/** Only a main-verified native install can run the updater. Package commands are for copying only. */
+export type CliUpdate = {
+  provider: CliProvider
+  installed: string
+  available: string
+  action: 'native' | 'chatgpt' | 'copy'
+  command?: string
+}
+export const CLI_CHECK_INTERVAL = 24 * 60 * 60_000

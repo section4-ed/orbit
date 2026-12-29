@@ -1584,6 +1584,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         emit({ kind: 'usage' })
         return clone(result)
       },
+      updates: async () => [],
+      applyUpdate: async () => {},
       update: async (provider) => clone(seed.updates?.[provider] ?? { ok: true, output: 'Already up to date.' }),
       claudeAuth: async () => claudeAuth,
       claudeSignIn: async () => {

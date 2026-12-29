@@ -60,3 +60,27 @@ it.each([
   expect(custom.plan).toEqual({ ...emptySections(), sources: [scope], boundaries: next.plan.boundaries, successCriteria: [entry.review] })
   expect(compilePlan(custom)).toContain('Summarize decisions in one paragraph.')
 })
+
+it('compiles Provider Watch with a dated baseline, evidence and read-only boundaries', () => {
+  const template = planTemplates.find(entry => entry.name === 'Provider Watch')!
+  const scope = 'Fixture CLI model access, https://example.test/releases, first check Dec 1–3'
+  const draft = templatePlan(template, scope, template.instructions, 'My provider watch')
+  expect(parsePortableDefinition(draft)).toEqual(draft)
+  expect(draft.plan.sources).toEqual([scope])
+  const prompt = compilePlan(draft)
+  for (const part of [
+    'last completed check in this managed conversation', 'first-check date range in scope or the past seven days',
+    'omit previously reported changes unless there is a material new development', 'label coverage as partial',
+    'verified cutoff for each source', 'If nothing material changed, say so for the sources you verified.',
+    'Provider availability does not establish what is installed locally', 'Leave out routine local update reminders',
+    'private report in this conversation', 'direct official source link', 'only approved official sources and existing read access',
+    'Do not inspect local installations, run commands, install or update software, change settings or files, create tickets, send messages',
+  ]) expect(prompt).toContain(part)
+
+  const custom = templatePlan(template, 'Fixture Chat pricing', 'Focus on changes to paid plans.', 'My pricing watch')
+  expect(custom.plan.sources).toEqual(['Fixture Chat pricing'])
+  expect(custom.plan.boundaries).toEqual(draft.plan.boundaries)
+  expect(compilePlan(custom)).toContain('Focus on changes to paid plans.')
+  custom.plan.boundaries.pop()
+  expect(templatePlan(template, scope, template.instructions, template.name).plan.boundaries).toEqual(draft.plan.boundaries)
+})

@@ -2,6 +2,8 @@ import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { CalendarPlus, RefreshCw } from 'lucide-react'
 import { HoverTooltip, Text, TooltipButton } from '@orbit/design-system'
 import { useNotifications, type NoticeBridge } from '../state/useNotifications'
+import type { OrbitBridge } from '../../shared/bridge'
+import { useCliUpdate } from './CliUpdateNotice'
 import { FooterAlerts } from './FooterAlerts'
 import { PROVIDERS } from '../../shared/types'
 import { severityOf, type ProviderUsage, type UsageKind } from '../../shared/usage'
@@ -39,7 +41,7 @@ const CHECKED_TICK_MS = 60_000
  * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
 export function UsageCorner({ bridge, hidden = false, footer = false, message, onSchedule }: {
-  bridge?: NoticeBridge
+  bridge?: NoticeBridge & Partial<Pick<OrbitBridge, 'agents'>>
   hidden?: boolean
   footer?: boolean
   message?: ReactNode
@@ -52,7 +54,8 @@ export function UsageCorner({ bridge, hidden = false, footer = false, message, o
   const visible = !!hours || shown.length > 0
   const { alerts } = useNotifications()
   const showAlerts = bridge && alerts.length > 0
-  const present = visible || !!message || !!showAlerts
+  const update = useCliUpdate(bridge?.agents, !hidden && !showAlerts && !message)
+  const present = visible || !!message || !!showAlerts || !!update
   const left = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLDivElement>(null)
   // Beside the composer the taller side sets the shaded band. Below it the footer
@@ -82,8 +85,9 @@ export function UsageCorner({ bridge, hidden = false, footer = false, message, o
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
       {/* Keeping this slot mounted lets the same observer follow messages appearing and disappearing. */}
-      <div ref={left} className={styles.message} data-alerts={showAlerts || undefined}>
+      <div ref={left} className={styles.message} data-alerts={showAlerts || !!update || undefined}>
         {showAlerts && <FooterAlerts bridge={bridge} alerts={alerts} />}
+        {update}
         {message}
       </div>
       {visible && (

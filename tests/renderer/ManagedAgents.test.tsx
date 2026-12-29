@@ -973,6 +973,44 @@ it.each([
   expect(api.save).toHaveBeenCalledExactlyOnceWith(expected, undefined, undefined, name)
 })
 
+it('installs Provider Watch as an opt-in draft and lets the user choose the cadence', async () => {
+  const { api, managed } = localExecution()
+  await click('Templates')
+  const productivity = within(screen.getByRole('region', { name: 'Productivity' }))
+  fireEvent.click(productivity.getByRole('button', { name: /Provider Watch.*Install/ }))
+  const install = screen.getByRole('button', { name: 'Install as draft' })
+  expect(install).toBeDisabled()
+  expect(api.save).not.toHaveBeenCalled()
+  expect(screen.queryByRole('region', { name: 'Local execution' })).toBeNull()
+
+  const scope = 'Fixture CLI model access, official release notes at https://example.test/releases'
+  fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: scope } })
+  vi.mocked(api.save).mockImplementation(async definition => ({ id: 'watch', revision: 1, definition, updatedAt: '' }))
+  fireEvent.click(install)
+  await screen.findByText(/Awaiting approval/)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    name: 'Provider Watch', plan: expect.objectContaining({ sources: [scope] }),
+  }), undefined, undefined, 'Provider Watch')
+  expect(managed.chooseFolder).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+
+  await click('Choose project folder')
+  fireEvent.click(await screen.findByRole('button', { name: /Provider and model:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: /Fixture Model/ }))
+  await click('Continue')
+  const time = screen.getByLabelText('Schedule time')
+  expect(time).toHaveValue('')
+  fireEvent.change(time, { target: { value: '09:30' } })
+  fireEvent.click(screen.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(screen.getByRole('option', { name: 'Specific days' }))
+  fireEvent.click(within(screen.getByRole('group', { name: 'Schedule days' })).getByRole('button', { name: 'Fri' }))
+  await click('Review changes')
+  expect(await screen.findByLabelText('Enable schedule on approval')).toBeChecked()
+  expect(managed.configure).not.toHaveBeenCalled()
+  expect(managed.schedule).not.toHaveBeenCalled()
+  expect(managed.runNow).not.toHaveBeenCalled()
+})
+
 const savedTemplatesKey = 'orbit.plan.workflows.v1.templates'
 const savedWorkflow = {
   id: 'fixture-profile', origin: 'Calendar Agent', name: 'My meeting review',

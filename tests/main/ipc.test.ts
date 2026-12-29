@@ -1483,6 +1483,47 @@ describe('agent detection channel', () => {
     expect(onAgentsChecked).not.toHaveBeenCalled()
   })
 
+  it('revalidates a footer update in main and verifies the installed version after success', async () => {
+    const update = vi.fn(async () => ({ ok: true, output: 'done' }))
+    const target = { action: 'native' as const, cli: { file: '/fixture/claude', identity: 'test' } }
+    const cliUpdates = {
+      list: vi.fn(async () => []),
+      confirm: vi.fn(async (): Promise<typeof target | undefined> => target),
+      verify: vi.fn(async () => false),
+    }
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), update, cliUpdates })
+    const apply = () => handlers.get('orbit:agents:applyUpdate')!(renderer.event, 'claude', '1.0.0', '1.1.0')
+    const held = deferred<typeof target>()
+    cliUpdates.confirm.mockReturnValueOnce(held.promise)
+    const interrupted = apply()
+    await waitUntil(() => expect(cliUpdates.confirm).toHaveBeenCalledTimes(1))
+    await handlers.get('orbit:agents:stop')!(renderer.event, 'claude', true)
+    await expect(interrupted).rejects.toThrow('stopped')
+    expect(cliUpdates.confirm).toHaveBeenCalledWith('claude', '1.0.0', '1.1.0', expect.objectContaining({ aborted: true }))
+    cliUpdates.confirm.mockResolvedValueOnce(undefined)
+    await expect(apply()).rejects.toThrow('changed')
+    expect(cliUpdates.confirm).toHaveBeenCalledTimes(2)
+    held.resolve(target)
+    expect(update).not.toHaveBeenCalled()
+    await expect(apply()).rejects.toThrow('Could not verify')
+    expect(update).toHaveBeenCalledWith('claude', expect.any(AbortSignal), target.cli)
+    expect(cliUpdates.verify).toHaveBeenCalledWith('claude', '1.1.0', expect.any(AbortSignal))
+    cliUpdates.verify.mockResolvedValueOnce(true)
+    await expect(apply()).resolves.toBeUndefined()
+    expect(update).toHaveBeenCalledTimes(2)
+    const settings = deferred<{ ok: boolean; output: string }>()
+    update.mockReturnValueOnce(settings.promise)
+    const first = handlers.get('orbit:agents:update')!(renderer.event, 'claude')
+    await waitUntil(() => expect(update).toHaveBeenCalledTimes(3))
+    const joined = apply()
+    cliUpdates.verify.mockResolvedValueOnce(false)
+    settings.resolve({ ok: true, output: 'no change' })
+    await first
+    await expect(joined).rejects.toThrow('Could not verify')
+    expect(update).toHaveBeenCalledTimes(3)
+  })
+
   it('updates an agent CLI in the agent runs, a second call joining the first, then a new call starting afresh', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
     const held = deferred()

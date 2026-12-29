@@ -53,6 +53,8 @@ export interface OutgoingMessage extends UserMessage {
   /** Check authorization before creating a native conversation, separately from dispatching its first message. */
   beforeCreate?: () => void
   beforeWrite?: () => void
+  /** Observe an ordinary Claude or Codex reply just before writing, without imposing an idle-only guard. */
+  onPromptDispatch?: () => void
   /** Observe the Gemini prompt boundary for a steer, which may join an active turn. */
   onSteerDispatch?: () => void
   /** An adapter that queues before acceptance supplies its eventual delivery result here. */

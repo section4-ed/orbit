@@ -299,6 +299,9 @@ export const holdReply = (prev: Reply | null | undefined, next: Reply): HeldRepl
 
 /** A run's message Orbit cannot confirm was delivered, as its thread shows it. */
 export interface UndeliveredMessage {
+  /** Known preparation failure. Absent if delivery is uncertain. */
+  reason?: string
+  showsRunError?: true
   /** The delivery's event, which Send again and Dismiss name (resolveDelivery's `deliverySeq`). */
   seq: number
   text: string

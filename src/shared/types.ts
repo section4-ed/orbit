@@ -717,6 +717,8 @@ export type NormalizedEvent = (
       historical?: true
       /** A user message Orbit sent while a turn ran: steered or queued into it, so it began no turn of its own. */
       steer?: true
+      /** A fresh attempt already includes the prior prompts, even if launch never reports run.started. */
+      carriesPrior?: true
       /** A guarded worker correction must not be included in a later fresh start. */
       automaticCorrection?: true
       /** An automated send needs fresh authorization and cannot be replayed from its recorded text. */
@@ -788,7 +790,7 @@ export type NormalizedEvent = (
    * (absent only on events stored before deliveries named theirs: the run's last user message before it).
    * savedForRetry marks a confirmed unsent composer handoff. It survives later messages until explicitly resolved.
    */
-  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number; savedForRetry?: true; draftRevision?: string }
+  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number; savedForRetry?: true; draftRevision?: string; reason?: string }
   /**
    * After a restart: the provider's record of the session as Orbit found it, stored when it is missing or
    * unreadable, and when it is found again after either.

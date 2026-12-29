@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { NormalizedEvent } from '../../shared/types'
 import { stmt } from './db'
-import { USER_EVENTS, USER_MESSAGE } from './runs'
+import { EXCLUDE_SAVED, USER_EVENTS, USER_MESSAGE } from './runs'
 
 type UserEvent = Extract<NormalizedEvent, { type: 'message' }>
 
@@ -24,6 +24,9 @@ export function retryUserMessages(db: DatabaseSync, runId: string): UserEvent[] 
       ), 0)
       AND json_extract(payload, '$.automaticCorrection') IS NOT 1
       AND json_extract(payload, '$.requiresFreshInputs') IS NOT 1
+      ${EXCLUDE_SAVED}
     ORDER BY seq`).all(runId) as { payload: string }[]
-  return rows.map(({ payload }) => JSON.parse(payload) as UserEvent)
+  const messages = rows.map(({ payload }) => JSON.parse(payload) as UserEvent)
+  const combined = messages.findLastIndex(message => message.carriesPrior)
+  return combined > 0 ? messages.slice(combined) : messages
 }

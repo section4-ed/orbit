@@ -1137,6 +1137,20 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.sessions.retryHeld).toHaveBeenCalledWith(RUN_REF))
   })
 
+  it('shows a confirmed resume failure once under the saved reply and dismisses only that delivery', async () => {
+    const reason = 'Could not resume the session'
+    const { fake } = show(thread({
+      provider: 'codex', run: run({ id: 'r1', provider: 'codex', status: 'failed', error: reason }),
+      delivery: { seq: 12, text: 'Read the draft', images: [], canResend: true, reason, showsRunError: true },
+    }))
+    const card = within(await screen.findByRole('region', { name: 'Not sent' }))
+    expect(card.getByText('Read the draft')).toBeInTheDocument()
+    expect(card.getByText(reason)).toBe(screen.getByText(reason))
+    expect(card.queryByText(/cannot confirm/)).toBeNull()
+    fireEvent.click(card.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(fake.runs.resolveDelivery).toHaveBeenCalledWith('r1', 'dismiss', 12))
+  })
+
   it("shows a dot message that was not sent, with its file, and Send again resends that delivery", async () => {
     const image = { mediaType: 'image/png' as const, path: '/data/attachments/a.png' }
     const { fake, set, emit } = show(

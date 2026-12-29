@@ -2844,7 +2844,9 @@ describe('CodexAdapter skills and commands', () => {
         expect(turnInputs(server)[1]).toEqual([text('put it in /tmp then /simplify'), ticketContext])
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('go as text: skills folder unreadable'))
         await adapter.interrupt('run-1')
-        await expect(adapter.send('run-1', { text: '/simplify now', images: [], command: { name: 'simplify', args: 'now' } })).rejects.toThrow('skills folder unreadable')
+        const onPromptDispatch = vi.fn()
+        await expect(adapter.send('run-1', { text: '/simplify now', images: [], command: { name: 'simplify', args: 'now' }, onPromptDispatch })).rejects.toThrow('skills folder unreadable')
+        expect(onPromptDispatch).not.toHaveBeenCalled()
         expect(server().sent('turn/start')).toHaveLength(2)
       } finally {
         warn.mockRestore()
@@ -3121,7 +3123,9 @@ describe('CodexAdapter skills and commands', () => {
       server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
       return HOLD
     })
-    await expect(adapter.send('run-1', msg('also'))).rejects.toThrow(/did not respond to turn\/steer/)
+    const onPromptDispatch = vi.fn()
+    await expect(adapter.send('run-1', { ...msg('also'), onPromptDispatch })).rejects.toThrow(/did not respond to turn\/steer/)
+    expect(onPromptDispatch).toHaveBeenCalledOnce()
     expect(server().sent('turn/start')).toHaveLength(1)
     // A refused steer after the turn ended still starts the next turn.
     server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } } })
@@ -3131,7 +3135,9 @@ describe('CodexAdapter skills and commands', () => {
       return new Reject('no active turn to steer')
     })
     const onNewTurn = vi.fn(() => msg('new request'))
-    await adapter.send('run-1', msg('again'), undefined, onNewTurn)
+    onPromptDispatch.mockClear()
+    await adapter.send('run-1', { ...msg('again'), onPromptDispatch }, undefined, onNewTurn)
+    expect(onPromptDispatch).toHaveBeenCalledTimes(2)
     expect(onNewTurn).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(server().sent('turn/start').at(-1))).toContain('new request')
     expect(order().slice(-2)).toEqual(['turn/steer thr-1', 'turn/start thr-1'])

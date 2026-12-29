@@ -703,7 +703,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
                   onRunCommand={data.shell ? runCommand : undefined}
                 />
               )}
-              {failure && (
+              {failure && !data.delivery?.showsRunError && (
                 <li>
                   <Text variant="body-sm" tone="system-destructive" as="p" className={styles.failure}>
                     {failure}
@@ -787,8 +787,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               )}
             </PendingUserMessage>
           ))}
-          {/* A message of Chad's Orbit cannot confirm reached the session (a dot post that failed), with Send again and
-              Dismiss (DeliveryActions). */}
+          {/* A saved reply or an uncertain delivery. The choice applies only to this delivery sequence. */}
           {data?.delivery && data.run && (
             <PendingUserMessage
               key={data.delivery.seq}
@@ -797,7 +796,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               imageUrl={bridge.attachments.url}
               text={data.delivery.text}
               tone="system-destructive"
-              note="Orbit cannot confirm this was delivered"
+              note={data.delivery.reason ?? "Orbit cannot confirm this was delivered"}
             >
               <DeliveryActions
                 canResend={data.delivery.canResend}

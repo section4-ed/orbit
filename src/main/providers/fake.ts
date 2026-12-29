@@ -101,6 +101,7 @@ export class FakeAdapter implements ProviderAdapter {
   async send(runId: string, message: OutgoingMessage, signal?: AbortSignal): Promise<void> {
     this.signals.set(runId, signal)
     message.beforeWrite?.()
+    message.onPromptDispatch?.()
     this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images), ...withCommand(message) })
     if (this.sendError) throw this.sendError
     // Like the real adapters: sending needs a live session from start() or resume().

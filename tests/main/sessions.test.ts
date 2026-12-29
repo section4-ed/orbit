@@ -2599,6 +2599,30 @@ describe('replyToSession', () => {
       expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
     })
 
+    it('keeps a reply and attachment after a Codex resume failure until a single explicit retry', async () => {
+      const run = await startSession(deps, { ...valid(), provider: 'codex', model: 'gpt-6.2-sol' })
+      const ref = { type: 'run' as const, id: run.id }
+      codex.emit(run.id, { type: 'turn.completed' })
+      vi.spyOn(codex, 'resume').mockRejectedValueOnce(new Error('Server unavailable'))
+      await replyWith(deps, ref, 'Check the diagram', [png])
+      expect(codex.callsOf('send')).toHaveLength(0)
+      const { delivery } = await sessionThread(deps, ref)
+      expect(delivery).toMatchObject({
+        text: 'Check the diagram', images: [saved('image/png', 'png')], canResend: true, reason: 'Server unavailable',
+      })
+      expect(delivery!.showsRunError).toBe(true)
+      expect(bytesOf(delivery!.images[0]!.path)).toBe(png.data)
+      await sup.continueRun(run.id, msg('Another question'))
+      codex.emit(run.id, { type: 'turn.completed' })
+      expect((await sessionThread(deps, ref)).delivery).toEqual({ ...delivery, showsRunError: undefined })
+      const retry = () => sup.resolveDelivery(run.id, 'resend', delivery!.seq)
+      expect(await retry()).toEqual({ ok: true })
+      expect(await retry()).toEqual({ ok: false })
+      expect(codex.callsOf('send').map(c => c.text)).toEqual(['Another question', 'Check the diagram'])
+      expect(codex.callsOf('send')[1]!.images).toEqual(delivery!.images)
+      expect((await sessionThread(deps, ref)).delivery).toBeUndefined()
+    })
+
     it('a reply to a run continues it with the images', async () => {
       const run = await startSession(deps, valid())
       await replyWith(deps, { type: 'run', id: run.id }, '', [png])

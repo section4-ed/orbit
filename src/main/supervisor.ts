@@ -287,6 +287,7 @@ const stopOutcome = (r: StopOutcome | string | void): StopOutcome => (typeof r =
 
 /** A stored user message event. */
 type UserEvent = Extract<NormalizedEvent, { type: 'message' }>
+type DeliveryDetails = Omit<Extract<NormalizedEvent, { type: 'delivery.uncertain' }>, 'type' | 'text'> & { messageSeq: number }
 
 interface SendOptions {
   checked: boolean
@@ -1582,7 +1583,7 @@ export class RunSupervisor {
     if (this.retrying.get(runId)?.message !== message) return this.outbox.push(runId, message)
     return transaction(this.db, () => {
       this.transferRetry(runId, message)
-      return this.outbox.push(runId, message)
+      return this.outbox.push(runId, { ...message, savedRetry: true })
     })
   }
 
@@ -1765,7 +1766,7 @@ export class RunSupervisor {
       throw err
     }
     if (unsent) {
-      return this.startFresh(run, withUnsent(unsent, message), unsent[0]?.forkedFrom, entry, beforeDelivery && (() => beforeDelivery(true)))
+      return this.startFresh(run, message, unsent[0]?.forkedFrom, entry, beforeDelivery && (() => beforeDelivery(true)), unsent)
     }
     const steer = isActive(run.status)
     if (steer && beforeDelivery) throw new Error('The worker started another turn. Wait for it to finish.')
@@ -1830,7 +1831,9 @@ export class RunSupervisor {
       const send = (prompt: UserMessage) => {
         assertSteerCurrent()
         const prepare = () => delegationMessage(this.db, run, prompt, recordedSeq, this.opts)
-        if (steer && run.provider === 'codex' && tools) return adapter.send(runId, prompt, signal, prepare)
+        const observe = !beforeDelivery && (run.provider === 'claude' || run.provider === 'codex')
+        const onPromptDispatch = () => { dispatched = true }
+        if (steer && run.provider === 'codex' && tools) return adapter.send(runId, { ...prompt, onPromptDispatch }, signal, prepare)
         const outgoing = !steer && tools ? prepare() : prompt
         const beforeWrite = () => {
           beforeDelivery?.(true)
@@ -1841,6 +1844,7 @@ export class RunSupervisor {
         if (steer && isAcpProvider(run.provider)) return adapter.send(runId, { ...outgoing, onSteerDispatch: beforeWrite }, signal)
         const guarded = beforeDelivery || isAcpProvider(run.provider) ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
           : run.provider === 'claude' ? { ...outgoing, beforeCreate: beforeResume } : outgoing
+        if (observe) return adapter.send(runId, { ...guarded, onPromptDispatch }, signal)
         return adapter.send(runId, message.dotDestination ? { ...guarded, dotDestination: message.dotDestination } : guarded, signal)
       }
       const wire = providerCopy(run, posted)
@@ -1871,6 +1875,12 @@ export class RunSupervisor {
         throw markRecorded(refused)
       }
       if (!touched) undoTakeover()
+      // Guarded deliveries, writer handoff, Stop and remote sends have their own refusal paths above.
+      if (!dispatched && !beforeDelivery && (run.provider === 'codex' || run.provider === 'claude')) {
+        this.recordUncertain(runId, message.text, {
+          messageSeq: recordedSeq, savedForRetry: true, reason: errorMessage(err), draftRevision: message.draftRevision,
+        })
+      }
       const ended = this.fail(this.requireRun(runId), err)
       this.broadcast(runId)
       this.announce(ended)
@@ -1927,7 +1937,10 @@ export class RunSupervisor {
       // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
       // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it. Any
       // other goes on to the app's queue, or its sender marks it (messageSeq).
-      if (entry || message.command) this.recordUncertain(run.id, message.text, unsent)
+      if (entry?.message.savedRetry || this.retrying.get(run.id)?.message === message) {
+        // A card retry has no composer to hand this message to the other writer.
+        this.recordUncertain(run.id, message.text, { ...unsent, savedForRetry: true, reason: errorMessage(err) })
+      } else if (entry || message.command) this.recordUncertain(run.id, message.text, unsent)
       else err.messageSeq = recordedSeq
       undoTakeover()
       restoreRun(this.db, run.id, run)
@@ -2091,14 +2104,17 @@ export class RunSupervisor {
    */
   private async startFresh(
     run: Run,
-    message: UserMessage,
+    source: UserMessage,
     forkedFrom: string | undefined,
     entry?: OutboxEntry,
     beforeWrite?: () => void,
+    prior?: UserEvent[],
   ): Promise<void> {
+    const message = prior ? withUnsent(prior, source) : source
     const posted = withRequestId(run.provider, message)
     // An outbox entry's row goes in the same commit as the message, as deliver records one.
     const seq = transaction(this.db, () => {
+      if (!entry) this.transferRetry(run.id, source)
       const seq = appendEvent(this.db, run.id, {
         type: 'message',
         role: 'user',
@@ -2107,6 +2123,7 @@ export class RunSupervisor {
         ...withImages(message.images),
         ...(forkedFrom ? { forkedFrom } : {}),
         ...(beforeWrite ? { automaticCorrection: true as const } : {}),
+        ...(prior?.length && !message.command ? { carriesPrior: true as const } : {}),
         ...withCommand(message),
         ...composerRequestField(message),
         ...requestIdField(posted),
@@ -2785,7 +2802,7 @@ export class RunSupervisor {
       for (const entry of [...entries]) {
         const { message } = entry
         const seq = appendEvent(this.db, run.id, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images), ...withCommand(message) })
-        this.recordUncertain(run.id, message.text, { messageSeq: seq })
+        this.recordUncertain(run.id, message.text, { messageSeq: seq, ...(message.savedRetry && { savedForRetry: true }) })
         this.outbox.remove(run.id, entry)
       }
     })
@@ -2810,7 +2827,7 @@ export class RunSupervisor {
    * Records that `text` may not have reached the run's session: its log says it was not sent, and Send again can send it.
    * `messageSeq`, the recorded message it is about, which Send again sends (with the id it was first posted with, if any).
    */
-  private recordUncertain(runId: string, text: string, delivery: { resend?: 'fresh' | 'none'; messageSeq: number; savedForRetry?: true; draftRevision?: string }): void {
+  private recordUncertain(runId: string, text: string, delivery: DeliveryDetails): void {
     appendEvent(this.db, runId, { type: 'delivery.uncertain', text, ...delivery })
   }
 

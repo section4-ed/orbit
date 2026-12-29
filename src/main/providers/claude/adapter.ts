@@ -604,6 +604,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
     for (const p of byPath) session.sentFiles.add(p)
+    message.onPromptDispatch?.()
     this.write(session, line)
     if (wait) this.emit(runId, { type: 'notice', message: SKILLS_WAIT[wait] })
     await this.untilAnswered(session, proc, false, signal)

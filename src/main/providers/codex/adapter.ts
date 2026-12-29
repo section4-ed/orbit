@@ -1476,7 +1476,7 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     const command = message.command ? codexCommand(message.command) : null
-    return command ? this.runCommand(session, command, signal) : this.deliver(session, message, signal, onNewTurn)
+    return command ? this.runCommand(session, command, signal, message.onPromptDispatch) : this.deliver(session, message, signal, onNewTurn)
   }
 
   canSteer(runId: string, threadId: string, turnId: string): boolean {
@@ -1542,7 +1542,7 @@ export class CodexAdapter implements ProviderAdapter {
     return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
       const skills = await this.skillInputs(session.folder, message)
       // Only a new turn gets a new delegation budget, including a steer that lost the race with completion.
-      const begin = () => this.startTurn(session, [...skills, ...userInput(onNewTurn?.() ?? message)], signal, message.beforeWrite, message.requestId)
+      const begin = () => this.startTurn(session, [...skills, ...userInput(onNewTurn?.() ?? message)], signal, message)
       // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the message never
       // reaches the thread.
       this.assertStillSending(session, signal)
@@ -1550,7 +1550,8 @@ export class CodexAdapter implements ProviderAdapter {
       if (!turnId) return this.landing(session.threadId, roots, begin)
       if (message.beforeWrite) throw new Error('The worker already has an active turn. Wait for it to finish.')
       try {
-        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }))
+        const params = { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }
+        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', params, message.onPromptDispatch))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -1731,7 +1732,7 @@ export class CodexAdapter implements ProviderAdapter {
    * (answered first, then turn/started and turn/completed, seen live on codex 0.173), and none for /goal clear or a
    * goal set that is not active. A turn already running ends the send itself.
    */
-  private async runCommand(session: Session, command: (threadId: string) => CommandCall, signal?: AbortSignal): Promise<void> {
+  private async runCommand(session: Session, command: (threadId: string) => CommandCall, signal?: AbortSignal, onDispatch?: () => void): Promise<void> {
     const { method, params, after } = command(session.threadId)
     const turns = startsTurn(method, params)
     const send = async () => {
@@ -1740,7 +1741,7 @@ export class CodexAdapter implements ProviderAdapter {
       // A Stop while the skills were prepared, the lock or the folders waited, or the session let go (stop): the
       // command never reaches the thread.
       this.assertStillSending(session, signal)
-      return this.call(method, params)
+      return this.call(method, params, onDispatch)
     }
     const res = await (turns ? this.underTurnRoots(skillsFolder(session), session.threadId, send) : send())
     if (method === 'thread/goal/clear') this.goalSettled(session)
@@ -2825,7 +2826,8 @@ export class CodexAdapter implements ProviderAdapter {
     await this.call('thread/settings/update', { threadId, environments } satisfies ThreadSettingsUpdateParams)
   }
 
-  private async startTurn(session: Session, input: UserInput[], signal?: AbortSignal, beforeWrite?: () => void, requestId?: string): Promise<void> {
+  private async startTurn(session: Session, input: UserInput[], signal: AbortSignal | undefined, message: OutgoingMessage): Promise<void> {
+    const { beforeWrite, requestId } = message
     // A change of the folders being given to the thread lands first, so this turn runs with them; one chained while
     // this waited (another foldersChanged) too, so the turn never names roots an apply is sending at the same time.
     while (session.applying) await session.applying
@@ -2860,7 +2862,7 @@ export class CodexAdapter implements ProviderAdapter {
           throw new DeliveryCancelledError('The model or reasoning effort changed while preparing this turn.')
         beforeWrite()
       })
-      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, guard, requestId))
+      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, guard ?? message.onPromptDispatch, requestId))
     } catch (err) {
       // Not sent: the thread keeps its tier, and the change waits for the next turn. Its roots may have landed (a
       // turn/start that timed out), so they are named again whatever the run's list is by then.

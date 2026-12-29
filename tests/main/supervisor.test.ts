@@ -1570,6 +1570,46 @@ describe('RunSupervisor fix round 1', () => {
     expect(after.hasOutput).toBe(false)
   })
 
+  it.each(['resend', 'dismiss'] as const)('keeps saved replies out of automatic fresh-start replay on %s', async action => {
+    const run = await sup.startRun('claude', msg('First'), { folder: root })
+    claude.hasRecord = async () => false
+    vi.spyOn(claude, 'send').mockRejectedValueOnce(new Error('Could not prepare files'))
+    await sup.continueRun(run.id, msg('Second'))
+    const saved = openDeliveryMessage(db, run.id)!
+    expect(saved.event.savedForRetry).toBe(true)
+    expect(await sup.resolveDelivery(run.id, action, saved.seq)).toEqual({ ok: true })
+    if (action === 'dismiss') await sup.continueRun(run.id, msg('Third'))
+    expect(claude.callsOf('start').at(-1)?.firstMessage).toBe(action === 'dismiss' ? 'First\n\nThird' : 'First\n\nSecond')
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+  })
+
+  it('does not repeat the opening prompt if a combined retry fails before the new session starts', async () => {
+    const run = await sup.startRun('claude', msg('First'), { folder: root })
+    claude.hasRecord = async () => false
+    vi.spyOn(claude, 'resume').mockRejectedValueOnce(new Error('Unavailable'))
+    await sup.continueRun(run.id, msg('Second'))
+    claude.startError = new Error('Launch failed')
+    await sup.resolveDelivery(run.id, 'resend')
+    claude.startError = undefined
+    await sup.continueRun(run.id, msg('Third'))
+    expect(claude.callsOf('start').at(-1)?.firstMessage).toBe('First\n\nSecond\n\nThird')
+  })
+
+  it('keeps one saved reply when the Codex app holds the writer during retry', async () => {
+    const run = await sup.startRun('codex', msg('First'), { folder: root })
+    codex.emit(run.id, { type: 'turn.completed' })
+    vi.spyOn(codex, 'resume').mockRejectedValueOnce(new Error('Unavailable')).mockRejectedValueOnce(new WriterHeldError('Busy'))
+    await sup.continueRun(run.id, msg('Second'))
+    const saved = openDeliveryMessage(db, run.id)!
+    await expect(sup.resolveDelivery(run.id, 'resend', saved.seq)).rejects.toThrow('Busy')
+    const next = openDeliveryMessage(db, run.id)!
+    expect(next.event).toMatchObject({ text: 'Second', savedForRetry: true })
+    expect(await sup.resolveDelivery(run.id, 'resend', saved.seq)).toEqual({ ok: false })
+    expect(await sup.resolveDelivery(run.id, 'resend', next.seq)).toEqual({ ok: true })
+    expect(codex.callsOf('send').map(c => c.text)).toEqual(['Second'])
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+  })
+
   it('continueRun marks the run failed when send rejects', async () => {
     const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.sendError = new Error('stdin closed')
@@ -1577,6 +1617,8 @@ describe('RunSupervisor fix round 1', () => {
     const after = getRun(db, run.id)!
     expect(after.status).toBe('failed')
     expect(after.error).toBe('stdin closed')
+    // A rejected send might already have reached the provider.
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
   })
 
   it('start resolving sets running even without run.started', async () => {
@@ -2809,6 +2851,23 @@ describe('slash commands', () => {
     claude = new FakeAdapter('claude')
     codex = new FakeAdapter('codex')
     cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
+  })
+
+  it('keeps a retry queued behind a command recoverable after another writer refuses it', async () => {
+    const run = await cmd.startRun('codex', msg('First'), { folder: root })
+    vi.spyOn(codex, 'resume').mockRejectedValueOnce(new Error('Offline'))
+    await cmd.continueRun(run.id, msg('Saved'))
+    await cmd.continueRun(run.id, msg('New turn'))
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.resolveDelivery(run.id, 'resend')
+    codex.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(codex.callsOf('send').at(-1)?.text).toBe('/compact'))
+    codex.beforeResume = () => { throw new WriterHeldError('Busy') }
+    codex.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(openDeliveryMessage(db, run.id)?.event).toMatchObject({ text: 'Saved', savedForRetry: true }))
+    codex.beforeResume = undefined
+    await cmd.continueRun(run.id, msg('Later'))
+    expect(openDeliveryMessage(db, run.id)?.event.text).toBe('Saved')
   })
 
   it('startRun sends a typed command as one, and records it on the first message', async () => {

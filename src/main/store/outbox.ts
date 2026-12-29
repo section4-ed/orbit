@@ -7,7 +7,7 @@ import { stmt } from './sqlite'
  * What an outbox entry holds: the message as it goes (its files saved under Orbit's attachments folder), the shell
  * commands a held reply carries, and `recorded` once a run's log shows it (refused after that), so its files stay.
  */
-export type OutboxMessage = UserMessage & { shells?: ShellRun[]; recorded?: true }
+export type OutboxMessage = UserMessage & { shells?: ShellRun[]; recorded?: true; savedRetry?: true }
 
 export type OutboxKind = 'run' | 'outside'
 

@@ -2413,11 +2413,13 @@ describe('ClaudeAdapter skills and commands', { timeout: 30_000 }, () => {
       link('beta')
       // The control deadline is frozen: a refusal answers at once; an unanswered reload fails once its time is up.
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const sending = expect(adapter.send('run-1', msg('second'))).rejects.toThrow(reason)
+      const onPromptDispatch = vi.fn()
+      const sending = expect(adapter.send('run-1', { ...msg('second'), onPromptDispatch })).rejects.toThrow(reason)
       await waitFor(() => child().controlRequests('reload_skills').length === 1)
       if (reloads === 'ignore') await vi.advanceTimersByTimeAsync(60_000)
       await sending
       vi.useRealTimers()
+      expect(onPromptDispatch).not.toHaveBeenCalled()
       expect(child().userMessages).toHaveLength(1)
     })
   })

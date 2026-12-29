@@ -446,12 +446,20 @@ export interface SentMessage {
 export const USER_MESSAGE = "type = 'message' AND json_extract(payload, '$.role') = 'user'"
 export const USER_EVENTS = 'events INDEXED BY idx_events_user'
 
+// A saved reply belongs to its recovery card, even after dismissal. Only the explicit retry is a new send.
+// Restrict this check to the no-transcript fallback and fresh-start replay.
+export const EXCLUDE_SAVED = `AND seq NOT IN (
+  SELECT json_extract(payload, '$.messageSeq') FROM events
+  WHERE run_id = ?1 AND type = 'delivery.uncertain' AND json_extract(payload, '$.savedForRetry') = 1
+    AND json_extract(payload, '$.messageSeq') IS NOT NULL
+)`
+
 /** The run's latest user messages (what Orbit sent into it), newest first, at most `limit`. */
-export function recentUserMessages(db: DatabaseSync, runId: string, limit = 20): SentMessage[] {
+export function recentUserMessages(db: DatabaseSync, runId: string, limit = 20, excludeSaved = false): SentMessage[] {
   const rows = stmt(
     db,
     `SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.images') AS images, at
-     FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE} ORDER BY seq DESC LIMIT ?`,
+     FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE} ${excludeSaved ? EXCLUDE_SAVED : ''} ORDER BY seq DESC LIMIT ?`,
   ).all(runId, limit) as { text: unknown; images: string | null; at: number }[]
   return rows.flatMap((r) =>
     typeof r.text === 'string' ? [{ text: r.text, at: r.at, ...withFiles(r.images ? fileNames(JSON.parse(r.images) as StoredAttachment[]) : []) }] : [],

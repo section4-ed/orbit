@@ -51,7 +51,7 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso, stmt } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, requireRun, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
+import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, lastMessageSeq, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, requireRun, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
 import { usableExtraFolders, validateExtraFolders } from './extraFolders'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
@@ -1179,7 +1179,7 @@ export function requiresAgentReview(db: DatabaseSync, runId: string): boolean {
 
 /** The user items for what Orbit sent a run, oldest first. */
 const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
-  recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER)
+  recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER, true)
     .reverse()
     .map((m, i) => ({
       kind: 'user',
@@ -1296,7 +1296,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     stoppable: traits.stoppable,
     shell: !planUpgrade && traits.shell,
     thread,
-    ...undeliveredField(db, run.id),
+    ...undeliveredField(db, run),
     queued,
     run,
     pending,
@@ -1319,11 +1319,16 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
 
 
 /** `{ delivery }`, the run's message Orbit cannot confirm was delivered, as its thread shows it; nothing when none is open. */
-function undeliveredField(db: DatabaseSync, runId: string): { delivery?: UndeliveredMessage } {
-  const open = openDeliveryMessage(db, runId)
+function undeliveredField(db: DatabaseSync, run: Run): { delivery?: UndeliveredMessage } {
+  const open = openDeliveryMessage(db, run.id)
   if (!open) return {}
   const { seq, event, message } = open
-  return { delivery: { seq, text: withoutAgentContext(message?.text ?? event.text), images: message?.images ?? [], canResend: event.resend !== 'none' } }
+  return { delivery: {
+    seq, text: withoutAgentContext(message?.text ?? event.text), images: message?.images ?? [],
+    canResend: event.resend !== 'none', ...(event.reason && { reason: event.reason }),
+    ...(event.reason && run.status === 'failed' && event.reason === run.error && event.messageSeq === lastMessageSeq(db, run.id)
+      && { showsRunError: true as const }),
+  } }
 }
 
 function outsideContextualReply(deps: SessionsDeps, s: ExternalSession, record: ThreadRecord | null, thread: Thread | null) {

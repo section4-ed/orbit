@@ -72,6 +72,7 @@ import SwiftUI
         try await navigateDuringRecovery()
         try checkTranscriptReuse()
         try await checkReadRecovery()
+        try await checkSessionDetailsRecovery()
         try await checkPins()
         try await checkSubmissionPriority()
         try await checkStartPriorityOverPagination()
@@ -1676,6 +1677,148 @@ import SwiftUI
         await stale.value
         precondition(failing.threadID == "replacement" && failing.session.page == nil)
         precondition(failing.retainedThreadCount == 0 && failing.session.draft == "Draft for replacement")
+    }
+
+    @MainActor private static func checkSessionDetailsRecovery() async throws {
+        let id = "details-fixture"
+        let result = ResultPage(explore: #"{"items":[]}"#, status: "ok")
+        func fixture() throws -> (Device, FakePhone, FakePhone, Clock) {
+            let first = FakePhone()
+            first.handler = { _ in throw TailcatError.closed }
+            let replacement = FakePhone()
+            let clock = Clock()
+            let device = Device(connectPhone: { _ in replacement }, recoverySleep: { try await clock.sleep($0) })
+            device.credential = try credential()
+            device.session.phone = first
+            device.online = true
+            device.selectThread(id)
+            return (device, first, replacement, clock)
+        }
+
+        let activity = Request(action: "explore", session: id, text: "activity")
+        do {
+            let (device, first, replacement, clock) = try fixture()
+            let page = threadResult(id)
+            var done = page
+            done.completion = SessionCompletion(generation: "done", done: true, family: nil)
+            try device.session.apply(page, mode: .home)
+            device.session.pending = PendingWrite(request: Request(action: "reply", id: "in-flight", session: id), target: WriteTarget(page))
+            replacement.handler = { request in
+                switch request.action {
+                case "receipt": return ResultPage(status: "unknown")
+                case "read": return done
+                default: return result
+                }
+            }
+            let read = Task { try await device.mobileRead(activity) }
+            await waitFor { clock.durations.count == 1 }
+            clock.tick()
+            let restored = try await read.value
+            let nextPoll = try await device.mobileRead(activity)
+            precondition(restored.explore == result.explore && nextPoll.explore == result.explore)
+            precondition(first.requests.map(\.action) == ["explore"] && clock.durations.count == 1)
+            precondition(replacement.requests.map(\.action) == ["receipt", "read", "explore", "explore"],
+                         "Activity must resume after a single retry without replaying the pending reply")
+            precondition(first.requests.first?.includeDone == nil &&
+                         replacement.requests.filter { $0.action == "explore" }.map(\.includeDone) == [true, true],
+                         "The retry must include Done after the replacement connection reports completion")
+        }
+
+        do {
+            let (device, _, replacement, clock) = try fixture()
+            let held = HeldRead()
+            replacement.handler = { request in request.action == "read" ? await held.read() : result }
+            var cancellations = 0
+            func readUntilCancelled() async throws {
+                do { _ = try await device.mobileRead(activity); preconditionFailure("Expected cancellation") }
+                catch is CancellationError { cancellations += 1 }
+            }
+            let original = Task { try await readUntilCancelled() }
+            await waitFor { clock.durations.count == 1 }
+            clock.tick()
+            await waitFor { held.waiting }
+            var joiningStarted = false
+            let joining = Task {
+                joiningStarted = true
+                try await readUntilCancelled()
+            }
+            await waitFor { joiningStarted }
+            original.cancel()
+            joining.cancel()
+            await waitFor { cancellations == 2 }
+            try await original.value
+            try await joining.value
+            precondition(device.recovering && held.waiting && !replacement.closed,
+                         "Cancelled views must settle before the shared reconnect is released")
+            held.release(threadResult(id))
+            await waitFor { !device.recovering }
+            precondition(device.online && device.session.phone === replacement && replacement.requests.map(\.action) == ["read"])
+        }
+
+        do {
+            let (device, _, replacement, clock) = try fixture()
+            replacement.handler = { request in
+                if request.action == "read" { return threadResult(id) }
+                throw TailcatError.timeout
+            }
+            let preview = Request(action: "explore", session: id, text: "preview", generation: "fixture-file")
+            let read = Task { try await device.mobileRead(preview) }
+            await waitFor { clock.durations.count == 1 }
+            clock.tick()
+            do { _ = try await read.value; preconditionFailure("Expected the retry to fail") }
+            catch TailcatError.timeout {}
+            precondition(!device.recovering && clock.durations.count == 1)
+            precondition(replacement.requests.map(\.action) == ["read", "explore"] && replacement.requests.last?.generation == "fixture-file")
+        }
+
+        do {
+            let (device, first, replacement, clock) = try fixture()
+            let held = HeldRead()
+            first.handler = { request in
+                if request.action == "read" { throw TailcatError.closed }
+                return await held.read()
+            }
+            replacement.handler = { $0.action == "read" ? threadResult(id) : result }
+            let read = Task { try await device.mobileRead(activity) }
+            await waitFor { held.waiting }
+            await device.update()
+            await waitFor { clock.durations.count == 1 }
+            clock.tick()
+            await waitFor { !device.recovering }
+            held.release(ResultPage(explore: "obsolete", status: "ok"))
+            let restored = try await read.value
+            precondition(restored.explore == result.explore && replacement.requests.map(\.action) == ["read", "explore"])
+        }
+
+        for interruption in ["view", "background", "forget", "denied", "cancelled"] {
+            let (device, _, replacement, clock) = try fixture()
+            replacement.handler = { _ in interruption == "denied" ? ResultPage(status: "denied") : threadResult(id) }
+            let read = Task { try await device.mobileRead(activity, current: { device.destination == .home }) }
+            await waitFor { clock.durations.count == 1 }
+            switch interruption {
+            case "view": device.showDestination(.plan)
+            case "background": device.sceneChanged(.background)
+            case "forget": device.clearConnection()
+            case "cancelled": read.cancel()
+            default: break
+            }
+            clock.tick()
+            let dropped = try? await read.value
+            precondition(dropped == nil && replacement.requests.allSatisfy { $0.action == "read" },
+                         "An interrupted or revoked view must not send the retry")
+        }
+
+        let (device, _, replacement, clock) = try fixture()
+        let held = HeldRead()
+        replacement.handler = { request in request.action == "read" ? threadResult(id) : await held.read() }
+        let read = Task { try await device.mobileRead(activity) }
+        await waitFor { clock.durations.count == 1 }
+        clock.tick()
+        await waitFor { held.waiting }
+        device.selectThread("different-session")
+        held.release(result)
+        let dropped = try? await read.value
+        precondition(dropped == nil && device.threadID == "different-session", "A late retry must not reach the old view")
     }
 
     private static func checkAgentActivity() {

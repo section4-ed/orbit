@@ -115,6 +115,16 @@ describe('inboxText', () => {
 })
 
 describe('deliverToClaude', () => {
+  it('rechecks Stop at the connected socket before writing any bytes', async () => {
+    const inbox = await fakeInbox()
+    const beforePost = vi.fn(() => { throw new Error('Stopped') })
+    await expect(deliverToClaude({ beforePost }, holder(), transcript, msg('Hello'))).rejects.toThrow('Stopped')
+    await new Promise<void>(resolve => server!.close(() => resolve()))
+    server = null
+    expect(beforePost).toHaveBeenCalledOnce()
+    expect(inbox.lines).toEqual([])
+  })
+
   const deps = { confirmMs: 1_500, queuedMs: 1_500, backstopMs: 50 }
 
   /** The session takes each posted line as a turn, recording `record(text)` as its text. */

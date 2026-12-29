@@ -63,7 +63,7 @@ import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { assertFolder, GeminiReplySavedError, isFolder, QUITTING, type RunSupervisor } from './supervisor'
 import { CODEX_MOVED, CODEX_WAITING, UnconfirmedTerminalSend, type SharedCodex } from './providers/codex/sharedTerminal'
-import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
+import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
@@ -124,7 +124,7 @@ export interface LiveSessions {
    * Fresh: null when Orbit cannot read whether a live process holds the session; false when none does; else the way
    * into the process that does, from the same reading (resolving once its record shows the turn).
    */
-  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ jobId?: string | undefined; deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
+  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ jobId?: string | undefined; deliver(message: UserMessage, check?: () => void): Promise<{ seen: Promise<boolean> }> } | false | null>
 }
 
 /** What a reply says when the Codex app holds the thread: its app-server refuses a second writer. */
@@ -1001,6 +1001,7 @@ async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string
   try {
     return await deliver()
   } catch (err) {
+    if (err instanceof StopUnderWayError) throw err
     ;(deps.log ?? console.warn)(`[orbit] reply into live ${what} did not land: ${errorMessage(err)}`)
     throw new Error(fallback)
   }
@@ -1035,8 +1036,10 @@ async function deliveredLive(
   shownAs: SessionRef,
   drivenRun = false,
   unknownWrites = false,
+  checkPreparing?: () => void,
 ): Promise<boolean> {
   const holder = deps.live ? await deps.live.holderNow(s.nativeRef, s.desktopSessionId) : null
+  checkPreparing?.()
   // A session Orbit started and drives was Orbit's to write before anything could hold it, so not knowing writes it.
   if (holder === null && unknownWrites) return false
   if (holder === null) throw new Error(LIVENESS_UNKNOWN)
@@ -1048,7 +1051,8 @@ async function deliveredLive(
   // Its inbox takes text, which would reach the model as typed: refused before posting, so the composer keeps it.
   if (message.command) throw new Error(commandRefusal({ to: 'live', where: whereStarted(s) }))
   // Refused only before it is posted; once posted it is sent, and its record confirms it in the background.
-  const posted = await deliverLive(deps, `Claude session ${s.nativeRef}`, openThere(whereStarted(s)), message, () => holder.deliver(message))
+  const posted = await deliverLive(deps, `Claude session ${s.nativeRef}`, openThere(whereStarted(s)), message,
+    () => holder.deliver(message, checkPreparing))
   deps.deliveries?.track(sessionKey(shownAs), posted.seen, message)
   void posted.seen.then((shown) => {
     if (!shown) (deps.log ?? console.warn)(`[orbit] reply sent into live Claude session ${s.nativeRef} has not shown in its record yet`)
@@ -1571,7 +1575,10 @@ export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef, expectedNa
  * RecordedReplyError once a run has recorded it, else before anything recorded it. A held reply is sent this way once
  * its session is quiet.
  */
-export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply, liveCodex = false, expectedNativeRef?: string, draftRevision?: string): Promise<SessionRef> {
+export async function replyToSession(
+  deps: SessionsDeps, ref: SessionRef, reply: Reply, liveCodex = false,
+  expectedNativeRef?: string, draftRevision?: string, checkPreparing?: () => void,
+): Promise<SessionRef> {
   const resolved = resolveSession(deps.db, ref, expectedNativeRef)
   // The outside session a reply may be held for: this one, or the one this run was filed from.
   const own = ownOutsideSession(deps.db, resolved)
@@ -1633,6 +1640,7 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     }
     // A stale composer must keep its draft even when a previous reply is queued.
     if (own.provider === 'claude') await checkSharedPrompt(deps, own)
+    checkPreparing?.()
     deps.held.hold(own.id, toHold)
     void deps.held.sendDue()
     return ref
@@ -1649,7 +1657,9 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
       if (heldShells.length) deps.held?.dropShells(own!.id)
     }
     try {
-      const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message, expectedNativeRef, draftRevision)
+      const delivered = filed && await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run), checkPreparing)
+      if (!delivered) checkPreparing?.()
+      const to = delivered ? ref : await continueAndMap(deps, run.id, message, expectedNativeRef, draftRevision)
       carriedHeld()
       return to
     } catch (err) {

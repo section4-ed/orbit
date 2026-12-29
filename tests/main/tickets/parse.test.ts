@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { issuesFromResult, resultTexts, TICKET_STATUS_MAX, TICKET_TITLE_MAX, ToolCallLineReader } from '../../../src/main/tickets/parse'
+import { issuesFromResult, resultTexts, TICKET_PROVIDERS, TICKET_STATUS_MAX, TICKET_TITLE_MAX, ToolCallLineReader } from '../../../src/main/tickets/parse'
 import { TICKET_DESCRIPTION_MAX } from '../../../src/shared/tickets'
 import { linearEvent } from './linearFixtures'
 
@@ -58,6 +58,24 @@ const ticketsOf = (reader: ToolCallLineReader) => {
 
 const claudeReader = () => new ToolCallLineReader('claude', () => NOW)
 const codexReader = () => new ToolCallLineReader('codex', () => NOW)
+
+describe('Antigravity ticket evidence', () => {
+  it('leaves ticket mentions and unpaired issue-shaped tool output unattributed', () => {
+    const reader = new ToolCallLineReader('gemini', () => NOW)
+    const rows = [
+      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `See ${issue().url}` },
+      { source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [
+        { name: 'mcp__linear__save_issue', args: { title: 'Harbor', team: 'Example Team' } },
+        { name: 'run_command', args: { CommandLine: 'cat fixture.json' } },
+      ] },
+      { source: 'MODEL', type: 'GENERIC', content: JSON.stringify(issue()) },
+      { source: 'MODEL', type: 'PLANNER_RESPONSE', content: `Created ${issue().id}` },
+    ]
+    feedAll(reader, rows.map((row, step_index) => JSON.stringify({ step_index, status: 'DONE', created_at: iso(0), ...row })))
+    expect(ticketsOf(reader)).toEqual({ created: [], seen: [] })
+    expect(TICKET_PROVIDERS).not.toContain('gemini')
+  })
+})
 
 describe('ToolCallLineReader', () => {
   it('claude save_issue without id is created', () => {

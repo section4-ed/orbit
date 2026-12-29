@@ -35,8 +35,8 @@ export const TICKET_TITLE_MAX = 300
 export const TICKET_STATUS_MAX = 60
 
 /**
- * The providers whose records are read for tickets: Claude's and Codex's line shapes. A Gemini record pairs no tool
- * call with its result by id, so it is not read in v1.
+ * The providers whose records can verify Linear calls and results. Antigravity transcript tool calls carry names
+ * and arguments, but GENERIC output steps lack a call ID. Adjacency cannot establish which tool produced the result.
  */
 export const TICKET_PROVIDERS: readonly Provider[] = ['claude', 'codex']
 

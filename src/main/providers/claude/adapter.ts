@@ -15,7 +15,7 @@ import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
 import { TERMINAL_CHILD_STUCK, TERMINAL_JOBS } from '../../../shared/terminal'
 import type { ReportedCommand } from '../../../shared/commands'
 import type { RemoteControlStatus } from '../../../shared/remoteControl'
-import { assertCommandsOnPath, collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import { assertCommandsOnPath, collectStderr, EventHub, prepareUntilStopped, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
 import { joinParagraphs, latestHeadline } from '../../../shared/text'
@@ -549,7 +549,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     // Read before anything spawns: an image that cannot be read refuses the start.
-    const { line, byPath } = await this.wireMessage(firstMessage)
+    const { line, byPath } = await this.wireMessage(firstMessage, signal)
     const skills = await this.inject(cfg)
     // A Stop while it was prepared: no child starts, and the message is not sent.
     assertNotStopped(signal)
@@ -581,7 +581,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
     // Read before writing: an image that cannot be read refuses the send.
-    const { line, byPath } = await this.wireMessage(message)
+    const { line, byPath } = await this.wireMessage(message, signal)
+    assertNotStopped(signal)
     // Brought up to date first, so this turn has the skills made or removed since the child loaded its set: a new child
     // (respawn) loads them at launch, a live one reloads them (reloadSkills).
     const skills = await this.inject(session.cfg)
@@ -688,6 +689,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.resuming.set(cfg.runId, cfg)
     try {
       await this.resumeSession(cfg, signal, beforeResume)
+    } catch (err) {
+      assertNotStopped(signal)
+      throw err
     } finally {
       if (this.resuming.get(cfg.runId) === cfg) this.resuming.delete(cfg.runId)
     }
@@ -2093,7 +2097,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    * saved path; `byPath` are those paths, for the session to allow reading (sentFiles). Every send path comes here,
    * whatever checked the message before.
    */
-  private async wireMessage(message: UserMessage): Promise<{ line: ReturnType<typeof userMessage>; byPath: string[] }> {
+  private async wireMessage(message: UserMessage, signal?: AbortSignal): Promise<{ line: ReturnType<typeof userMessage>; byPath: string[] }> {
     const inline: StoredAttachment[] = []
     const byPath: StoredAttachment[] = []
     for (const f of message.images) (isInline(f) ? inline : byPath).push(f)
@@ -2101,7 +2105,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const text = joinParagraphs(message.text, fileLines(byPath))
     const paths = byPath.map((f) => f.path)
     if (inline.length === 0) return { line: userMessage(text), byPath: paths }
-    const files = await loadAttachments(inline)
+    const files = await prepareUntilStopped(() => loadAttachments(inline), signal)
     checkMessageFiles(files.map((f) => base64Bytes(f.data)))
     return { line: userMessage(text, files), byPath: paths }
   }

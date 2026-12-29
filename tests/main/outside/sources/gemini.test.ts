@@ -24,10 +24,13 @@ const writeRecord = (): string => {
 }
 
 describe('geminiSource', () => {
-  it('lists and watches nothing: outside Gemini sessions are not tracked', async () => {
+  it('a known transcript path does not establish that a session was started in a terminal', async () => {
+    const path = writeRecord()
     const s = source()
     expect(s.provider).toBe('gemini')
+    expect(await s.recordPath(REF)).toBe(path)
     expect(await s.list(0, {})).toEqual([])
+    expect(await s.list(0, { changed: new Set([path]) })).toEqual([])
     expect(s.folders()).toEqual([])
   })
 

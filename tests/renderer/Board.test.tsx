@@ -25,6 +25,8 @@ import { fakeJobs } from '../fakeJobs'
 
 type BoardOfProps = Omit<BoardProps, 'families'> & { outside?: OutsideRow[] }
 
+const HOME_COLUMNS = ['Previous work', 'Recent · Idle', 'Working', 'Needs you']
+
 /** Pins the clock at `now` (Date and the timers a turn's time ticks on), so a card's running time reads exactly. */
 function clockAt(now: number) {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
@@ -54,7 +56,7 @@ function cardMenu(card: HTMLElement) {
 describe('Board', () => {
   it('shows the four columns in order, oldest work first', () => {
     render(<BoardOf />)
-    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Previous work', 'Recent · Idle', 'Working', 'Needs you'])
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(HOME_COLUMNS)
   })
 })
 
@@ -1061,6 +1063,40 @@ describe('Board tracks outside sessions', () => {
 })
 
 describe('Board on the fixture bridge', () => {
+  it('keeps the column order when restored runs arrive after outside sessions', async () => {
+    const now = Date.now()
+    const finished = new Date(now - 60_000).toISOString()
+    let restore!: (rows: OutsideRow[]) => void
+    const restored = new Promise<OutsideRow[]>((resolve) => { restore = resolve })
+    const bridge = createFixtureBridge({
+      outside: [outsideRow({ id: 'review', title: 'Review draft', needsYou: true })],
+    })
+    bridge.sessions.list = () => restored
+    render(<App bridge={bridge} />)
+
+    const board = within(screen.getByRole('main'))
+    const columns = () => board.getAllByRole('region').map((region) => region.getAttribute('aria-label'))
+    const needsYou = await board.findByRole('region', { name: 'Needs you' })
+    await within(needsYou).findByRole('listitem', { name: 'Review draft' })
+    expect(columns()).toEqual(HOME_COLUMNS)
+
+    // The migration returns former goal runs as ordinary rows, with finished work marked done.
+    const run = (id: string, title: string, state: Partial<OutsideRow> = {}) =>
+      outsideRow({ kind: 'run', id, cardKey: `run:${id}`, title, lastActivityAt: finished, ...state })
+    await act(async () => restore([
+      run('archive', 'Archived draft', { markedDoneAt: new Date(now).toISOString() }),
+      run('notes', 'Draft notes'),
+      run('build', 'Build draft', { lastTurn: 'in_progress' }),
+    ]))
+
+    expect(columns()).toEqual(HOME_COLUMNS)
+    for (const [column, title] of [
+      ['Previous work', 'Archived draft'], ['Recent · Idle', 'Draft notes'], ['Working', 'Build draft'], ['Needs you', 'Review draft'],
+    ]) {
+      expect(within(board.getByRole('region', { name: column })).getByRole('listitem', { name: title })).toBeInTheDocument()
+    }
+  })
+
   it.each(['outside', 'run'] as const)('renders only the changed %s card and skips an unchanged broadcast', async (kind) => {
     const now = Date.now()
     vi.useFakeTimers({ now })
@@ -2164,15 +2200,30 @@ describe('Board card tools: pin and group', () => {
       expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
-    it('across a host filter and back', () => {
+    it('across direct host switches and back to all hosts', () => {
       const delta = working('d', 'Delta', 4, { provider: 'codex', cardKey: 'codex:d' })
-      const { rerender } = render(board([...start, delta]))
-      expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta'])
-      fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
-      rerender(board([...gammaCalled, delta]))
+      const echo = working('e', 'Echo', 5, { provider: 'codex', cardKey: 'codex:e' })
+      const { rerender } = render(board([...start, delta, echo]))
+      const all = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Echo']
+      const chooseHost = (name: string) => {
+        fireEvent.click(screen.getByRole('button', { name }))
+        expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(HOME_COLUMNS)
+      }
+      expect(titles()).toEqual(all)
+      chooseHost('Anthropic only')
       expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma'])
-      fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
-      expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta'])
+      chooseHost('OpenAI only')
+      expect(titles()).toEqual(['Delta', 'Echo'])
+
+      // Both hosts have new activity while the OpenAI filter is selected.
+      rerender(board([...gammaCalled, delta, { ...echo, lastActivityAt: at(0), recordActivityAt: at(0) }]))
+      expect(titles()).toEqual(['Delta', 'Echo'])
+      chooseHost('Anthropic only')
+      expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma'])
+      chooseHost('OpenAI only')
+      expect(titles()).toEqual(['Delta', 'Echo'])
+      chooseHost('OpenAI only')
+      expect(titles()).toEqual(all)
     })
   })
 

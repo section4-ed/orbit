@@ -862,6 +862,88 @@ describe('desktop conversation search', () => {
     } finally { reads.restore() }
   })
 
+  it('walks older short runs forward and sorts only intersected rowids, even after 50,000 newer matches', async () => {
+    const earlier = newRun({ folder: '/earlier' }).id
+    say(earlier, 'Unrelated')
+    bulkMessages(earlier, 400, 'Unrelated')
+    const inside = newRun({ folder: '/narrow' }).id
+    const outside = newRun({ folder: '/other' }).id
+    say(inside, 'Pangolin xy old')
+    say(inside, 'Pangolin xy newest')
+    say(inside, 'Pangolin only')
+    say(outside, 'Pangolin xy outside')
+    const reads = observeReads()
+    try {
+      const search = async (query: string) => {
+        const start = reads.calls.length
+        const hits = await palette(query, '/narrow')
+        const calls = reads.calls.slice(start)
+        const postings = calls.filter(call => call.sql.includes('FROM message_search_fts'))
+        expect(postings).toHaveLength(1)
+        const posting = postings[0]!
+        return { hits, plan: reads.plan(posting), visits: posting.visits,
+          payloads: calls.filter(call => call.sql.includes('SELECT payload FROM events')).length }
+      }
+      const recent = await search('pangolin xy')
+      expect(recent.plan).not.toContain('TEMP B-TREE')
+      bulkMessages(outside, 50_000, 'Pangolin xy outside')
+      const early = await search('pangolin xy')
+      expect(early).toMatchObject({ hits: recent.hits, visits: 2, payloads: 2 })
+      expect(early.hits[0]?.message?.snippet).toBe('Pangolin xy newest')
+      expect(early.plan).toMatch(/VIRTUAL TABLE INDEX .*M.*<>/)
+      expect(early.plan).toContain('TEMP B-TREE FOR ORDER BY')
+      expect(await search('pangolin')).toMatchObject({ visits: 1, payloads: 1, hits: [{ id: inside, message: { snippet: 'Pangolin only' } }] })
+      expect(await search('outside')).toMatchObject({ visits: 0, payloads: 0, hits: [] })
+      expect(reads.calls.filter(call => call.sql.includes('AS scanned')).map(call => call.args[3])).toEqual([256, 256, 256])
+    } finally { reads.restore() }
+  })
+
+  it('keeps a one-hit run on the forward path after 255 earlier posting visits', async () => {
+    const first = newRun({ folder: '/older' }).id
+    say(first, 'Pangolin oldest')
+    const second = newRun({ folder: '/older' }).id
+    say(second, 'Pangolin inside')
+    bulkMessages(second, 254, 'Pangolin inside')
+    const outside = newRun({ folder: '/elsewhere' }).id
+    say(outside, 'Pangolin elsewhere')
+    bulkMessages(outside, 1200, 'Pangolin elsewhere')
+    const reads = observeReads()
+    try {
+      expect((await palette('pangolin', '/older')).map(hit => hit.id).sort()).toEqual([first, second].sort())
+      const work = reads.calls.filter(call => call.sql.includes('FROM message_search_fts') && call.sql.includes('rowid <'))
+      expect(work.map(call => call.args[3])).toEqual([256, 1, 256])
+      expect(work.every(call => call.sql.includes('ORDER BY rowid ASC LIMIT ?'))).toBe(true)
+    } finally { reads.restore() }
+  })
+
+  it('charges the entire forward slice before decoding a result or seeking newer postings', async () => {
+    const run = newRun({ folder: '/older' }).id
+    say(run, 'Pangolin xy oldest')
+    bulkMessages(run, 255, 'Pangolin inside')
+    bulkMessages(run, 1, 'Pangolin newest')
+    const outside = newRun({ folder: '/elsewhere' }).id
+    say(outside, 'Pangolin elsewhere')
+    bulkMessages(outside, 1200, 'Pangolin elsewhere')
+    const reads = observeReads()
+    try {
+      const controller = new AbortController()
+      const pending = searchPaletteSessions(db, HOME, 'pangolin', '/older', controller.signal)
+      controller.abort()
+      expect(await pending).toEqual([])
+      const work = reads.calls.filter(call => call.sql.includes('FROM message_search_fts'))
+      expect(work).toHaveLength(1)
+      expect(work[0]!.sql).toContain('ORDER BY rowid ASC LIMIT ?')
+      expect(work[0]!.args.slice(-2)).toEqual([256, 1])
+      expect(reads.calls.some(call => call.sql.includes('SELECT payload FROM events'))).toBe(false)
+      expect(reads.openCursors()).toBe(0)
+      expect((await palette('pangolin', '/older'))[0]?.message?.snippet).toBe('Pangolin newest')
+      expect((await palette('pangolin xy', '/older'))[0]?.message?.snippet).toBe('Pangolin xy oldest')
+      const probes = reads.calls.filter(call => call.sql.includes('FROM message_search_fts') && call.sql.includes('rowid <'))
+      expect(probes.every(call => call.sql.includes('ORDER BY rowid ASC LIMIT ?'))).toBe(true)
+      expect(probes.some(call => Number(call.args[2]) > 0)).toBe(true)
+    } finally { reads.restore() }
+  })
+
   it('intersects an exact folder and a run inside SQLite before admitting message candidates', async () => {
     const inside = newRun({ folder: '/narrow//' }).id
     const outside = newRun({ folder: '/narrow/sub' }).id

@@ -62,8 +62,8 @@ export function geminiUploadLoader(home: string = AGY_HOME): (media: GeminiMedia
 }
 
 /**
- * The Gemini source: reads and opens the sessions Orbit runs on the Antigravity CLI. Sessions started outside Orbit
- * are not listed (out of v1), so nothing is watched for them either.
+ * The Gemini source reads Antigravity transcripts by known session ID. The transcript format does not establish
+ * the session's launch mode or working directory. Listing and watching require a separate verified metadata format.
  */
 export function geminiSource(deps: { readHistory: (nativeRef: string) => Promise<ProviderHistory | null>; home?: string }): SessionSource {
   const home = deps.home ?? AGY_HOME

@@ -4057,6 +4057,43 @@ describe('image attachment channels', () => {
     expect(savedFiles()).toHaveLength(2)
   })
 
+  it.each(['runs:continue', 'sessions:reply'])('Stop during %s attachment storage prevents dispatch even after Stop settles', async channel => {
+    const { call, claude, sup } = setup()
+    const run = await start(call)
+    const attachments = await import('../../src/main/attachments')
+    const accept = attachments.acceptMessage
+    const entered = deferred()
+    const resume = deferred()
+    const saved = deferred()
+    const pending = vi.spyOn(attachments, 'acceptMessage').mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await resume.promise
+      const message = await accept(...args)
+      saved.resolve()
+      return message
+    })
+    try {
+      const target = channel === 'runs:continue' ? run.id : { type: 'run', id: run.id }
+      const draft = channel === 'sessions:reply'
+        ? await call('orbit:replyDraft:save', target, 'empty', 'Stop me') as { revision: string }
+        : undefined
+      const send = (images: unknown[]) => call('orbit:' + channel, target, 'Stop me', images, undefined, false, undefined, draft?.revision)
+      const result = expect(send([png])).rejects.toThrow(STOP_UNDER_WAY)
+      await entered.promise
+      await sup.interrupt(run.id)
+      await result
+      expect(claude.callsOf('send')).toEqual([])
+      await send([])
+      resume.resolve()
+      await saved.promise
+      await vi.waitFor(() => expect(savedFiles()).toEqual([]))
+      expect(claude.callsOf('send').map(call => call.text)).toEqual(['Stop me'])
+    } finally {
+      resume.resolve()
+      pending.mockRestore()
+    }
+  })
+
   it("a Stop's refusal after the run recorded the message keeps its image, for Send again (C4)", async () => {
     const { call, claude, sup } = setup()
     const run = await start(call, { text: 'Start' })

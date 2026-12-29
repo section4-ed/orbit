@@ -60,6 +60,7 @@ let root: string
 let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
+let gemini: FakeAdapter
 /** How many times the supervisor told the board its sessions changed. */
 let broadcasts: number
 let sup: RunSupervisor
@@ -71,8 +72,9 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
+  gemini = new FakeAdapter('gemini')
   broadcasts = 0
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
+  sup = new RunSupervisor(db, { claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
 })
 
 /** How many runs are stored. */
@@ -1387,6 +1389,54 @@ describe('RunSupervisor', () => {
     stopped()
     await stop
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+  })
+
+  it.each(['claude', 'codex', 'gemini'] as const)('Stop during %s resume keeps the pending reply from the adapter and allows the next reply', async (provider) => {
+    const adapter = { claude, codex, gemini }[provider]
+    const run = await sup.startRun(provider, msg('Do it'), { folder: root })
+    const resuming = deferred<AbortSignal | undefined>()
+    const resume = deferred()
+    vi.spyOn(adapter, 'resume').mockImplementationOnce((_cfg, signal) => {
+      resuming.resolve(signal)
+      return resume.promise
+    })
+    const sending = sup.continueRun(run.id, msg('Stopped reply'))
+    const refused = expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    const signal = await resuming.promise
+    await sup.interrupt(run.id)
+    expect(signal?.aborted).toBe(true)
+    resume.resolve()
+    await refused
+    expect(adapter.callsOf('send')).toEqual([])
+    // The log says it was not sent: the message, then its uncertain delivery, so Send again can send it.
+    const events = listEventsForRun(db, run.id)
+    expect(events.slice(-2)).toMatchObject([
+      { type: 'message', role: 'user', text: 'Stopped reply' },
+      { type: 'delivery.uncertain', text: 'Stopped reply' },
+    ])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+    await sup.continueRun(run.id, msg('Deliberate reply'))
+    expect(adapter.callsOf('send').map(call => call.text)).toEqual(['Deliberate reply'])
+  })
+
+  it('keeps a late failure from a stopped Codex dispatch off the replacement turn', async () => {
+    const run = await sup.startRun('codex', msg('Start'), { folder: root })
+    const written = deferred()
+    const finish = deferred()
+    vi.spyOn(codex, 'send').mockImplementationOnce(async (_id, message) => {
+      message.onPromptDispatch?.()
+      written.resolve()
+      await finish.promise
+      throw new Error('Late start failure')
+    })
+    const first = sup.continueRun(run.id, msg('First'))
+    await written.promise
+    await sup.interrupt(run.id)
+    await sup.continueRun(run.id, msg('Replacement'))
+    finish.resolve()
+    await expect(first).rejects.toThrow('Late start failure')
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    expect(listEventsForRun(db, run.id).some(event => event.type === 'run.failed')).toBe(false)
   })
 
   it('binds a fresh Send again to its own directory after a stop during creation', async () => {

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { loadAttachments } from '../../../src/main/attachments'
 import { AGY_ACP_ARGS, GeminiAdapter, NOT_SIGNED_IN, type GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import { agentPath, TOOLLESS_AGENT, TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
 import { GEMINI_PERMISSION_METHOD } from '../../../src/shared/pendingPrompt'
@@ -16,6 +17,11 @@ import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { CAPABILITIES_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES, sessionToolsInstructions } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { useTempOrbitHome, waitUntil } from '../../processes'
+
+vi.mock('../../../src/main/attachments', async (original) => {
+  const actual = await original<typeof import('../../../src/main/attachments')>()
+  return { ...actual, loadAttachments: vi.fn(actual.loadAttachments) }
+})
 
 useTempOrbitHome()
 
@@ -848,6 +854,83 @@ describe('GeminiAdapter', () => {
     ])
   })
 
+  it.each([false, true])('Stop releases the next reply during image loading, even if the read fails later (%s)', async (readFails) => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN, {}, (a) =>
+      a.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' })),
+    )
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('First'))
+    await waitFor(() => of('turn.completed').length === 1)
+    const reading = deferred()
+    const read = deferred<Awaited<ReturnType<typeof loadAttachments>>>()
+    vi.mocked(loadAttachments).mockImplementationOnce(() => {
+      reading.resolve()
+      return read.promise
+    })
+    const stop = new AbortController()
+    const beforeWrite = vi.fn()
+    const result = vi.fn()
+    const sending = adapter.send('run-1', {
+      text: 'Stopped reply', images: [{ path: '/synthetic/saved.png', mediaType: 'image/png' }], beforeWrite,
+    }, stop.signal).then(result, result)
+    try {
+      await reading.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(result).toHaveBeenCalledExactlyOnceWith(expect.any(StoppedBeforeSendError))
+      expect(agent().sent('session/prompt')).toHaveLength(1)
+      await adapter.send('run-1', msg('Deliberate reply'))
+    } finally {
+      if (readFails) read.reject(new Error('Synthetic image read error'))
+      else read.resolve([{ mediaType: 'image/png', data: 'AAAA' }])
+      await sending
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await adapter.dispose()
+    }
+    expect(beforeWrite).not.toHaveBeenCalled()
+    expect(agent().sent('session/prompt').map(m => (m['params'] as Json)['prompt'])).toEqual([
+      [{ type: 'text', text: 'First' }],
+      [{ type: 'text', text: 'Deliberate reply' }],
+    ])
+  })
+
+  it('Stop releases a reply during skill refresh and its late error leaves the next reply alone', async () => {
+    const skills = { dir: '/synthetic/skills', skills: [] }
+    const injectSkills = vi.fn(async () => skills)
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN, {}, a =>
+      a.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' })), { injectSkills },
+    )
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('First'))
+    await waitFor(() => of('turn.completed').length === 1)
+    const refreshing = deferred()
+    const refresh = deferred<typeof skills>()
+    injectSkills.mockImplementationOnce(() => { refreshing.resolve(); return refresh.promise })
+    const stop = new AbortController()
+    const beforeWrite = vi.fn()
+    const result = vi.fn()
+    const sending = adapter.send('run-1', { ...msg('Stopped reply'), beforeWrite }, stop.signal).then(result, result)
+    try {
+      await refreshing.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      const deliberate = vi.fn()
+      const next = adapter.send('run-1', msg('Deliberate reply')).then(deliberate, deliberate)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(result).toHaveBeenCalledExactlyOnceWith(expect.any(StoppedBeforeSendError))
+      expect(deliberate).toHaveBeenCalledExactlyOnceWith(undefined)
+      await next
+    } finally {
+      refresh.reject(new Error('Synthetic skill refresh failure'))
+      await sending
+      await adapter.dispose()
+    }
+    expect(beforeWrite).not.toHaveBeenCalled()
+    expect(agent().sent('session/prompt').map(m => (m['params'] as Json)['prompt'])).toEqual([
+      [{ type: 'text', text: 'First' }],
+      [{ type: 'text', text: 'Deliberate reply' }],
+    ])
+  })
+
   it('an image-only message sends no text block', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
     const path = join(dir, 'b.jpg')
@@ -955,21 +1038,59 @@ describe('GeminiAdapter', () => {
     const rc = { ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION }
     // Two continues share one resume (a steer sent while the first is still resuming), each with its send's signal.
     const sends = [new AbortController(), new AbortController()]
-    const resumed = Promise.all([adapter.resume(rc), adapter.resume(rc)])
+    const resumed = sends.map(s => adapter.resume(rc, s.signal).then(() => adapter.send('run-1', msg('Stopped reply'), s.signal)))
+    const refused = resumed.map(sent => expect(sent).rejects.toBeInstanceOf(StoppedBeforeSendError))
     await waitFor(() => resumeId !== undefined)
     for (const s of sends) s.abort()
     await adapter.interrupt('run-1')
     agent().emitLine({ jsonrpc: '2.0', id: resumeId, result: { configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
-    await resumed
-    const stopped = [adapter.send('run-1', msg('stopped 1'), sends[0]!.signal), adapter.send('run-1', msg('stopped 2'), sends[1]!.signal)]
-    for (const sent of stopped) await expect(sent).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await Promise.all(refused)
+    expect(agent().sent('session/resume')).toHaveLength(1)
     expect(agent().sent('session/prompt')).toEqual([])
     expect(types()).toEqual([])
-    await new Promise((r) => setImmediate(r))
+    agent().handlers.set('session/resume', () => ({ configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) }))
     agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.resume(rc)
     await adapter.send('run-1', msg('again'))
     await waitFor(() => types().includes('turn.completed'))
-    expect(agent().sent('session/prompt')).toHaveLength(1)
+    expect(agent().sent('session/prompt').map(m => (m['params'] as Json)['prompt'])).toEqual([[{ type: 'text', text: 'again' }]])
+    await adapter.dispose()
+  })
+
+  it('a deliberate reply after Stop does not inherit a resume still preparing its folders', async () => {
+    const preparing = deferred()
+    const folders = deferred<Awaited<ReturnType<GeminiAdapterOptions['injectSkills']>>>()
+    const injectedSkills = { dir: '/synthetic/skills', skills: [] }
+    const { adapter, agent } = setup(WRITE_AND_RUN, {}, (a) => {
+      a.handlers.set('session/resume', () => ({ configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) }))
+      a.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    }, { injectSkills: vi.fn<GeminiAdapterOptions['injectSkills']>(async () => injectedSkills).mockImplementationOnce(() => {
+      preparing.resolve()
+      return folders.promise
+    }) })
+    const rc = { ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION }
+    const stop = new AbortController()
+    const result = vi.fn()
+    const sending = adapter.resume(rc, stop.signal).then(() => adapter.send('run-1', msg('Stopped reply'), stop.signal)).then(result, result)
+    try {
+      await preparing.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      expect(agent().sent('session/resume')).toEqual([])
+      const deliberateResult = vi.fn()
+      const deliberate = adapter.resume(rc).then(() => adapter.send('run-1', msg('Deliberate reply'))).then(deliberateResult, deliberateResult)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(result).toHaveBeenCalledExactlyOnceWith(expect.any(StoppedBeforeSendError))
+      await deliberate
+      expect(deliberateResult).toHaveBeenCalledExactlyOnceWith(undefined)
+    } finally {
+      folders.resolve(injectedSkills)
+      await sending
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await adapter.dispose()
+    }
+    expect(agent().sent('session/resume')).toHaveLength(1)
+    expect(agent().sent('session/prompt').map(m => (m['params'] as Json)['prompt'])).toEqual([[{ type: 'text', text: 'Deliberate reply' }]])
   })
 
   it.each(['session/resume', 'session/set_config_option'])('withdraws a resume during %s and ignores the late result', async (method) => {

@@ -80,7 +80,8 @@ import { openDb, stmt } from '../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
 import { answerPending, appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunExtraFolders, setRunStatus, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
-import { RunSupervisor } from '../../src/main/supervisor'
+import { RunSupervisor, STOP_UNDER_WAY } from '../../src/main/supervisor'
+import { deferred } from '../deferred'
 import { extraFolderGone } from '../../src/shared/extraFolders'
 import { homeRelative, RECENT_MS } from '../../src/shared/outside'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -1773,6 +1774,26 @@ describe('replyToSession', () => {
     live.runningNow.mockResolvedValue(false)
     await replyToSession(deps, { type: 'run', id: runId }, msg('Third'))
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['First', 'Between', 'Third'])
+  })
+
+  it('Stop during a live holder lookup prevents both delivery paths and releases the next reply', async () => {
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
+    const ref = { type: 'run' as const, id: run.id }
+    const holder = deferred<boolean>()
+    live.runningNow.mockReturnValueOnce(holder.promise)
+    const preparing = sup.preparingReply(run.id)
+    const reply = replyToSession(deps, ref, msg('Cancelled'), false, undefined, undefined, preparing.check).finally(preparing.done)
+    expect(live.runningNow).toHaveBeenCalled()
+    await sup.interrupt(run.id)
+    holder.resolve(true)
+    await expect(reply).rejects.toThrow(STOP_UNDER_WAY)
+    expect(live.deliver).not.toHaveBeenCalled()
+    expect(claude.callsOf('send')).toEqual([])
+    live.runningNow.mockResolvedValue(true)
+    await replyToSession(deps, ref, msg('Next'))
+    expect(live.deliver).toHaveBeenCalledExactlyOnceWith(getRun(db, run.id)!.nativeRef, msg('Next'))
   })
 
   it('a run Orbit started, continued in Claude and held live there, takes a reply into that process', async () => {

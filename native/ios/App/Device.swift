@@ -277,6 +277,7 @@ struct StartSubmission {
     private var poll: Task<Void, Never>?
     var checking: Bool { poll != nil }
     private var recovery: Task<Void, Never>?
+    @ObservationIgnored private var recoveryWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     var recovering: Bool { recovery != nil }
     private let connectPhone: (Credential) throws -> any MobileConnection
     private let recoverySleep: @Sendable (Duration) async throws -> Void
@@ -928,14 +929,15 @@ struct StartSubmission {
         }
     }
 
-    private func send(_ request: Request, via phone: any MobileConnection, boardScope: UUID? = nil) async throws -> ResultPage {
+    private func send(_ request: Request, via phone: any MobileConnection, boardScope: UUID? = nil,
+                      current: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> ResultPage {
         let grant = credential
         let result = try await phone.send(request) { [weak self] in
-            (boardScope == nil || self?.homeScope == boardScope) &&
+            current() && (boardScope == nil || self?.homeScope == boardScope) &&
                 self?.sameGrant(as: grant) == true && self?.permits(phone, sending: request) == true
         }
         try Task.checkCancellation()
-        guard sameGrant(as: grant), permits(phone) else { throw PilotError.inactive }
+        guard current(), sameGrant(as: grant), permits(phone) else { throw PilotError.inactive }
         // Older Macs can deny an unknown Work receipt. Keep the operation pending
         // and let the following authenticated destination read verify the pairing.
         if result.status == "denied" && ["read", "receipt"].contains(request.action) {
@@ -972,16 +974,19 @@ struct StartSubmission {
         }
     }
 
+    private var hasCompletionEvidence: Bool {
+        home?.cards.first?.completion != nil || session.page?.completion != nil
+    }
+
     func mobileRead(_ request: Request, current: @escaping @MainActor @Sendable () -> Bool = { true }) async throws -> ResultPage {
         guard ["explore", "search", "summary", "unsubscribe", "work", "workTaskDraft"].contains(request.action),
               request.images == nil, request.answers == nil, request.confirmed == nil,
-              mode == .home, online, !recovering, let phone = session.phone, permits(phone) else { throw PilotError.inactive }
+              mode == .home, online else { throw PilotError.inactive }
+        if request.action == "explore" { return try await readSessionDetails(request, current: current) }
+        guard !recovering, let phone = session.phone, permits(phone) else { throw PilotError.inactive }
         var request = request
-        // Older Macs validate search, details and pin fields strictly.
-        if (request.action == "search" || request.action == "explore"),
-           home?.cards.first?.completion != nil || session.page?.completion != nil {
-            request.includeDone = true
-        }
+        // Older Macs validate search fields strictly.
+        if request.action == "search", hasCompletionEvidence { request.includeDone = true }
         // A global search may precede Home on this connection. Advertise
         // supported providers directly. Older Macs reject unknown fields.
         if request.action == "search" {
@@ -1023,6 +1028,53 @@ struct StartSubmission {
                 readFailed(error, via: phone)
             }
             throw error
+        }
+    }
+
+    private func waitForReadRecovery() async throws {
+        try Task.checkCancellation()
+        guard recovering else { return }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        recoveryWaiters[id] = continuation
+        defer { recoveryWaiters[id] = nil }
+        // Cancelling this read ends its iterator while the shared recovery continues.
+        var iterator = stream.makeAsyncIterator()
+        _ = await iterator.next()
+        try Task.checkCancellation()
+    }
+
+    private func readSessionDetails(_ request: Request, current: @escaping @MainActor @Sendable () -> Bool) async throws -> ResultPage {
+        let context = submissionContext
+        guard let id = context.threadID, request.session.map({ Data($0.utf8) }) == Data(id.utf8) else { throw PilotError.inactive }
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return current() && !Task.isCancelled && self.online && self.phase == .active && !self.connecting &&
+                self.submissionDestination == context.destination && self.submissionForeground == context.foreground &&
+                self.sameGrant(as: context.credential)
+        }
+        func read(via phone: any MobileConnection) async throws -> ResultPage {
+            guard isCurrent(), !recovering, permits(phone) else { throw PilotError.inactive }
+            var request = request
+            if hasCompletionEvidence { request.includeDone = true }
+            return try await send(request, via: phone, current: isCurrent)
+        }
+
+        try await waitForReadRecovery()
+        guard let phone = session.phone else { throw PilotError.inactive }
+        do {
+            return try await read(via: phone)
+        } catch where isCurrent() {
+            // A read invalidated by another recovery can use that replacement too.
+            if Phone.isRecoverableReadFailure(error) {
+                readFailed(error, via: phone)
+            } else if error as? PilotError != .inactive || session.phone === phone {
+                throw error
+            }
+            try await waitForReadRecovery()
+            // Retry only this scoped read, once, after the existing recovery verifies the pairing.
+            guard let replacement = session.phone, replacement !== phone else { throw error }
+            return try await read(via: replacement)
         }
     }
 
@@ -1490,7 +1542,11 @@ struct StartSubmission {
         detachPhone()
         let attempt = foreground
         recovery = Task {
-            defer { recovery = nil }
+            defer {
+                recovery = nil
+                for waiter in recoveryWaiters.values { waiter.finish() }
+                recoveryWaiters.removeAll()
+            }
             @MainActor func current() -> Bool {
                 guard !Task.isCancelled, !connecting, phase == .active, foreground == attempt, let saved = self.credential,
                       saved.identity == credential.identity, saved.mode == credential.mode,

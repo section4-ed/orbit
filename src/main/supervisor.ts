@@ -954,6 +954,13 @@ export class RunSupervisor {
     if (this.quitting) throw new Error(QUITTING)
   }
 
+  /** A desktop reply is already on its way while IPC saves attachments and resolves slash commands.
+   * Keep the same Stop gate through the handoff, before continueRun owns the message. */
+  preparingReply(runId: string) {
+    const handle = this.outbox.sendSignal(runId)
+    return { signal: handle.signal, check: () => this.assertSendOpen(handle.signal), done: handle.done }
+  }
+
   private assertSendOpen(signal: AbortSignal): void {
     this.assertOpen()
     if (signal.aborted) throw new StopUnderWayError()
@@ -1856,6 +1863,9 @@ export class RunSupervisor {
       remote?.settle()
     } catch (err) {
       if (this.awaitingFirstOutput.get(runId) === recordedSeq) this.awaitingFirstOutput.delete(runId)
+      // A dispatched Codex call can reject after Stop and even after a replacement starts.
+      // Report that call's error without failing the turn now using this run.
+      if (run.provider === 'codex' && signal.aborted && dispatched) throw markRecorded(err)
       if (beforeDelivery && !dispatched && !signal.aborted && !(err instanceof WriterHeldError)) {
         transaction(this.db, () => {
           restoreRun(this.db, runId, run, { unmovedSince: recordedSeq })

@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CODEX_FOLDERS_LATE, CODEX_FOLDERS_NOT_APPLIED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
 import { CODEX_COMMANDS, slashMentions, type SlashCall } from '../../../src/shared/commands'
 import { mentioned, type UserMessage } from '../../../src/shared/attachments'
-import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
+import { MessageNotDispatchedError, RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import type { RelayAnswer, RelayGate } from '../../../src/main/providers/codex/terminalRelay'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory } from './fakeAppServer'
 import { msg } from '../helpers'
+import { deferred } from '../../deferred'
 import { recordTickets, ticketsForSession } from '../../../src/main/store/tickets'
 import type { SessionRef } from '../../../src/main/store/scans'
 import { openDb } from '../../../src/main/store/db'
@@ -1074,7 +1075,8 @@ describe('CodexAdapter', () => {
     const efforts = () => server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])
     await adapter.send('run-1', msg('second'))
     expect(efforts()).toEqual(['medium', 'medium'])
-    await adapter.interrupt('run-1').catch(() => {})
+    server().handlers.set('turn/interrupt', () => ({}))
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
     server().handlers.set('thread/settings/update', () => ({}))
     await adapter.setEffort('run-1', 'xhigh')
     // The live thread hears it too, so a turn it starts itself (a voice delegation) runs at it.
@@ -1102,7 +1104,8 @@ describe('CodexAdapter', () => {
     await adapter.setModel('run-1', 'gpt-6.2-astra')
     expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: fixtureThreadId('simple'), model: 'gpt-6.2-astra' }])
     await adapter.send('run-1', msg('second'))
-    await adapter.interrupt('run-1').catch(() => {})
+    server().handlers.set('turn/interrupt', () => ({}))
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
     await adapter.send('run-1', msg('third'))
     expect(models()).toEqual([undefined, 'gpt-6.2-astra', 'gpt-6.2-astra'])
     // Its effort still rides along.
@@ -2243,19 +2246,20 @@ describe('CodexAdapter final review', () => {
     expect(events.filter((x) => x.e.type === 'run.failed')).toHaveLength(1)
   })
 
-  it('interrupt is best effort: a rejected turn/interrupt resolves and the turn stays abandoned', async () => {
+  it('a rejected interrupt stays unconfirmed until that turn completes', async () => {
     const { adapter, server, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
     await adapter.start(cfg(), msg('hi'))
     await waitFor(() => types().includes('turn.started'))
     // No handler: the fake answers turn/interrupt with a JSON-RPC error.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+    await expect(adapter.interrupt('run-1')).resolves.toMatchObject({ unfinished: true, shortfall: expect.stringMatching(/interrupt/) })
     expect(server().sent('turn/interrupt')).toHaveLength(1)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('turn/interrupt'))
     warn.mockRestore()
+    await expect(adapter.send('run-1', msg('Too soon'))).rejects.toBeInstanceOf(MessageNotDispatchedError)
     server().release()
-    await new Promise((r) => setTimeout(r, 50))
-    expect(types()).toEqual(['run.started', 'turn.started'])
+    await waitFor(() => types().includes('stop.settled'))
+    expect(types()).toEqual(['run.started', 'turn.started', 'stop.settled'])
   })
 
   it('answer for a request the server no longer holds rejects with RequestGoneError', async () => {
@@ -2409,15 +2413,308 @@ describe('CodexAdapter final review', () => {
         return HOLD
       }),
     )
+    const config = { ...cfg(), nativeRef: 'thr-old' }
     const stop = new AbortController()
-    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' }, stop.signal)
+    const sending = adapter.resume(config, stop.signal).then(() => adapter.send('run-1', msg('Stopped reply'), stop.signal))
     await vi.waitFor(() => expect(server().sent('thread/resume')).toHaveLength(1))
     stop.abort()
-    await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await adapter.interrupt('run-1')
+    await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
     answer()
     await vi.waitFor(() => expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: 'thr-old' }]))
-    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
+    expect(server().sent('turn/start')).toEqual([])
+    expect(server().sent('turn/steer')).toEqual([])
+    server().handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] } }))
+    server().handlers.set('turn/start', () => ({ turn: { id: 'deliberate-turn' } }))
+    await adapter.resume(config)
+    await adapter.send('run-1', msg('Deliberate reply'))
+    expect(server().sent('turn/start').map(m => (m['params'] as Json)['input'])).toEqual([
+      [{ type: 'text', text: 'Deliberate reply', text_elements: [] }, ticketContext],
+    ])
+    await adapter.dispose()
+  })
+
+  it('a reply immediately after Stop gets its own resume while the stopped Codex reply is still pending', async () => {
+    const waiting = deferred()
+    let answerLate!: () => void
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', (p, id) => {
+        answerLate = () => s.emitLine({ id, result: { thread: { id: p['threadId'] }, reasoningEffort: 'medium' } })
+        waiting.resolve()
+        return HOLD
+      })
+      s.handlers.set('turn/start', () => ({ turn: { id: 'deliberate-turn' } }))
+      s.handlers.set('thread/settings/update', () => ({}))
+    })
+    const config = { ...cfg({ effort: 'high' }), nativeRef: 'thr-old' }
+    const stop = new AbortController()
+    const sending = adapter.resume(config, stop.signal).then(() => adapter.send('run-1', msg('Stopped reply'), stop.signal))
+    const result = sending.then(() => undefined, (err: unknown) => err)
+    try {
+      await waiting.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      server().handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      await adapter.resume({ ...config, effort: 'medium' })
+      await adapter.send('run-1', msg('Deliberate reply'))
+      expect(await result).toBeInstanceOf(StoppedBeforeSendError)
+      answerLate()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(server().sent('thread/resume')).toHaveLength(2)
+      expect(server().sent('turn/start').map(m => (m['params'] as Json)['input'])).toEqual([
+        [{ type: 'text', text: 'Deliberate reply', text_elements: [] }, ticketContext],
+      ])
+      expect(server().sent('turn/steer')).toEqual([])
+      expect(server().sent('thread/unsubscribe')).toEqual([])
+      expect(server().sent('thread/settings/update')).toEqual([])
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
+  it.each(['reply', 'notification'])('Stop interrupts a dispatched turn/start identified first by its %s', async (first) => {
+    const request = deferred<unknown>()
+    const interrupted = deferred<unknown>()
+    const turn = { id: 'turn-to-stop', status: 'inProgress', items: [], error: null }
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', () => ({ turn: { ...turn, id: 'preceding-turn' } }))
+      s.handlers.set('turn/interrupt', () => ({}))
+      s.handlers.set('turn/steer', p => ({ turnId: p['expectedTurnId'] }))
+    })
+    try {
+      await adapter.resume({ ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' })
+      await adapter.send('run-1', msg('Preceding reply'))
+      await adapter.interrupt('run-1')
+      server().handlers.set('turn/start', (_params, id) => { request.resolve(id); return HOLD })
+      server().handlers.set('turn/interrupt', (_params, id) => { interrupted.resolve(id); return HOLD })
+      const signal = new AbortController()
+      const onPromptDispatch = vi.fn()
+      const sending = adapter.send('run-1', { ...msg('Already sent'), onPromptDispatch }, signal.signal).then(() => undefined, (err: unknown) => err)
+      const id = await request.promise
+      signal.abort()
+      const settled = vi.fn()
+      const stopping = adapter.interrupt('run-1').then(outcome => { settled(outcome); return outcome })
+      server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { ...turn, id: 'preceding-turn', status: 'interrupted' } } })
+      const unrelated = { ...turn, id: 'other-turn', items: [{ type: 'userMessage', clientId: 'other-client' }] }
+      server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: unrelated } })
+      server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { ...unrelated, status: 'completed' } } })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(settled).not.toHaveBeenCalled()
+      expect(server().sent('turn/interrupt').map(m => m['params'])).toEqual([{ threadId: 'thr-1', turnId: 'preceding-turn' }])
+      const answer = () => server().emitLine({ id, result: { turn } })
+      const notify = () => server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn } })
+      if (first === 'reply') answer()
+      else notify()
+      const interruptId = await interrupted.promise
+      expect(settled).not.toHaveBeenCalled()
+      expect(server().sent('turn/interrupt').at(-1)?.['params']).toEqual({ threadId: 'thr-1', turnId: turn.id })
+      server().emitLine({ id: interruptId, result: {} })
+      expect(await stopping).toEqual({ unfinished: false })
+      if (first === 'reply') notify()
+      else answer()
+      expect(await sending).toBeUndefined()
+      expect(onPromptDispatch).toHaveBeenCalledOnce()
+      server().handlers.set('turn/start', () => ({ turn: { id: 'deliberate-turn' } }))
+      await adapter.send('run-1', msg('Deliberate reply'))
+      expect(server().sent('turn/start')).toHaveLength(3)
+      expect(server().sent('turn/steer')).toEqual([])
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
+  it.each(['turn/start', 'turn/interrupt'])('Stop reports an unanswered %s and holds later sends until it can confirm the interrupt', async (method) => {
+    const written = deferred()
+    const callTimeoutMs = 1000
+    const turn = { id: 'turn-to-stop', status: 'inProgress', items: [], error: null }
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', () => { written.resolve(); return HOLD })
+      s.handlers.set('turn/interrupt', () => HOLD)
+    }, { callTimeoutMs })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await adapter.resume({ ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' })
+      const signal = new AbortController()
+      const onPromptDispatch = vi.fn()
+      const sending = adapter.send('run-1', { ...msg('Already sent'), onPromptDispatch }, signal.signal).then(() => undefined, (err: unknown) => err)
+      await written.promise
+      signal.abort()
+      const stopping = adapter.interrupt('run-1')
+      const notify = () => server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn } })
+      if (method === 'turn/interrupt') notify()
+      await vi.advanceTimersByTimeAsync(callTimeoutMs)
+      expect(await stopping).toMatchObject({ unfinished: true, shortfall: expect.stringMatching(/may still be running/) })
+      expect(onPromptDispatch).toHaveBeenCalledOnce()
+      await expect(adapter.send('run-1', msg('Too soon'))).rejects.toBeInstanceOf(MessageNotDispatchedError)
+      expect(server().sent('turn/start')).toHaveLength(1)
+      expect(server().sent('turn/interrupt')).toHaveLength(method === 'turn/start' ? 0 : 1)
+      if (method === 'turn/start') notify()
+      expect(await sending).toMatchObject({ message: timeoutMessage('turn/start', callTimeoutMs) })
+      if (method === 'turn/start') {
+        const clientId = (server().sent('turn/start')[0]!['params'] as Json)['clientUserMessageId']
+        server().handlers.set('thread/turns/list', () => ({ data: [turn] }))
+        server().handlers.set('thread/items/list', () => ({ data: [{ turnId: turn.id, item: { type: 'userMessage', clientId } }] }))
+      }
+      server().handlers.set('turn/interrupt', () => ({}))
+      await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+      expect(server().sent('turn/interrupt').at(-1)?.['params']).toEqual({ threadId: 'thr-1', turnId: turn.id })
+      server().handlers.set('turn/start', () => ({ turn: { id: 'deliberate-turn' } }))
+      await adapter.send('run-1', msg('Deliberate reply'))
+      expect(server().sent('turn/start')).toHaveLength(2)
+      expect(server().sent('turn/steer')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await adapter.dispose()
+    }
+  })
+
+  it.each(['timeout', 'rejection'])('after a confirmed Stop, a late start %s keeps its own delivery result', async (failure) => {
+    const written = deferred<unknown>()
+    const ms = 1000
+    const turn = { id: 'stopped-turn', status: 'inProgress', items: [], error: null }
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', (_p, id) => { written.resolve(id); return HOLD })
+      s.handlers.set('turn/interrupt', () => ({}))
+    }, { callTimeoutMs: ms })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await adapter.resume({ ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' })
+      const signal = new AbortController()
+      const dispatched = vi.fn()
+      const first = adapter.send('run-1', { ...msg('Already sent'), onPromptDispatch: dispatched }, signal.signal)
+        .then(() => undefined, (err: unknown) => err)
+      const id = await written.promise
+      server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn } })
+      signal.abort()
+      await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+      server().handlers.set('turn/start', () => ({ turn: { id: 'replacement' } }))
+      const replacement = adapter.send('run-1', msg('Next reply')).then(() => undefined, (err: unknown) => err)
+      if (failure === 'rejection') server().emitLine({ id, error: { code: -32000, message: 'Start rejected' } })
+      else await vi.advanceTimersByTimeAsync(ms)
+      const result = await first
+      if (failure === 'rejection') expect(result).toMatchObject({ message: 'Start rejected' })
+      else expect(result).toBeUndefined()
+      expect(await replacement).toBeUndefined()
+      expect(dispatched).toHaveBeenCalledOnce()
+      expect(server().sent('turn/start')).toHaveLength(2)
+      expect(server().sent('turn/steer')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await adapter.dispose()
+    }
+  })
+
+  it.each(['running', 'completed', 'unrelated'])('Stop retries a late start through history only when the first prompt matches (%s)', async (state) => {
+    const written = deferred<unknown>()
+    const ms = 1000
+    const match = state !== 'unrelated'
+    const turn = { id: 'current-turn', status: state === 'completed' ? 'completed' : 'inProgress', items: [], error: null }
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', (_p, id) => { written.resolve(id); return HOLD })
+      s.handlers.set('turn/interrupt', () => ({}))
+    }, { callTimeoutMs: ms })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await adapter.resume({ ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' })
+      const signal = new AbortController()
+      const first = adapter.send('run-1', msg('Already sent'), signal.signal).then(() => undefined, (err: unknown) => err)
+      const id = await written.promise
+      const sentId = (server().sent('turn/start')[0]!['params'] as Json)['clientUserMessageId']
+      signal.abort()
+      const stopping = adapter.interrupt('run-1')
+      await vi.advanceTimersByTimeAsync(ms)
+      expect(await stopping).toMatchObject({ unfinished: true })
+      // The start RPC dropped its listener. There is deliberately no turn notification.
+      server().emitLine({ id, result: { turn } })
+      const newer = { ...turn, id: 'newer-turn', status: 'inProgress' }
+      server().handlers.set('thread/turns/list', () => ({ data: [newer, turn] }))
+      const prompt = (clientId: unknown) => ({ turnId: turn.id, item: { type: 'userMessage', clientId } })
+      server().handlers.set('thread/items/list', params => {
+        if (params['turnId'] === newer.id) return { data: [{ ...prompt('newer-client'), turnId: newer.id }] }
+        if (state !== 'running') server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { ...turn, status: 'inProgress' } } })
+        return { data: match ? [prompt(sentId)] : [prompt('other-client'), prompt(sentId)] }
+      })
+      const retry = adapter.interrupt('run-1')
+      await vi.advanceTimersByTimeAsync(ms)
+      expect(await retry).toMatchObject({ unfinished: !match })
+      expect(server().sent('thread/turns/list').map(m => m['params'])).toEqual([{ threadId: 'thr-1', limit: 8, itemsView: 'notLoaded' }])
+      expect(server().sent('thread/items/list').map(m => m['params'])).toEqual(
+        [newer, turn].map(t => ({ threadId: 'thr-1', turnId: t.id, limit: 8 })))
+      expect(server().sent('turn/interrupt').map(m => m['params'])).toEqual(state === 'running' ? [{ threadId: 'thr-1', turnId: turn.id }] : [])
+      if (match) {
+        expect(await first).toMatchObject({ message: timeoutMessage('turn/start', ms) })
+        server().handlers.set('turn/start', () => ({ turn: { id: 'replacement' } }))
+        await adapter.send('run-1', msg('Next reply'))
+        expect(server().sent('turn/start')).toHaveLength(2)
+      } else {
+        await expect(adapter.send('run-1', msg('Too soon'))).rejects.toBeInstanceOf(MessageNotDispatchedError)
+      }
+    } finally {
+      await adapter.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('after disconnect, Stop checks the lost target and never interrupts a different turn', async () => {
+    const original = { id: 'original', status: 'inProgress' }
+    const recent = [{ id: 'other', status: 'inProgress' }]
+    const { adapter, servers } = setup('simple', {}, (s, index) => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', () => ({ turn: original }))
+      s.handlers.set('thread/goal/get', () => ({ goal: null }))
+      s.handlers.set('thread/turns/list', () => ({ data: recent }))
+      if (index) s.handlers.set('turn/interrupt', () => ({}))
+    })
+    try {
+      const run = { ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' }
+      await adapter.resume(run)
+      await adapter.send('run-1', msg('First reply'))
+      expect(await adapter.interrupt('run-1')).toMatchObject({ unfinished: true })
+      servers[0]!.emit('close', 1, null)
+      expect(await adapter.interrupt('run-1', run)).toMatchObject({ unfinished: true })
+      expect(servers[1]!.sent('turn/interrupt')).toEqual([])
+      recent.push(original)
+      expect(await adapter.interrupt('run-1', run)).toMatchObject({ unfinished: false })
+      expect(servers[1]!.sent('thread/items/list')).toHaveLength(0)
+      expect(servers[1]!.sent('turn/interrupt').map(m => m['params'])).toEqual([{ threadId: 'thr-1', turnId: original.id }])
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
+  it('an ordinary interrupt timeout keeps the original turn ID for retry when another turn appears', async () => {
+    const ms = 1000
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/resume', p => ({ thread: { id: p['threadId'] }, reasoningEffort: 'medium' }))
+      s.handlers.set('turn/start', () => ({ turn: { id: 'original-turn' } }))
+      s.handlers.set('turn/interrupt', () => HOLD)
+      s.handlers.set('turn/steer', p => ({ turnId: p['expectedTurnId'] }))
+    }, { callTimeoutMs: ms })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await adapter.resume({ ...cfg({ effort: 'medium' }), nativeRef: 'thr-1' })
+      await adapter.send('run-1', msg('First reply'))
+      const stopping = adapter.interrupt('run-1')
+      await vi.advanceTimersByTimeAsync(ms)
+      expect(await stopping).toMatchObject({ unfinished: true, shortfall: expect.stringMatching(/interrupt/) })
+      await expect(adapter.send('run-1', msg('Too soon'))).rejects.toBeInstanceOf(MessageNotDispatchedError)
+      server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'unrelated-turn' } } })
+      server().handlers.set('turn/interrupt', () => ({}))
+      await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+      expect(server().sent('turn/interrupt').map(m => m['params'])).toEqual([
+        { threadId: 'thr-1', turnId: 'original-turn' }, { threadId: 'thr-1', turnId: 'original-turn' },
+      ])
+      await adapter.send('run-1', msg('Deliberate reply'))
+      expect(server().sent('turn/steer').map(m => (m['params'] as Json)['expectedTurnId'])).toEqual(['unrelated-turn'])
+    } finally {
+      vi.useRealTimers()
+      await adapter.dispose()
+    }
   })
 
   it("a Stop while a resume sets the thread to the run's effort ends the resume: no session is added after it", async () => {
@@ -2585,6 +2882,50 @@ describe('CodexAdapter images', () => {
     server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
     await adapter.send('run-1', { text: 'next', images: [images[1]!] })
     expect((server().sent('turn/start')[1]!['params'] as Json)['input']).toEqual([local[1], { type: 'text', text: 'next', text_elements: [] }, ticketContext])
+  })
+
+  it.each(['turn/start', 'turn/steer'])('Stop keeps an image reply from reaching the RPC write for %s', async (pendingMethod) => {
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('turn/start', () => ({ turn: { id: 'fixture-turn' } }))
+      s.handlers.set('turn/steer', p => ({ turnId: p['expectedTurnId'] }))
+      s.handlers.set('turn/interrupt', () => ({}))
+    })
+    if (pendingMethod === 'turn/steer') await adapter.start(cfg(), msg('First'))
+    else await adapter.resume({ ...cfg(), nativeRef: 'thr-1' })
+    const firstTurns = pendingMethod === 'turn/steer' ? 1 : 0
+    const ready = deferred()
+    const write = deferred()
+    const call = adapter.call.bind(adapter)
+    const gate = vi.spyOn(adapter, 'call').mockImplementation(async <T>(method: string, params: unknown, beforeRequest?: () => void) => {
+      if (method === pendingMethod) {
+        ready.resolve()
+        await write.promise
+      }
+      return call<T>(method, params, beforeRequest)
+    })
+    const stop = new AbortController()
+    const onPromptDispatch = vi.fn()
+    const sending = adapter.send('run-1', { text: 'Stopped reply', images, onPromptDispatch }, stop.signal)
+    try {
+      await ready.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      write.resolve()
+      await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(onPromptDispatch).not.toHaveBeenCalled()
+      expect(server().sent('turn/start')).toHaveLength(firstTurns)
+      expect(server().sent('turn/steer')).toEqual([])
+      server().handlers.set('turn/start', () => ({ turn: { id: 'deliberate-turn' } }))
+      await adapter.send('run-1', { text: 'Deliberate reply', images: [images[1]!] })
+      expect(server().sent('turn/start')).toHaveLength(firstTurns + 1)
+      expect((server().sent('turn/start').at(-1)!['params'] as Json)['input']).toEqual([
+        local[1], { type: 'text', text: 'Deliberate reply', text_elements: [] }, ticketContext,
+      ])
+    } finally {
+      write.resolve()
+      gate.mockRestore()
+      await adapter.dispose()
+    }
   })
 
   it('queues the images on a thread another process holds', async () => {
@@ -3350,9 +3691,11 @@ describe('CodexAdapter skills and commands', () => {
     const stopped = expect(own).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await flush()
     stop.abort()
-    await adapter.interrupt('a')
+    const stopping = adapter.interrupt('a')
     await land()
+    await expect(stopping).resolves.toEqual({ unfinished: false })
     await stopped
+    expect(server().sent('turn/interrupt').map(m => m['params'])).toEqual([{ threadId: 'thr-1', turnId: 'turn-late' }])
     expect(server().sent('turn/steer')).toHaveLength(0)
     expect(server().sent('turn/start')).toHaveLength(1)
   })

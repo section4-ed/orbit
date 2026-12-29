@@ -14,7 +14,7 @@ import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '.
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
 import { assertCommandsOnPath, collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
-import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestChangedError, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
+import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, MessageNotDispatchedError, QUIT_MS, RequestChangedError, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { connectorHints } from './connectors'
@@ -321,6 +321,7 @@ const TIMED_METHODS = new Set([
   'thread/fork',
   'thread/resume',
   'turn/start',
+  'turn/interrupt',
   'turn/settings/update',
   'config/read',
   'turn/steer',
@@ -392,6 +393,19 @@ interface Landing {
   afloat?: Promise<void>
 }
 
+type StopTarget = { threadId: string } & ({ turnId: string } | { clientId: string })
+
+/** A dispatched turn/start whose reply or first notification can still identify the turn for Stop. */
+interface PendingStart {
+  clientId: string
+  identified: Promise<string | null>
+  identify(id: string | null): void
+  id?: string | null
+  stopping?: true
+  needsPromptMatch?: true
+  stopConfirmed?: true
+}
+
 interface Session {
   /** A resumed turn can complete without repeating the user item from the thread read. */
   resumedPrompt?: { identity: ReturnType<typeof turnIdentity>; hadFinal: boolean }
@@ -433,8 +447,11 @@ interface Session {
   resumeTurnLookup?: { cancel: AbortController; result: Promise<string | undefined> }
   /** A phone Stop awaiting its acknowledgement. Its events must not settle a successor. */
   guardedStop?: string
+  /** The exact turn Stop is interrupting or still needs to confirm. */
+  unconfirmedInterrupt?: string
   /** turn/start calls sent and not answered yet: the thread may have a turn running Orbit does not know of. */
   starting: number
+  pendingStart?: PendingStart
   /**
    * The prompts Orbit sent the thread (turn/start, turn/steer) and has not seen arrive, by client message id, with their
    * text: Orbit stores its own messages when it sends them, so a prompt that is none of these is another client's.
@@ -700,7 +717,9 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private rootsOwned = new Set<string>()
   /** Each run's thread/resume still out, so a second resume (live voice holding the thread) waits on it. */
-  private resuming = new Map<string, Promise<void>>()
+  private resuming = new Map<string, { done: Promise<void>; signal?: AbortSignal }>()
+  /** The shared server may still run a turn after our socket closes. Keep only its identity. */
+  private disconnectedStops = new Map<string, StopTarget>()
   /** How many starts and resumes wait before their run has a session (beforeSession), on a connection still being made, say. */
   private waitingBeforeSession = 0
   private requests = new Map<string, OpenRequest>()
@@ -1300,7 +1319,7 @@ export class CodexAdapter implements ProviderAdapter {
 
   private replaceIdleServer(conn: Connection, caller?: AbortSignal): void {
     for (const s of this.sessions.values()) {
-      if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive) return
+      if (s.activeTurnId || s.starting || s.pendingStart?.stopping || s.unconfirmedInterrupt || s.held || s.realtime || s.ownTurn || s.goalActive) return
       // A terminal can disconnect with its turn acknowledged before our turn/started arrives.
       if (s.terminalLandings) {
         for (const [turn, until] of s.terminalLandings) {
@@ -1475,8 +1494,13 @@ export class CodexAdapter implements ProviderAdapter {
   async send(runId: string, message: OutgoingMessage, signal?: AbortSignal, onNewTurn?: () => UserMessage): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
+    this.assertStillSending(session, signal)
     const command = message.command ? codexCommand(message.command) : null
     return command ? this.runCommand(session, command, signal, message.onPromptDispatch) : this.deliver(session, message, signal, onNewTurn)
+  }
+
+  private stopPending(session: Session): boolean {
+    return !!(session.pendingStart?.stopping || session.unconfirmedInterrupt || this.disconnectedStops.has(session.runId))
   }
 
   canSteer(runId: string, threadId: string, turnId: string): boolean {
@@ -1484,7 +1508,7 @@ export class CodexAdapter implements ProviderAdapter {
     const conn = this.conn
     return !!turnId && !!conn?.up && !conn.gone && !conn.rpc.closed && !conn.noSteer &&
       session?.threadId === threadId && this.threadToRun.get(threadId) === runId &&
-      !session.held && session.activeTurnId === turnId
+      !session.held && !this.stopPending(session) && session.activeTurnId === turnId
   }
 
   /** Sends mobile text into the named turn on its owning connection and returns its native acknowledgement. */
@@ -1551,7 +1575,7 @@ export class CodexAdapter implements ProviderAdapter {
       if (message.beforeWrite) throw new Error('The worker already has an active turn. Wait for it to finish.')
       try {
         const params = { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }
-        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', params, message.onPromptDispatch))
+        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', params, message.onPromptDispatch, undefined, signal))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -1693,6 +1717,9 @@ export class CodexAdapter implements ProviderAdapter {
   private assertStillSending(session: Session, signal?: AbortSignal): void {
     assertNotStopped(signal)
     if (this.sessions.get(session.runId) !== session) throw new Error(`The Codex session for run ${session.runId} ended before the message was sent`)
+    if (this.stopPending(session)) {
+      throw new MessageNotDispatchedError('Codex has not confirmed that the turn stopped. Stop again before sending another reply.')
+    }
   }
 
   /**
@@ -1829,11 +1856,20 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** Reuse a live session on the current server, and share any resume already in progress. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
+    assertNotStopped(signal)
     const refresh = this.refreshServer(signal)
     if (refresh) await refresh
     const pending = this.resuming.get(cfg.runId)
     if (pending) {
-      await pending
+      try {
+        await unlessAborted(pending.done, signal)
+      } catch (err) {
+        assertNotStopped(signal)
+        // Wait for the stopped resume to release its session before the new reply opens one.
+        if (!pending.signal?.aborted) throw err
+        return this.resume(cfg, signal, beforeResume)
+      }
+      assertNotStopped(signal)
       // The list this resume was given, which may be newer than the one the resume out was given; a foldersChanged
       // while that was out found no session to tell, so the thread gets it now.
       const session = this.sessions.get(cfg.runId)
@@ -1853,7 +1889,7 @@ export class CodexAdapter implements ProviderAdapter {
       return this.takeFolders(live, cfg)
     }
     const resumed = this.resumeThread(cfg, signal, beforeResume).finally(() => this.resuming.delete(cfg.runId))
-    this.resuming.set(cfg.runId, resumed)
+    this.resuming.set(cfg.runId, { done: resumed, signal })
     return resumed
   }
 
@@ -1872,7 +1908,7 @@ export class CodexAdapter implements ProviderAdapter {
             pending.session = this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
             pending.session.held = []
           })
-          await this.alignEffort(cfg, resumed.reasoningEffort)
+          await this.alignEffort(cfg, resumed.reasoningEffort, signal)
           return resumed
         },
         () => this.letGoLate(cfg.nativeRef, cfg.runId),
@@ -2025,7 +2061,8 @@ export class CodexAdapter implements ProviderAdapter {
       )
     }
     if (signal?.aborted) return 'none'
-    if (this.resuming.has(cfg.runId)) await this.resuming.get(cfg.runId)
+    const pending = this.resuming.get(cfg.runId)
+    if (pending) await pending.done
     if (signal?.aborted) return 'none'
     if (this.sessions.has(cfg.runId)) return 'attached'
     const stored = new Set(readStored(cfg.runId))
@@ -2096,6 +2133,45 @@ export class CodexAdapter implements ProviderAdapter {
     const response = await this.request(await this.connect(), 'thread/turns/list', params, undefined, signal) as ThreadTurnsListResponse
     const [turn] = response.data
     return turn?.status === 'inProgress' ? turn.id : undefined
+  }
+
+  /** A later turn can already be at the top. Bound each explicit retry to one page and one RPC time budget. */
+  private async findStopTarget(rpc: JsonRpcClient, target: StopTarget): Promise<Turn | undefined> {
+    const { threadId } = target
+    const ms = this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS
+    const deadline = Date.now() + ms
+    const params: ThreadTurnsListParams = { threadId, limit: 8, itemsView: 'notLoaded' }
+    const { data: turns } = await this.request(rpc, 'thread/turns/list', params, ms) as ThreadTurnsListResponse
+    if ('turnId' in target) return turns.find(turn => turn.id === target.turnId)
+    for (const turn of turns) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      const items: ThreadItemsListParams = { threadId, turnId: turn.id, limit: 8 }
+      const { data } = await this.request(rpc, 'thread/items/list', items, remaining) as ThreadItemsListResponse
+      const first = data.find(({ item }) => item.type === 'userMessage')
+      if (first?.turnId === turn.id && first.item.type === 'userMessage' && first.item.clientId === target.clientId) return turn
+    }
+  }
+
+  /** On retry the start's RPC reply may have expired. Confirm ownership from the turn's first prompt before stopping it. */
+  private async identifyPendingStart(session: Session, pending: PendingStart): Promise<void> {
+    const conn = this.conn
+    if (!conn?.up || conn.gone) return
+    const { threadId } = session
+    const current = () => this.conn === conn && this.sessions.get(session.runId) === session &&
+      session.pendingStart === pending && pending.id === undefined
+    try {
+      const turn = await this.findStopTarget(conn.rpc, { threadId, clientId: pending.clientId })
+      if (!turn || !current()) return
+      if (turn.status === 'completed' || turn.status === 'failed' || turn.status === 'interrupted') {
+        pending.stopConfirmed = true
+        this.abandonTurn(session, turn.id)
+      }
+      pending.identify(turn.id)
+      this.landed(threadId)
+    } catch (err) {
+      console.warn(`[orbit] could not identify the starting turn for codex run ${session.runId}: ${errorMessage(err)}`)
+    }
   }
 
   /** A loaded thread can keep its old reviewer on resume, including for turns Codex starts itself. */
@@ -2211,6 +2287,20 @@ export class CodexAdapter implements ProviderAdapter {
     if (!s.endsWithOrbit) void this.watch(this.watchTitles())
   }
 
+  private observePendingStart(session: Session, turn: Turn): PendingStart | undefined {
+    const pending = session.pendingStart
+    if (!pending || session.interruptedTurns.has(turn.id) && pending.id !== turn.id) return
+    if (pending.id !== undefined) return pending.id === turn.id ? pending : undefined
+    const firstPrompt = turn.items?.find(item => item.type === 'userMessage')
+    const clientId = firstPrompt?.type === 'userMessage' ? firstPrompt.clientId : null
+    const shared = session.goalActive || session.realtime || session.ownTurn || this.terminalThreads.has(session.threadId)
+    if (clientId != null || pending.needsPromptMatch || shared) {
+      if (clientId !== pending.clientId) return
+    }
+    pending.identify(turn.id)
+    return pending
+  }
+
   /**
    * Starts the watcher unless it runs; true once one runs that passed its launcher check. One that cannot start costs
    * only its notifications and the idle server's stop: the turns run on, and the next launch reattaches them.
@@ -2312,12 +2402,35 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async interrupt(runId: string, retry?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
     const session = this.sessions.get(runId)
+    const lost = this.disconnectedStops.get(runId)
+    if (lost) {
+      const uncertain = { shortfall: 'Codex has not confirmed the previous turn stopped after reconnecting. Stop again to retry.', unfinished: true }
+      if ((retry?.nativeRef ?? session?.threadId) !== lost.threadId) return uncertain
+      const goal = await this.settleGoalAway(lost.threadId)
+      try {
+        const rpc = await this.connect()
+        const turn = await this.findStopTarget(rpc, lost)
+        if (!turn || this.disconnectedStops.get(runId) !== lost) return uncertain
+        if (turn.status === 'inProgress') {
+          await this.request(rpc, 'turn/interrupt', { threadId: lost.threadId, turnId: turn.id } satisfies TurnInterruptParams,
+            this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
+        } else if (turn.status !== 'completed' && turn.status !== 'interrupted' && turn.status !== 'failed') return uncertain
+        if (session && session === this.sessions.get(runId)) this.abandonTurn(session, turn.id)
+        this.disconnectedStops.delete(runId)
+        return goal
+      } catch {
+        return uncertain
+      }
+    }
     if (!session) {
       // A start or resume still waiting has already ended: the Stop aborted its send (beforeSession).
       return retry ? this.settleGoalAway(retry.nativeRef) : undefined
     }
-    let turnId = session.activeTurnId
+    let turnId = session.unconfirmedInterrupt ?? session.activeTurnId
     let unknownTurn = false
+    const pending = session.pendingStart
+    const retryStart = pending?.needsPromptMatch && pending.id === undefined
+    if (pending) pending.stopping = true
     const lookup = session.resumeTurnLookup
     if (lookup) {
       delete session.resumeTurnLookup
@@ -2342,33 +2455,61 @@ export class CodexAdapter implements ProviderAdapter {
         turnId ??= session.activeTurnId
       }
     }
-    if (turnId) {
-      session.interruptedTurns.add(turnId)
-      this.opts.mcpProgress?.clear(runId)
-      session.activeTurnId = null
-    }
-    this.dropRequests(runId)
-    // Sent ahead of the interrupt (both wait on the same connection, so the pause is written first), then waited on.
+    // Pause an active goal before interrupting, including while waiting for a dispatched start to identify its turn.
     const paused = session.goalActive ? this.pauseGoal(session) : undefined
+    if (pending) {
+      if (retryStart) await this.identifyPendingStart(session, pending)
+      else await waitAtMost(pending.identified, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
+      if (pending.id === undefined || this.sessions.get(runId) !== session) {
+        // After an unidentified Stop, a later bare notification could belong to a different turn.
+        if (pending.id === undefined) pending.needsPromptMatch = true
+        await paused
+        return { shortfall: 'Codex did not confirm which turn started. It may still be running. Stop again to retry.', unfinished: true }
+      }
+      if (pending.id && session.finishedTurns.has(pending.id)) pending.stopConfirmed = true
+      turnId = pending.stopConfirmed ? null : pending.id
+    }
+    if (turnId && session.finishedTurns.has(turnId)) turnId = null
+    if (turnId) {
+      session.unconfirmedInterrupt = turnId
+      this.abandonTurn(session, turnId)
+    } else if (!session.activeTurnId) {
+      this.dropRequests(runId)
+    }
     if (turnId) {
       const params: TurnInterruptParams = { threadId: session.threadId, turnId }
-      // Best effort once the local turn is abandoned: the supervisor must still mark the run interrupted, so a
-      // failed call is logged, not thrown (Claude does the same with an unacknowledged interrupt).
       try {
-        await this.call('turn/interrupt', params)
+        await this.call('turn/interrupt', params, () => {
+          if (this.sessions.get(runId) !== session) throw new Error('The Codex connection changed during Stop')
+        })
+        if (pending?.id === turnId) pending.stopConfirmed = true
+        if (session.unconfirmedInterrupt === turnId) delete session.unconfirmedInterrupt
       } catch (err) {
-        console.warn(`[orbit] codex turn/interrupt for run ${runId} failed: ${(err as Error).message}`)
+        console.warn(`[orbit] codex turn/interrupt for run ${runId} failed: ${errorMessage(err)}`)
       }
     }
     const shortfall = await paused
+    if (session.unconfirmedInterrupt) {
+      return { shortfall: shortfall || 'Codex did not confirm the interrupt. The turn may still be running. Stop again to retry.', unfinished: true }
+    }
+    if (pending && session.pendingStart === pending) delete session.pendingStart
     if (unknownTurn && !turnId) return { shortfall: 'Codex could not identify the running turn. It may still be running.', unfinished: true }
     return { ...(shortfall ? { shortfall } : {}), unfinished: session.goalActive }
+  }
+
+  private abandonTurn(session: Session, turnId: string): void {
+    session.interruptedTurns.add(turnId)
+    if (session.activeTurnId === turnId) {
+      this.opts.mcpProgress?.clear(session.runId)
+      session.activeTurnId = null
+    }
+    this.dropRequests(session.runId, turnId)
   }
 
   currentStopTurn(runId: string, nativeRef: string): string | undefined {
     const session = this.sessions.get(runId)
     const conn = this.conn
-    if (session?.threadId !== nativeRef || !session.activeTurnId || session.held || session.goalActive || session.guardedStop ||
+    if (session?.threadId !== nativeRef || !session.activeTurnId || session.held || session.goalActive || session.guardedStop || this.stopPending(session) ||
         this.threadToRun.get(nativeRef) !== runId || !conn?.up || conn.gone || conn.rpc.closed) return
     return session.activeTurnId
   }
@@ -2400,7 +2541,7 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private goalSettled(session: Session): void {
     session.goalActive = false
-    this.emit(session.runId, { type: 'stop.settled' })
+    if (!this.stopPending(session)) this.emit(session.runId, { type: 'stop.settled' })
   }
 
   /**
@@ -2668,12 +2809,13 @@ export class CodexAdapter implements ProviderAdapter {
    * it only timed out (it may still land, landing).
    */
   private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams,
-    beforeWrite?: () => void, clientUserMessageId = uuidV7(),
+    beforeWrite?: () => void, clientUserMessageId = uuidV7(), signal?: AbortSignal,
   ): Promise<T> {
     session.sentIds.set(clientUserMessageId, promptText(params.input))
     try {
       const request = { ...params, clientUserMessageId }
       return await this.call<T>(method, request, () => {
+        this.assertStillSending(session, signal)
         // The user can revoke ticket access while the connection is opening.
         if (session.tools !== 'none' && (this.opts.trackerGuidance || session.reviewer === 'auto_review')) {
           request.input = [...params.input, this.trackerContext(session.threadId, session.runId)]
@@ -2853,7 +2995,9 @@ export class CodexAdapter implements ProviderAdapter {
     if (tier) session.tier = tier
     this.turnStarts++
     session.starting++
-    let turn: TurnStartResponse['turn']
+    const dispatched: { start?: PendingStart } = {}
+    const clientId = requestId ?? uuidV7()
+    let turn: TurnStartResponse['turn'] | undefined
     try {
       // A pending settings change can roll back while call() connects. Compare the actual request before
       // the delivery guard records dispatch, even if the stored settings have already returned to the approved ones.
@@ -2862,13 +3006,34 @@ export class CodexAdapter implements ProviderAdapter {
           throw new DeliveryCancelledError('The model or reasoning effort changed while preparing this turn.')
         beforeWrite()
       })
-      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, guard ?? message.onPromptDispatch, requestId))
+      const beforeDispatch = () => {
+        (guard ?? message.onPromptDispatch)?.()
+        let resolve!: (id: string | null) => void
+        const identified = new Promise<string | null>(r => (resolve = r))
+        const start: PendingStart = { clientId, identified, identify: id => {
+          if (start.id !== undefined) return
+          start.id = id
+          resolve(id)
+        } }
+        dispatched.start = session.pendingStart = start
+      }
+      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, beforeDispatch, clientId, signal))
+      const pending = dispatched.start
+      pending?.identify(turn.id)
+      if (pending && !pending.stopping && session.pendingStart === pending) delete session.pendingStart
     } catch (err) {
-      // Not sent: the thread keeps its tier, and the change waits for the next turn. Its roots may have landed (a
-      // turn/start that timed out), so they are named again whatever the run's list is by then.
-      if (session.tier === tier) session.tier = before
-      if (newExtras) this.rootsUnknown(session, send)
-      throw err
+      // An explicit rejection settles the start. A timeout leaves a dispatched start ambiguous until Codex names it.
+      const pending = dispatched.start
+      if (pending && (err instanceof JsonRpcError || err instanceof WriterHeldError)) {
+        pending.identify(null)
+        if (!pending.stopping && session.pendingStart === pending) delete session.pendingStart
+      }
+      // A confirmed Stop already proves this exact turn received the prompt. Its missing start reply cannot fail a successor.
+      if (!(err instanceof CallTimeoutError && pending?.stopConfirmed)) {
+        if (session.tier === tier) session.tier = before
+        if (newExtras) this.rootsUnknown(session, send)
+        throw err
+      }
     } finally {
       this.turnStarts--
       session.starting--
@@ -2876,12 +3041,12 @@ export class CodexAdapter implements ProviderAdapter {
     if (session.nextTier === tier) session.nextTier = null
     if (newExtras) this.rootsGiven(session, newExtras, send)
     // Notifications can outrun this response; never revive a turn that already ended.
-    if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
+    if (turn && !session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
   }
 
-  private dropRequests(runId: string): void {
+  private dropRequests(runId: string, turnId?: string): void {
     for (const [key, req] of this.requests) {
-      if (req.runId !== runId) continue
+      if (req.runId !== runId || (turnId !== undefined && req.params['turnId'] !== turnId)) continue
       this.requests.delete(key)
       if (req.connector && req.conn.requestKeys.get(req.rpcId)?.request === req) req.conn.requestKeys.delete(req.rpcId)
     }
@@ -3018,6 +3183,12 @@ export class CodexAdapter implements ProviderAdapter {
     const waiting = new Set([...this.requests.values()].map((r) => r.runId))
     const active = [...this.sessions.values()].filter((s) => s.activeTurnId !== null || waiting.has(s.runId))
     const voiced = [...this.sessions.values()].filter((s) => s.realtime)
+    for (const { runId, threadId, unconfirmedInterrupt, pendingStart } of this.sessions.values()) {
+      if (unconfirmedInterrupt) this.disconnectedStops.set(runId, { threadId, turnId: unconfirmedInterrupt })
+      else if (pendingStart?.stopping && !pendingStart.stopConfirmed && pendingStart.id !== null) {
+        this.disconnectedStops.set(runId, pendingStart.id ? { threadId, turnId: pendingStart.id } : { threadId, clientId: pendingStart.clientId })
+      }
+    }
     this.clearSessions()
     for (const s of active) this.emit(s.runId, { type: 'run.failed', message })
     for (const s of voiced) this.emitRealtime(s.runId, { type: 'error', message })
@@ -3133,7 +3304,10 @@ export class CodexAdapter implements ProviderAdapter {
         this.landed(n.params.threadId)
         const s = this.route(n.params.threadId, n.params.turn.id)
         if (!s) return
-        if (!s.finishedTurns.has(n.params.turn.id)) this.setActiveTurn(s, n.params.turn.id)
+        if (!s.finishedTurns.has(n.params.turn.id)) {
+          this.observePendingStart(s, n.params.turn)
+          this.setActiveTurn(s, n.params.turn.id)
+        }
         // A turn a reattach's replay already showed (its start arrived while the thread was read).
         if (s.seen?.has(n.params.turn.id)) return
         this.emit(s.runId, turnStarted(n.params.turn.id))
@@ -3149,6 +3323,18 @@ export class CodexAdapter implements ProviderAdapter {
         const ended = finished?.has(turn.id) === true
         finished?.add(turn.id)
         const live = runId ? this.sessions.get(runId) : undefined
+        const pending = live && !ended ? this.observePendingStart(live, turn) : undefined
+        let stopSettled = false
+        if (live && pending?.stopping) {
+          pending.stopConfirmed = true
+          delete live.pendingStart
+          stopSettled = true
+        }
+        if (live?.unconfirmedInterrupt === turn.id) {
+          delete live.unconfirmedInterrupt
+          stopSettled = true
+        }
+        if (live && stopSettled && !live.goalActive && !this.stopPending(live)) this.emit(live.runId, { type: 'stop.settled' })
         const s = this.route(threadId, turn.id)
         if (s?.activeTurnId === turn.id) {
           this.opts.mcpProgress?.clear(s.runId)

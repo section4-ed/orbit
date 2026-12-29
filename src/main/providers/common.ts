@@ -3,10 +3,12 @@ import { accessSync, closeSync, constants, fstatSync, openSync, readSync, statSy
 import { delimiter, isAbsolute, join } from 'node:path'
 import { lineSplitter } from '../lines'
 import { isMissing } from '../fsErrors'
+import { unlessAborted } from '../timeout'
 import type { Readable, Writable } from 'node:stream'
 import type { ReportedCommand } from '../../shared/commands'
 import { isRecord } from '../../shared/guards'
 import type { NormalizedEvent } from './types'
+import { assertNotStopped } from './types'
 
 /** The slice of a child process an adapter uses; tests supply a fake. */
 export interface ChildLike {
@@ -28,6 +30,16 @@ export interface ChildLike {
 export const STDERR_TAIL = 20
 /** At most one heartbeat per run in this window. */
 export const HEARTBEAT_MS = 1000
+
+/** Stop releases the send while preparation is pending, even if the underlying read cannot be cancelled. */
+export async function prepareUntilStopped<T>(prepare: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  assertNotStopped(signal)
+  try {
+    return await unlessAborted(prepare(), signal)
+  } finally {
+    assertNotStopped(signal)
+  }
+}
 
 /**
  * Keeps the last `max` non-blank lines of a stream, live: the returned array fills as the stream writes. A final

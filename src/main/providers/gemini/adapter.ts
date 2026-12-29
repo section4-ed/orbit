@@ -9,7 +9,7 @@ import { GEMINI_PERMISSION_METHOD, geminiOption } from '../../../shared/pendingP
 import { acpEditPath } from '../../../shared/toolTarget'
 import { loadAttachments } from '../../attachments'
 import { unlessAborted, withDeadline } from '../../timeout'
-import { assertCommandsOnPath, collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import { assertCommandsOnPath, collectStderr, EventHub, prepareUntilStopped, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
@@ -292,7 +292,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private sessions = new Map<string, Session>()
   private sessionToRun = new Map<string, string>()
   /** Each run's session/resume still out, so a second resume waits on it rather than sending another. */
-  private resuming = new Map<string, Promise<void>>()
+  private resuming = new Map<string, { done: Promise<void>; signal?: AbortSignal }>()
   /**
    * How many times each run's prepared messages were dropped (a refused prompt or tool-less session: they were meant
    * for the turn that failed; stop(): the session is let go, as Tasks does on a timeout or quit). A message being
@@ -394,20 +394,22 @@ export class GeminiAdapter implements ProviderAdapter {
    * with an older list than `cfg`'s, so once it is done this resume is judged again, and moves the session if so.
    */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
+    assertNotStopped(signal)
     this.leaveStale(cfg.runId, cfg.nativeRef, cfg)
     if (this.sessions.has(cfg.runId)) return
     const pending = this.resuming.get(cfg.runId)
     if (pending) {
       try {
-        await unlessAborted(pending, signal)
+        await unlessAborted(pending.done, signal)
       } catch (err) {
         assertNotStopped(signal)
-        throw err
+        // A new reply after Stop may arrive before the old resume releases its entry.
+        if (!pending.signal?.aborted) throw err
       }
       return this.resume(cfg, signal, beforeResume)
     }
     const resumed = this.resumeSession(cfg, signal, beforeResume).finally(() => this.resuming.delete(cfg.runId))
-    this.resuming.set(cfg.runId, resumed)
+    this.resuming.set(cfg.runId, { done: resumed, signal })
     return resumed
   }
 
@@ -453,12 +455,13 @@ export class GeminiAdapter implements ProviderAdapter {
     for (;;) {
       const conn = await this.holdChild(kindOf(cfg), signal)
       try {
+        const params = await prepareUntilStopped(() => this.sessionParams(cfg), signal)
+        assertNotStopped(signal)
         // Judged on this resume's own report: a fresh guard, before agy can report (a failure already recorded sticks).
         if (conn.kind === 'none') {
           conn.guards.get(cfg.nativeRef)?.assert()
           conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
         }
-        const params = await this.sessionParams(cfg)
         beforeResume?.()
         // Written before the call: agy may load the session with this list even when the answer fails or times out, so
         // a later list without one of these folders moves the session to a new child (leaveStale).
@@ -624,7 +627,7 @@ export class GeminiAdapter implements ProviderAdapter {
     // session it opens is the one forgotten.
     this.dropPrepared(runId)
     await this.interrupt(runId)
-    await this.resuming.get(runId)?.catch(() => {})
+    await this.resuming.get(runId)?.done.catch(() => {})
     const session = this.sessions.get(runId)
     if (session) this.forget(session)
   }
@@ -853,10 +856,11 @@ export class GeminiAdapter implements ProviderAdapter {
   private preparePrompt(session: Session, message: OutgoingMessage, mark: number, signal?: AbortSignal): Promise<void> {
     return this.inOrder(session, async () => {
       this.assertPromptCurrent(session, mark, signal)
-      const prompt = await promptBlocks(message)
+      const prompt = await prepareUntilStopped(() => promptBlocks(message), signal)
+      this.assertPromptCurrent(session, mark, signal)
       // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
       const folder = skillsFolder(session.cfg)
-      if (folder !== null) await this.opts.injectSkills(folder)
+      if (folder !== null) await prepareUntilStopped(() => this.opts.injectSkills(folder), signal)
       this.assertPromptCurrent(session, mark, signal)
       const drained = await this.drained(session)
       this.assertPromptCurrent(session, mark, signal)

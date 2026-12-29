@@ -149,10 +149,14 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Connector discovery uses the requesting session only and starts no new provider process. Changes to the provider
   inventory add no Orbit startup text or ordinary follow-up reads (`tests/main/sessionTools/connectorDiscovery.test.ts`,
   `tests/main/providers/codex.connectors.test.ts`, `tests/main/providers/claude.connectors.test.ts`).
+  “Stop retries a late start” in `tests/main/providers/codex.test.ts` counts one page of up to eight recent
+  turns and at most eight items per turn, stopping on the first matching prompt ID. A known turn skips item reads.
   Message search indexes new messages with their events. The initial fill pauses while hidden and resumes at its
   saved position. Fully indexed queries read only displayed excerpts. Short words are checked in cancellable
   batches of candidates (tests/main/outside/sessionSearch.test.ts).
-  Folder search intersects postings with run membership. Palette ranking and excerpt reads yield between
+  Folder search intersects postings with run membership. “Walks older short runs forward” in
+  `tests/main/outside/sessionSearch.test.ts` checks the forward intersection plan and counts candidate
+  rows and decoded messages with 50,000 newer matches elsewhere. Palette ranking and excerpt reads yield between
   batches. “Drops title and excerpt hits that leave the folder while search yields” counts one indexed
   membership check per finalist. Hours selects recent records before grouping. Count candidates, excerpts and reads in
   `tests/main/outside/sessionSearch.test.ts`, `tests/main/ipc.test.ts` and `tests/main/store/agentTurns.test.ts`.

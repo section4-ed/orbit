@@ -380,22 +380,24 @@ struct ExploreThread: View {
 
     private func fetch(_ selected: Tab) async {
         let version = revision
-        let valid = { self.current && self.tab == selected && self.revision == version }
+        let valid: @MainActor @Sendable () -> Bool = {
+            self.current && self.tab == selected && self.revision == version
+        }
         switch selected {
         case .links: break
         case .history:
             await history.load(current: valid) {
                 try await device.mobileRead(Request(action: "explore", session: route.session, text: "history",
-                                                    generation: historyPages.last ?? nil))
+                                                    generation: historyPages.last ?? nil), current: valid)
             }
         case .activity:
             await activity.load(current: valid) {
-                try await device.mobileRead(Request(action: "explore", session: route.session, text: "activity"))
+                try await device.mobileRead(Request(action: "explore", session: route.session, text: "activity"), current: valid)
             }
         case .files:
             await files.load(current: valid) {
                 try await device.mobileRead(Request(action: "explore", session: route.session, text: "files",
-                                                    generation: filePages.last ?? nil))
+                                                    generation: filePages.last ?? nil), current: valid)
             }
         }
     }
@@ -441,9 +443,13 @@ private struct ExploreFilePreview: View {
         .foregroundStyle(theme.primary).tint(theme.accent)
         .preferredColorScheme(theme.scheme)
         .task(id: revision) {
-            await read.load(current: { device.online && device.threadID.map { Data($0.utf8) } == route.id }) {
+            let version = revision
+            let valid: @MainActor @Sendable () -> Bool = {
+                self.revision == version && self.device.online && self.device.threadID.map { Data($0.utf8) } == self.route.id
+            }
+            await read.load(current: valid) {
                 try await device.mobileRead(Request(action: "explore", session: route.session, text: "preview",
-                                                    generation: file.previewID))
+                                                    generation: file.previewID), current: valid)
             }
         }
     }

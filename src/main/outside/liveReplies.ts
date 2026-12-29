@@ -136,11 +136,14 @@ export function liveReplies(deps: LiveRepliesDeps): {
           const holder = snap.holders.get(nativeRef) ?? null
           return {
             jobId: backgroundJob(holder),
-            deliver: async (message) => {
+            deliver: async (message, check) => {
               // Before posting: the CLI records this process as the reply's verified sender, and the text it posts
               // (inboxText, images as their paths) is Orbit's.
-              rememberPost(inboxText(message))
-              return deliverToClaude({}, holder, await claudeTranscriptPath(nativeRef), message)
+              const beforePost = () => {
+                check?.()
+                rememberPost(inboxText(message))
+              }
+              return deliverToClaude({ beforePost }, holder, await claudeTranscriptPath(nativeRef), message)
             },
           }
         },

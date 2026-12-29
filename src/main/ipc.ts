@@ -52,7 +52,7 @@ import { discover } from './previews'
 import { readReplyDraft, replaceReplyDraft, reserveReplyDraft, saveReplyDraft } from './store/replyDrafts'
 import { ThreadUpdates } from '../shared/threadUpdates'
 import { SCRATCH, sessionFromKey, sessionKey as threadKey, type SessionRef } from '../shared/thread'
-import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
+import { acceptMessage, discardAttachments, isRecorded, sendOrDiscard } from './attachments'
 import { mentioned, type UserMessage } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
@@ -637,13 +637,37 @@ export function registerIpc(
     return supervisor.answer(pendingId, answer)
   })
 
+  async function acceptReply(text: unknown, images: unknown, preparing?: ReturnType<RunSupervisor['preparingReply']>) {
+    preparing?.check()
+    const saving = acceptMessage(text, images)
+    try {
+      // Free the draft immediately. A cancelled write still owns its files until it settles.
+      return await unlessAborted(saving, preparing?.signal, () => {
+        void saving.then(message => discardAttachments(message.images), () => {})
+      })
+    } catch (err) {
+      preparing?.check()
+      throw err
+    }
+  }
+
   // A writer-held refusal, a Stop's once the run recorded the message, and a dot's failed send come after the record, so
   // its images stay with it.
   handle('orbit:runs:continue', (_e, runId: string, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
     const picked = pickedCommand(command)
-    const message = await acceptMessage(text, images)
-    if (await answeredTyped(runId, message, picked)) return
-    return sendOrDiscard(message, async () => supervisor.continueRun(runId, await typed({ runId }, message, picked)), isRecorded)
+    const preparing = supervisor.preparingReply(runId)
+    try {
+      const message = await acceptReply(text, images, preparing)
+      return await sendOrDiscard(message, async () => {
+        preparing.check()
+        if (await answeredTyped(runId, message, picked)) return
+        const reply = await typed({ runId }, message, picked)
+        preparing.check()
+        return supervisor.continueRun(runId, reply)
+      }, isRecorded)
+    } finally {
+      preparing.done()
+    }
   }))
   handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
   handle('orbit:runs:setFast', (_e, runId: unknown, fast: unknown) => {
@@ -1303,18 +1327,23 @@ export function registerIpc(
     const revision = rawRevision === undefined ? undefined : id(rawRevision, 'draft revision', 64)
     const release = revision && from.type === 'run' ? reserveReplyDraft(db, from, revision, text, true) : undefined
     if (revision && !release) throw new Error('The saved reply changed or is already sending. Check the draft before sending again.')
+    const preparing = from.type === 'run' ? supervisor.preparingReply(from.id) : undefined
     try {
       refuseReplyEarly(sessions, from, expectedNativeRef)
       const picked = pickedCommand(command)
-      const message = await acceptMessage(text, images)
+      const message = await acceptReply(text, images, preparing)
       const recorded = (err: unknown) => err instanceof RecordedReplyError
       const result = await sendOrDiscard(
         message,
         async () => {
+          preparing?.check()
           const resolved = from.type === 'outside' ? null : resolveSession(db, from, expectedNativeRef)
           if (await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
           const reply = await typed({ session: from }, message, picked)
-          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true, expectedNativeRef, revision)
+          const send = (carried: ShellRun[]) => {
+            preparing?.check()
+            return replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true, expectedNativeRef, revision, preparing?.check)
+          }
           return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
         },
         recorded,
@@ -1323,6 +1352,7 @@ export function registerIpc(
       const clearedRevision = replaceReplyDraft(db, from, revision, '', replyDraftChanged)
       return clearedRevision ? { ...result, clearedRevision } : result
     } finally {
+      preparing?.done()
       release?.()
       if (from.type === 'outside') {
         // A reply may have filed the session even on failure, moving its children between parents.

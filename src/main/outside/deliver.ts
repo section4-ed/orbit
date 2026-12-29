@@ -55,7 +55,7 @@ export function inboxText(message: UserMessage): string {
 }
 
 /** Writes one line to a Unix socket and closes it; rejects when it cannot connect or write within the timeout. */
-export function postToInbox(socketPath: string, line: string, timeoutMs = POST_TIMEOUT_MS): Promise<void> {
+export function postToInbox(socketPath: string, line: string, timeoutMs = POST_TIMEOUT_MS, beforeWrite?: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)
     const fail = (err: Error) => {
@@ -64,7 +64,15 @@ export function postToInbox(socketPath: string, line: string, timeoutMs = POST_T
     }
     socket.setTimeout(timeoutMs, () => fail(new Error('timed out')))
     socket.once('error', fail)
-    socket.once('connect', () => socket.end(line, () => resolve()))
+    socket.once('connect', () => {
+      try {
+        beforeWrite?.()
+        socket.end(line, () => resolve())
+      } catch (err) {
+        socket.destroy()
+        reject(err)
+      }
+    })
   })
 }
 
@@ -154,6 +162,7 @@ export async function awaitTurn(
 }
 
 export interface ClaudeDeliveryDeps {
+  beforePost?: () => void
   post?: (socketPath: string, line: string) => Promise<void>
   confirmMs?: number
   /** How long a reply the CLI queued is waited for from then (QUEUED_CONFIRM_MS). */
@@ -186,6 +195,10 @@ export async function deliverToClaude(
   if (refusal) throw new DeliveryError(refusal)
   if (!recordPath) throw new DeliveryError('the session has no record to confirm the turn in')
   const offset = await recordEnd(recordPath)
-  await (deps.post ?? postToInbox)(holder!.socketPath!, inboxLine(holder!.sessionId, text))
+  const line = inboxLine(holder!.sessionId, text)
+  if (deps.post) {
+    deps.beforePost?.()
+    await deps.post(holder!.socketPath!, line)
+  } else await postToInbox(holder!.socketPath!, line, POST_TIMEOUT_MS, deps.beforePost)
   return { seen: awaitTurn(recordPath, offset, text, deps.confirmMs ?? DELIVER_CONFIRM_MS, deps).catch(() => false) }
 }

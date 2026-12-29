@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { loadAttachments } from '../../../src/main/attachments'
 import { FILES_TOO_LARGE, type StoredAttachment } from '../../../src/shared/attachments'
 import { SPEED_WAITS } from '../../../src/shared/models'
 import type { BackgroundJob } from '../../../src/shared/types'
@@ -20,6 +21,11 @@ import { msg } from '../helpers'
 import { deferred } from '../../deferred'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { useTempOrbitHome } from '../../processes'
+
+vi.mock('../../../src/main/attachments', async (original) => {
+  const actual = await original<typeof import('../../../src/main/attachments')>()
+  return { ...actual, loadAttachments: vi.fn(actual.loadAttachments) }
+})
 
 useTempOrbitHome()
 
@@ -1172,13 +1178,13 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       // Sent while the restricted child runs: the supervisor's gate is closed, so their signals come aborted.
       const stop = new AbortController()
       stop.abort()
-      const sent = adapter.send('run-1', msg('next'), stop.signal)
-      const voice = adapter.resume({ ...cfg(), nativeRef: SESSION }, stop.signal)
+      const sent = expect(adapter.send('run-1', msg('next'), stop.signal)).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      const voice = expect(adapter.resume({ ...cfg(), nativeRef: SESSION }, stop.signal)).rejects.toBeInstanceOf(StoppedBeforeSendError)
       cancelled = true
       cancelTurnEnds(stopper)
       expect((await stopped)?.shortfall).toBeUndefined()
-      await expect(sent).rejects.toBeInstanceOf(StoppedBeforeSendError)
-      await expect(voice).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      await sent
+      await voice
       expect(stopper.killed).toBe(true)
       expect(spawned).toHaveLength(2)
       await adapter.send('run-1', msg('next'))
@@ -1213,9 +1219,12 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       cancelled = true
       cancelTurnEnds(spawned[0]!.child)
       expect((await stopped)?.shortfall).toBeUndefined()
-      // Once the Stop is over, a resume starts the session's child as usual.
+      // Once the Stop is over, a deliberate reply reaches the session's child.
       await adapter.resume(run)
       expect(spawned).toHaveLength(2)
+      expect(spawned[1]!.child.userMessages).toEqual([])
+      await adapter.send(run.runId, msg('Deliberate reply'))
+      expect(spawned[1]!.child.userMessages).toEqual([userMessage('Deliberate reply')])
       await adapter.stop('run-1')
     })
 
@@ -2170,6 +2179,37 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   })
 })
 
+describe('ClaudeAdapter resume', () => {
+  it('Stop takes precedence over a late resume preparation error and the next reply goes out', async () => {
+    const preparing = deferred()
+    const skills = deferred<Awaited<ReturnType<typeof noSkills>>>()
+    const { adapter, spawned, child } = setup('two-turns', {}, {}, {
+      injectSkills: vi.fn(noSkills).mockImplementationOnce(() => {
+        preparing.resolve()
+        return skills.promise
+      }),
+    })
+    const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
+    const stop = new AbortController()
+    const sending = adapter.resume(run, stop.signal).then(() => adapter.send(run.runId, msg('Stopped reply'), stop.signal))
+    const result = sending.then(() => undefined, (err: unknown) => err)
+    try {
+      await preparing.promise
+      stop.abort()
+      await adapter.interrupt(run.runId)
+      expect(spawned).toEqual([])
+      await adapter.resume(run)
+      await adapter.send(run.runId, msg('Deliberate reply'))
+    } finally {
+      skills.reject(new Error('Synthetic preparation error'))
+      await adapter.dispose()
+    }
+    expect(await result).toBeInstanceOf(StoppedBeforeSendError)
+    expect(spawned).toHaveLength(1)
+    expect(child().userMessages).toEqual([userMessage('Deliberate reply')])
+  })
+})
+
 describe('ClaudeAdapter images', () => {
   // A 1x1 PNG and a few JPEG bytes, as saved under the attachments folder.
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
@@ -2240,6 +2280,39 @@ describe('ClaudeAdapter images', () => {
     await waitFor(() => types().includes('turn.completed'))
     await expect(adapter.send('run-1', { text: 'Again', images: missing })).rejects.toThrow('An attached file could not be read')
     expect(child().userMessages).toHaveLength(1)
+  })
+
+  it.each([false, true])('Stop refuses a reply during image loading, even if the read fails later (%s)', async (readFails) => {
+    const { adapter, child, waitFor, types } = setup('two-turns')
+    await adapter.start(cfg(), msg('First'))
+    await waitFor(() => types().includes('turn.completed'))
+    const reading = deferred()
+    const read = deferred<Awaited<ReturnType<typeof loadAttachments>>>()
+    vi.mocked(loadAttachments).mockImplementationOnce(() => {
+      reading.resolve()
+      return read.promise
+    })
+    const stop = new AbortController()
+    const onPromptDispatch = vi.fn()
+    const result = vi.fn()
+    const sending = adapter.send('run-1', { text: 'Stopped reply', images, onPromptDispatch }, stop.signal).then(result, result)
+    try {
+      await reading.promise
+      stop.abort()
+      await adapter.interrupt('run-1')
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(result).toHaveBeenCalledExactlyOnceWith(expect.any(StoppedBeforeSendError))
+      expect(child().userMessages).toEqual([userMessage('First')])
+      await adapter.send('run-1', msg('Deliberate reply'))
+    } finally {
+      if (readFails) read.reject(new Error('Synthetic image read error'))
+      else read.resolve([{ mediaType: 'image/png', data: PNG.toString('base64') }])
+      await sending
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await adapter.dispose()
+    }
+    expect(onPromptDispatch).not.toHaveBeenCalled()
+    expect(child().userMessages).toEqual([userMessage('First'), userMessage('Deliberate reply')])
   })
 
   it('a saved PDF goes as a document block read from disk, titled with the name it was attached under', async () => {

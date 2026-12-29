@@ -135,8 +135,14 @@ interface MessageMatch { id: number; excerpt: Excerpt }
 const GLOBAL_POSTINGS = `SELECT f.rowid AS id, e.run_id AS run FROM message_search_fts f
   CROSS JOIN events e ON e.rowid = f.rowid
   WHERE message_search_fts MATCH ? AND f.rowid < ? ORDER BY f.rowid DESC LIMIT ?`
-const RUN_POSTINGS = `SELECT rowid AS id FROM message_search_fts
-  WHERE message_search_fts MATCH ? AND rowid < ? AND rowid > ? ORDER BY rowid DESC LIMIT ?`
+const RUN_MATCHES = `SELECT rowid AS id FROM message_search_fts
+  WHERE message_search_fts MATCH ? AND rowid < ? AND rowid > ?`
+const RUN_POSTINGS = RUN_MATCHES + ' ORDER BY rowid DESC LIMIT ?'
+// A reverse FTS5 cursor decodes the tails of newer, unrelated posting lists.
+// In the older half of the log, intersect forward in bounded windows.
+// Count the rowids before sorting, even when only one excerpt is wanted.
+const EARLY_POSTINGS = `SELECT id, count(*) OVER () AS scanned
+  FROM (${RUN_MATCHES} ORDER BY rowid ASC LIMIT ?) ORDER BY id DESC LIMIT ?`
 const folderRuns = (largeOnly: boolean) =>
   `SELECT key, run_id AS run, last_id AS last, last_large_id AS large FROM message_search_runs
     WHERE folder = rtrim(?, '/') AND last_id < ?${largeOnly ? ' AND last_large_id IS NOT NULL' : ''}
@@ -151,6 +157,7 @@ export async function messageMatches(db: DatabaseSync, terms: string[], limit: n
   if (!indexed.length || limit <= 0 || signal?.aborted) return { matches }
   const short = terms.filter(term => !hasTrigram(term)).map(term => term.toLowerCase())
   const query = `text : (${indexed.map(phrase).join(' AND ')})`
+  const midpoint = folder === undefined ? 0 : Number(stmt(db, 'SELECT max(rowid) AS last FROM events').get()?.last) / 2
   const large = hasLargeMessages(db)
   let inlinePossible = true
   let largePossible = large
@@ -209,11 +216,38 @@ export async function messageMatches(db: DatabaseSync, terms: string[], limit: n
     }
   }
 
-  // At most one FTS intersection per run when all terms are indexed. In the mixed case, seek
-  // to the next batch of postings in that run; the cursor is closed before a yield.
   async function newestIndexed(key: number, before: number, after: number): Promise<MessageMatch | undefined> {
-    const rows = stmt(db, RUN_POSTINGS)
     const scoped = `scope : ${phrase(scopeToken(key))} AND ${query}`
+    let span = before - after - 1
+    while (folder !== undefined && (before <= BATCH + 1 || before <= midpoint)) {
+      if (!budget) await nextSlice()
+      if (signal?.aborted) return
+      const floor = Math.max(after, before - 1 - span)
+      const rows = stmt(db, EARLY_POSTINGS).iterate(scoped, before, floor, budget, short.length ? budget : 1)
+      let scanned = 0
+      for (const row of rows) {
+        scanned = Number(row.scanned)
+        if (scanned === budget) break
+        const hit = candidate(Number(row.id))
+        if (hit) {
+          budget -= scanned
+          return hit
+        }
+      }
+      if (scanned < budget) {
+        budget -= Math.max(scanned, 1)
+        if (floor === after) return
+        // All newer postings failed a short term. Widen over sparse gaps.
+        before = floor + 1
+        if (scanned < BATCH / 2) span *= 2
+        continue
+      }
+      // A saturated window may omit newer matches. Retry a partial budget
+      // first. On a full budget, even a hit per row fits in BATCH - 1.
+      if (budget === BATCH) span = BATCH - 1
+      budget = 0
+    }
+    const rows = stmt(db, RUN_POSTINGS)
     while (!signal?.aborted) {
       if (!budget) await nextSlice()
       if (signal?.aborted) return

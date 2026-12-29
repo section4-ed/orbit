@@ -147,10 +147,13 @@ describe('site collections saved copy', () => {
     await first.changeTitle(key, 's1', 'Q3 plan, final')
 
     const untouched = standInCli([])
-    const next = siteCollectionsReader({ open: opener(untouched), store: siteStore(file, parseSavedCollections) })
+    const next = siteCollectionsReader({ open: opener(untouched), now: () => new Date(NOW), store: siteStore(file, parseSavedCollections) })
     expect(next.read()).toEqual(first.read())
     expect(next.read()[0]!.sites.find((s) => s.id === 's1')!.title).toBe('Q3 plan, final')
     expect(next.savedAt).toBe(NOW)
+    expect(untouched.stats.opened).toBe(0)
+    expect(first.collectionHint!('claude', true)).toBe(true)
+    for (let i = 0; i < 10; i++) expect(next.collectionHint!('claude', true)).toBe(false)
     expect(untouched.stats.opened).toBe(0)
     // Its changes still go through the collection the saved copy names.
     await expect(next.changeTitle(key, 's1', 'x')).rejects.toThrow('Acme Sites is not connected right now.')

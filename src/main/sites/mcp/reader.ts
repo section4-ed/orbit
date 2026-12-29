@@ -390,7 +390,7 @@ export function siteCollectionsReader({
     },
     collectionHint(provider, connector) {
       const time = now().getTime()
-      return !disposed && known.some(c => {
+      return !disposed && verified.some(c => {
         if (c.cli !== provider || (connector && !c.connector) || c.error || !c.readAt) return false
         const age = time - Date.parse(c.readAt)
         return age >= 0 && age < SITES_REFRESH_AFTER_MS

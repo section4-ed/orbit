@@ -143,7 +143,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   saved position. Fully indexed queries read only displayed excerpts. Short words are checked in cancellable
   batches of candidates (tests/main/outside/sessionSearch.test.ts).
   Folder search intersects postings with run membership. Palette ranking and excerpt reads yield between
-  batches. Hours selects recent records before grouping. Count candidates, excerpts and reads in
+  batches. “Drops title and excerpt hits that leave the folder while search yields” counts one indexed
+  membership check per finalist. Hours selects recent records before grouping. Count candidates, excerpts and reads in
   `tests/main/outside/sessionSearch.test.ts`, `tests/main/ipc.test.ts` and `tests/main/store/agentTurns.test.ts`.
   Ticket and usage scans share successful Codex child listings within one pass. Count active and archived
   requests, retries and later discoveries in `tests/main/outside/watcher.test.ts` and `tests/main/outside/sources/codex.test.ts`.
@@ -199,7 +200,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   backfills open work once, then updates with its owner in the same transaction. “Resolves run changes
   by linked source keys without scanning open tasks” checks both write paths in the same suite. Count repeated intent lookups without provider
   calls in `tests/main/sessionTools/capabilities.test.ts`. Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
-  Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
+  “Lists the last launch read before any read” in `tests/main/sites/saved.test.ts` counts zero provider
+  starts for restored collection hints. Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
 - **Composer work follows the edit and the destination.** Count Markdown lines, split link search ranges, visible decorations and file
   completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and

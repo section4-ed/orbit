@@ -1087,6 +1087,39 @@ describe('desktop conversation search', () => {
     expect((await palette('cobalt zircon'))[0]?.message?.remaining).toEqual(['zircon'])
   })
 
+  it('drops title and excerpt hits that leave the folder while search yields', async () => {
+    const moving = newRun({ instruction: 'Pangolin report', folder: '/one' })
+    const outside = add({ title: 'Pangolin notes', folder: '/one' })
+    const kept = newRun({ instruction: 'Pangolin summary', folder: '/one/' })
+    say(moving.id, 'Pangolin inside')
+    const reads = observeReads()
+    const pending = palette('pangolin', '/one/')
+    db.prepare("UPDATE runs SET folder = '/two' WHERE id = ?").run(moving.id)
+    db.prepare("UPDATE external_sessions SET folder = '/two' WHERE id = ?").run(outside)
+    expect((await pending).map(hit => hit.id)).toEqual([kept.id])
+    const checks = reads.calls.filter(c => c.sql.includes('id = ? AND rtrim(nullif(folder'))
+    expect(checks).toHaveLength(3)
+    for (const check of checks) expect(reads.plan(check)).toContain('SEARCH')
+    reads.restore()
+    expect((await palette('pangolin', '/two')).map(hit => hit.id).sort()).toEqual([moving.id, outside].sort())
+  })
+
+  it('refills a full page after moves and excludes outside sessions dismissed during search', async () => {
+    const kept = newRun({ instruction: 'Older pangolin report', folder: '/one' })
+    for (let i = 0; i < SESSION_HITS_MAX; i++) {
+      newRun({ instruction: 'Pangolin report ' + i, folder: '/one' })
+    }
+    db.prepare('UPDATE runs SET last_event_at = 1 WHERE id = ?').run(kept.id)
+    expect((await palette('pangolin', '/one')).map(hit => hit.id)).not.toContain(kept.id)
+    const pending = palette('pangolin', '/one')
+    db.prepare("UPDATE runs SET folder = '/two' WHERE id != ?").run(kept.id)
+    expect((await pending).map(hit => hit.id)).toEqual([kept.id])
+    const outside = add({ title: 'New pangolin notes', folder: '/one' })
+    const again = palette('pangolin', '/one')
+    dismissOutsideSession(db, outside)
+    expect((await again).map(hit => hit.id)).toEqual([kept.id])
+  })
+
   it('limits after exact folder filtering and reads just the newest matching payload per displayed run', async () => {
     const { id } = newRun({ folder: '/one' })
     for (let i = 0; i < 30; i++) say(id, 'Pangolin ' + i)

@@ -146,6 +146,16 @@ export function createPaletteMatchReader(db: DatabaseSync, words: readonly Word[
   }
 }
 
+const ELIGIBLE_OUTSIDE = `os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref)`
+
+/** One indexed lookup per finalist after the last asynchronous search batch. */
+export function stillInFolder(db: DatabaseSync, kind: SessionMatch['kind'], id: string, folder: string): boolean {
+  const match = "id = ? AND rtrim(nullif(folder, ''), '/') = rtrim(?, '/')"
+  const sql = kind === 'run' ? `SELECT 1 FROM runs WHERE ${match}`
+    : `SELECT 1 FROM external_sessions os WHERE ${match} AND ${ELIGIBLE_OUTSIDE}`
+  return !!stmt(db, sql).get(id, folder)
+}
+
 export function runsForMessages(db: DatabaseSync, ids: string[], messageChars: number): SessionMatch[] {
   return sessionMatches(db, messageChars, 'FROM session_search_index s',
     ["s.kind = 'run' AND s.ref_id IN (SELECT value FROM json_each(?))"], [JSON.stringify(ids)])
@@ -168,7 +178,7 @@ function sessionMatches(db: DatabaseSync, messageChars: number, from: string, fi
      LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
      LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
      WHERE ${filters.length ? filters.join(' AND ') + ' AND ' : ''}(r.id IS NOT NULL
-         OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref))`,
+         OR ${ELIGIBLE_OUTSIDE})`,
   ).all(...params) as unknown as SessionMatch[]
 }
 

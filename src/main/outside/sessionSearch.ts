@@ -10,7 +10,7 @@ import { iso } from '../store/sqlite'
 import { liveJobs, recordRead } from '../store/external'
 import { messageMatches } from '../store/messageIndex'
 import { MESSAGE_QUERY_MAX } from '../store/largeMessages'
-import { matchSessions, createPaletteMatchReader, runsForMessages } from '../store/sessionIndex'
+import { matchSessions, createPaletteMatchReader, runsForMessages, stillInFolder } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
 import { FIRST_LINE_READ, firstLine, boardRunTitle, routeField, runActivity } from './file'
 
@@ -83,7 +83,11 @@ export function searchSessions(db: DatabaseSync, home: string, query: string, li
 }
 
 /** Conversation content is for the desktop palette only. Agent searches keep their existing scope. */
-export async function searchPaletteSessions(db: DatabaseSync, home: string, query: string, folder?: string, signal?: AbortSignal): Promise<SessionHit[]> {
+export function searchPaletteSessions(db: DatabaseSync, home: string, query: string, folder?: string, signal?: AbortSignal): Promise<SessionHit[]> {
+  return palettePage(db, home, query, folder, signal, true)
+}
+
+async function palettePage(db: DatabaseSync, home: string, query: string, folder: string | undefined, signal: AbortSignal | undefined, refill: boolean): Promise<SessionHit[]> {
   const terms = searchTerms(query)
   const words = terms.map(typed => toWord(typed, home))
   if (signal?.aborted) return []
@@ -113,7 +117,13 @@ export async function searchPaletteSessions(db: DatabaseSync, home: string, quer
   const shown = best(top)
   if (complete) await complete(shown.flatMap(({ row }) => row.kind === 'run' && !matches.has(row.id) ? [row.id] : []))
   if (signal?.aborted) return []
-  return shown.flatMap(({ row }) => {
+  // Recheck only the finalists after the last yield. A move can uncover results below the cutoff.
+  // Refill once before decoding excerpts, then drop any further stale hits even under continuous changes.
+  const current = folder === undefined ? shown : shown.filter(({ row }) => stillInFolder(db, row.kind, row.id, folder))
+  if (refill && current.length < shown.length && shown.length === SESSION_HITS_MAX) {
+    return palettePage(db, home, query, folder, signal, false)
+  }
+  return current.flatMap(({ row }) => {
     const hit = sessionHit(row)
     const excerpt = hit.kind === 'run' && matches.get(hit.id)
     const message = excerpt ? excerpt() : undefined

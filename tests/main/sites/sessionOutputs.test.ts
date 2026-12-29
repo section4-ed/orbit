@@ -149,10 +149,15 @@ it('does not adopt a disconnected account’s in-flight collection result', asyn
   hub.codexAccountChanged?.()
   resolve()
   await started
+  expect(collections.collectionHint!('codex', false)).toBe(false)
   const url = 'https://q3-plan.example.test/'
   expect(await sessionOutputs(db, hub, [], [url])).toEqual([])
   expect(cli.stats).toEqual({ opened: 1, closed: 1 })
   await hub.refresh()
+  expect(collections.collectionHint!('codex', false)).toBe(true)
   expect(await sessionOutputs(db, hub, [], [url])).toMatchObject([{ title: 'Q3 plan', url }])
+  hub.codexAccountChanged?.()
+  expect(collections.collectionHint!('codex', false)).toBe(false)
+  expect(cli.stats).toEqual({ opened: 2, closed: 2 })
   await hub.dispose()
 })

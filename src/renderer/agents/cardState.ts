@@ -33,9 +33,21 @@ function createCard() {
 
 export type AgentCards = Map<string, ReturnType<typeof createCard>>
 
+// Team folds and filters unmount rows. Retain disclosures and in-flight actions until
+// the agent leaves the portfolio, pruning only when the underlying lists change.
+export function useAgentCards(drafts: readonly { id: string }[], agents?: readonly { key: string }[]) {
+  const [cards] = useState<AgentCards>(() => new Map())
+  useLayoutEffect(() => {
+    if (!cards.size) return
+    const present = new Set(drafts.map(draft => draft.id))
+    for (const agent of agents ?? []) present.add(agent.key)
+    for (const id of cards.keys()) if (!present.has(id)) cards.delete(id)
+  }, [cards, drafts, agents])
+  return cards
+}
+
 export function useCardState(id: string, cards?: AgentCards) {
-  // During a move, the new row renders before the old one leaves the registry. Only mounted
-  // overview cards retain state. A detail panel has its own controls.
+  // A detail panel has its own controls.
   const [card] = useState(() => cards?.get(id) ?? createCard())
   const state = useSyncExternalStore(card.subscribe, card.read)
   const ref = useRef<HTMLLIElement>(null)
@@ -51,7 +63,6 @@ export function useCardState(id: string, cards?: AgentCards) {
     }
     card.focus = null
     return () => {
-      cards?.delete(id)
       const active = document.activeElement
       if (active && row.contains(active)) {
         card.focus = active.getAttribute('role') === 'listbox' ? 'metric-list' : key(active) ?? 'title'

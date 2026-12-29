@@ -19,10 +19,10 @@
   composes: cards from '../board/Board.module.css';
 }
 
-/* Keep Home's band, softened for title contrast in Solarized and One Dark Pro. */
+/* Keep the title bar geometry shared with Home. Highlight the whole row for attention. */
 .card {
   composes: card fresh from '../board/Board.module.css';
-  --card-status: color-mix(in srgb, var(--agent-color) 66%, transparent);
+  --card-status: transparent;
 }
 
 .row {
@@ -32,7 +32,7 @@
   color: var(--fg-secondary);
 }
 
-/* State colors and title bands use the same vocabulary as Home. */
+/* State colors use the same vocabulary as Home. */
 .tile[data-state='ran'] { --agent-color: var(--status-recent); }
 .tile[data-state='running'] { --agent-color: var(--status-working); }
 .tile[data-state='needs-you'] { --agent-color: var(--status-needs-you); }
@@ -172,28 +172,29 @@
   gap: var(--padding-md);
   align-items: start;
 }
-.item, .tile { --band-height: 36px; }
+.item, .tile { --band-height: 31px; }
 .item { position: relative; min-width: 0; border-radius: var(--border-radius-sm); }
 .item[draggable=true] .inspect, .item[draggable=true] .draft { cursor: grab; }
 .item:has(> .remove) .tile > :first-child { padding-right: calc(var(--size-height-standard-xs) + var(--padding-lg)); }
 .item:has(> .remove[data-two-actions]) .tile > :first-child { padding-right: calc(2 * var(--size-height-standard-xs) + var(--padding-lg)); }
 .remove { position: absolute; display: flex; right: var(--padding-md); top: calc((var(--band-height) - var(--size-height-standard-xs)) / 2); }
 .tile {
-  --card-status: var(--agent-color);
   --agent-color: var(--status-ready);
   position: relative;
   box-sizing: border-box;
-  height: calc(var(--band-height) + 8em + var(--padding-xs));
   min-width: 0;
   border-color: color-mix(in srgb, var(--agent-color) 13%, var(--border-cards));
-  background: color-mix(in srgb, var(--agent-color) 3%, var(--bg-base));
   color: var(--fg-secondary);
   font-size: var(--type-body-sm-size);
   font-variant-numeric: tabular-nums;
 }
-/* Keep the session link inside the fixed height even when Home's card styles load last. */
+.card.tile[data-state='needs-you'] {
+  background: color-mix(in srgb, var(--agent-color) 8%, var(--bg-base));
+  border-color: color-mix(in srgb, var(--agent-color) 54%, var(--border-cards));
+}
 .card.tile {
-  padding-bottom: var(--padding-sm);
+  --card-padding-block: var(--padding-xs);
+  background: color-mix(in srgb, var(--fg-primary) 5%, var(--bg-base));
   gap: 0;
 }
 .tile:hover, .tile[data-selected=true] {
@@ -221,12 +222,12 @@
 .inspect ~ :not(.spacer) { position: relative; }
 .spacer { flex: 1; }
 .goal, .tile .details, .tile .session {
-  height: 2em;
-  line-height: 2em;
+  height: 1.6em;
+  line-height: 1.6em;
   min-width: 0;
   max-width: 100%;
   flex-wrap: nowrap;
-  font-size: var(--type-body-sm-size);
+  font-size: var(--type-body-xs-size);
 }
 .goal, .footer > span, .tile .details > span:first-child, .signal {
   overflow: hidden;
@@ -241,7 +242,10 @@
   color: var(--fg-tertiary);
   font-size: var(--type-body-xs-size);
 }
-.summary { justify-content: space-between; min-height: var(--size-height-standard-xs); }
+.summary { justify-content: space-between; min-height: 21px; }
+.summary, .footer, .sessionBar { flex-wrap: wrap; }
+.summary > span { min-width: 0; }
+.footer:empty { display: none; }
 .summary > span:last-child { white-space: nowrap; }
 .signal { color: var(--fg-secondary); }
 .tile:is([data-state='running'], [data-state='needs-you']) .signal { color: var(--agent-color); }
@@ -254,7 +258,7 @@
   font-size: var(--type-body-xs-size);
   margin-top: auto;
   border-top: 1px solid var(--border-primary);
-  padding-top: var(--padding-sm);
+  padding-top: var(--padding-xs);
   min-height: 20px;
 }
 .sessionBar > button, .latest, .metric { position: relative; }

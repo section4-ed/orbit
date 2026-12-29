@@ -411,6 +411,27 @@ describe('Agents', () => {
     expect(rowNames('Ran this week')).toEqual(['Brief'])
   })
 
+  it('keeps a single provider action in flight across team folds and filters', async () => {
+    const task = agent({ key: 'claude-desktop:brief', name: 'Brief' })
+    const dot = dotAgent({ state: 'running', lastRun: null })
+    localStorage.setItem('orbit.agents.groups.v1', JSON.stringify([{ id: 'g', label: 'Daily', members: [dot.key, task.key] }]))
+    const pending = deferred()
+    const onOpen = vi.fn(() => pending.promise)
+    renderAgents({ standing: { agents: [dot, task], problems: [] }, onOpen })
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+    click('Open Brief')
+    click('Collapse Daily')
+    click('Expand Daily')
+    click('Open Brief')
+    click('Running 1')
+    expect(screen.queryByText('Brief')).toBeNull()
+    click('Running 1')
+    expect(screen.getByRole('button', { name: 'Open Brief' })).toBeDisabled()
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    await act(async () => pending.reject(new Error('Unavailable')))
+    expect(within(region('Daily')).getByRole('alert')).toHaveTextContent('Unavailable')
+  })
+
   it('preserves status order in a saved group and returns an idle assistant to its own section on removal', async () => {
     const dot = dotAgent({ lastRun: null })
     const task = agent({ key: 'claude-desktop:brief', name: 'Brief' })

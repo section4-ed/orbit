@@ -5,6 +5,11 @@ Open **Agents → Overview** to check saved agents, provider jobs and their sess
 
 ## Overview
 
+The org chart puts you above your teams. Choose **New team**, enter a name and select any
+unassigned agents to include. You can start with an empty team. Click a team name to rename it.
+Use **Add agents** or drag an agent to a team. Collapse a team with its chevron. Select **Needs you**
+or **Running** to filter across teams, then select the same filter again to clear it.
+
 **Needs you** shows drafts and revisions to review, failed or interrupted attempts, and sessions
 waiting for a response. **Running** includes active work and background jobs. Personal assistants
 such as the ChatGPT dot stay in **Personal Assistants**. **Ran this week** and **Idle** show recent
@@ -12,8 +17,10 @@ and inactive agents. A paused schedule can still have a result or need attention
 
 The amber count and bell include agents needing attention across all groups and filters. Select
 a bell item to show its card. Use the provider and host filters to narrow the view, or the search
-icon to find an agent. Drag cards together to create a named group. Use the group's menu to dissolve
-it, or remove individual cards with their minus buttons. Groups with fewer than two members dissolve.
+icon to find an agent. Use a card’s minus button to remove it from a team or the team’s menu to
+dissolve it. Agents outside teams appear by status. You can still drag two cards together to make
+a quick group. Quick groups dissolve below two members. Teams created with **New team** stay
+until you dissolve them. Moving agents leaves their schedules, folders and triggers unchanged.
 
 Choose **Manage agent** to edit a saved agent. Open **Review draft** for a new draft or
 **Review revision** for pending changes. Check the settings before approving. The session count

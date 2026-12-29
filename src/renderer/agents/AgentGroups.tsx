@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
-import { Bot, CircleMinus } from 'lucide-react'
-import { createContext, useContext, useMemo, useState, type ReactNode, type Ref } from 'react'
+import { Bot, ChevronDown, ChevronRight, CircleMinus, Plus, UserRoundPlus } from 'lucide-react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { checkGroupLabel } from '../../shared/board'
 import { loadAgentGroups, storageKey, type AgentGroup } from './groupStorage'
 import type { DraftList } from '../../shared/portableAgents'
@@ -11,6 +11,10 @@ import { defaultGroupLabel, onCard, useGroupDrag } from '../grouping/useGroupDra
 import { useAction } from '../state/useAction'
 import { sectionOrder, groups, type Group } from './overview'
 import type { Summary } from './weekly'
+import { plural } from '../../shared/text'
+import type { LandOn } from '../state/useFocusFlash'
+import { TeamDialog } from './TeamDialog'
+import chart from './AgentChart.module.css'
 import styles from './Agents.module.css'
 
 const agentKey = (row: Summary) => row.id
@@ -29,7 +33,7 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
       for (const id of unreadableIds ?? []) local.add(id)
       for (const group of layout) {
         const members = group.members.filter(id => incomplete || id.includes(':') || local.has(id))
-        if (members.length >= 2) for (const id of members) membership.set(id, group.id)
+        if (group.keepEmpty === true || members.length >= 2) for (const id of members) membership.set(id, group.id)
       }
     }
     function save(next: AgentGroup[]) {
@@ -39,19 +43,27 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
       void window.orbit?.mobile?.updateWork?.('groups', json)
       setLayout(next)
     }
-    function without(...ids: string[]) {
-      return layout.map(g => ({ ...g, members: g.members.filter(m => !ids.includes(m)) }))
-        .filter(g => g.members.length >= 2)
+    function without(ids: string[]) {
+      const removed = new Set(ids)
+      return layout.map(g => ({ ...g, members: g.members.filter(m => !removed.has(m)) }))
+        .filter(g => g.keepEmpty === true || g.members.length >= 2)
     }
     async function move(row: Summary, to: string | null) {
-      save(without(row.id).map(g => g.id === to ? { ...g, members: [...g.members, row.id] } : g))
+      save(without([row.id]).map(g => g.id === to ? { ...g, members: [...g.members, row.id] } : g))
     }
     return {
       membership, move,
+      // Explicit teams can be prepared before the first agent joins. Quick drag pairs
+      // retain their existing lifetime, including cleanup after an archive.
+      add: async (team: AgentGroup | undefined, label: string, members: string[]) => {
+        const next = without(members)
+        if (team) save(next.map(g => g.id === team.id ? { ...g, members: [...g.members, ...members] } : g))
+        else save([...next, { id: crypto.randomUUID(), label: checkGroupLabel(label), members, keepEmpty: true }])
+      },
       pair: async (a: Summary, b: Summary) => {
         const id = crypto.randomUUID()
         const label = defaultGroupLabel(a.snapshot?.folder ?? null, b.snapshot?.folder ?? null)
-        save([...without(a.id, b.id), { id, label, members: [a.id, b.id] }])
+        save([...without([a.id, b.id]), { id, label, members: [a.id, b.id] }])
         setNaming(id)
       },
       onNamed: () => setNaming(null),
@@ -95,48 +107,122 @@ export function AgentItem({ row, itemRef, detail, bandActions, children }: {
   </li>
 }
 
-export type OverviewCards = Record<Group, { id?: string; assistant?: boolean; card: ReactNode }[]>
+export type OverviewCards = Record<Group, { row?: Summary; assistant?: boolean; card: ReactNode }[]>
+type Filter = 'needs-you' | 'running'
 
-export function AgentSections({ cards, list, loading }: { cards: OverviewCards; list: DraftList; loading: boolean }) {
+function partition(cards: OverviewCards, layout: AgentGroup[], membership: Map<string, string>, filter: Filter | null) {
+  const teams = new Map(layout.map(g => [g.id, { items: [] as ReactNode[], total: 0, waiting: 0 }]))
+  const sections = new Map(sectionOrder.map(key => [key, [] as ReactNode[]]))
+  const available: Summary[] = []
+  let agents = 0
+  for (const section of sectionOrder) {
+    if (section === 'assistants') continue
+    for (const { row, assistant, card } of cards[section]) {
+      const show = !filter || section === filter
+      const id = row && membership.get(row.id)
+      const team = id && teams.get(id)
+      if (row) agents++
+      if (team) {
+        team.total++
+        if (section === 'needs-you') team.waiting++
+        if (show) team.items.push(card)
+      } else {
+        if (row) available.push(row)
+        if (show) sections.get(assistant ? 'assistants' : section)!.push(card)
+      }
+    }
+  }
+  return { teams, sections, agents, available }
+}
+
+export function AgentSections({ cards, list, loading, focus }: {
+  cards: OverviewCards; list: DraftList; loading: boolean; focus?: LandOn | null
+}) {
   const grouping = useAgentGroups(list, loading)
   const { layout, membership, drag, naming, onNamed, onRename, onDissolve, error } = grouping
-  // Partition in status order once per data or layout change, never on drag-over.
-  const { members, ungrouped } = useMemo(() => {
-    const members = new Map(layout.map(g => [g.id, [] as ReactNode[]]))
-    const assistants: ReactNode[] = []
-    const ungrouped = sectionOrder.map(section => {
-      if (section === 'assistants') return { section, items: assistants }
-      const items: ReactNode[] = []
-      for (const { id, assistant, card } of cards[section]) {
-        const groupId = id && membership.get(id)
-        if (groupId) members.get(groupId)!.push(card)
-        else if (assistant) assistants.push(card)
-        else items.push(card)
-      }
-      return { section, items }
-    })
-    return { members, ungrouped }
-  }, [cards, layout, membership])
-  const sections = ungrouped.map(({ section, items }) => {
-    if (!items.length) return null
+  const [editing, edit] = useState<AgentGroup | 'new' | null>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  const addButton = useRef<HTMLButtonElement | null>(null)
+  const [status, setStatus] = useState<Filter | null>(null)
+  const [folded, fold] = useState(() => new Set<string>())
+  // Search and notification landings must find the actual card on the first render.
+  const filter = focus ? null : status
+  const reveal = focus?.key.startsWith('agent:') ? focus.key.slice(6) : focus && membership.get(focus.key)
+  const expand = (id: string) => fold(current => {
+    if (!current.has(id)) return current
+    const next = new Set(current)
+    next.delete(id)
+    return next
+  })
+  useEffect(() => {
+    if (focus) setStatus(null)
+    if (reveal) expand(reveal)
+  }, [focus, reveal])
+  const { teams, sections, agents, available } = useMemo(
+    () => partition(cards, layout, membership, filter), [cards, layout, membership, filter])
+  const visible = layout.filter(team => team.keepEmpty === true || teams.get(team.id)!.total)
+  const branches = visible.map(team => {
+    const { items, total, waiting } = teams.get(team.id)!
+    const closed = reveal !== team.id && folded.has(team.id)
+    return <GroupSection key={team.id} group={team} linkKey={`agent:${team.id}`} count={items.length}
+      className={chart.branch} headingClassName={chart.head} drop={drag.group(team)}
+      naming={naming === team.id} onNamed={onNamed} onRename={onRename} onDissolve={onDissolve}
+      actions={<>
+        {closed && waiting > 0 && <span className={chart.waiting} title={`${waiting} need attention`}><ColumnIcon column="needs_you" />{waiting}</span>}
+        {available.length > 0 && <Button size="xs" hierarchy="ghost" iconOnly startIcon={<UserRoundPlus />}
+          aria-label={`Add agents to ${team.label}`} title="Add agents" onClick={e => { addButton.current = e.currentTarget; edit(team) }} />}
+        <Button size="xs" hierarchy="ghost" iconOnly startIcon={closed ? <ChevronRight /> : <ChevronDown />}
+          aria-expanded={!closed} aria-label={`${closed ? 'Expand' : 'Collapse'} ${team.label}`}
+          onClick={() => closed ? expand(team.id) : fold(new Set(folded).add(team.id))} />
+      </>}>
+      {!closed && (items.length ? <ul className={chart.reports} aria-label={`Agents in ${team.label}`}>{items}</ul>
+        : <Text className={chart.empty} variant="body-sm" tone="tertiary">
+          {total || team.members.length ? 'No matching agents' : 'Drag agents here'}
+        </Text>)}
+    </GroupSection>
+  })
+  const other = [...sections].flatMap(([section, items]) => {
+    if (!items.length) return []
     const { label, column } = groups[section]
     const drop = drag.section(section)
-    return <section key={section} aria-label={label} {...drop.props} className={drop.active ? `${styles.section} ${board.dropSpace}` : styles.section}>
+    return <section key={section} aria-label={label} {...drop.props} className={drop.active ? `${chart.branch} ${board.dropSpace}` : chart.branch}>
       <ColumnHead icon={column ? <ColumnIcon column={column} spin={section === 'running'} /> : <Bot size={14} aria-hidden />}
-        label={label} count={items.length} className={styles.columnHead} />
-      <ul className={styles.rows}>{items}</ul>
+        label={label} count={items.length} className={chart.head} />
+      <ul className={chart.reports}>{items}</ul>
     </section>
   })
   return <Grouping.Provider value={grouping.items}>
     {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
-    {layout.map(group => {
-      const items = members.get(group.id)!
-      return items.length > 0 && <GroupSection key={group.id} group={group} linkKey={`agent:${group.id}`} count={items.length}
-        className={styles.section} headingClassName={styles.columnHead} drop={drag.group(group)}
-        naming={naming === group.id} onNamed={onNamed} onRename={onRename} onDissolve={onDissolve}>
-        <ul className={styles.rows} aria-label={`Agents in ${group.label}`}>{items}</ul>
-      </GroupSection>
-    })}
-    {sections}
+    <div className={chart.chart}>
+      <div className={chart.tools}>
+        <div className={chart.filters}>
+          {(['needs-you', 'running'] as const).map(key => (
+            <button key={key} aria-pressed={filter === key} disabled={!cards[key].length && filter !== key}
+              onClick={() => { setStatus(filter === key ? null : key); fold(new Set()) }}>
+              <ColumnIcon column={groups[key].column} />{groups[key].label} {cards[key].length}
+            </button>
+          ))}
+        </div>
+        <div className={chart.owner}>
+          <Text as="span" variant="body-emphasis-sm">You</Text>
+          <Text as="span" variant="body-xs" tone="secondary">
+            {plural(visible.length, 'team', 'teams')} · {plural(agents, 'agent', 'agents')}
+          </Text>
+        </div>
+        <Button ref={opener} startIcon={<Plus />} onClick={() => edit('new')}>New team</Button>
+      </div>
+      {!!branches.length && <div className={chart.tree}>{branches}</div>}
+      {!branches.length && !other.length && filter && <Button hierarchy="ghost" onClick={() => setStatus(null)}>No matching work. Clear filter</Button>}
+      {!!branches.length && !!other.length &&
+        <Text as="h2" variant="body-emphasis-sm" tone="secondary" className={chart.outside}>Outside teams</Text>}
+      {!!other.length && <div className={branches.length ? chart.other : chart.tree}>{other}</div>}
+    </div>
+    {editing && <TeamDialog team={editing === 'new' ? undefined : editing} available={available} close={() => edit(null)}
+      restoreFocus={() => (editing !== 'new' && addButton.current?.isConnected ? addButton.current : opener.current)?.focus()}
+      submit={async (label, ids) => {
+        await grouping.add(editing === 'new' ? undefined : editing, label, ids)
+        setStatus(null)
+        if (editing !== 'new') expand(editing.id)
+      }} />}
   </Grouping.Provider>
 }

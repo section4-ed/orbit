@@ -1,9 +1,8 @@
 import { planSummary } from '../../shared/agentPlan'
 import { memo } from 'react'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
-import { ArrowRight, Clock3, Folder, Settings2 } from 'lucide-react'
+import { ArrowRight, Settings2 } from 'lucide-react'
 import type { SessionRef } from '../../shared/thread'
-import { folderName } from '../../shared/folders'
 import type { AgentDraft } from '../../shared/portableAgents'
 import { plural } from '../../shared/text'
 import { FoldToggle } from '../board/SessionCard'
@@ -73,7 +72,6 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         {linkActions}
         <ManageButton label={`Manage ${row.name}`} onClick={() => edit(draft)} />
       </div>
-      <span className={styles.goal}>{planSummary(draft.definition)}</span>
       <div className={styles.summary}>
         {result === 'Failed' && latest ? <button className={`${styles.signal} ${styles.failed}`}
           title={'Show failure · ' + managedDate(latest.at, timeZone)} onClick={() => open(row)}>
@@ -84,10 +82,6 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         {snapshot.needsApproval ? <button className={styles.latest} onClick={() => edit(draft)}>
           Review revision <ArrowRight size={13} />
         </button> : row.partial ? <span>Partial history</span> : row.runs > 0 && <Headline row={row} controls={controls} />}
-      </div>
-      <div className={styles.footer}>
-        <Folder size={13} /><span title={snapshot.folder}>{folderName(snapshot.folder)}</span>
-        <Clock3 size={13} /><span title={schedule}>{schedule}</span>
       </div>
       <div className={styles.sessionBar}>
         {target ? <>

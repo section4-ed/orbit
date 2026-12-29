@@ -1,6 +1,6 @@
 import { isRecord, isStrings } from '../../shared/guards'
 
-export type AgentGroup = { id: string; label: string; members: string[] }
+export type AgentGroup = { id: string; label: string; members: string[]; keepEmpty?: true }
 export const storageKey = 'orbit.agents.groups.v1'
 
 export function loadAgentGroups(): AgentGroup[] {

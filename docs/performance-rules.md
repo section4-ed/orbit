@@ -80,7 +80,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Inline Orbit links resolve displayed names locally and measure visible draft lines only.
   Count reads and ranges in `tests/renderer/InlineNames.test.tsx` and `tests/renderer/InlineOrbitLink.test.tsx`.
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
-  Grouping agent cards does not reread providers. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
+  “Creates and reorganizes teams without rereading providers” in `tests/renderer/AgentPortfolio.test.tsx` counts list reads during local chart actions. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
   Reviewed preferences refresh only the affected editors. Unchanged schedules stay idle and muted alerts
   skip session titles (`tests/renderer/TrackerSettings.test.tsx`, `tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).

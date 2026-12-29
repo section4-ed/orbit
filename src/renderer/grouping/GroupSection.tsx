@@ -9,9 +9,10 @@ import { LinkActions } from '../links/LinkActions'
 import styles from './GroupSection.module.css'
 
 /** A named drop target. Pages keep their own row layout and count only visible members. */
-export function GroupSection({ group, count, children, onRename, onDissolve, drop, naming, onNamed, className, headingClassName, linkKey }: {
+export function GroupSection({ group, count, children, onRename, onDissolve, drop, naming, onNamed, className, headingClassName, linkKey, actions }: {
   group: { id: string; label: string }
   linkKey?: string
+  actions?: ReactNode
   count: number
   children: ReactNode
   className: string
@@ -49,6 +50,7 @@ export function GroupSection({ group, count, children, onRename, onDissolve, dro
         count={count}
         action={
           <>
+            {actions}
             {linkKey && <LinkActions kind="group" objectKey={linkKey} />}
             <GroupMenu name={group.label} onRename={edit.begin} onDissolve={() => void run(() => onDissolve(group.id))} />
           </>

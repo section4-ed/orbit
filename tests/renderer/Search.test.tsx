@@ -9,6 +9,7 @@ import { OpenLink } from '../../src/renderer/openExternal'
 import { SearchBar } from '../../src/renderer/search/Search'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { deferred } from '../deferred'
 import { outsideRow, run } from './helpers'
 
 vi.mock('../../src/renderer/links/LinkActions', async (importOriginal) => ({
@@ -532,6 +533,33 @@ describe('Search: sessions', () => {
 })
 
 describe('SearchBar', () => {
+  it('offers only the current project search results and scopes their next query to projects', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const id = 'local_aaaaaaaa-0000-4000-8000-000000000001'
+    const url = `orbit://project/${id}`
+    const old = deferred<{ id: string; url: string; name: string }[]>()
+    const searchProjects = vi.fn(async (query: string) => query === 'old' ? old.promise : [{ id, url, name: 'New project' }])
+    const search = vi.fn(none)
+    render(<SearchBar today="2026-12-08" onLand={vi.fn()} search={search} searchProjects={searchProjects} onOpenSession={vi.fn()} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    expect(searchProjects).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'old' } })
+    await act(() => vi.advanceTimersByTimeAsync(150))
+    fireEvent.change(input, { target: { value: 'new' } })
+    await act(() => vi.advanceTimersByTimeAsync(150))
+    expect(screen.getByRole('option', { name: 'New project' })).toBeVisible()
+    await act(async () => old.resolve([{ id, url, name: 'Old project' }]))
+    expect(screen.queryByRole('option', { name: 'Old project' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Search Projects' }))
+    fireEvent.change(input, { target: { value: 'new p' } })
+    await act(() => vi.advanceTimersByTimeAsync(150))
+    expect(searchProjects.mock.calls).toEqual([['old'], ['new'], ['new p']])
+    expect(search.mock.calls).toEqual([['old'], ['new']])
+    expect(screen.getByRole('option', { name: 'New project' })).toBeVisible()
+  })
+
   it('opens pasted Orbit URLs by Enter or pointer, using the existing session opener for session URLs', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     onTestFinished(() => { vi.useRealTimers() })

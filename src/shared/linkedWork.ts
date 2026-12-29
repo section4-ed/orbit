@@ -25,8 +25,21 @@ export interface WorkTopics {
   more: boolean
 }
 
+export interface NativeProject {
+  id: string
+  url: string
+  name: string
+  linearUrl?: string
+}
+
+export type ProjectEdit =
+  | { action: 'create'; name: string; linearUrl?: string }
+  | { action: 'join'; projectUrl: string }
+  | { action: 'leave'; projectUrl: string }
+  | { action: 'bind'; projectUrl: string; linearUrl: string | null }
+
 export interface SessionProjects {
-  projects: { id: string; name: string; context: string[] }[]
+  projects: { id: string; name: string; context: string[]; native?: NativeProject }[]
   urls: string[]
   more: boolean
 }

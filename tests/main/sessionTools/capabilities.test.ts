@@ -5,7 +5,7 @@ import {
 } from '../../../src/shared/capabilities'
 import { CLI_PROVIDERS } from '../../../src/shared/types'
 import { discoveryAnswer, sessionCapabilities, type DiscoverySources } from '../../../src/main/sessionTools/capabilities'
-import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, NATIVE_PROJECT_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
@@ -17,7 +17,7 @@ const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpect
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
   findRelatedWork: unexpected,
-  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected,
+  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected, nativeProject: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
 
@@ -90,6 +90,7 @@ describe('capability registry', () => {
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['Find related work', FIND_RELATED_WORK_TOOL],
+    ['create an Orbit project', NATIVE_PROJECT_TOOL], ['join an Orbit project', NATIVE_PROJECT_TOOL], ['bind my Orbit project to Linear', NATIVE_PROJECT_TOOL],
     ['automatically mark successful runs as done', 'managed-auto-done'],
     ['inline link previews', 'linked-work'],
     ['failed agent run', 'managed-failure'], ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['agent triggers', 'managed-triggers'], ['linked work', 'linear-projects'],
@@ -119,6 +120,26 @@ describe('capability registry', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('reports the native project tool from its binding and leaves composer eligibility for execution', () => {
+    using db = openDb(':memory:')
+    const fixture = { provider: 'codex', folder: '/fixture', model: 'fixture', instruction: 'test',
+      permissionProfile: 'auto', effort: null } as const
+    const lead = createRun(db, { ...fixture, nativeRef: 'lead' })
+    const child = createRun(db, { ...fixture, nativeRef: 'child', parentRef: 'codex:lead' })
+    const worker = createRun(db, { ...fixture, nativeRef: 'worker' })
+    db.prepare("INSERT INTO delegation_workers (run_id, lead_id, seq, role) VALUES (?, ?, 1, 'execute')").run(worker.id, lead.id)
+    const lookup = (runId: string, names = exposed) =>
+      JSON.parse(sessionCapabilities(db, runId, { id: NATIVE_PROJECT_TOOL }, names, {})).matches[0]
+    expect(lookup(lead.id, [])).toMatchObject({ exposure: 'absent', access: 'setup' })
+    expect(lookup(lead.id)).toMatchObject({
+      exposure: 'listed', access: 'unverified', approval: 'review',
+      guidance: expect.stringContaining('verify the existing project, account and workspace'),
+    })
+    for (const run of [child, worker]) expect(lookup(run.id)).toMatchObject({ exposure: 'listed', access: 'denied' })
+    recordTrackerRefusal(db, 'codex', 'lead')
+    expect(lookup(lead.id)).toMatchObject({ exposure: 'listed', access: 'unverified' })
   })
 
   it.each([

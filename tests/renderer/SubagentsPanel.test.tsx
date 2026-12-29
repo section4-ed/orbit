@@ -74,6 +74,18 @@ describe('SessionSubagents', () => {
     expect(screen.queryByRole('button', { name: 'Open job' })).toBeNull()
   })
 
+  it('does not offer project edits against the parent while a just-started side session has no address', () => {
+    const { bridge } = bridgeWith(() => [])
+    const editProject = vi.fn()
+    bridge.links = { editProject } as unknown as OrbitBridge['links']
+    const topSession = { row: outsideRow({ id: 'o1' }), ownPlacement: { column: 'recent' as const, unseen: false, done: false, background: 0 } }
+    render(<SessionSubagents bridge={bridge} session={{ type: 'outside', id: 'new-side' }} provider={null}
+      topSession={topSession} pending={{ id: 'new-side', title: 'New side session' }} activeSideId="new-side">{SessionView(JOB)}</SessionSubagents>)
+    expect(screen.getByRole('button', { name: /New side session/ })).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByRole('button', { name: 'Project actions' })).toBeNull()
+    expect(editProject).not.toHaveBeenCalled()
+  })
+
   it('drops a working snapshot when the next family never loads and the first is revisited', async () => {
     const { bridge } = bridgeWith(() => [agent('a1', 'Survey', 'finished')])
     vi.mocked(bridge.sessions.subagents)

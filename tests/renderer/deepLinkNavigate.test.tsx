@@ -7,6 +7,10 @@ import { outsideRow } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
 
+const projectId = 'local_aaaaaaaa-0000-4000-8000-000000000001'
+const projectUrl = `orbit://project/${projectId}`
+const nativeProject = { id: projectId, url: projectUrl, name: 'Trail Map' }
+
 /** The sample workspace with main's orbit:// link slot driven by the test; `held` is a link waiting in main before load. */
 function setup(selected: string, held: string | null = null, seed = sampleSeed()) {
   const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': selected } })
@@ -35,6 +39,66 @@ function setup(selected: string, held: string | null = null, seed = sampleSeed()
 }
 
 describe('orbit:// links in the renderer', () => {
+  it('opens a cold project link by exact ID without consulting the projects page, and reports missing IDs', async () => {
+    const { bridge, fire } = setup('board', projectUrl)
+    const api = bridge.links!
+    const project = api.project = vi.fn(async (href: string) => href === projectUrl ? nativeProject : null)
+    const projectList = api.projectList = vi.fn(async () => [])
+    const key = vi.spyOn(api, 'key')
+    const list = vi.spyOn(api, 'list').mockImplementation(async href => href === projectUrl
+      ? [{ url: 'orbit://session/claude/00000000-0000-4000-8000-000000000106', label: 'Project member' }] : [])
+    render(<App bridge={bridge} />)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+    expect(dialog.getByText('Trail Map')).toBeVisible()
+    expect(dialog.getByRole('button', { name: 'Rename the billing webhook handlers' })).toBeEnabled()
+    expect(dialog.getByText('Project member')).toBeVisible()
+    expect(dialog.getByRole('button', { name: 'Copy Orbit Link' })).toBeVisible()
+    const unknown = 'orbit://project/local_aaaaaaaa-0000-4000-8000-000000000002'
+    await fire(unknown)
+    expect(dialog.getByRole('alert')).toHaveTextContent('This item is unavailable on this Mac.')
+    expect(dialog.queryByText('Trail Map')).toBeNull()
+    expect(project.mock.calls).toEqual([[projectUrl], [unknown]])
+    expect(list).toHaveBeenCalledExactlyOnceWith(projectUrl)
+    expect(projectList).not.toHaveBeenCalled()
+    expect(key).not.toHaveBeenCalled()
+    expect(await bridge.settings.get('ui.selected')).toBe('board')
+  })
+
+  it('opens a project search result and a pasted link in the same Related work dialog', async () => {
+    const { bridge } = setup('board')
+    const api = bridge.links!
+    const project = api.project = vi.fn(async () => nativeProject)
+    const projectList = api.projectList = vi.fn(async () => [nativeProject])
+    const search = vi.spyOn(bridge, 'search')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Working' })
+    expect(project).not.toHaveBeenCalled()
+    expect(projectList).not.toHaveBeenCalled()
+    const showSearch = () => {
+      fireEvent.keyDown(window, { key: 'k', metaKey: true })
+      return screen.getByRole('combobox', { name: 'Search' })
+    }
+    const input = showSearch()
+    expect(projectList).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'Trail' } })
+    fireEvent.change(input, { target: { value: 'Trail Map' } })
+    fireEvent.click(await screen.findByRole('option', { name: 'Trail Map' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+    expect(dialog.getByText('Trail Map')).toBeVisible()
+    expect(projectList).toHaveBeenCalledExactlyOnceWith('Trail Map')
+    expect(project).toHaveBeenCalledExactlyOnceWith(projectUrl)
+    fireEvent.click(dialog.getByRole('button', { name: 'Close related work' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Related work' })).toBeNull())
+    search.mockClear()
+    const paste = showSearch()
+    fireEvent.change(paste, { target: { value: projectUrl } })
+    fireEvent.keyDown(paste, { key: 'Enter' })
+    expect(await screen.findByText('Trail Map')).toBeVisible()
+    expect(project).toHaveBeenCalledTimes(2)
+    expect(projectList).toHaveBeenCalledTimes(1)
+    expect(search).not.toHaveBeenCalled()
+  })
+
   it("a link opens that session's thread and stores it as the selection", async () => {
     const { bridge, fire } = setup('board')
     render(<App bridge={bridge} />)

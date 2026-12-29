@@ -6,7 +6,29 @@ You can now open the task from the session or return to the conversation from th
 
 ## Follow a project from a session
 
-The session panel uses named project evidence from the current parent or open side session.
+Use the folder button in a session to **Create project** or **Join project**. Creating
+adds the session you are viewing, even when it is a child. Join by searching for a name
+or pasting an exact Orbit project address. Copy that address from Project actions.
+**Leave project** removes the named session's membership. The project stays available
+through search and Related work, even if its last member leaves.
+
+On the Mac you can also ask in a live top-level conversation, “Create an Orbit project
+called Winter Audit from this session.” Review the proposed change in Orbit. An agent
+can request changes only for its own eligible session. Projects live on this Mac.
+They have stable addresses, so two projects can have the same title.
+
+To associate an existing Linear project, paste its HTTPS project link at creation or
+select **Link Linear project**. When asked to do this, a session should first check the
+existing project and workspace through its Linear connection. Orbit validates the address
+format locally. It does not check the remote record or grant access. One Linear project
+can be linked to one Orbit project at a time. Unlinking removes only the shortcut.
+Creating a Linear project, moving issues and changing tracker permissions are separate actions.
+
+The sidebar groups a member with its session family. Related work also shows direct
+delegations as context. A child can belong to a different project, and each session
+can join multiple projects. Family placement alone grants no membership.
+
+The session panel also uses named project evidence from the current parent or open side session.
 A shared product, folder or possible problem match alone never adds a project. Each parent keeps
 its own children. Project suggestions follow **Keep separate** and don't create tracker projects.
 
@@ -92,7 +114,8 @@ The edge's uniqueness makes an accepted retry idempotent.
 Use `reviewedLinkedWork` for scoped reads. It checks the requested object before querying and filters
 each neighbor through current read policy before returning its address or provenance. Link navigation
 checks the destination again, using its own resolver. Raw lookups and local keys stay inside the host.
-This store adds no agent tool, connector or provider permission. Any future exposure follows Orbit's
+The `request_orbit_project` session tool applies an explicit user-reviewed local change.
+No connector or provider permission follows from a project link. New integrations follow Orbit's
 [plugin host checklist](plugin-architecture.md) for activation, account binding, projection and replay.
 
 ## Native links and relationships
@@ -110,8 +133,8 @@ link leaves the relationship store unchanged.
 
 Home, Plan and the Mac menu use one card-to-address conversion. A pending run receives a session
 address only when it gets a native ID. Opening a link or a search result honors the agent editor's
-unsaved changes. A dismissed session can still open by its explicit link. Projects remain reserved
-until an owner can verify and open them.
+unsaved changes. A dismissed session can still open by its explicit link. Project addresses resolve to a saved local project
+in Related work. An unknown project ID never falls back to a title match.
 
 When a provider replaces a session ID and the old conversation is gone, move stored pairs in the
 same transaction. Retain the destination's source on collision, suppress a pair dismissed on either

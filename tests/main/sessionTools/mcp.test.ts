@@ -3,7 +3,7 @@ import { EVENT_ACTIONS, EVENT_TOOLS, PUBLIC_EVENTS } from '../../../src/shared/a
 import { describe, expect, it, vi } from 'vitest'
 import {
   answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, FIND_RELATED_WORK_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES,
-  LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
+  LIST_TOOL, NATIVE_PROJECT_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
   SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
   type SessionToolHandlers, type ToolCalls,
 } from '../../../src/main/sessionTools/mcp'
@@ -32,7 +32,7 @@ const optionalTools = [
   'verify_event_subscription', 'event_delivery_history', 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
   'request_managed_agent_action', 'request_managed_folder_repair', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
 ]
-const trackerAndDiscovery = [TRACKER_POLICY_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
+const reviewAndDiscovery = [TRACKER_POLICY_TOOL, PREFERENCES_TOOL, NATIVE_PROJECT_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
 const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
   reminder: vi.fn(async () => 'Reminder response'),
   draft: vi.fn(async () => 'Draft response'),
@@ -40,6 +40,7 @@ const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
   update: vi.fn(async () => 'Update response'),
   trackerPolicy: vi.fn(() => 'Tracker policy'),
   preferences: vi.fn(async () => 'Preferences response'),
+  nativeProject: vi.fn(async () => 'Orbit project response'),
   projectApproval: vi.fn(async () => 'Approval response'),
   capabilities: vi.fn(async () => 'Capability response'),
   ...over,
@@ -112,12 +113,40 @@ describe('the orbit MCP server', () => {
     expect(tools.preferences).not.toHaveBeenCalled()
   })
 
+  it('exposes the reviewed Orbit project flow only with a binding and preserves provider approval', async () => {
+    const nativeProject = vi.fn(async () => 'Orbit project response')
+    const tools = handlers({ nativeProject })
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
+    expect(listing.result.tools.find(tool => tool.name === NATIVE_PROJECT_TOOL)).toMatchObject({
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object', required: ['action'], additionalProperties: false,
+        properties: { action: { enum: ['create', 'join', 'bind'] } },
+      },
+    })
+    expect(exposedToolNames(handlers())).not.toContain(NATIVE_PROJECT_TOOL)
+    expect(LOCAL_TOOL_NAMES).not.toContain(NATIVE_PROJECT_TOOL)
+    const initialize = { jsonrpc: '2.0', id: 0, method: 'initialize' }
+    expect(await ask(initialize, tools)).toMatchObject({
+      result: { instructions: expect.stringContaining('verify the existing project, account and workspace using this session’s provider connector') },
+    })
+    expect(await ask(initialize, handlers())).toMatchObject({
+      result: { instructions: expect.not.stringContaining(NATIVE_PROJECT_TOOL) },
+    })
+    const args = { action: 'create', name: 'Trail Map' }
+    const { signal } = new AbortController()
+    expect(await answerMcp('run-1', callTool(NATIVE_PROJECT_TOOL, args), tools, '1.2.3', signal)).toMatchObject({
+      result: { content: [{ text: 'Orbit project response' }] },
+    })
+    expect(nativeProject).toHaveBeenCalledWith('run-1', args, signal)
+  })
+
   it('lists its tools, start taking a required prompt and an optional provider, role, model, folder and wait', async () => {
     const tools = boundHandlers()
     const res = (await ask(listTools, tools)) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([...baseTools, ...optionalTools, PARENT_TOOL, ...trackerAndDiscovery])
+    expect(res.result.tools.map((t) => t.name)).toEqual([...baseTools, ...optionalTools, PARENT_TOOL, ...reviewAndDiscovery])
     expect(exposedToolNames(tools)).toEqual(res.result.tools.map((t) => t.name))
     expect(res.result.tools.find(t => t.name === TRACKER_POLICY_TOOL)?.description).toContain('before proposing a Linear project')
     const schema = (name: string) => res.result.tools.find(t => t.name === name)?.inputSchema['properties']
@@ -195,7 +224,7 @@ describe('the orbit MCP server', () => {
     expect(exposedToolNames(tools)).toEqual(names)
     const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
     expect(listing.result.tools.map((tool) => tool.name)).toEqual(names)
-    for (const name of [...optionalTools, ...trackerAndDiscovery].filter((name) => !names.includes(name))) {
+    for (const name of [...optionalTools, ...reviewAndDiscovery].filter((name) => !names.includes(name))) {
       expect(await ask(callTool(name), tools)).toMatchObject({ error: { code: -32602, message: `Unknown tool "${name}"` } })
     }
     expect(await ask(init, tools)).toMatchObject({ result: { instructions: INSTRUCTIONS } })

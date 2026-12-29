@@ -17,6 +17,14 @@ describe('Orbit addresses', () => {
     }
   })
 
+  it('routes an opaque project address as an object and keeps session extraction separate', () => {
+    const url = 'orbit://project/local_aaaaaaaa-0000-4000-8000-000000000001'
+    expect(linkKind(url)).toBe('orbit-object')
+    expect(linkKind(url + '?extra=1')).toBeNull()
+    expect(parseOrbitUrl(url)).toBeNull()
+    expect(sessionLinksIn(url)).toEqual([])
+  })
+
   it('preserves existing session links and the untagged session-only API', () => {
     for (const provider of PROVIDERS) {
       const ref = 'a'.repeat(128)

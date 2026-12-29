@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import * as orbitLinks from '../../src/shared/orbitLinks'
@@ -6,6 +6,8 @@ import { SCHEDULE_KEY } from '../../src/shared/schedule'
 import type { ShiftRun } from '../../src/shared/shifts'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { InlineName, InlineNamesProvider } from '../../src/renderer/links/InlineNames'
+import { InlineOrbitLink } from '../../src/renderer/links/InlineOrbitLink'
+import { OPEN_LINK } from '../../src/renderer/links/LinkActions'
 import type { Directory } from '../../src/renderer/links/directory'
 import { Covered } from '../../src/renderer/state/covered'
 import { deferred } from '../deferred'
@@ -51,6 +53,32 @@ it('shows a short plain title and shares both in-flight reads across duplicate l
   await act(async () => pending.resolve([{ id: 'demo', message: ` <b>\n ${'x'.repeat(70)}`, dueAt: 0, taskId: null, link: href }]))
   expect(screen.getAllByText(`<b> ${'x'.repeat(55)}…`)).toHaveLength(2)
   expect(view.container.querySelector('b')).toBeNull()
+})
+
+it('resolves repeated visible project chips with one exact read and follows the original address', async () => {
+  const { api, key, names } = await fixture()
+  const id = 'local_aaaaaaaa-0000-4000-8000-000000000001'
+  const url = `orbit://project/${id}`
+  const pending = deferred<{ id: string; url: string; name: string }>()
+  const project = api.project = vi.fn(() => pending.promise)
+  const projectList = api.projectList = vi.fn(async () => [])
+  const links = <><p><InlineOrbitLink href={url} /></p><p><InlineOrbitLink href={url} /></p></>
+  const view = render(names(links, true))
+  await turn()
+  expect(project).not.toHaveBeenCalled()
+  view.rerender(names(links))
+  await turn()
+  expect(project).toHaveBeenCalledExactlyOnceWith(url)
+  await act(async () => pending.resolve({ id, url, name: 'Trail Map' }))
+  const [first] = screen.getAllByRole('link', { name: 'Trail Map' })
+  expect(first).toHaveAttribute('href', url)
+  expect(first).toHaveAttribute('data-orbit-link', 'project')
+  const follow = vi.fn()
+  window.addEventListener(OPEN_LINK, follow, { once: true })
+  fireEvent.click(first)
+  expect(follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: url }))
+  expect(key).not.toHaveBeenCalled()
+  expect(projectList).not.toHaveBeenCalled()
 })
 
 it('uses a keyed task lookup, held group and meeting alias and keeps label renders independent of board updates', async () => {

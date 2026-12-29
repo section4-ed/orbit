@@ -8,7 +8,7 @@ import {
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
-import { FIND_RELATED_WORK_TOOL, MANAGED_TOOLS, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
+import { FIND_RELATED_WORK_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
 import { isCliProvider } from '../../shared/types'
 import type { CommandCatalog } from '../skills/catalog'
 import type { SitesHub } from '../sites'
@@ -103,13 +103,18 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
       if (id === PROJECT_APPROVAL_TOOL && trackerRestriction()) {
         return { access: 'denied', guidance: restriction === REFUSAL ? 'Provider refusal. Stop the tracker operation.' : restriction }
       }
-      if (id === 'request_orbit_restart' || id === PROJECT_APPROVAL_TOOL || id === PREFERENCES_TOOL) {
+      if (id === 'request_orbit_restart' || id === PROJECT_APPROVAL_TOOL || id === PREFERENCES_TOOL || id === NATIVE_PROJECT_TOOL) {
         if (!session || (id === PROJECT_APPROVAL_TOOL && !folder))
           return { access: 'setup', guidance: 'Use a live top-level project session.' }
         child ??= !!parentOf(db, sessionRefKey(provider, session.nativeRef))
         if (child) return { access: 'denied', guidance: 'Only a top-level session can make this request.' }
       }
       switch (id) {
+        case NATIVE_PROJECT_TOOL:
+          worker ??= isDelegatedWorker(db, runId)
+          if (worker) return { access: 'denied', guidance: 'Only the lead session can request a project change.' }
+          // Verify the live composer turn when called. Discovery does not read messages.
+          return { access: 'unverified' }
         case FIND_RELATED_WORK_TOOL:
           if (!exposed.includes(id)) break
           worker ??= isDelegatedWorker(db, runId)

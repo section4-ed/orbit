@@ -66,10 +66,11 @@ import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
 import { panelSites } from './panelSites'
 import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
-import { delegationRelations, dismissTopic, sessionProjects, workTopics } from './store/workTopics'
+import { changeProjectLink, delegatedProjectLinks, editProject, nativeProject, onProjectChange, panelProjects, projectList } from './store/nativeProjects'
+import { delegationRelations, dismissTopic, workTopics } from './store/workTopics'
 import { workRelations } from './store/workRelations'
-import { objectUrl, objectKey, linkedWork, linkWork, unlinkWork } from './store/linkedWork'
-import type { NonSessionKind } from '../shared/linkedWork'
+import { objectUrl, objectKey, linkedWork } from './store/linkedWork'
+import type { NonSessionKind, ProjectEdit } from '../shared/linkedWork'
 import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
 import { readThemeFiles, setGround } from './themes'
@@ -542,14 +543,20 @@ export function registerIpc(
   })
   handle('orbit:links:topics', (_e, url: string, path: string[], offset: number) =>
     workTopics(db, url, path, offset, () => siteRelations(db, url, sites())))
-  handle('orbit:links:projects', (_e, url: string, projectId?: string, offset?: number) => sessionProjects(db, url, projectId, offset))
+  onProjectChange(db, broadcast)
+  handle('orbit:links:project', (_e, url: string) => nativeProject(db, url))
+  handle('orbit:links:projectList', (_e, query: string) => projectList(db, query))
+  handle('orbit:links:editProject', (_e, url: string, edit: ProjectEdit) => editProject(db, url, edit))
+  handle('orbit:links:projects', (_e, url: string, projectId?: string, offset?: number) => panelProjects(db, url, projectId, offset))
   handle('orbit:links:dismissTopic', (_e, url: string, id: string) => {
     const event = dismissTopic(db, url, id)
     if (event) broadcast(event)
   })
-  handle('orbit:links:list', (_e, url: string) => [
-    ...linkedWork(db, url), ...workRelations(db, url), ...delegationRelations(db, url), ...siteRelations(db, url, sites()),
-  ])
+  handle('orbit:links:list', (_e, url: string) => {
+    const delegation = delegationRelations(db, url)
+    return [...linkedWork(db, url), ...workRelations(db, url), ...delegation,
+      ...delegatedProjectLinks(db, url, delegation), ...siteRelations(db, url, sites())]
+  })
   handle('orbit:links:change', (_e, from: string, to: string, action: unknown) => {
     if (action === 'link') {
       // A native ID may have moved since the renderer resolved it. Keep unlink available for stale pairs.
@@ -557,9 +564,9 @@ export function registerIpc(
         const session = typeof url === 'string' && parseOrbitUrl(url)
         if (session && !resolveLink(db, session)) throw new Error('Session no longer available')
       }
-      return linkWork(db, from, to, 'manual')
+      return changeProjectLink(db, from, to, action)
     }
-    if (action === 'unlink') return unlinkWork(db, from, to)
+    if (action === 'unlink') return changeProjectLink(db, from, to, action)
     throw new Error('Unknown link action')
   })
   handle('orbit:links:reminders', (_e, ids?: unknown) => {

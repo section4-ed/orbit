@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { LinkedWork, LinkedWorkSource, NonSessionKind } from '../../shared/linkedWork'
-import { orbitUrl, parseOrbitTarget, SESSION_ID } from '../../shared/orbitLinks'
+import { OPAQUE_ID, orbitUrl, parseOrbitTarget, SESSION_ID } from '../../shared/orbitLinks'
 import type { Provider } from '../../shared/types'
 import { afterCommit, stmt } from './sqlite'
 
-const OPAQUE_ID = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INVALID_KEY = /[\u0000-\u001f\u007f\ud800-\udfff]/u
 
 function targetOf(url: string) {

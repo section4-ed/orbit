@@ -4,15 +4,26 @@ import { expect, it, vi } from 'vitest'
 import { createBoardProjection } from '../../src/renderer/board/boardProjection'
 import { Covered } from '../../src/renderer/state/covered'
 import { SessionSubagents } from '../../src/renderer/thread/SubagentsPanel'
-import type { SessionProjects } from '../../src/shared/linkedWork'
+import type { NativeProject, ProjectEdit, SessionProjects } from '../../src/shared/linkedWork'
 import { sessionLink } from '../../src/shared/orbitLinks'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
-import { outsideRow } from './helpers'
+import { mockClipboard, outsideRow } from './helpers'
 
 const audit = { id: 'audit', name: 'Winter audit', context: ['Atlas', 'Editor'] }
 const access = { id: 'access', name: 'Keyboard access', context: ['Atlas'] }
 const link = (id: string) => sessionLink('claude', id)
 const page = (projects: SessionProjects['projects'], urls: string[] = [], more = false): SessionProjects => ({ projects, urls, more })
+const native = (suffix: string, name: string): NativeProject => {
+  const id = `local_10000000-2000-4000-8000-00000000000${suffix}`
+  return { id, name, url: 'orbit://project/' + id }
+}
+const entry = (project: NativeProject) => ({ id: project.id, name: project.name, context: [], native: project })
+const atlas = native('1', 'Atlas launch')
+const winter = native('2', 'Winter release')
+const linearUrl = 'https://linear.app/example/project/winter-release-ab0123'
+const dialog = () => within(screen.getByRole('dialog'))
+const action = (name: string) => fireEvent.click(dialog().getByRole('button', { name }))
+const openProjects = () => fireEvent.click(screen.getByRole('button', { name: 'Project actions' }))
 
 function setup(read: (url: string, id?: string, offset?: number) => Promise<SessionProjects>, solo = false) {
   const board = createBoardProjection(Date.now(), true)
@@ -169,4 +180,214 @@ it('opens sites separately from source messages without a project and counts hid
   rerender(<View />)
   await waitFor(() => expect(outputs).toHaveBeenCalledTimes(2))
   expect(outputs).toHaveBeenLastCalledWith([link('origin'), link('worker')], [])
+})
+
+it('creates and selects a project from the solo rail while preserving the draft', async () => {
+  let found: SessionProjects['projects'] = []
+  const { View, bridge, emit, projects } = setup(async (_, id) => id ? page([], [link('second')]) : page(found), true)
+  const created = { ...winter, linearUrl }
+  const editProject = vi.fn(async () => {
+    found = [entry(atlas), entry(created)]
+    emit(link('origin'), created.id)
+    return created
+  })
+  const projectList = vi.fn()
+  Object.assign(bridge.links!, { editProject, projectList })
+  render(<View />)
+  await waitFor(() => expect(projects).toHaveBeenCalledExactlyOnceWith(link('origin'), undefined, 0))
+  expect(screen.queryByRole('complementary')).toBeNull()
+  const draft = screen.getByRole('textbox', { name: 'Draft' })
+  fireEvent.change(draft, { target: { value: 'Draft stays here' } })
+  openProjects()
+  action('Create project')
+  fireEvent.change(dialog().getByRole('textbox', { name: 'Project name' }), { target: { value: ' Winter release ' } })
+  fireEvent.change(dialog().getByRole('textbox', { name: 'Linear project link (optional)' }), { target: { value: linearUrl } })
+  action('Create project')
+  const panel = within(await screen.findByRole('complementary', { name: 'Project sessions' }))
+  expect(panel.getByRole('combobox', { name: 'Project' })).toHaveValue(created.id)
+  await panel.findByText('Session second')
+  expect(editProject).toHaveBeenCalledExactlyOnceWith(link('origin'), { action: 'create', name: created.name, linearUrl })
+  expect(projects.mock.calls).toEqual([[link('origin'), undefined, 0], [link('origin'), undefined, 0], [link('origin'), created.id, 0]])
+  expect(projectList).not.toHaveBeenCalled()
+  expect(draft).toHaveValue('Draft stays here')
+})
+
+it('targets a child for pasted joins and leaves the explicit membership named in the action', async () => {
+  let childProject = false
+  const { View, bridge, emit, projects } = setup(async (url, id) => id ? page([])
+    : page(url === link('origin') || childProject ? [entry(atlas)] : []))
+  const editProject = vi.fn(async (url: string, edit: ProjectEdit) => {
+    childProject = edit.action === 'join'
+    emit(url, atlas.id)
+    return atlas
+  })
+  const projectList = vi.fn()
+  Object.assign(bridge.links!, { editProject, projectList })
+  render(<View id="worker" />)
+  const panel = within(await screen.findByRole('complementary', { name: 'Project sessions' }))
+  expect(panel.getByText(atlas.name)).toBeVisible()
+  openProjects()
+  expect(dialog().getByText('Current session · Session worker')).toBeVisible()
+  expect(dialog().getByText('Parent session · Session origin')).toBeVisible()
+  expect(dialog().getByRole('button', { name: 'Leave project for parent session' })).toBeVisible()
+  expect(dialog().queryByRole('button', { name: 'Leave project for current session' })).toBeNull()
+  action('Join project')
+  const input = dialog().getByRole('textbox', { name: /Find a project/ })
+  fireEvent.change(input, { target: { value: link('origin') } })
+  expect(dialog().getByRole('button', { name: 'Join project' })).toBeDisabled()
+  fireEvent.change(input, { target: { value: ` ${atlas.url} ` } })
+  action('Join project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(editProject).toHaveBeenLastCalledWith(link('worker'), { action: 'join', projectUrl: atlas.url })
+  openProjects()
+  action('Leave project for current session')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(editProject).toHaveBeenLastCalledWith(link('worker'), { action: 'leave', projectUrl: atlas.url })
+  expect(panel.getByText(atlas.name)).toBeVisible()
+  expect(projectList).not.toHaveBeenCalled()
+  expect(projects.mock.calls.filter(([url, id]) => url === link('origin') && id === undefined)).toHaveLength(1)
+  expect(projects.mock.calls.filter(([url, id]) => url === link('worker') && id === undefined)).toHaveLength(3)
+})
+
+it('keeps the child create form on a validation failure and selects the result on success', async () => {
+  let childProject = false
+  const { View, bridge, emit } = setup(async (url, id) => id ? page([])
+    : page(url === link('origin') ? [entry(atlas)] : childProject ? [entry(winter)] : []))
+  const editProject = vi.fn(async (_url: string, _edit: ProjectEdit) => winter)
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'orbit:links:editProject': Error: Use an existing Linear project URL."))
+    .mockImplementationOnce(async url => {
+      childProject = true
+      emit(url, winter.id)
+      return winter
+    })
+  Object.assign(bridge.links!, { editProject })
+  render(<View id="worker" />)
+  await screen.findByText(atlas.name)
+  openProjects()
+  action('Create project')
+  const name = dialog().getByRole('textbox', { name: 'Project name' })
+  const url = dialog().getByRole('textbox', { name: 'Linear project link (optional)' })
+  fireEvent.change(name, { target: { value: winter.name } })
+  fireEvent.change(url, { target: { value: 'https://example.test/project' } })
+  action('Create project')
+  expect(await dialog().findByRole('alert')).toHaveTextContent(/^Use an existing Linear project URL\.$/)
+  expect(name).toHaveValue(winter.name)
+  expect(editProject).toHaveBeenCalledExactlyOnceWith(link('worker'), {
+    action: 'create', name: winter.name, linearUrl: 'https://example.test/project',
+  })
+  fireEvent.change(url, { target: { value: '' } })
+  action('Create project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const panel = within(screen.getByRole('complementary', { name: 'Project sessions' }))
+  expect(panel.getByRole('combobox', { name: 'Project' })).toHaveValue(winter.id)
+  expect(panel.queryByRole('img', { name: 'Side session' })).toBeNull()
+  expect(editProject).toHaveBeenLastCalledWith(link('worker'), { action: 'create', name: winter.name })
+})
+
+it('uses the bounded picker only for a typed query and ignores superseded results', async () => {
+  const { View, bridge, emit } = setup(async () => page([]), true)
+  let finishOld!: (projects: NativeProject[]) => void
+  const projectList = vi.fn((query: string) => query === 'atlas'
+    ? new Promise<NativeProject[]>(resolve => { finishOld = resolve }) : Promise.resolve([winter]))
+  const editProject = vi.fn(async (url: string) => { emit(url, winter.id); return winter })
+  Object.assign(bridge.links!, { projectList, editProject })
+  const { rerender } = render(<View />)
+  expect(projectList).not.toHaveBeenCalled()
+  openProjects()
+  action('Join project')
+  expect(projectList).not.toHaveBeenCalled()
+  const input = dialog().getByRole('textbox', { name: /Find a project/ })
+  fireEvent.change(input, { target: { value: 'atlas' } })
+  await waitFor(() => expect(projectList).toHaveBeenCalledExactlyOnceWith('atlas'))
+  fireEvent.change(input, { target: { value: ' winter ' } })
+  fireEvent.change(input, { target: { value: 'winter' } })
+  fireEvent.click(await dialog().findByRole('button', { name: winter.name }))
+  await act(async () => finishOld([atlas]))
+  expect(dialog().queryByRole('button', { name: atlas.name })).toBeNull()
+  expect(dialog().getByRole('button', { name: winter.name })).toHaveAttribute('aria-pressed', 'true')
+  rerender(<View />)
+  action('Join project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(projectList.mock.calls).toEqual([['atlas'], ['winter']])
+  expect(editProject).toHaveBeenCalledExactlyOnceWith(link('origin'), { action: 'join', projectUrl: winter.url })
+})
+
+it('distinguishes same-name projects and joins only the selected identity', async () => {
+  const { View, bridge, emit } = setup(async () => page([]), true)
+  const twin = { ...native('3', winter.name), linearUrl }
+  const editProject = vi.fn(async (url: string) => { emit(url, twin.id); return twin })
+  Object.assign(bridge.links!, { projectList: async () => [winter, twin], editProject })
+  render(<View />)
+  openProjects()
+  action('Join project')
+  fireEvent.change(dialog().getByRole('textbox', { name: /Find a project/ }), { target: { value: 'Winter' } })
+  const choice = await dialog().findByRole('button', { name: 'Winter release · example · 00000003' })
+  expect(dialog().getByRole('button', { name: 'Winter release · 00000002' })).toHaveAttribute('title', winter.url)
+  fireEvent.click(choice)
+  action('Join project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(editProject).toHaveBeenCalledExactlyOnceWith(link('origin'), { action: 'join', projectUrl: twin.url })
+})
+
+it('copies the Orbit link and changes or opens the Linear URL through the selected membership', async () => {
+  let saved = winter
+  const { View, bridge, projects, notify } = setup(async (url, id) => id ? page([])
+    : page(url === link('origin') ? [entry(saved)] : []))
+  const editProject = vi.fn(async (url: string, edit: ProjectEdit) => {
+    if (edit.action !== 'bind') throw new Error('Unexpected edit')
+    saved = edit.linearUrl ? { ...winter, linearUrl: edit.linearUrl } : winter
+    notify({ kind: 'sessionProjects', url, projectIds: [winter.id], metadataChanged: true })
+    return saved
+  })
+  Object.assign(bridge.links!, { editProject })
+  bridge.openExternal = vi.fn(async () => {})
+  const clipboard = mockClipboard()
+  render(<View id="worker" />)
+  await screen.findByText(winter.name)
+  openProjects()
+  action('Copy Orbit project link')
+  expect(await dialog().findByRole('status')).toHaveTextContent('Orbit project link copied.')
+  expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(winter.url)
+  action('Link Linear project')
+  fireEvent.change(dialog().getByRole('textbox', { name: 'Linear project link' }), { target: { value: linearUrl } })
+  action('Link Linear project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(editProject).toHaveBeenLastCalledWith(link('origin'), { action: 'bind', projectUrl: winter.url, linearUrl })
+  expect(await screen.findByRole('button', { name: 'Linear' })).toHaveAttribute('title', linearUrl)
+  openProjects()
+  action('Open Linear project')
+  await waitFor(() => expect(dialog().getByRole('button', { name: 'Unlink Linear project' })).toBeEnabled())
+  expect(bridge.openExternal).toHaveBeenCalledExactlyOnceWith(linearUrl)
+  action('Unlink Linear project')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(editProject).toHaveBeenLastCalledWith(link('origin'), { action: 'bind', projectUrl: winter.url, linearUrl: null })
+  openProjects()
+  expect(dialog().getByRole('button', { name: 'Link Linear project' })).toBeEnabled()
+  saved = { ...winter, linearUrl }
+  notify({ kind: 'sessionProjects', url: link('elsewhere'), projectIds: [atlas.id], metadataChanged: true })
+  expect(projects.mock.calls.filter(([url, id]) => url === link('origin') && id === undefined)).toHaveLength(3)
+  notify({ kind: 'sessionProjects', url: link('elsewhere'), projectIds: [winter.id], metadataChanged: true })
+  expect(await dialog().findByRole('button', { name: 'Open Linear project' })).toBeEnabled()
+  expect(projects.mock.calls.filter(([, id]) => id === winter.id)).toHaveLength(1)
+  expect(projects.mock.calls.filter(([url, id]) => url === link('origin') && id === undefined)).toHaveLength(4)
+  expect(projects.mock.calls.filter(([url]) => url === link('worker'))).toHaveLength(1)
+})
+
+it('keeps the Linear form tied to the project it was opened for when membership refreshes', async () => {
+  let selected = winter
+  const { View, bridge, emit } = setup(async (_, id) => id ? page([]) : page([entry(selected)]), true)
+  const editProject = vi.fn().mockRejectedValue(new Error('Join this Orbit project before changing its link.'))
+  Object.assign(bridge.links!, { editProject })
+  render(<View />)
+  const panel = within(await screen.findByRole('complementary', { name: 'Project sessions' }))
+  openProjects()
+  action('Link Linear project')
+  selected = atlas
+  emit(link('origin'), winter.id)
+  await panel.findByText(atlas.name)
+  expect(dialog().getByText(winter.name)).toBeVisible()
+  fireEvent.change(dialog().getByRole('textbox', { name: 'Linear project link' }), { target: { value: linearUrl } })
+  action('Link Linear project')
+  expect(await dialog().findByRole('alert')).toHaveTextContent('Join this Orbit project before changing its link.')
+  expect(editProject).toHaveBeenCalledExactlyOnceWith(link('origin'), { action: 'bind', projectUrl: winter.url, linearUrl })
 })

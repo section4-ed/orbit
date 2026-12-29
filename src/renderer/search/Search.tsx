@@ -6,7 +6,7 @@ import {
   Text,
   useRefs,
 } from '@orbit/design-system'
-import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, FilePenLine, Globe, ListTodo, MessageSquare } from 'lucide-react'
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, FilePenLine, FolderKanban, Globe, ListTodo, MessageSquare } from 'lucide-react'
 import { forwardRef, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { featureTarget } from './featureTargets'
@@ -29,6 +29,9 @@ import { folderName } from '../board/folders'
 import { orbitObjectPlace } from '../../shared/navigate'
 import { linkKind } from '../../shared/urls'
 import { requestOpenLink } from '../links/LinkActions'
+import { useProjectSearch } from '../links/useProjectSearch'
+import type { LinkAPI } from '../links/directory'
+import type { NativeProject } from '../../shared/linkedWork'
 import { OpenLink } from '../openExternal'
 import styles from './Search.module.css'
 
@@ -46,6 +49,7 @@ export interface SearchTarget {
 export interface SearchBarProps extends Partial<SearchLists> {
   /** Every tracked session (on the board or gone quiet off it), task, site and agent, searched in main. */
   search(query: string, folder?: string): Promise<SearchResults>
+  searchProjects?: LinkAPI['projectList']
   cancelSearch?(): Promise<boolean>
   boardRows?: readonly OutsideRow[]
   resolveDraftSession?: DraftSessionLookup
@@ -61,10 +65,10 @@ export interface SearchBarProps extends Partial<SearchLists> {
 }
 
 /** The sections, in screen order. */
-const labels = { drafts: 'Drafts', sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
+const labels = { drafts: 'Drafts', sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents', projects: 'Projects' }
 type SectionId = keyof typeof labels
 type GroupId = SectionId | 'capabilities' | 'links'
-const sectionIcons = { drafts: FilePenLine, sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
+const sectionIcons = { drafts: FilePenLine, sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot, projects: FolderKanban }
 
 function SectionHeading({ id, label, onScope }: { id: SectionId; label: string; onScope(id: SectionId): void }) {
   const Icon = sectionIcons[id]
@@ -98,6 +102,7 @@ type Item =
   | { kind: 'task'; task: TaskHit; target: SearchTarget }
   | { kind: 'site'; site: SiteHit; target: SearchTarget }
   | { kind: 'agent'; agent: AgentHit; target: SearchTarget }
+  | { kind: 'project'; project: NativeProject }
   | { kind: 'capability'; entry: Capability }
   | { kind: 'more'; section: GroupId; hidden: number }
 
@@ -212,6 +217,8 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
         count: agent.lastRunAt ? formatAgo(agent.lastRunAt, now) : '',
       }
     }
+    case 'project':
+      return { label: named(<FolderKanban size={14} aria-hidden />, item.project.name), count: '' }
     case 'capability': {
       const { entry } = item
       return {
@@ -241,6 +248,8 @@ function itemKey(item: Item): string {
       return `site:${item.site.key}`
     case 'agent':
       return `agent:${item.agent.key}`
+    case 'project':
+      return item.project.url
     case 'capability':
       return `capability:${item.entry.id}`
     case 'more':
@@ -283,7 +292,7 @@ function useRecentSessions(rows: readonly OutsideRow[] | undefined) {
 }
 
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, cancelSearch, today, onOpenSession, onLand, onOpenCapability, boardRows, resolveDraftSession, todos, sites, standing, initialScope, onDismiss },
+  { search, searchProjects, cancelSearch, today, onOpenSession, onLand, onOpenCapability, boardRows, resolveDraftSession, todos, sites, standing, initialScope, onDismiss },
   ref,
 ) {
   // undefined follows the opener's live scope, null explicitly widens to all of Orbit.
@@ -319,9 +328,12 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const draftsOnly = scope === 'drafts' || (!!draftFilter && (!scope || folder !== undefined || scope === 'sessions'))
   const linkRoute = /^orbit:/i.test(text) ? linkKind(text) : null
   const link = linkRoute === 'session' ? text : linkRoute === 'orbit-object' ? orbitObjectPlace(text) : null
+  const projectsOnly = scope === 'projects'
+  const projectQuery = focused && visible && !draftsOnly && (!scope || projectsOnly) && !/^orbit:/i.test(text) ? text : ''
+  const projectSearch = useProjectSearch(searchProjects, projectQuery, asked)
   useEffect(() => {
     if (!visible) return
-    if (link || family || draftsOnly || (!text && !folder)) {
+    if (link || family || draftsOnly || projectsOnly || (!text && !folder)) {
       setAnswer(null)
       return
     }
@@ -342,11 +354,11 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
       clearTimeout(timer)
       if (pending) void cancelSearch?.().catch(() => {})
     }
-  }, [text, link, search, cancelSearch, asked, folder, family, draftsOnly, visible])
+  }, [text, link, search, cancelSearch, asked, folder, family, draftsOnly, projectsOnly, visible])
   // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
   // left and come back to) stays drawn while the new one is on its way, so the list does not jump, but its results are
   // not choices: Enter only opens what matches now, never a session filed or dismissed since.
-  const answerHere = !draftsOnly && answer?.folder === folder ? answer : null
+  const answerHere = !draftsOnly && !projectsOnly && answer?.folder === folder ? answer : null
   const answered = answerHere?.query === text && answerHere.asked === asked ? answerHere : null
   const recent = !draftsOnly && !text && !folder && !family
   const recentSessions = useRecentSessions(recent && (!scope || scope === 'sessions') ? boardRows : undefined)
@@ -388,14 +400,15 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const sections = useMemo(() => [
     ...(drafts.length ? [sectionOf('drafts', labels.drafts, drafts, expanded)] : []),
     ...recordSections,
+    ...(projectSearch.projects?.length ? [sectionOf('projects', labels.projects,
+      projectSearch.projects.map(project => ({ kind: 'project', project })), expanded)] : []),
     ...(capabilities.length ? [sectionOf('capabilities', 'Capabilities', capabilities, expanded)] : []),
-  ], [recordSections, drafts, capabilities, expanded])
+  ], [recordSections, drafts, projectSearch.projects, capabilities, expanded])
   // The order on screen: each section's shown rows, so the keys follow this, not the index.
-  const enabled = (id: GroupId) => live || id === 'drafts' || id === 'capabilities'
-  const items = useMemo(() => sections.flatMap((s) => live || s.id === 'drafts' || s.id === 'capabilities' ? s.shown : []), [sections, live])
+  const items = useMemo(() => sections.flatMap((s) => resultEnabled(s.id, live) ? s.shown : []), [sections, live])
   const optionId = (i: number) => `${listId}-${i}`
   const drawn = sections.length > 0
-  const open = visible && focused && (drawn || !!answered || !!family || draftsOnly)
+  const open = visible && focused && (drawn || !!answered || !!family || draftsOnly || !!projectSearch.projects)
   const choosing = open && items.length > 0
   // The first result until one is picked out, or when the one picked out has left the list.
   const at = Math.max(0, items.findIndex((item) => itemKey(item) === activeKey))
@@ -422,7 +435,8 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     if (item.kind === 'link') {
       if (item.route === 'orbit-object') requestOpenLink(item.href)
       else openLink(item.href, null)
-    } else if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
+    } else if (item.kind === 'project') requestOpenLink(item.project.url)
+    else if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
     else if (item.kind === 'draft') onOpenSession(item.session, true)
     else if (item.kind === 'session') onOpenSession(item.session)
     else if (item.kind === 'capability') onOpenCapability?.(item.entry.destination)
@@ -493,7 +507,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         aria-activedescendant={activeId ?? undefined}
         placeholder={scope ? 'Search…' : 'Search Orbit…'}
         title={scope ? `Search ${scopeLabel(scope)}` :
-          `Search sessions, ${draftSearch ? 'drafts, ' : ''}tasks, sites${onOpenCapability ? ', agents and capabilities' : ' and agents'} (Command K)`}
+          `Search sessions, ${draftSearch ? 'drafts, ' : ''}tasks, sites${searchProjects ? ', projects' : ''}${onOpenCapability ? ', agents and capabilities' : ' and agents'} (Command K)`}
         autoComplete="off"
         spellCheck={false}
         value={query}
@@ -525,7 +539,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
                     {section.label}
                   </div>
                 ) : section.id !== 'links' && !scope && <SectionHeading id={section.id} label={section.label} onScope={changeScope} />}
-                {section.shown.map((item) => option(item, enabled(section.id)))}
+                {section.shown.map((item) => option(item, resultEnabled(section.id, live)))}
               </div>
             ))}
           </DropdownMenuList>
@@ -534,15 +548,15 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
               Older messages are still being indexed. Reopen search to refresh.
             </Text>
           )}
-          {answered?.error ? (
+          {answered?.error || projectSearch.failed ? (
             <DropdownMenuFooter>
               <Text variant="body-sm" tone="system-destructive" role="alert">
-                {answered.error}
+                {answered?.error ?? 'Couldn’t search projects.'}
               </Text>
             </DropdownMenuFooter>
           ) : (
-            !answered?.indexingMessages && items.length === 0 &&
-            (answered || family || draftsOnly) && (
+            !answered?.indexingMessages && !projectSearch.pending && items.length === 0 &&
+            (answered || family || draftsOnly || (projectsOnly && projectSearch.projects)) && (
               <Text variant="body-sm" tone="secondary" className={styles.status}>
                 No matches
               </Text>
@@ -560,3 +574,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     </div>
   )
 })
+
+function resultEnabled(id: GroupId, live: boolean) {
+  return live || id === 'drafts' || id === 'capabilities' || id === 'projects'
+}

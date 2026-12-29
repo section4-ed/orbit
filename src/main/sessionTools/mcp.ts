@@ -12,7 +12,7 @@ import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
 import { isRecord, SERVICE_LABEL } from '../../shared/guards'
 import {
   CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
-  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
+  NATIVE_PROJECT_TOOL, NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
 import { AUTOMATION_PROVIDERS, CLI_PROVIDERS } from '../../shared/types'
@@ -22,6 +22,7 @@ import { unlessAborted } from '../timeout'
 import { SESSION_TOOLS_SERVER } from './launch'
 import { preferenceSchema } from '../../shared/workPreferences'
 import { FENCED_PROVIDERS } from './fence'
+import { nativeProjectSchema } from './nativeProjectArgs'
 
 export * from '../../shared/sessionToolNames'
 export { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS }
@@ -44,6 +45,7 @@ export interface SessionToolHandlers {
   cost(runId: string): Promise<string>
   trackerPolicy?(runId: string, linearIssueIds?: unknown): string | Promise<string>
   preferences?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
+  nativeProject?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS | EventTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
@@ -112,6 +114,12 @@ const DISCOVERY =
   `Find Orbit features by task with ${CAPABILITIES_TOOL} if listed. ` +
   'Use this provider’s tools and tool search. ' +
   'Verify account, operation and permission. Stop refused actions. '
+
+const NATIVE_PROJECT_GUIDANCE =
+  'When explicitly asked to create or join an Orbit project or link it to an existing Linear project, ' +
+  `use ${NATIVE_PROJECT_TOOL} if listed. Orbit asks the user to confirm the change. ` +
+  'Before supplying a Linear URL, verify the existing project, account and workspace using this session’s provider connector. ' +
+  'If scope is unverified or access is refused, stop the association. Orbit saves the link locally and grants no tracker permissions. '
 
 export const INSTRUCTIONS =
   `Delegate with ${START_TOOL} and a self-contained prompt. ` +
@@ -650,6 +658,15 @@ const TOOLS = [
     if (!Object.keys(args).length) throw new Error('Include at least one named preference and its requested value. Nothing was proposed.')
     return request(runId, args, signal)
   }),
+  sessionTool('nativeProject', {
+    name: NATIVE_PROJECT_TOOL,
+    title: 'Review an Orbit project change',
+    description: 'From a live top-level Mac composer turn, request an explicit change for this session. ' +
+      'Create a project by name, join by exact Orbit project URL or bind a Linear URL to a project this session belongs to. ' +
+      NATIVE_PROJECT_GUIDANCE + 'After approval, report the returned Orbit project URL and local status.',
+    inputSchema: nativeProjectSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, (request, { runId, args, signal }) => request(runId, args, signal)),
   sessionTool('projectApproval', {
     name: PROJECT_APPROVAL_TOOL,
     title: 'Request standing project tracker approval',
@@ -693,9 +710,10 @@ function boundTools(tools: SessionToolHandlers | undefined): ToolDefinition[] {
 }
 
 export function sessionToolsInstructions(tools: SessionToolHandlers | undefined): string {
-  return tools && TOOLS_BY_NAME.get(CAPABILITIES_TOOL)?.isBound(tools)
-    ? DISCOVERY + (tools.managed ? 'For automations, check orbit_events if listed. Propose connections for composer review, then verify them. ' : '') + INSTRUCTIONS
-    : INSTRUCTIONS
+  const discovery = tools?.capabilities
+    ? DISCOVERY + (tools.managed ? 'For automations, check orbit_events if listed. Propose connections for composer review, then verify them. ' : '')
+    : ''
+  return discovery + (tools?.nativeProject ? NATIVE_PROJECT_GUIDANCE : '') + INSTRUCTIONS
 }
 
 // Antigravity's Auto allowlist is independent of tool registration. Changes require a separate permission decision.

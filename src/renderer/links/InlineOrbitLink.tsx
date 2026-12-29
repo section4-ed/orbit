@@ -1,4 +1,4 @@
-import { Bell, Bot, CalendarDays, CircleCheck, Folder, MessagesSquare, MoonStar, PanelsTopLeft } from 'lucide-react'
+import { Bell, Bot, CalendarDays, CircleCheck, Folder, FolderKanban, MessagesSquare, MoonStar, PanelsTopLeft } from 'lucide-react'
 import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { desktopTarget, orbitUrl, type OrbitLink } from '../../shared/orbitLinks'
 import { OpenLink } from '../openExternal'
@@ -11,7 +11,7 @@ import styles from './InlineOrbitLink.module.css'
 
 const icons = {
   session: MessagesSquare, task: CircleCheck, site: PanelsTopLeft, agent: Bot,
-  group: Folder, meeting: CalendarDays, shift: MoonStar, reminder: Bell,
+  group: Folder, meeting: CalendarDays, project: FolderKanban, shift: MoonStar, reminder: Bell,
 }
 
 /** Keep the real href for copying. Only the label and icon stand in for it on screen. */
@@ -25,7 +25,7 @@ interface LinkProps {
 export function InlineOrbitLink(props: LinkProps) {
   const { href, children } = props
   const target = desktopTarget(href)
-  if (!target || target.kind === 'project') return children ?? href
+  if (!target) return children ?? href
   if (target.kind === 'session') return <SessionLink {...props} session={target} />
   return (
     <Chip href={href} kind={target.kind} follow={() => requestOpenLink(orbitUrl(target)!)}>

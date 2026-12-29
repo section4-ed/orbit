@@ -1,10 +1,11 @@
 import { sideLook } from './sessionLook'
 import { SessionSiteMessages, useSessionSites } from './SessionSites'
+import { ProjectActions } from './ProjectActions'
 import { ProjectPanel } from './ProjectPanel'
 import { useSessionProjects, type ProjectBoard } from './useSessionProjects'
 import { SearchButton } from '../search/SearchButton'
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
-import { PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
+import { Folder, PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { activityAt, isLive, rowTitle, type SessionFamily } from '../../shared/outside'
@@ -141,7 +142,7 @@ function panelName(sides: boolean, agents: boolean): string {
  * grouped Needs you, Working, Idle (side sessions at rest, which can still be answered), then Finished (folded). A side
  * session opens its own view, composer and all, where the top session's was; a subagent opens read only over the
  * session on screen. An explicit toggle sets the shared preference through the caller. Until then, the panel opens for
- * side sessions or subagent activity. A session with neither shows its view alone.
+ * side sessions, project context or subagent activity. A solo session keeps its projects action in the rail.
  */
 export function SessionSubagents({
   bridge,
@@ -202,8 +203,17 @@ export function SessionSubagents({
     return { groups, side, subs }
   }, [agents, provider, sides, pending, familyKey])
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
-  const project = useSessionProjects(bridge, projectBoard, topSession?.row,
-    activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined, sidebarOpen !== false)
+  const sideSession = activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined
+  const current = activeSideId === null ? topSession?.row : sideSession
+  const project = useSessionProjects(bridge, projectBoard, topSession?.row, sideSession, current, sidebarOpen !== false)
+  const editProject = bridge.links?.editProject
+  const projectTarget = editProject && project.target
+  const [projectsOpenFor, setProjectsOpenFor] = useState<string>()
+  if (projectsOpenFor && projectsOpenFor !== projectTarget?.url) setProjectsOpenFor(undefined)
+  const projectTrigger = useRef<HTMLButtonElement>(null)
+  const projectAction = projectTarget && <Button hierarchy="ghost" size="xs" startIcon={<Folder />} iconOnly
+    aria-label="Project actions" title="Project actions" aria-haspopup="dialog" ref={projectTrigger}
+    onClick={() => setProjectsOpenFor(projectTarget.url)} />
   const outputs = useSessionSites(bridge, topSession?.row,
     sidebarOpen === false && (hasSides || hasAgents || !!project.selected), sides, activeSideId, onProjectSession)
   const hasContext = !!project.selected || !!outputs.section
@@ -258,7 +268,7 @@ export function SessionSubagents({
   // A subagent open goes one level further: the session it opened over closes it.
   const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { ...breadcrumb.levels.at(-1)!, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
-    <div className={styles.layout} data-panel={shown ? 'open' : any ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
+    <div className={styles.layout} data-panel={shown ? 'open' : any || projectAction ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
       {/* A keyboard visit can change sessions while a shared parent's ticket menu still has focus. */}
       {breadcrumb?.into && crumbs && createPortal(<Breadcrumb levels={crumbs} />, breadcrumb.into, sessionKey(session))}
       <div className={styles.conversation}>
@@ -276,7 +286,7 @@ export function SessionSubagents({
       </div>
       {shown && hasContext && topSession && onProjectSession ? (
         <ProjectPanel project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
-          onSession={onProjectSession} close={close} />
+          onSession={onProjectSession} openExternal={bridge.openExternal} projectAction={projectAction} close={close} />
       ) : shown ? (
         <SubagentsList
           key={familyKey}
@@ -293,24 +303,30 @@ export function SessionSubagents({
                 rows: [...side, ...subs],
                 open: onOpen,
               }} />
+              {projectAction}
               {close}
             </>
           }
         />
       ) : (
-        any && (
+        (any || projectAction) && (
           <div className={styles.rail}>
-            <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} ref={toggleRef} onClick={toggle} />
-            <nav aria-label={name} className={styles.icons}>
+            {any && <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} ref={toggleRef} onClick={toggle} />}
+            {projectAction}
+            {any && <nav aria-label={name} className={styles.icons}>
               {topSession && (
                 <SessionIcon title={rowTitle(topSession.row)} look={sideLook(topSession.ownPlacement)} current={selected === null} onClick={() => onOpen(null)} />
               )}
               {railRows(groups, selected).map((row, index) => (
                 <SessionIcon key={row.id} title={row.title} look={row.look} detail={row.latestLine} current={selected === row.id} index={index} onClick={() => onOpen(row.id)} />
               ))}
-            </nav>
+            </nav>}
           </div>
         )
+      )}
+      {editProject && projectTarget && projectsOpenFor === projectTarget.url && (
+        <ProjectActions key={projectTarget.url} bridge={bridge} target={projectTarget} project={project}
+          edit={editProject} trigger={projectTrigger} close={() => setProjectsOpenFor(undefined)} />
       )}
     </div>
   )

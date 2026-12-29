@@ -1,5 +1,5 @@
 import { orbitUrl, targetsIn } from '../../shared/orbitLinks'
-import type { LinkedWorkSource } from '../../shared/linkedWork'
+import type { LinkedWorkSource, WorkNeighbor } from '../../shared/linkedWork'
 import type { Address } from './LinkActions'
 import { addressOf, keyOf, type Choice, type LinkAPI, type lookup } from './directory'
 
@@ -23,6 +23,11 @@ export function replyLinks(text: string): string[] {
 
 export async function readEdges(api: LinkAPI, urls: string[], origin: Address | undefined, resolve: ReturnType<typeof lookup>, active = () => true) {
   const lists = await Promise.all(urls.map(async from => ({ from, links: await api.list(from) })))
+  return resolveEdges(api, lists, origin, resolve, active)
+}
+
+export async function resolveEdges(api: LinkAPI, lists: { from: string; links: WorkNeighbor[] }[],
+  origin: Address | undefined, resolve: ReturnType<typeof lookup>, active: () => boolean) {
   if (!active()) return []
   const items = new Map<string, Choice | undefined>()
   const targets = new Set(lists.flatMap(list => list.links.map(link => link.url)))

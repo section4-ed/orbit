@@ -11,6 +11,7 @@ import { projectApproval } from '../tickets/projectApproval'
 import { sessionCapabilities, type DiscoverySources } from './capabilities'
 import { discoverConnectors } from './connectorDiscovery'
 import { NOT_LIVE } from './mcp'
+import { nativeProjectRequest } from './nativeProjects'
 import { preferenceRequest, type PreferenceReview } from './preferences'
 import type { SessionToolsServer } from './server'
 import { orbitUpdateHandler, sessionToolHandlers, type OrbitUpdateTools, type ReadUsage } from './tools'
@@ -28,6 +29,7 @@ export interface SessionToolOptions extends DiscoverySources {
   saveAgent: ManagedRuntime['saveAgent']
   conversation: Pick<ManagedRuntime['conversation'], 'call'>
   preferences?: PreferenceReview
+  confirmNativeProject?(detail: string, signal?: AbortSignal): Promise<boolean>
   projectApproved?(folder: string): void
   confirmProjectApproval(detail: string, signal?: AbortSignal): Promise<boolean>
 }
@@ -48,6 +50,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const reminder = tools.reminder
   const findRelatedWork = tools.findRelatedWork
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
+  const requestProject = options.confirmNativeProject && nativeProjectRequest(db, id => supervisor.agentLive(id), options.confirmNativeProject)
   const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), options.confirmProjectApproval, options.projectApproved)
   options.server.bind({
     capabilities: (runId, args, exposed, signal) => ready.then(() => args.service !== undefined
@@ -64,6 +67,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     list: (...args) => ready.then(() => tools.list(...args)),
     cost: (runId) => ready.then(() => tools.cost(runId)),
     preferences: request && ((id, args, signal) => ready.then(() => request(id, args, signal))),
+    nativeProject: requestProject && ((id, args, signal) => ready.then(() => requestProject(id, args, signal))),
     projectApproval: (runId, args, signal) => ready.then(() => approveProject(runId, args, signal)),
     trackerPolicy: tools.trackerPolicy,
     draft: (runId, args, kind) => ready.then(() => {

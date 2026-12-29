@@ -69,6 +69,9 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   saveReplyDraft?(ref: SessionRef, revision: string, text: string, owner?: string): Promise<ReplyDraft>
   onReplyDraftChanged?(listener: (key: string, revision: string) => void): () => void
   links?: {
+    project?(url: string): Promise<import('./linkedWork').NativeProject | null>
+    projectList?(query: string): Promise<import('./linkedWork').NativeProject[]>
+    editProject?(sessionUrl: string, edit: import('./linkedWork').ProjectEdit): Promise<import('./linkedWork').NativeProject>
     projects?(url: string, projectId?: string, offset?: number): Promise<import('./linkedWork').SessionProjects>
     topics?(url: string, path: string[], offset: number): Promise<import('./linkedWork').WorkTopics>
     dismissTopic?(url: string, id: string): Promise<void>

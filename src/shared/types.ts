@@ -71,7 +71,8 @@ export type ChangeEvent =
    * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
   | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
   | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
-  | { kind: 'sessionProjects'; url: string; projectIds: string[] }
+  | { kind: 'sessionProjects'; url: string; projectIds: string[]; metadataChanged?: boolean
+      members?: { url: string; role: 'member' | 'worker' | 'removed' }[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }
   | { kind: 'foryou' }

@@ -188,7 +188,14 @@ button.heading:disabled {
   display: flex;
   align-items: center;
   gap: var(--gap-md);
-  padding-inline: var(--padding-md);
+}
+
+.projectDetail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  padding: var(--padding-xs) var(--padding-md) 0;
 }
 
 .projectTitle svg,

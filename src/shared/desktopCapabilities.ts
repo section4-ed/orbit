@@ -1,5 +1,5 @@
 import { feature } from './capabilityDefinition'
-import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
+import { MANAGED_TOOLS, NATIVE_PROJECT_TOOL, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
@@ -11,8 +11,8 @@ export const desktopCapabilities = [
     'Choose a default provider that supports managed agents. Enable hourly sync in Plan with calendar read access.',
     'Runs locally while Orbit is available. Check failed reads in Agents.', 'review', ['day-plan', 'managed-schedule'], 3),
   feature('linked-work', 'Orbit', 'Link related work', 'orbit links backlinks copy attach session group task agent meeting reminder shift site inline link previews project sessions sidebar children', 'plan',
-    'Browse named project sessions in the session sidebar. Follow related work in both directions. Preview Orbit links in drafts and open them in conversations.', 'Open Related work from a session or item. Search by name or paste an Orbit link.',
-    'Local links grant no access. Relationships from history are read-only.', 'none', ['day-plan', 'sites'], 4),
+    'Browse confirmed project membership and suggested work in the session sidebar. Follow related work in both directions. Preview Orbit links in drafts and open them in conversations.', 'Open Related work from a session or item. Search by name or paste an Orbit link.',
+    'Local links grant no access. Relationships from history are read-only.', 'none', ['day-plan', 'sites', NATIVE_PROJECT_TOOL], 5),
   feature('site-pins', 'Orbit', 'Pin published sites', 'pins pinned websites favorites bookmarks shortcuts', 'sites',
     'Keep frequently used sites at the top of Sites and open them from Pins.', 'Click the pin beside a site. Open Pins with ⌘P from any view.',
     'Paired iPhones with expanded controls can open eligible HTTPS pins. Manage pins on this Mac.', 'none', ['sites', 'iphone-work'], 2),

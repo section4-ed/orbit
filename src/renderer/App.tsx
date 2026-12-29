@@ -1012,6 +1012,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       <SetupCovers.Provider value={asking}>
         <SearchContext.Provider value={{
           search: bridge.search,
+          searchProjects: bridge.links?.projectList,
           cancelSearch: bridge.cancelSearch,
           today,
           boardRows,

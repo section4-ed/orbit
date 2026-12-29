@@ -1,6 +1,6 @@
 import {
   CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
-  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
+  NATIVE_PROJECT_TOOL, NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
 import { TICKET_COST_GUIDANCE } from './trackerPermissions'
@@ -127,6 +127,11 @@ export const CAPABILITIES = [
     running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL, 'connector.linear.create_project'], 14),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'behavior',
     'Confirm the project destination in automatic mode or request routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL], 2),
+  feature(NATIVE_PROJECT_TOOL, tool, 'Manage an Orbit project', 'create join group conversation session sessions native local project membership organize bind associate', 'thread',
+    'Create a named Orbit project, join one by its exact Orbit URL or associate an existing Linear project URL locally.',
+    'Ask explicitly from a live top-level Mac composer turn and confirm in Orbit. Before supplying a Linear URL, verify the existing project, account and workspace with this session’s provider connector.',
+    'Changes apply to the calling session’s project membership or local project link. A Linear URL grants no tracker access or permissions.',
+    'review', ['linked-work', 'connectors']),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',
     'Read the current Orbit update status.', running, 'A staged update needs a restart.', 'none', [UPDATE_CHECK_TOOL]),
   feature(UPDATE_CHECK_TOOL, tool, 'Look for an update', 'check new releases download update', 'general',

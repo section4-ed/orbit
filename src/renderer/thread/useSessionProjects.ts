@@ -3,7 +3,7 @@ import { HIDDEN_KEY } from '../../shared/agents'
 import { compareBoardRows, rowUrl, sessionCardKey } from '../../shared/board'
 import type { SessionProjects } from '../../shared/linkedWork'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
-import type { SessionFamily } from '../../shared/outside'
+import { rowTitle, type SessionFamily } from '../../shared/outside'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import type { createBoardProjection } from '../board/boardProjection'
 import { useDocumentVisible } from '../state/attended'
@@ -23,6 +23,7 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
     if (!visible || !read || !url) return
     let version = 0
     let live = true
+    let nativeIds = new Set<string>()
     async function load(source: string, previous?: SessionProjects) {
       const token = ++version
       setRequest(undefined)
@@ -30,6 +31,7 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
         const next = await read!(source, id, previous?.urls.length ?? 0)
         if (!live || token !== version) return
         const result = previous ? { ...next, urls: [...previous.urls, ...next.urls] } : next
+        if (!id) nativeIds = new Set(next.projects.filter(project => project.native).map(project => project.id))
         setPage({ url: source, id, result })
         if (next.more && next.urls.length) setRequest({ more: () => void load(source, result) })
       } catch {
@@ -42,7 +44,16 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
     const refresh = () => { if (live) void load(url) }
     queueMicrotask(refresh)
     const unsubscribe = bridge.onChange(event => {
-      if (event.kind === 'sessionProjects' && (id ? event.projectIds.includes(id) : event.url === url)) refresh()
+      if (event.kind === 'sessionLinksMoved' && (id
+        ? event.neighbors.includes('orbit://project/' + id)
+        : event.previous === url || event.replacement === url)) refresh()
+      if (event.kind === 'sessionProjects') {
+        // A Linear association changes metadata for all existing members, with no change to the member page.
+        const affected = id
+          ? !event.metadataChanged && event.projectIds.includes(id)
+          : event.url === url || (event.metadataChanged && event.projectIds.some(projectId => nativeIds.has(projectId)))
+        if (affected) refresh()
+      }
       if (event.kind === 'settings' && event.key === HIDDEN_KEY) {
         setPage(undefined)
         refresh()
@@ -86,32 +97,43 @@ function usePeers(board: ProjectBoard | undefined, urls: string[], currentId?: s
 }
 
 export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | undefined,
-  parent: OutsideRow | undefined, side: OutsideRow | undefined, expanded: boolean) {
+  parent: OutsideRow | undefined, side: OutsideRow | undefined, current: OutsideRow | undefined, expanded: boolean) {
   const shown = useDocumentVisible()
   const covered = useCovered()
   const visible = shown && !covered && !!board
   const top = usePage(bridge, visible, parent && rowUrl(parent))
   const child = usePage(bridge, visible, side && rowUrl(side))
-  const [choice, choose] = useState<string>()
+  const [choice, setChoice] = useState<{ root: string | undefined; id: string }>()
   const projects: Project[] = []
   for (const page of [top, child]) {
     for (const project of page?.result.projects ?? []) {
       if (page && !projects.some(p => p.id === project.id)) projects.push({ ...project, url: page.url })
     }
   }
-  const selected = projects.find(p => p.id === choice) ?? projects[0]
+  const root = parent?.id
+  const currentNative = (side ? child : top)?.result.projects.find(p => p.native)
+  const selected = projects.find(p => choice?.root === root && p.id === choice?.id)
+    ?? projects.find(p => p.id === currentNative?.id) ?? projects.find(p => p.native) ?? projects[0]
+  const choose = (id: string) => setChoice({ root, id })
+  const currentUrl = current && rowUrl(current)
+  const target = current && currentUrl ? { url: currentUrl, title: rowTitle(current) } : undefined
+  // The name reads identify direct memberships. The displayed family can include other sessions.
+  const belongsToChild = child?.result.projects.some(p => p.id === selected?.id && p.native)
+  const member = belongsToChild ? side : parent
+  const memberUrl = belongsToChild ? child?.url : top?.url
+  const membership = selected?.native && member && memberUrl
+    ? { project: selected.native, url: memberUrl, title: rowTitle(member) } : undefined
   const active = visible && expanded
   const page = usePage(bridge, active, selected?.url, selected?.id)
   const peers = usePeers(active ? board : undefined, page?.result.urls ?? empty.urls, parent?.id)
   const [folds, setFolds] = useState(new Map<string, boolean>())
   const id = selected?.id
-  const root = parent?.id
   const isOpen = (row: string) => folds.get(id + ':' + row) ?? (row === root)
   const toggle = useCallback((row: string) => {
     const key = id + ':' + row
     setFolds(last => new Map(last).set(key, !(last.get(key) ?? (row === root))))
   }, [id, root])
-  return { isOpen, toggle, projects, selected, choose, peers, more: page?.more, failed: page?.failed }
+  return { isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
 }
 
 export type PanelProject = ReturnType<typeof useSessionProjects>

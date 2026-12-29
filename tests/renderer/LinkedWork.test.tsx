@@ -1,18 +1,21 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { deferred } from '../deferred'
 import { broadcasts, mockClipboard } from './helpers'
 import { linkCreatedWork } from '../../src/renderer/links/changeLink'
 import { MeetingLinks } from '../../src/renderer/links/MeetingLinks'
 import { LinkHost, LINKS_CHANGED } from '../../src/renderer/links/LinkedWork'
-import { showLinks } from '../../src/renderer/links/LinkActions'
+import { requestOpenLink, showLinks } from '../../src/renderer/links/LinkActions'
 import { lookup, type Directory } from '../../src/renderer/links/directory'
 import { replyLinks } from '../../src/renderer/links/related'
 import { SessionCopyActions } from '../../src/renderer/thread/SessionCopyActions'
 
 afterEach(cleanup)
 const url = 'orbit://session/codex/example'
+const projectId = 'local_aaaaaaaa-0000-4000-8000-000000000001'
+const projectUrl = `orbit://project/${projectId}`
+const nativeProject = { id: projectId, url: projectUrl, name: 'Trail Map' }
 
 async function setup() {
   const bridge = createFixtureBridge(sampleSeed())
@@ -20,11 +23,185 @@ async function setup() {
   const api = bridge.links!
   const { todos } = await bridge.todos.list()
   const task = await api.address('task', todos[0].id)
-  const data = { bridge, orbit: { todos, projection: { sessionName: () => 'Sample session' } } } as unknown as Directory
+  const data = { bridge, meetings: [], orbit: {
+    todos, boardLayout: { groups: [] }, taskGroups: [], projection: { rows: [], sessionName: () => 'Sample session' },
+  } } as unknown as Directory
   const navigate = vi.fn()
   render(<LinkHost data={data} navigate={navigate} />)
   return { emit, data, api, task, name: todos[0].text, navigate }
 }
+
+it('finds project names on demand and follows a project relationship without editing it', async () => {
+  const { api, navigate } = await setup()
+  const project = api.project = vi.fn(async () => nativeProject)
+  const projectList = api.projectList = vi.fn(async () => [nativeProject])
+  const change = vi.spyOn(api, 'change')
+  const list = vi.spyOn(api, 'list').mockImplementation(async href => href === url
+    ? [{ url: projectUrl, label: 'Project' }]
+    : [{ url, label: 'Project member' }])
+  act(() => { showLinks({ url }) })
+  const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+  expect(dialog.getByText('Projects · 1')).toBeVisible()
+  const input = dialog.getByLabelText('Find work')
+  expect(projectList).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'Trail' } })
+  fireEvent.change(input, { target: { value: 'Trail Map' } })
+  expect(await dialog.findByRole('button', { name: 'project Trail Map' })).toBeVisible()
+  expect(projectList).toHaveBeenCalledExactlyOnceWith('Trail Map')
+  expect(project).toHaveBeenCalledExactlyOnceWith(projectUrl)
+  fireEvent.click(dialog.getByRole('button', { name: 'Trail Map' }))
+  expect(await dialog.findByRole('button', { name: 'Sample session' })).toBeVisible()
+  expect(dialog.getByText('Project member')).toBeVisible()
+  expect(project).toHaveBeenCalledTimes(2)
+  expect(list.mock.calls).toEqual([[url], [projectUrl]])
+  expect(change).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+})
+
+it('refreshes a visible project only for its membership changes and catches up once on return', async () => {
+  const { api, emit } = await setup()
+  const project = api.project = vi.fn(async () => nativeProject)
+  const list = vi.spyOn(api, 'list').mockResolvedValue([{ url, label: 'Project member' }])
+  act(() => { requestOpenLink(projectUrl) })
+  const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+  expect(dialog.getByRole('button', { name: 'Sample session' })).toBeVisible()
+  await emit({ kind: 'sessionProjects', url, projectIds: ['unrelated'] })
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId], metadataChanged: true })
+  expect(list).toHaveBeenCalledExactlyOnceWith(projectUrl)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  onTestFinished(() => hidden.mockRestore())
+  list.mockResolvedValue([])
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId] })
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId] })
+  expect(list).toHaveBeenCalledExactlyOnceWith(projectUrl)
+  hidden.mockReturnValue(false)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(dialog.queryByRole('button', { name: 'Sample session' })).toBeNull()
+  expect(list.mock.calls).toEqual([[projectUrl], [projectUrl]])
+  expect(project.mock.calls).toEqual([[projectUrl], [projectUrl]])
+  fireEvent.click(dialog.getByRole('button', { name: 'Close related work' }))
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId] })
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('resolves only the changed worker in a large open project and removes its family without reads', async () => {
+  const { data, api, emit } = await setup()
+  api.project = vi.fn(async () => nativeProject)
+  const resolve = vi.spyOn(data.orbit.projection, 'sessionName')
+  const list = vi.spyOn(api, 'list').mockResolvedValue(Array.from({ length: 100 }, (_, i) =>
+    ({ url: i ? url + i : url, source: 'manual' as const })))
+  act(() => { requestOpenLink(projectUrl) })
+  const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+  expect(dialog.getByText('Sessions · 100')).toBeVisible()
+  expect(resolve).toHaveBeenCalledTimes(100)
+  const child = url + 'child'
+  await emit({ kind: 'sessionProjects', url: child, projectIds: [projectId], members: [{ url: child, role: 'worker' }] })
+  expect(dialog.getByText('Delegated work')).toBeVisible()
+  expect(dialog.getByText('Sessions · 101')).toBeVisible()
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId],
+    members: [{ url, role: 'removed' }, { url: child, role: 'removed' }] })
+  expect(dialog.getByText('Sessions · 99')).toBeVisible()
+  expect(dialog.queryByText('Delegated work')).toBeNull()
+  expect(list).toHaveBeenCalledExactlyOnceWith(projectUrl)
+  expect(resolve).toHaveBeenCalledTimes(101)
+})
+
+it.each([false, true])('keeps controls live when a worker precedes its board row (joins directly: %s)', async direct => {
+  const { api, emit, data } = await setup()
+  api.project = vi.fn(async () => nativeProject)
+  const child = url + 'new'
+  const row = data.orbit.projection
+  let revision = 0
+  Object.defineProperty(row, 'nameRevision', { get: () => revision })
+  let ready = false
+  let publish: (() => void) | undefined
+  const unsubscribe = vi.fn()
+  row.subscribe = fn => { publish = fn; return unsubscribe }
+  row.sessionName = session => session.ref === 'example' ? 'Parent' : ready ? 'New worker' : null
+  const lookup = deferred<boolean>()
+  const check = vi.spyOn(data.bridge, 'isDismissedSessionLink').mockReturnValue(lookup.promise)
+  const list = vi.spyOn(api, 'list').mockResolvedValue([{ url, source: 'manual' }])
+  act(() => { requestOpenLink(projectUrl) })
+  const dialog = within(await screen.findByRole('dialog'))
+  const parent = dialog.getByRole('button', { name: 'Parent' })
+  const mutated = vi.fn()
+  const changes = new MutationObserver(mutated)
+  changes.observe(parent, { attributes: true, attributeFilter: ['disabled'] })
+  await emit({ kind: 'sessionProjects', url: child, projectIds: [projectId], members: [{ url: child, role: 'worker' }] })
+  expect(parent).toBeEnabled()
+  await act(async () => lookup.resolve(false))
+  expect(dialog.getByText('Unavailable item')).toBeVisible()
+  if (direct) {
+    await emit({ kind: 'sessionProjects', url: child, projectIds: [projectId], members: [{ url: child, role: 'member' }] })
+    expect(dialog.queryByText('Delegated work')).toBeNull()
+  }
+  ready = true
+  act(() => publish!())
+  expect(dialog.getByText('Unavailable item')).toBeVisible()
+  revision++
+  act(() => publish!())
+  expect(dialog.getByRole('button', { name: 'New worker' })).toBeEnabled()
+  expect(unsubscribe).toHaveBeenCalledTimes(direct ? 2 : 1)
+  expect(mutated).not.toHaveBeenCalled()
+  expect(changes.takeRecords()).toHaveLength(0)
+  changes.disconnect()
+  expect(check.mock.calls).toEqual(direct ? [[child], [child]] : [[child]])
+  expect(list).toHaveBeenCalledExactlyOnceWith(projectUrl)
+})
+
+it('retains membership changes deferred behind an in-flight lookup when hidden', async () => {
+  const { data, api, emit } = await setup()
+  api.project = vi.fn(async () => nativeProject)
+  vi.spyOn(api, 'list').mockResolvedValue([{ url, source: 'manual' }])
+  act(() => { requestOpenLink(projectUrl) })
+  const dialog = within(await screen.findByRole('dialog'))
+  const lookup = deferred<boolean>()
+  data.orbit.projection.sessionName = session => session.ref === 'example' ? 'Sample session' : null
+  vi.spyOn(data.bridge, 'isDismissedSessionLink').mockReturnValueOnce(lookup.promise)
+  const other = url + 'other'
+  await emit({ kind: 'sessionProjects', url: other, projectIds: [projectId], members: [{ url: other, role: 'member' }] })
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  onTestFinished(() => hidden.mockRestore())
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId], members: [{ url, role: 'removed' }] })
+  await act(async () => lookup.resolve(false))
+  expect(dialog.getByText('Sample session')).toBeVisible()
+  data.orbit.projection.sessionName = () => 'Other session'
+  hidden.mockReturnValue(false)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(dialog.getByRole('button', { name: 'Other session' })).toBeEnabled()
+  expect(dialog.queryByText('Sample session')).toBeNull()
+})
+
+it('preserves an in-flight task link when a project membership changes', async () => {
+  const { api, emit, task } = await setup()
+  api.project = vi.fn(async () => nativeProject)
+  act(() => { requestOpenLink(projectUrl) })
+  const dialog = within(await screen.findByRole('dialog'))
+  const key = await api.key(task)
+  const lookup = deferred<string | null>()
+  vi.spyOn(api, 'key').mockReturnValueOnce(lookup.promise)
+  const change = vi.spyOn(api, 'change')
+  fireEvent.change(dialog.getByLabelText('Find work'), { target: { value: task } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Link task' }))
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId], members: [{ url, role: 'member' }] })
+  await act(async () => lookup.resolve(key))
+  await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith(projectUrl, task, 'link'))
+  expect(await dialog.findByRole('button', { name: 'Sample session' })).toBeEnabled()
+})
+
+it('updates an open worker when its parent leaves the project', async () => {
+  const { api, emit } = await setup()
+  api.project = vi.fn(async () => nativeProject)
+  const list = vi.spyOn(api, 'list').mockResolvedValue([{ url: projectUrl, label: 'Parent project' }])
+  act(() => { showLinks({ url }) })
+  const dialog = within(await screen.findByRole('dialog', { name: 'Related work' }))
+  expect(dialog.getByText('Parent project')).toBeVisible()
+  list.mockResolvedValue([])
+  await emit({ kind: 'sessionProjects', url: url + 'parent', projectIds: [projectId],
+    members: [{ url, role: 'removed' }] })
+  expect(dialog.queryByText('Parent project')).toBeNull()
+  expect(list.mock.calls).toEqual([[url], [url]])
+})
 
 it('explains the first connection, then yields to search and connected work', async () => {
   const { task, name } = await setup()

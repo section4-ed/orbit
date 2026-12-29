@@ -1191,6 +1191,15 @@ CREATE TABLE IF NOT EXISTS orbit_object_ids (
   UNIQUE (kind, object_key)
 ) WITHOUT ROWID;
 
+-- A project owns its name and optional external shortcut. Membership lives in
+-- linked_work so dismissals and native session ID replacements remain atomic.
+CREATE TABLE IF NOT EXISTS native_projects (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  linear_url TEXT,
+  linear_key TEXT UNIQUE
+);
+
 -- One unordered edge. A dismissed row prevents refreshes from restoring the relationship.
 CREATE TABLE IF NOT EXISTS linked_work (
   first_url TEXT NOT NULL,

@@ -23,13 +23,19 @@ export type Directory = {
 export type LinkAPI = NonNullable<OrbitBridge['links']>
 export type Choice = { aliases?: string[]; name: string; address: Address; landing?: string; detail?: string }
 export const keyOf = (address: Address) => 'url' in address ? address.url : JSON.stringify([address.kind, address.objectKey])
+export function projectUrl(id: string): string | null {
+  const url = orbitUrl({ kind: 'project', id })
+  return url && desktopTarget(url) ? url : null
+}
 export const urlOf = async (links: LinkAPI, address: Address) => 'url' in address
-  ? address.url : links.address(address.kind, address.objectKey)
+  ? address.url : address.kind === 'project' ? projectUrl(address.objectKey)! : links.address(address.kind, address.objectKey)
 
 export async function addressOf(api: LinkAPI, url: string): Promise<Address | null> {
   const target = desktopTarget(url)
   if (!target) return null
   if (target.kind === 'session') return { url: orbitUrl(target)! }
+  // The project resolver takes the public opaque ID, not an object registry key.
+  if (target.kind === 'project') return { kind: 'project', objectKey: target.id }
   const key = await api.key(url)
   return key ? { kind: target.kind, objectKey: key } : null
 }
@@ -102,6 +108,12 @@ export function lookup(data: Directory, mode: 'navigation' | 'inline' = 'navigat
       return undefined
     }
     const { kind, objectKey } = address
+    if (kind === 'project') {
+      const url = projectUrl(objectKey)
+      if (!url) return undefined
+      const project = await bridge.links?.project?.(url)
+      return project?.id === objectKey && project.url === url ? { address, name: project.name } : undefined
+    }
     if (kind === 'task') {
       const name = await bridge.links?.task(objectKey)
       return name ? { address, name } : undefined

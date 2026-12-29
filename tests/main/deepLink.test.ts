@@ -271,8 +271,11 @@ describe('DeepLinks', () => {
       links.follow(`ORBIT://${kind}/local-object`)
       expect(links.take()).toBe(`orbit://${kind}/local-object`)
     }
+    const project = 'project/local_aaaaaaaa-0000-4000-8000-000000000001'
+    links.follow(`ORBIT://${project}`)
+    expect(links.take()).toBe(`orbit://${project}`)
     expect(resolve).not.toHaveBeenCalled()
-    expect(w.sent).toEqual(Array.from({ length: 7 }, () => [NAVIGATE_CHANNEL]))
+    expect(w.sent).toEqual(Array.from({ length: 8 }, () => [NAVIGATE_CHANNEL]))
     expect(log).not.toHaveBeenCalled()
   })
 

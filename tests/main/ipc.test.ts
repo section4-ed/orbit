@@ -2699,6 +2699,33 @@ it('reads session projects through IPC and broadcasts only a successful dismissa
   } finally { off() }
 })
 
+it('publishes committed membership changes from both the project sidebar and Related work', async () => {
+  const { createRun } = await import('../../src/main/store/runs')
+  const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
+  registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+  const call = (name: string, ...args: unknown[]) => Promise.resolve().then(() =>
+    handlers.get('orbit:links:' + name)!(renderer.event, ...args))
+  const url = 'orbit://session/codex/fixture'
+  createRun(db, { instruction: 'Review', provider: 'codex', nativeRef: 'fixture', model: 'fake',
+    effort: null, permissionProfile: 'auto', folder: root })
+  const changed = vi.fn()
+  const off = onBroadcast(changed)
+  try {
+    const p = await call('editProject', url, { action: 'create', name: 'Winter audit' }) as { url: string; id: string }
+    expect(await call('project', p.url)).toEqual(p)
+    expect(await call('projectList', 'winter')).toEqual([p])
+    expect(await call('projects', url)).toMatchObject({ projects: [{ native: p }] })
+    expect(await call('list', p.url)).toContainEqual({ url, source: 'manual' })
+    expect(await call('change', p.url, url, 'unlink')).toBe(true)
+    expect(await call('projects', url)).toMatchObject({ projects: [] })
+    expect(await call('change', url, p.url, 'link')).toBe(true)
+    expect(await call('change', url, p.url, 'link')).toBe(false)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(changed).toHaveBeenLastCalledWith({ kind: 'sessionProjects', url, projectIds: [p.id], members: [{ url: url, role: 'member' }] })
+    await expect(call('change', url, 'orbit://project/no-such-project', 'link')).rejects.toThrow(/not found/)
+  } finally { off() }
+})
+
 describe('the Sites tab', () => {
   type SiteReader = import('../../src/main/sites/types').SiteReader
   const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }

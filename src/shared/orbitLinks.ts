@@ -12,13 +12,13 @@ export interface OrbitLink {
   ref: string
 }
 
-// A null label reserves an address kind without offering a desktop destination.
 export const objectLabels = {
   task: 'Tasks', site: 'Sites', agent: 'Agents', group: 'Groups', meeting: 'Meetings',
-  project: null, shift: 'Shifts', reminder: 'Reminders',
+  project: 'Projects', shift: 'Shifts', reminder: 'Reminders',
 } as const
 type ObjectKind = keyof typeof objectLabels
 const isObjectKind = (kind: string): kind is ObjectKind => Object.hasOwn(objectLabels, kind)
+export const OPAQUE_ID = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type OrbitTarget = ({ kind: 'session' } & OrbitLink) | { kind: ObjectKind; id: string }
 
@@ -48,7 +48,7 @@ export function parseOrbitTarget(url: string): OrbitTarget | null {
 
 export function desktopTarget(url: string): OrbitTarget | null {
   const target = parseOrbitTarget(url)
-  return target && (target.kind === 'session' || objectLabels[target.kind]) ? target : null
+  return target?.kind === 'project' && !OPAQUE_ID.test(target.id) ? null : target
 }
 
 /** Keep the session-only boundary even as new address kinds become available. */

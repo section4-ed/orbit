@@ -1,8 +1,9 @@
-import { Text } from '@orbit/design-system'
-import { ChevronDown, ChevronRight, Folder } from 'lucide-react'
+import { Button, Text } from '@orbit/design-system'
+import { ChevronDown, ChevronRight, Folder, Link2 } from 'lucide-react'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { activityAt, familyMembers, rowTitle, type SessionFamily } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
+import { projectLabel } from '../links/useProjectSearch'
 import { SearchButton } from '../search/SearchButton'
 import { useNow } from '../state/useNow'
 import { Group, Row, type PanelGroup, type PanelRow } from './ConversationPanel'
@@ -24,12 +25,18 @@ function peerRows(family: SessionFamily): Family {
   return { parent: parent!, children }
 }
 
-function ProjectHeader({ project, children }: { project: PanelProject; children: ReactNode }) {
+function ProjectHeader({ project, action, openExternal, children }: {
+  project: PanelProject; action?: ReactNode; openExternal(url: string): Promise<void>; children: ReactNode
+}) {
+  const [failed, setFailed] = useState<string>()
+  const linear = project.selected?.native?.linearUrl
   const { projects, selected, choose } = project
+  const label = (p: typeof projects[number]) => p.native ? projectLabel(p.native, projects) : p.name
   if (!selected) return (
     <div className={styles.projectHeader}>
       <div className={styles.header}>
         <Text variant="body-emphasis-md" as="span" className={styles.grow}>Session details</Text>
+        {action}
         {children}
       </div>
     </div>
@@ -37,18 +44,27 @@ function ProjectHeader({ project, children }: { project: PanelProject; children:
   return (
     <div className={styles.projectHeader}>
       <div className={styles.header}>
-        <div className={styles.projectTitle} title={selected.name}>
-          <Folder size={16} aria-hidden />
-          <Text variant="body-emphasis-md" as="span" tone="inherit" className={styles.title}>{selected.name}</Text>
+        {action ?? <Folder size={16} aria-hidden />}
+        <div className={styles.projectTitle} title={label(selected)}>
+          <Text variant="body-emphasis-md" as="span" tone="inherit" className={styles.title}>{label(selected)}</Text>
           {projects.length > 1 && <>
             <ChevronDown size={14} aria-hidden />
             <select aria-label="Project" value={selected.id} onChange={e => choose(e.target.value)}>
-              {projects.map(p => <option key={p.id} value={p.id}>{[p.name, ...p.context].join(' · ')}</option>)}
+              {projects.map(p => <option key={p.id} value={p.id}>{[label(p), ...p.context].join(' · ')}</option>)}
             </select>
           </>}
         </div>
         {children}
       </div>
+      {selected.native && <div className={styles.projectDetail}>
+        <Text variant="body-xs" tone="secondary" as="span">Orbit project</Text>
+        {linear && <Button size="xs" hierarchy="ghost" startIcon={<Link2 />} title={linear}
+          onClick={() => {
+            setFailed(undefined)
+            void openExternal(linear).catch(() => setFailed(linear))
+          }}>Linear</Button>}
+        {linear && linear === failed && <span role="alert">Couldn’t open link.</span>}
+      </div>}
       {selected.context.length > 0 && (
         <Text variant="body-xs" tone="secondary" as="span" className={styles.context}>{selected.context.join(' · ')}</Text>
       )}
@@ -96,7 +112,7 @@ const Peer = memo(function Peer({ family, open, toggle, now, onSession }: {
   )
 })
 
-export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, onSession, close }: {
+export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, close }: {
   project: PanelProject
   outputs: ReactNode
   top: Pick<SessionFamily, 'row' | 'ownPlacement'>
@@ -104,6 +120,8 @@ export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, 
   selected: string | null
   onOpen(id: string | null): void
   onSession(ref: SessionRef): void
+  openExternal(url: string): Promise<void>
+  projectAction?: ReactNode
   close: ReactNode
 }) {
   const now = useNow(30_000)
@@ -135,7 +153,7 @@ export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, 
 
   return (
     <aside className={`${styles.panel} ${styles.project}`} aria-label={project.selected ? 'Project sessions' : 'Session details'}>
-      <ProjectHeader project={project}>
+      <ProjectHeader project={project} action={projectAction} openExternal={openExternal}>
         <SearchButton scope={{
           project: project.selected?.name,
           parent: parent.title,

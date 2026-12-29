@@ -617,6 +617,11 @@ export function openDeliveryMessage(
   return open && { ...open, message: lastUserEvent(db, runId, open.event.messageSeq ?? open.seq) }
 }
 
+const workerListeners = new WeakMap<DatabaseSync, (url: string) => void>()
+export function onWorkerAddress(db: DatabaseSync, notify: (url: string) => void) {
+  workerListeners.set(db, notify)
+}
+
 /**
  * Records the run's native ref and moves its board card key with it (from `run:<id>`, or from its old ref when a fresh
  * start replaced it), so a group or pin made before the ref arrived stays with the card. Returns whether a card moved,
@@ -656,6 +661,10 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
         if (notificationsChanged) afterCommit(db, notificationsChanged)
       }
       rekeySessionLinks(db, run.provider, run.native_ref, nativeRef)
+    }
+    const notify = workerListeners.get(db)
+    if (notify && stmt(db, 'SELECT 1 FROM delegation_workers WHERE run_id = ?').get(runId)) {
+      afterCommit(db, () => notify(sessionLink(run.provider, nativeRef)))
     }
     rekeyRecords(db, from, to)
     return rekeyCard(db, from, to)

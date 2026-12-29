@@ -10,7 +10,7 @@ import { type CollectionProblem, type CollectionSite, type McpSite, newestFirst,
 import { oneLine } from '../../../shared/text'
 import { safeLine } from '../../../shared/untrusted'
 import { latestFetch } from '../../latestFetch'
-import { type RefreshResult, STOPPED } from '../types'
+import { type LocalSite, type RefreshResult, sitesByUrl, STOPPED } from '../types'
 import { isRecord } from '../../../shared/guards'
 import { savedList, type SiteStore } from '../saved'
 import { type Collection, collectionsOf, listAllSites, toSite, updateName, updateTitle } from './contract'
@@ -133,6 +133,8 @@ export interface SiteCollectionsReader {
   read(): SiteCollection[]
   /** A recent contract match only. Never implies access to its contents or account. */
   collectionHint?(provider: string, connector: boolean): boolean
+  outputSites?(urls: ReadonlySet<string>): LocalSite[]
+  codexAccountChanged?(): void
   /** Why an installed CLI could not be read on the last read (it may have collections Orbit could not see). */
   problems(): CollectionProblem[]
   /**
@@ -171,13 +173,18 @@ export function siteCollectionsReader({
 }): SiteCollectionsReader {
   const saved = store?.load() ?? null
   let known: Known[] = saved?.value ?? []
+  // A saved collection can populate the Sites tab, but doesn't verify the installation or account this launch.
+  let verified: Known[] = []
+  type Output = { row: LocalSite; readAt: number }
+  let outputIndex: Map<string, Output[]> | undefined
+  let codexAccount = 0
   /** When the read `known` came from was made, for the saved copy: null when it did not work in full. */
   let readAtMs = saved?.fetchedAt ?? null
   const save = () => store?.save({ value: known, fetchedAt: readAtMs })
   /** The changes under way, each with its stop: dispose() stops them and waits for their CLIs to exit. */
   const changes = new Map<Promise<unknown>, AbortController>()
   /** The changes that landed since the last read finished: a read running puts the ones after its start over its list. */
-  const changed: { key: string; identity: string; site: McpSite }[] = []
+  const changed: { key: string; identity: string; site: McpSite; account: number }[] = []
   /** Why an installed CLI could not be read on the last read. */
   let problems: CollectionProblem[] = []
   let disposed = false
@@ -219,6 +226,7 @@ export function siteCollectionsReader({
   }
 
   async function readAll(signal: AbortSignal): Promise<RefreshResult> {
+    const startedAccount = codexAccount
     const before = JSON.stringify(views(known))
     const problemsBefore = JSON.stringify(problems)
     const changedBefore = changed.length
@@ -290,11 +298,13 @@ export function siteCollectionsReader({
     if (signal.aborted) return STOPPED
     // A change that landed while this read ran is newer than what the read found; put over it with no wait between this
     // and the list taking its place, so none lands in between.
-    for (const { key, identity, site } of changed.slice(changedBefore)) {
+    for (const { key, identity, site, account } of changed.slice(changedBefore)) {
       const k = next.find((r) => r.key === key && r.identity === identity)
-      if (k) k.sites = withSite(k.sites, site)
+      if (k && (k.cli !== 'codex' || account === startedAccount)) k.sites = withSite(k.sites, site)
     }
-    known = next
+    known = next.filter(k => k.cli !== 'codex' || startedAccount === codexAccount)
+    verified = known.filter(k => !k.error && k.readAt)
+    outputIndex = undefined
     problems = failures
     readAtMs = failures.length === 0 ? now().getTime() : null
     save()
@@ -313,6 +323,7 @@ export function siteCollectionsReader({
     if (disposed) throw new Error('Orbit is quitting.')
     const k = known.find((x) => x.key === collectionKey)
     if (!k) throw new Error('This collection is no longer listed.')
+    const startedAccount = codexAccount
     // The window may still be showing the previous provider at this installation.
     if (expectedServer !== undefined && serverId(k) !== expectedServer) throw new Error('This collection changed. Refresh, then try again.')
     const stop = new AbortController()
@@ -341,10 +352,12 @@ export function siteCollectionsReader({
     } finally {
       changes.delete(done)
     }
+    if (k.cli === 'codex' && startedAccount !== codexAccount) return { key: `${k.key}:${site.id}`, ...site }
     // On the collection as it is now (a read may have replaced it meanwhile), and kept for a read still running.
     const current = known.find((x) => x.key === collectionKey && x.identity === k.identity)
     if (current) current.sites = withSite(current.sites, site)
-    changed.push({ key: collectionKey, identity: k.identity, site })
+    outputIndex = undefined
+    changed.push({ key: collectionKey, identity: k.identity, site, account: startedAccount })
     save()
     onChange()
     return { key: `${k.key}:${site.id}`, ...site }
@@ -352,6 +365,29 @@ export function siteCollectionsReader({
 
   return {
     read: () => views(known),
+    codexAccountChanged() {
+      codexAccount++
+      known = known.filter(k => k.cli !== 'codex')
+      verified = verified.filter(k => k.cli !== 'codex')
+      outputIndex = undefined
+    },
+    outputSites(urls) {
+      if (disposed || !urls.size || !verified.length) return []
+      outputIndex ??= sitesByUrl(verified.flatMap(k => {
+        const readAt = Date.parse(k.readAt!)
+        return k.sites.flatMap(({ id, title, url }): Output[] =>
+          url ? [{ row: { key: `${k.key}:${id}`, title, url, provider: k.cli }, readAt }] : [])
+      }), entry => entry.row.url)
+      const time = now().getTime()
+      const matches: LocalSite[] = []
+      for (const url of urls) {
+        for (const { row, readAt } of outputIndex.get(url) ?? []) {
+          const age = time - readAt
+          if (age >= 0 && age < SITES_REFRESH_AFTER_MS) matches.push(row)
+        }
+      }
+      return matches
+    },
     collectionHint(provider, connector) {
       const time = now().getTime()
       return !disposed && known.some(c => {

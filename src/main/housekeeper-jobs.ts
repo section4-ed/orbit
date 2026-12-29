@@ -3,7 +3,7 @@ import { errorMessage } from '../shared/errors'
 import { AGENT_PREFERRED_KEY, backgroundAgent, defaultAgent, HIDDEN_KEY, type DetectedAgents } from '../shared/agents'
 import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingChoice, isHousekeepingBackend } from '../shared/housekeeping'
 import { setupDone } from '../shared/sending'
-import { type NormalizedEvent, type Run } from '../shared/types'
+import { type ChangeEvent, type NormalizedEvent, type Run } from '../shared/types'
 import { createHousekeeper } from './housekeeping'
 import type { Housekeeper, HousekeepingBackend } from './housekeeping'
 import { HousekeepingOffError, type TitleOutput } from './housekeeping/types'
@@ -69,6 +69,7 @@ export function housekeeperFromSettings(
 
 export interface JobDeps {
   log?: (message: string) => void
+  projectsChanged?: (event: Extract<ChangeEvent, { kind: 'sessionProjects' }>) => void
 }
 
 /** The turn's final assistant message (else its last one), from events up to the turn's end. */
@@ -133,9 +134,9 @@ export class HousekeeperJobs implements RunHooks {
     private getHousekeeper: () => Housekeeper | null,
     /** A job wrote to a run. */
     private broadcast: (runId: string) => void,
-    deps: JobDeps = {},
+    private deps: JobDeps = {},
   ) {
-    this.log = deps.log ?? ((m) => console.warn(m))
+    this.log = this.deps.log ?? ((m) => console.warn(m))
   }
 
   onRunStarted(run: Run): void {
@@ -250,7 +251,10 @@ export class HousekeeperJobs implements RunHooks {
         const changed = assessment.waiting && setWaitsOnYou(this.db, run.id, true)
         if (assessment.work && !hasNewerTurnActivity(this.db, run.id, endSeq)) {
           // Suggestions never hold up a reply or invalidate a completed waiting assessment.
-          try { recordContributions(this.db, run.id, endSeq, assessment.work, assessment.clue) }
+          try {
+            const event = recordContributions(this.db, run.id, endSeq, assessment.work, assessment.clue)
+            if (event) this.deps.projectsChanged?.(event)
+          }
           catch { this.log('Could not save related work for this turn.') }
         }
         if (!assessment.reply || !suggest()) return changed

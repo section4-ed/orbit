@@ -27,7 +27,7 @@ export function linkedSiteTitle(db: DatabaseSync, key: string, hub?: SitesHub): 
 }
 
 /** Same eligibility as the Sites tab's session link. Stop at one live row even if the session has many runs. */
-function hasSession(db: DatabaseSync, provider: Provider, ref: string): boolean {
+export function hasSession(db: DatabaseSync, provider: Provider, ref: string): boolean {
   return stmt(db, `
     SELECT 1 FROM runs WHERE provider = ? AND native_ref = ?
     UNION ALL

@@ -907,7 +907,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const housekeeperJobs = new HousekeeperJobs(db, housekeeper, (runId) => {
     throttledSessions(runId)
     throttledShifts()
-  })
+  }, { projectsChanged: broadcast })
   jobs = housekeeperJobs
   // Sessions waiting on a side session's turn (wait on start_side_session and send_to_session, wait_for_session).
   const turnWaits = TurnWaits.forSupervisor(db, () => supervisor)

@@ -2673,6 +2673,32 @@ it('round trips opaque link keys and reverse edges, rejecting unknown actions', 
   await expect(call('reminders', [null])).rejects.toThrow('Invalid reminder IDs')
 })
 
+it('reads session projects through IPC and broadcasts only a successful dismissal', async () => {
+  const { createRun } = await import('../../src/main/store/runs')
+  const { recordContributions } = await import('../../src/main/store/workTopics')
+  const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
+  registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+  const call = (name: string, ...args: unknown[]) => Promise.resolve().then(() =>
+    handlers.get('orbit:links:' + name)!(renderer.event, ...args))
+  const run = createRun(db, {
+    instruction: 'Review the editor', provider: 'codex', nativeRef: 'fixture', model: 'fake',
+    effort: null, permissionProfile: 'auto', folder: root,
+  })
+  db.prepare('INSERT INTO tracker_run_folders VALUES (?, ?)').run(run.id, 'fixture-directory')
+  const url = 'orbit://session/codex/fixture'
+  const change = recordContributions(db, run.id, 2, [{ role: 'verified', project: 'Winter Audit' }])!
+  const [id] = change.projectIds
+  expect(await call('projects', url)).toEqual({ projects: [{ id, name: 'Winter Audit', context: [] }], urls: [], more: false })
+  const changed = vi.fn()
+  const off = onBroadcast(changed)
+  try {
+    await call('dismissTopic', url, id)
+    await call('dismissTopic', url, id)
+    expect(changed).toHaveBeenCalledExactlyOnceWith(change)
+    expect(await call('projects', url)).toEqual({ projects: [], urls: [], more: false })
+  } finally { off() }
+})
+
 describe('the Sites tab', () => {
   type SiteReader = import('../../src/main/sites/types').SiteReader
   const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }

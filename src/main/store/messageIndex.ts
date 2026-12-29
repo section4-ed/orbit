@@ -63,11 +63,34 @@ export function indexMessage(db: DatabaseSync, id: number | bigint, event: Messa
   stmt(db, 'INSERT OR REPLACE INTO message_search_fts(rowid, text, scope) VALUES (?, ?, ?)').run(id, text, scopeToken(key))
 }
 
-function storedMessage(db: DatabaseSync, id: number) {
+function storedEvent(db: DatabaseSync, id: number): NormalizedEvent | undefined {
   const row = stmt(db, 'SELECT payload FROM events WHERE rowid = ?').get(id)
   if (!row || typeof row.payload !== 'string') return
-  const event = JSON.parse(row.payload) as NormalizedEvent
-  if (event.type === 'message') return { role: event.role, text: textOf(db, id, event) }
+  return JSON.parse(row.payload) as NormalizedEvent
+}
+
+function storedMessage(db: DatabaseSync, id: number) {
+  const event = storedEvent(db, id)
+  if (event?.type === 'message') return { role: event.role, text: textOf(db, id, event) }
+}
+
+/** Read the oldest bounded HTTPS postings within these run keys. The limit applies before payload reads. */
+export function indexedHttpsMessages(db: DatabaseSync, keys: number[], limit: number) {
+  const scope = keys.map(key => phrase(scopeToken(key))).join(' OR ')
+  // Skip user postings via the sparse index before spending an assistant payload
+  // slot. Even a long series of prompts with links cannot displace the handoff.
+  const postings = stmt(db, `SELECT f.rowid AS id FROM message_search_fts f
+    CROSS JOIN events e ON e.rowid = f.rowid
+    WHERE message_search_fts MATCH ? AND NOT EXISTS (
+      SELECT 1 FROM events u INDEXED BY idx_events_user
+      WHERE u.run_id = e.run_id AND u.seq = e.seq
+        AND u.type = 'message' AND json_extract(u.payload, '$.role') = 'user'
+    ) ORDER BY f.rowid LIMIT ?`).all(`scope : (${scope}) AND text : "https://"`, limit)
+  const messages = postings.flatMap(({ id }) => {
+    const event = storedEvent(db, Number(id))
+    return event?.type === 'message' && event.role === 'assistant' ? [event] : []
+  })
+  return { checked: postings.length, messages }
 }
 
 export const indexingMessages = (db: DatabaseSync, query: string) =>

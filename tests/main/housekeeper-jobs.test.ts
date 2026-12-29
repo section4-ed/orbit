@@ -13,8 +13,10 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
 import { RUN_TITLE_LENGTH, appendEvent, createRun, getRun, lastEventSeq, listBoardRuns, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
+import { sessionProjects } from '../../src/main/store/workTopics'
 import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { sessionLink } from '../../src/shared/orbitLinks'
 import { deferred } from '../deferred'
 import { OPEN_REVIEW, RESOLVED_REVIEW } from '../fixtures/reviewFollowUp'
 import { msg } from './helpers'
@@ -97,6 +99,23 @@ const askedWaiting = (hk: FakeHousekeeper) =>
   })
 
 describe('HousekeeperJobs', () => {
+  it('publishes one named project update after storing evidence in a completed turn', async () => {
+    const contribution = { role: 'changed', product: 'Trail Map', area: 'Editor', project: 'Winter Audit' }
+    const hk = new FakeHousekeeper({ waiting: { waiting: false, contributions: [contribution] } })
+    const projectsChanged = vi.fn()
+    const { jobs, sup } = setup(hk, { projectsChanged })
+    const run = await sup.startRun('claude', msg('Check the build'), { folder: root })
+    const current = getRun(db, run.id)!
+    const url = sessionLink('claude', current.nativeRef!)
+    finishTurn(run.id, 'Updated the Trail Map Editor for Winter Audit.')
+    await jobs.idle()
+    const [project] = sessionProjects(db, url).projects
+    expect(project).toMatchObject({ name: 'Winter Audit', context: ['Trail Map', 'Editor'] })
+    expect(projectsChanged).toHaveBeenCalledExactlyOnceWith({ kind: 'sessionProjects', url, projectIds: [project!.id] })
+    expect(jobBroadcasts()).toBe(0)
+    expect(hk.calls.map(call => call.task)).toEqual(['waiting'])
+  })
+
   it('flushes only current completions once at quit, even while assessment is still running', async () => {
     let release!: (value: { waiting: boolean }) => void
     const hk = new FakeHousekeeper({ waiting: new Promise(resolve => { release = resolve }) })

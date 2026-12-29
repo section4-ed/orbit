@@ -24,3 +24,9 @@ export interface WorkTopics {
   items: { url: string; reason: string }[]
   more: boolean
 }
+
+export interface SessionProjects {
+  projects: { id: string; name: string; context: string[] }[]
+  urls: string[]
+  more: boolean
+}

@@ -7,6 +7,7 @@ import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
   links: {
+    projects: (url, projectId, offset) => ipcRenderer.invoke('orbit:links:projects', url, projectId, offset),
     topics: (url, path, offset) => ipcRenderer.invoke('orbit:links:topics', url, path, offset),
     dismissTopic: (url, id) => ipcRenderer.invoke('orbit:links:dismissTopic', url, id),
     address: (kind, key) => ipcRenderer.invoke('orbit:links:address', kind, key),
@@ -283,6 +284,7 @@ const orbit: OrbitBridge = {
   },
   sites: {
     list: () => ipcRenderer.invoke('orbit:sites:list'),
+    outputs: (sources, links) => ipcRenderer.invoke('orbit:sites:outputs', sources, links),
     refresh: (force) => ipcRenderer.invoke('orbit:sites:refresh', force),
     open: (key) => ipcRenderer.invoke('orbit:sites:open', key),
     changeTitle: (collectionKey, id, title, expectedServer) => ipcRenderer.invoke('orbit:sites:changeTitle', collectionKey, id, title, expectedServer),

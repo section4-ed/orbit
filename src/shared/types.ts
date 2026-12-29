@@ -71,6 +71,7 @@ export type ChangeEvent =
    * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
   | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
   | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
+  | { kind: 'sessionProjects'; url: string; projectIds: string[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }
   | { kind: 'foryou' }
@@ -513,7 +514,7 @@ export interface BoardLayout {
 /** A tracked session matching a search (on the board or gone quiet off it): what its result line shows and opens. */
 export interface SessionHit {
   /** A contiguous excerpt of the latest recorded message matching a Mac search. */
-  message?: { role: 'user' | 'assistant'; snippet: string; remaining?: string[]; messageId?: string }
+  message?: { role: 'user' | 'assistant'; snippet: string; remaining?: string[]; messageId?: string; siteUrl?: string }
   /** As its board row: an outside session's id, or a run's id (`kind: 'run'`). */
   id: string
   kind: OutsideRow['kind']

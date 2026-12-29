@@ -64,8 +64,9 @@ import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSiteP
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
+import { panelSites } from './panelSites'
 import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
-import { delegationRelations, dismissTopic, workTopics } from './store/workTopics'
+import { delegationRelations, dismissTopic, sessionProjects, workTopics } from './store/workTopics'
 import { workRelations } from './store/workRelations'
 import { objectUrl, objectKey, linkedWork, linkWork, unlinkWork } from './store/linkedWork'
 import type { NonSessionKind } from '../shared/linkedWork'
@@ -541,7 +542,11 @@ export function registerIpc(
   })
   handle('orbit:links:topics', (_e, url: string, path: string[], offset: number) =>
     workTopics(db, url, path, offset, () => siteRelations(db, url, sites())))
-  handle('orbit:links:dismissTopic', (_e, url: string, id: string) => dismissTopic(db, url, id))
+  handle('orbit:links:projects', (_e, url: string, projectId?: string, offset?: number) => sessionProjects(db, url, projectId, offset))
+  handle('orbit:links:dismissTopic', (_e, url: string, id: string) => {
+    const event = dismissTopic(db, url, id)
+    if (event) broadcast(event)
+  })
   handle('orbit:links:list', (_e, url: string) => [
     ...linkedWork(db, url), ...workRelations(db, url), ...delegationRelations(db, url), ...siteRelations(db, url, sites()),
   ])
@@ -1575,6 +1580,7 @@ export function registerIpc(
     const hub = standing()
     await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
   })
+  handle('orbit:sites:outputs', (_e, sources: string[], links: import('../shared/siteMessageLinks').SiteMessageLink[]) => panelSites(db, sites(), sources, links))
   handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')

@@ -160,3 +160,154 @@ button.heading:disabled {
   flex-shrink: 0;
   color: var(--fg-secondary);
 }
+
+/* Project families use the same title column at every depth. Only the list scrolls. */
+.project {
+  overflow: hidden;
+  gap: 0;
+  padding: 0;
+}
+
+.projectHeader,
+.pinned,
+.others,
+.project .groups {
+  padding: var(--padding-md);
+}
+
+.projectHeader,
+.pinned {
+  flex: none;
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.projectTitle {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  padding-inline: var(--padding-md);
+}
+
+.projectTitle svg,
+.project .heading svg {
+  flex: none;
+}
+
+.projectTitle select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.projectTitle:focus-within,
+.disclosure:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: -2px;
+}
+
+.context {
+  display: block;
+  padding: var(--padding-xs) var(--padding-md) 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.scroll {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.project .groups {
+  gap: var(--gap-lg);
+}
+
+.groups + .others,
+.peer + .peer {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.peer {
+  margin-top: var(--gap-md);
+  padding-top: var(--padding-xs);
+}
+
+.pinned .title,
+.peer > .rows:first-child .title {
+  font-weight: 600;
+}
+
+.pinned .thread:has(> .row[aria-current]) {
+  background: transparent;
+}
+
+.pinned .row:hover .title {
+  text-decoration: underline;
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  padding: var(--padding-xs) var(--padding-md);
+  border: none;
+  border-radius: var(--border-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  color: var(--fg-secondary);
+}
+
+.disclosure:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.needs {
+  color: var(--status-needs-you);
+}
+
+.outputs {
+  padding: var(--padding-md);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.output {
+  display: flex;
+  align-items: center;
+  margin-top: var(--gap-xs);
+}
+
+.output .row {
+  align-items: center;
+  min-width: 0;
+  color: var(--fg-accent-blue);
+}
+
+.output svg {
+  flex: none;
+}
+
+.jump {
+  border: none;
+  border-radius: var(--border-radius-sm);
+  display: flex;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  padding: var(--padding-sm);
+}
+
+.output button:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.jump:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+}

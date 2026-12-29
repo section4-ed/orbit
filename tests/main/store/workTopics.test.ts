@@ -11,7 +11,7 @@ import { directoryIdentity } from '../../../src/main/paths'
 import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import { transaction } from '../../../src/main/store/sqlite'
 import { openDb } from '../../../src/main/store/db'
-import { delegationRelations, dismissTopic, findWork, recordContributions, workTopics } from '../../../src/main/store/workTopics'
+import { delegationRelations, dismissTopic, findWork, recordContributions, sessionProjects, workTopics } from '../../../src/main/store/workTopics'
 import { HIDDEN_KEY } from '../../../src/shared/agents'
 import { setSetting } from '../../../src/main/store/settings'
 import { objectUrl } from '../../../src/main/store/linkedWork'
@@ -40,6 +40,86 @@ function add(ref: string, parts: Contribution[], root = folder, provider: 'codex
 const url = (n: number) => sessionLink('codex', 'r' + n)
 const lookup = (name: string) => findWork(db, folder, name, 150).map(item => item.url).sort()
 const topic = (address: string, name: string) => workTopics(db, address, [], 0).topics.find(t => t.name === name)!.id
+
+it('lists only the source’s named projects and takes context from the same contribution', () => {
+  const run = add('r1', [
+    { ...base, project: audit, area: 'Editor' },
+    { ...base, area: 'Unrelated area', problem: issue },
+    { role: 'verified', project: 'Release Prep' },
+  ])
+  const auditId = topic(url(1), audit)
+  const releaseId = topic(url(1), 'Release Prep')
+  expect(sessionProjects(db, url(1))).toEqual({
+    projects: [
+      { id: releaseId, name: 'Release Prep', context: [] },
+      { id: auditId, name: audit, context: [product, 'Editor'] },
+    ],
+    urls: [], more: false,
+  })
+  const next = { ...base, project: audit, area: 'Navigation' }
+  expect(recordContributions(db, run, 4, [next, { ...next, role: 'verified' }])).toEqual({
+    kind: 'sessionProjects', url: url(1), projectIds: [auditId],
+  })
+  expect(recordContributions(db, run, 4, [next])).toBeUndefined()
+  expect(recordContributions(db, run, 5, [{ ...base, area: 'Another area' }])).toBeUndefined()
+  expect(dismissTopic(db, url(1), topic(url(1), 'Another area'))).toBeUndefined()
+  expect(dismissTopic(db, url(1), topic(url(1), 'Navigation'))).toEqual({
+    kind: 'sessionProjects', url: url(1), projectIds: [auditId],
+  })
+  expect(sessionProjects(db, url(1)).projects[0]?.context).toEqual([product])
+  expect(dismissTopic(db, url(1), auditId)).toEqual({ kind: 'sessionProjects', url: url(1), projectIds: [auditId] })
+  expect(dismissTopic(db, url(1), auditId)).toBeUndefined()
+  expect(sessionProjects(db, url(1), auditId)).toEqual({ projects: [], urls: [], more: false })
+  expect(sessionProjects(db, url(1)).projects.map(project => project.id)).toEqual([releaseId])
+})
+
+it('pages only distinct, visible peers with the exact scoped project and authorizes the source before reading peers', () => {
+  const part = { ...base, project: audit, area: 'Editor' }
+  for (let i = 1; i <= 23; i++) add('r' + i, [part])
+  add('r23', [{ ...part, area: 'Navigation' }])
+  const other = join(folder, 'other')
+  mkdirSync(other)
+  add('r24', [part], other)
+  add('r25', [{ ...part, product: 'Trail Map' }])
+  add('r26', [{ ...base, area: 'Editor', problem: issue }])
+  add('r27', [part], folder, 'claude')
+  const external = add('r28', [part])
+  db.prepare("UPDATE runs SET origin = 'terminal' WHERE id = ?").run(external)
+  add('r29', [part])
+  db.exec(`INSERT INTO external_sessions (id, provider, native_ref, first_message, last_activity_at, state, created_at)
+    VALUES ('dismissed', 'codex', 'r29', '', 0, 'dismissed', 0)`)
+  add('invalid/ref', [part])
+  const stale = add('r30', [part])
+  db.prepare('UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(stale)
+  const id = topic(url(1), audit)
+  dismissTopic(db, url(2), id)
+  setSetting(db, HIDDEN_KEY, JSON.stringify(['claude']))
+
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  try {
+    const first = sessionProjects(db, url(1), id)
+    expect(first).toEqual({ projects: [], urls: Array.from({ length: 20 }, (_, i) => url(23 - i)), more: true })
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(all).toHaveBeenCalledOnce()
+    expect(all.mock.results[0]!.value).toHaveLength(21)
+    const peerSql = (all.mock.contexts[0] as StatementSync).sourceSQL
+    const readSql = [...get.mock.contexts, ...all.mock.contexts].map(statement => (statement as StatementSync).sourceSQL)
+    expect(readSql.join(' ')).not.toMatch(/\b(events|messages|turn_history|work_clues|linked_work)\b/i)
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + peerSql).all(...all.mock.calls[0]!)
+    expect(plan.some(row => String(row.detail).includes('idx_work_topic'))).toBe(true)
+    expect(sessionProjects(db, url(1), id, 20)).toEqual({ projects: [], urls: [url(3)], more: false })
+    all.mockClear()
+    for (const source of [url(2), url(24), url(25), url(26), sessionLink('claude', 'r27'), url(28), url(29), url(30)]) {
+      expect(sessionProjects(db, source, id)).toEqual({ projects: [], urls: [], more: false })
+    }
+    expect(all).not.toHaveBeenCalled()
+  } finally { get.mockRestore(); all.mockRestore() }
+
+  expect(() => sessionProjects(db, 'orbit://task/other')).toThrow('Invalid session projects request')
+  expect(() => sessionProjects(db, url(1), 'invalid')).toThrow('Invalid session projects request')
+  expect(() => sessionProjects(db, url(1), id, -1)).toThrow('Invalid session projects request')
+})
 
 it('retrieves 95 of 100 sessions by product without merging unrelated defects or crossing contributions', () => {
   for (let n = 0; n < 100; n++) {

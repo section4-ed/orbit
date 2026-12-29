@@ -6,6 +6,16 @@ You can now open the task from the session or return to the conversation from th
 
 ## Follow a project from a session
 
+The session panel uses named project evidence from the current parent or open side session.
+A shared product, folder or possible problem match alone never adds a project. Each parent keeps
+its own children. Project suggestions follow **Keep separate** and don't create tracker projects.
+
+Sites in this panel come from the current session family. Orbit checks local publisher records,
+exact links in recently refreshed site collections, and assistant links to known site hosts or
+explicitly published sites. It checks up to 24 family members and 96 indexed link candidates,
+plus the last 64 items in the open conversation. Older links and links with queries or fragments
+can be missing. Refresh Sites to update collection matches. A shared link alone doesn't prove authorship.
+
 Open **Related work** and look under **Topics**. Select a product, area, project or problem.
 For example, open **Winter Performance Audit** to see the effort across different screens.
 Choose **Editor** to narrow it to work that actually involved the editor in that audit.

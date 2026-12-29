@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { HIDDEN_KEY, parseHidden } from '../../shared/agents'
-import { topicKinds, type TopicKind, type WorkRelation, type WorkTopics } from '../../shared/linkedWork'
-import { orbitUrl, parseOrbitTarget, parseOrbitUrl } from '../../shared/orbitLinks'
+import { topicKinds, type SessionProjects, type TopicKind, type WorkRelation, type WorkTopics } from '../../shared/linkedWork'
+import { orbitUrl, parseOrbitTarget, parseOrbitUrl, sessionLink } from '../../shared/orbitLinks'
+import { PROVIDERS, type ChangeEvent } from '../../shared/types'
 import { folderIdentity } from '../automation/sources'
 import { normalizeTopic, type Contribution } from '../housekeeping/contributions'
 import type { Continuity } from '../housekeeping/continuity'
@@ -11,11 +12,27 @@ import { getSetting } from './settings'
 import { stmt, transaction } from './sqlite'
 import { workRelations } from './workRelations'
 
+const address = "('orbit://session/' || r.provider || '/' || r.native_ref)"
+const visible = `r.native_ref IS NOT NULL AND r.origin = 'orbit'
+  AND NOT EXISTS (SELECT 1 FROM external_sessions x
+    WHERE x.provider = r.provider AND x.native_ref = r.native_ref AND x.state = 'dismissed')`
+const allowed = (topic: string) => `NOT EXISTS (SELECT 1 FROM work_exclusions d WHERE d.url = ${address} AND d.topic = ${topic})`
+const scopedTopic = `JOIN tracker_run_folders f ON f.run_id = r.id
+  JOIN work_topics t ON t.id = e.topic AND t.directory = f.directory`
+const topicMatch = `e.topic = ? AND ${visible} AND ${allowed('e.topic')}`
+
+type ProjectsChange = Extract<ChangeEvent, { kind: 'sessionProjects' }>
+
+function projectsChange(url: string, projectIds: string[]): ProjectsChange | undefined {
+  if (projectIds.length) return { kind: 'sessionProjects', url, projectIds }
+}
+
 /** One part is a single activity. Two independent parts of a reply never qualify each other. */
-export function recordContributions(db: DatabaseSync, runId: string, seq: number, parts: Contribution[], clue?: Continuity) {
+export function recordContributions(db: DatabaseSync, runId: string, seq: number, parts: Contribution[], clue?: Continuity): ProjectsChange | undefined {
   if (!parts.length) return
   const directory = stmt(db, 'SELECT directory FROM tracker_run_folders WHERE run_id = ?').get(runId)?.directory
   if (!directory) return
+  const projectIds = new Set<string>()
   transaction(db, () => {
     if (stmt(db, 'SELECT 1 FROM work_evidence WHERE run_id = ? AND seq = ?').get(runId, seq)) return
     parts.forEach((part, index) => {
@@ -44,20 +61,22 @@ export function recordContributions(db: DatabaseSync, runId: string, seq: number
         if (written && id === topics.area) {
           recordClue(db, runId, seq, written.id as number, topics, parts.length === 1 ? clue : undefined)
         }
+        if (written && id === topics.project) projectIds.add(id)
       }
     })
   })
+  if (!projectIds.size) return
+  const url = stmt(db, `SELECT ${address} AS url FROM runs r WHERE r.id = ? AND ${visible}`).get(runId)?.url
+  if (typeof url !== 'string') return
+  const session = parseOrbitUrl(url)
+  if (session && !parseHidden(getSetting(db, HIDDEN_KEY)).some(p => p === session.provider)) {
+    return projectsChange(url, [...projectIds])
+  }
 }
 
 type Evidence = {
   id: string; kind: TopicKind; name: string; role: string; url: string
 }
-
-const address = "('orbit://session/' || r.provider || '/' || r.native_ref)"
-const visible = `r.native_ref IS NOT NULL AND r.origin = 'orbit'
-  AND NOT EXISTS (SELECT 1 FROM external_sessions x
-    WHERE x.provider = r.provider AND x.native_ref = r.native_ref AND x.state = 'dismissed')`
-const allowed = (topic: string) => `NOT EXISTS (SELECT 1 FROM work_exclusions d WHERE d.url = ${address} AND d.topic = ${topic})`
 
 // A delegation is a direct navigation fact even with housekeeping off. Worker
 // and lead do not inherit each other's topics or turn classifications.
@@ -102,7 +121,7 @@ function matching(db: DatabaseSync, path: string[], offset: number, limit: numbe
     AND a.part = e.part AND a.topic = ? AND ${allowed('a.topic')})`).join(' ')
   const scope = (folder ? ' AND r.folder = ?' : '') + (provider ? ' AND r.provider = ?' : '')
   const shown = hidden.length ? ' AND r.provider NOT IN (' + hidden.map(() => '?').join(',') + ')' : ''
-  const constraints = `e.topic = ? AND ${visible} AND ${allowed('e.topic')} ${filters} ${scope}${shown}`
+  const constraints = `${topicMatch} ${filters} ${scope}${shown}`
   const args = [...path, ...(folder ? [folder] : []), ...(provider ? [provider] : []), ...hidden]
   // Seek the most recently recorded matches first. Stop at the requested
   // distinct addresses before expanding their other facets, even for a product.
@@ -110,8 +129,7 @@ function matching(db: DatabaseSync, path: string[], offset: number, limit: numbe
       SELECT DISTINCT r.provider, r.native_ref
       FROM work_evidence e INDEXED BY idx_work_topic
       CROSS JOIN runs r ON r.id = e.run_id
-      JOIN tracker_run_folders f ON f.run_id = r.id
-      JOIN work_topics t ON t.id = e.topic AND t.directory = f.directory
+      ${scopedTopic}
       WHERE ${constraints} ORDER BY e.id DESC LIMIT ? OFFSET ?
     )
     SELECT ${address} AS url, t.id, t.kind, t.name, a.role
@@ -143,6 +161,58 @@ function page(rows: Evidence[], path: string[], limit: number): WorkTopics {
 
 const PAGE_SIZE = 20
 
+const sessionProjectEvidence = `FROM runs r CROSS JOIN work_evidence e ON e.run_id = r.id
+  ${scopedTopic}
+  WHERE r.provider = ? AND r.native_ref = ? AND ${visible} AND t.kind = 'project'`
+
+// Use the same contribution for both labels, even if the session discussed
+// other areas or projects in its other turns.
+const projectContext = (kind: 'product' | 'area') => `(
+  SELECT t.name FROM work_evidence a JOIN work_topics t ON t.id = a.topic AND t.directory = p.directory
+  WHERE a.run_id = p.run_id AND a.seq = p.seq AND a.part = p.part AND t.kind = '${kind}'
+    AND ${allowed('a.topic')}
+)`
+
+export function sessionProjects(db: DatabaseSync, url: string, projectId?: string, offset = 0): SessionProjects {
+  const session = typeof url === 'string' && parseOrbitUrl(url)
+  if (!session || sessionLink(session.provider, session.ref) !== url ||
+      (projectId !== undefined && (typeof projectId !== 'string' || projectId.length !== 36)) ||
+      !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid session projects request')
+  const { provider, ref } = session
+  const hidden = parseHidden(getSetting(db, HIDDEN_KEY))
+  const empty: SessionProjects = { projects: [], urls: [], more: false }
+  if (hidden.some(p => p === provider)) return empty
+  if (projectId === undefined) {
+    const rows = stmt(db, `WITH projects AS (
+        SELECT t.id, t.name, t.directory, e.run_id, e.seq, e.part, e.id AS evidence,
+          row_number() OVER (PARTITION BY t.id ORDER BY e.id DESC) AS occurrence
+        ${sessionProjectEvidence} AND ${allowed('e.topic')}
+      )
+      SELECT p.id, p.name, ${projectContext('product')} AS product, ${projectContext('area')} AS area
+      FROM projects p CROSS JOIN runs r ON r.id = p.run_id WHERE p.occurrence = 1
+      ORDER BY p.evidence DESC`).all(provider, ref) as { id: string; name: string; product: string | null; area: string | null }[]
+    return { ...empty, projects: rows.map(({ id, name, product, area }) => ({
+      id, name, context: [product, area].filter(label => label !== null),
+    })) }
+  }
+  if (!stmt(db, `SELECT 1 ${sessionProjectEvidence} AND ${allowed('e.topic')} AND e.topic = ? LIMIT 1`)
+    .get(provider, ref, projectId)) return empty
+
+  // Page indexed project postings directly. The topic ID already includes the
+  // scoped directory and product, and peers need no facet expansion.
+  const shown = PROVIDERS.filter(p => !hidden.some(hiddenProvider => hiddenProvider === p))
+  const peers = stmt(db, `SELECT DISTINCT ${address} AS url
+    FROM work_evidence e INDEXED BY idx_work_topic
+    CROSS JOIN runs r ON r.id = e.run_id
+    ${scopedTopic}
+    WHERE ${topicMatch} AND ${address} <> ? AND r.provider IN (${shown.map(() => '?').join(',')})
+      AND length(r.native_ref) BETWEEN 1 AND 128 AND r.native_ref NOT GLOB '*[^A-Za-z0-9_-]*'
+      AND instr(r.native_ref, char(0)) = 0
+    ORDER BY e.id DESC LIMIT ? OFFSET ?`)
+    .all(projectId, url, ...shown, PAGE_SIZE + 1, offset) as { url: string }[]
+  return { ...empty, urls: peers.slice(0, PAGE_SIZE).map(peer => peer.url), more: peers.length > PAGE_SIZE }
+}
+
 export function workTopics(db: DatabaseSync, url: string, path: string[], offset: number,
   sites: () => WorkRelation[] = () => []): WorkTopics {
   const target = typeof url === 'string' && parseOrbitTarget(url)
@@ -171,10 +241,18 @@ export function workTopics(db: DatabaseSync, url: string, path: string[], offset
   return result
 }
 
-export function dismissTopic(db: DatabaseSync, url: string, id: string) {
+export function dismissTopic(db: DatabaseSync, url: string, id: string): ProjectsChange | undefined {
   const target = typeof url === 'string' && parseOrbitTarget(url)
   if (!target || orbitUrl(target) !== url || typeof id !== 'string') throw new Error('Invalid work association')
-  stmt(db, 'INSERT OR IGNORE INTO work_exclusions SELECT ?, id FROM work_topics WHERE id = ?').run(url, id)
+  const { changes } = stmt(db, 'INSERT OR IGNORE INTO work_exclusions SELECT ?, id FROM work_topics WHERE id = ?').run(url, id)
+  if (!changes || target.kind !== 'session' || parseHidden(getSetting(db, HIDDEN_KEY)).some(p => p === target.provider)) return
+  const rows = stmt(db, `SELECT DISTINCT t.id ${sessionProjectEvidence}
+    AND (e.topic = ? OR (${allowed('e.topic')} AND EXISTS (
+      SELECT 1 FROM work_evidence a JOIN work_topics facet ON facet.id = a.topic AND facet.directory = f.directory
+      WHERE a.run_id = e.run_id AND a.seq = e.seq AND a.part = e.part AND a.topic = ?
+        AND facet.kind IN ('product', 'area')
+    )))`).all(target.provider, target.ref, id, id) as { id: string }[]
+  return projectsChange(url, rows.map(row => row.id))
 }
 
 /** Retrieve exact topic names in the current directory. The session tool applies

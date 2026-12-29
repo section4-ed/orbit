@@ -1,13 +1,17 @@
+import { sideLook } from './sessionLook'
+import { SessionSiteMessages, useSessionSites } from './SessionSites'
+import { ProjectPanel } from './ProjectPanel'
+import { useSessionProjects, type ProjectBoard } from './useSessionProjects'
 import { SearchButton } from '../search/SearchButton'
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
 import { PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { activityAt, isLive, rowTitle, type Placement, type SessionFamily } from '../../shared/outside'
+import { activityAt, isLive, rowTitle, type SessionFamily } from '../../shared/outside'
 import { subagentsOfJob, SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import type { BackgroundJob, OrbitBridge, Provider, StatusKind } from '../../shared/types'
+import type { BackgroundJob, OrbitBridge, Provider, SessionHit, StatusKind } from '../../shared/types'
 import { STATUS_LABEL } from '../board/look'
 import { StatusIcon } from '../board/status'
 import { inertWhen } from '../inert'
@@ -40,13 +44,6 @@ const SIDE_MARK = { icon: <Split size={12} aria-hidden />, label: 'Side session'
 const NO_SIDES: SessionFamily['children'] = []
 /** A side session's row id: apart from its subagents' ids, which are the agents' own. */
 const SIDE = 'side:'
-
-/** A side session's status as a panel row shows it, from where its card would place it. */
-function sideLook({ column, unseen, done }: Pick<Placement, 'column' | 'unseen' | 'done'>): StatusKind {
-  if (column === 'needs_you' || column === 'working') return column
-  if (done) return 'done'
-  return unseen ? 'ready_to_review' : 'ready'
-}
 
 /** A side session as a panel row: its status, name, age and, while its turn runs, its latest step; marked as a side session. */
 const sideRow = ({ row, placement }: SessionFamily['children'][number]): PanelRow => ({
@@ -104,6 +101,8 @@ export interface SessionSubagentsProps {
   /** A new explicit visit, even to the same session, closes a subagent over it. */
   visit?: object | null
   familyKey?: string
+  projectBoard?: ProjectBoard
+  onProjectSession?(ref: SessionRef, message?: SessionHit['message']): void
   /** The shared preference. Null follows this family's automatic display rules. */
   sidebarOpen: boolean | null
   onSidebarOpenChange(open: boolean): void
@@ -150,6 +149,8 @@ export function SessionSubagents({
   provider,
   visit,
   familyKey,
+  projectBoard,
+  onProjectSession,
   sidebarOpen,
   onSidebarOpenChange,
   breadcrumb,
@@ -201,7 +202,12 @@ export function SessionSubagents({
     return { groups, side, subs }
   }, [agents, provider, sides, pending, familyKey])
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
-  const any = hasSides || hasAgents
+  const project = useSessionProjects(bridge, projectBoard, topSession?.row,
+    activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined, sidebarOpen !== false)
+  const outputs = useSessionSites(bridge, topSession?.row,
+    sidebarOpen === false && (hasSides || hasAgents || !!project.selected), sides, activeSideId, onProjectSession)
+  const hasContext = !!project.selected || !!outputs.section
+  const any = hasSides || hasAgents || hasContext
   // A job's row opens only once its subagent has been read. Read through a ref, so a new read does not re-render the
   // session's view for a new opener.
   const agentsNow = useRef(agents)
@@ -229,7 +235,7 @@ export function SessionSubagents({
     const sideId = id === null ? null : id.slice(SIDE.length)
     if (sideId !== activeSideId) onShowSession?.(sideId)
   }
-  const shown = any && (sidebarOpen ?? (hasSides || open !== undefined || autoOpen))
+  const shown = any && (sidebarOpen ?? (hasContext || hasSides || open !== undefined || autoOpen))
   // Move focus to the replacement button only after an explicit toggle.
   const toggled = useRef(false)
   const toggleRef = useCallback((button: HTMLButtonElement | null) => {
@@ -243,8 +249,12 @@ export function SessionSubagents({
     onSidebarOpenChange(!shown)
   }
   const selected = open?.id ?? (activeSideId !== null ? SIDE + activeSideId : null)
-  const name = panelName(hasSides, hasAgents)
+  const name = project.selected ? 'Project sessions' : outputs.section ? 'Session details' : panelName(hasSides, hasAgents)
   const named = name.toLowerCase()
+  const close = (
+    <Button hierarchy="ghost" size="xs" startIcon={<PanelRightClose />} iconOnly
+      aria-label={`Hide ${named}`} title={`Hide ${named}`} ref={toggleRef} onClick={toggle} />
+  )
   // A subagent open goes one level further: the session it opened over closes it.
   const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { ...breadcrumb.levels.at(-1)!, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
@@ -254,7 +264,9 @@ export function SessionSubagents({
       <div className={styles.conversation}>
         {/* Hidden, not unmounted, while a subagent is open: it keeps its scroll and draft, and does not count as seen. */}
         <div ref={sessionRef} className={styles.session} hidden={open !== undefined} {...inertWhen(open !== undefined)}>
-          <Covered.Provider value={covered || open !== undefined}>{children(hasAgents ? openJob : undefined)}</Covered.Provider>
+          <Covered.Provider value={covered || open !== undefined}>
+            <SessionSiteMessages.Provider value={outputs.publish}>{children(hasAgents ? openJob : undefined)}</SessionSiteMessages.Provider>
+          </Covered.Provider>
         </div>
         {open && provider && (
           <div ref={subagentRef} tabIndex={-1} className={styles.subagent} aria-label={`Subagent ${open.name}`} role="region">
@@ -262,7 +274,10 @@ export function SessionSubagents({
           </div>
         )}
       </div>
-      {shown ? (
+      {shown && hasContext && topSession && onProjectSession ? (
+        <ProjectPanel project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
+          onSession={onProjectSession} close={close} />
+      ) : shown ? (
         <SubagentsList
           key={familyKey}
           label={name}
@@ -278,16 +293,7 @@ export function SessionSubagents({
                 rows: [...side, ...subs],
                 open: onOpen,
               }} />
-              <Button
-                hierarchy="ghost"
-                size="xs"
-                startIcon={<PanelRightClose />}
-                iconOnly
-                aria-label={`Hide ${named}`}
-                title={`Hide ${named}`}
-                ref={toggleRef}
-                onClick={toggle}
-              />
+              {close}
             </>
           }
         />

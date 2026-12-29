@@ -7,6 +7,24 @@ export interface SiteEdits {
   threadOf(siteKey: string): string | null
 }
 
+export type LocalSite = Pick<Site, 'key' | 'title' | 'url' | 'provider'> & { threadId?: string }
+
+/** The keys accepted by the existing Sites Open action. */
+export const isOpenSiteKey = (key: unknown): key is string => typeof key === 'string' && key.length > 0 && key.length <= 512
+
+/** Index a snapshot's addresses without normalizing away query, path or fragment differences. */
+export function sitesByUrl<T>(rows: Iterable<T>, urlOf: (row: T) => string | null): Map<string, T[]> {
+  const index = new Map<string, T[]>()
+  for (const row of rows) {
+    const url = urlOf(row)
+    if (!url) continue
+    const matches = index.get(url)
+    if (matches) matches.push(row)
+    else index.set(url, [row])
+  }
+  return index
+}
+
 /**
  * One provider's published sites (the Sites tab). Each reader is the only code that knows its store; read only on
  * every store it touches.
@@ -15,6 +33,8 @@ export interface SiteReader {
   id: SiteSourceId
   /** Indexed latest-edit metadata from the current local result. */
   edits?: SiteEdits
+  /** Verified live URLs from the current local snapshot, without listing or fetching. */
+  outputSites?(urls: ReadonlySet<string>, threads: ReadonlySet<string>): LocalSite[]
   accountChanged?(): void
   /**
    * Its sites now. Empty when the store holds none or the provider is not installed: that is not a

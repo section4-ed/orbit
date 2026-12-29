@@ -69,6 +69,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   saveReplyDraft?(ref: SessionRef, revision: string, text: string, owner?: string): Promise<ReplyDraft>
   onReplyDraftChanged?(listener: (key: string, revision: string) => void): () => void
   links?: {
+    projects?(url: string, projectId?: string, offset?: number): Promise<import('./linkedWork').SessionProjects>
     topics?(url: string, path: string[], offset: number): Promise<import('./linkedWork').WorkTopics>
     dismissTopic?(url: string, id: string): Promise<void>
     address(kind: import('./linkedWork').NonSessionKind, key: string): Promise<string>
@@ -468,6 +469,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   sites: {
     /** Every site the sources know now, with the last ChatGPT Sites fetch's; never fetches. */
     list(): Promise<SiteList>
+    /** Local publishing records and indexed assistant links for one open session family. */
+    outputs?(sources: string[], links: import('./siteMessageLinks').SiteMessageLink[]): Promise<import('./sites').SessionSite[]>
     /**
      * Fetches the network sources again (ChatGPT Sites): always when `force` (the Refresh button), else only when the
      * last fetch is older than SITES_REFRESH_AFTER_MS (arriving on the tab). A 'sites' change follows when what is

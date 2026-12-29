@@ -65,3 +65,12 @@ export interface SiteList {
 
 /** Arriving on the Sites tab fetches the network sources again only when their last fetch is older than this. */
 export const SITES_REFRESH_AFTER_MS = 5 * 60_000
+
+/** A registry entry or a published page linked in an assistant response. */
+export interface SessionSite {
+  title: string
+  url: string
+  key?: string
+  source: string
+  snippet?: string
+}

@@ -833,6 +833,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             provider={viewedRow?.provider ?? null}
             visit={orbit.openedVisit}
             breadcrumb={{ levels: sessionLevels(), into: sessionCrumbs }}
+            projectBoard={projection}
+            onProjectSession={viewSession}
             topSession={family}
             sides={family?.children}
             pending={pending}
@@ -915,7 +917,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     bridge, view, select, viewSession, orbit.intent, orbit.consumeIntent, orbit.openedVisit, orbit.currentVisit,
     orbit.opened, orbit.threadWidth, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
     orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen, terminalTarget, capabilityLanding, shownKey, finishTerminalFocus,
-    family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
+    projection, family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
   const sky = <OrbitSky clockAt={projection.clockAt} />
   const footer = !hasComposer(view)

@@ -7,16 +7,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import { msFromIso } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
 import { sitePinIndex, type SitePin } from '../../shared/siteGroups'
-import { SITES_REFRESH_AFTER_MS, type Site, type SiteList, type SiteProblem, type SiteSourceId } from '../../shared/sites'
+import { SITE_SOURCES, SITES_REFRESH_AFTER_MS, type Site, type SiteList, type SiteProblem, type SiteSourceId } from '../../shared/sites'
 import { getExternalSession } from '../store/external'
 import { getRun, refsOfSession } from '../store/runs'
 import { outsideTitle, runTitle } from '../sessions'
 import type { CollectionSite } from '../../shared/siteCollections'
+import type { Provider } from '../../shared/types'
 import type { SiteCollectionsReader } from './mcp/reader'
-import type { RefreshResult, SessionOf, SiteEdits, SiteReader } from './types'
-
-/** The longest key the renderer may name. */
-const KEY_MAX = 512
+import { isOpenSiteKey, type LocalSite, type RefreshResult, type SessionOf, type SiteEdits, type SiteReader } from './types'
 
 /** Newest first by when it was last updated (unknown last), then by title, so two reads list the same order. */
 function compareSites(a: Site, b: Site): number {
@@ -38,6 +36,10 @@ export interface SitesHub {
   lastList(): Promise<SiteList>
   /** Direct links from the current local listing, without fetching or resolving publishing sessions. */
   pins(keys: string[]): Promise<SitePin[]>
+  /** Reuse the same Open cache for locally resolved panel rows as for a full listing. */
+  rememberOutput?(key: string, url: string): void
+  /** Verified local snapshot matches without rebuilding the Sites tab or Pins list. */
+  outputSites?(urls: ReadonlySet<string>, threads: ReadonlySet<string>, visible: (provider: Provider) => boolean): LocalSite[]
   /**
    * Fetches the network sources again, each only when `force` or its last fetch is older than SITES_REFRESH_AFTER_MS;
    * tells the windows once (onChange) when a fetch found something different. A failed fetch is a problem its read
@@ -84,6 +86,7 @@ export function sitesHub(
   const changed = (accountChanged?: true) => {
     shortcuts = null
     last = null
+    addresses.clear()
     if (accountChanged) onChange(true)
     else onChange()
   }
@@ -119,6 +122,7 @@ export function sitesHub(
     } finally {
       shortcuts = null
       last = null
+      addresses.clear()
     }
   }
   return {
@@ -127,11 +131,17 @@ export function sitesHub(
     codexAccountChanged() {
       account++
       chatgpt?.accountChanged?.()
+      collections?.codexAccountChanged?.()
       fetchedAt.delete('chatgpt-sites')
-      addresses.clear()
+      fetchedAt.delete(COLLECTIONS)
       changed(true)
     },
     collectionHint: collections?.collectionHint,
+    rememberOutput(key, url) { addresses.set(key, url) },
+    outputSites: (urls, threads, visible) => [
+      ...readers.flatMap(r => visible(SITE_SOURCES[r.id].provider) ? r.outputSites?.(urls, threads) ?? [] : []),
+      ...(urls.size ? collections?.outputSites?.(urls) ?? [] : []),
+    ].filter(row => visible(row.provider)),
     lastList: () => last ?? read(),
     async pins(keys) {
       if (!shortcuts) {
@@ -156,7 +166,7 @@ export function sitesHub(
             console.warn(`[sites] ${r.id} refresh failed: ${errorMessage(err)}`)
             result = { changed: false, ok: false }
           }
-          if (r.id === 'chatgpt-sites' && started !== account) return false
+          if (started !== account) return false
           const { changed: found, ok } = result
           // A fetch that failed is not fresh: the next arrival fetches again. One that was stopped leaves it to the
           // fetch that replaced it.
@@ -169,7 +179,7 @@ export function sitesHub(
     },
     changed,
     async link(key) {
-      if (typeof key !== 'string' || !key || key.length > KEY_MAX) throw new Error('Invalid site key')
+      if (!isOpenSiteKey(key)) throw new Error('Invalid site key')
       // A key the last list did not have (a site listed since in another window) reads the sources again.
       const url = addresses.get(key) ?? ((await list()), addresses.get(key))
       if (!url) throw new Error('This site is no longer listed.')

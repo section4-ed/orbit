@@ -1,3 +1,5 @@
+import { siteMessageLinks } from '../../shared/siteMessageLinks'
+import { useSiteMessages } from './SessionSites'
 import type { ReplySubmission } from '../composer/replyDraftSync'
 import { TrackerSessionSettings } from '../settings/TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
@@ -203,6 +205,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     })
   }, [draft, sessionRef.type, sessionRef.id, title, provider, folder])
   const recorded = data?.thread?.items
+  useSiteMessages(link, recorded, onScreen)
   const items = recorded ?? []
   const history = useThreadHistory(recorded, visit, scrollRef)
   const refreshImages = useContext(RefreshImages)
@@ -256,7 +259,12 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
       return remaining.every(term => lower.includes(term.toLowerCase()))
     }
     const queued = role === 'user' && data?.queued.findLast(q => matches(shellsOf(q.id, q.text).text))
-    const index = queued ? -1 : items.findLastIndex(item => item.kind === role && (searchMessage.messageId ? item.id === searchMessage.messageId : matches(item.text)))
+    // A site can be linked again in later follow-ups. Find the original destination,
+    // including when the thread has reloaded with different message IDs.
+    const index = searchMessage.siteUrl
+      ? items.findIndex(item => item.kind === 'assistant' && item.text.includes(snippet) &&
+        siteMessageLinks(item.text).some(link => link.url === searchMessage.siteUrl))
+      : queued ? -1 : items.findLastIndex(item => item.kind === role && (searchMessage.messageId ? item.id === searchMessage.messageId : matches(item.text)))
     // A busy thread can keep refreshing. Jump as soon as a snapshot has the
     // message, but wait for a pending read before declaring it unavailable.
     if (!queued && index < 0) {

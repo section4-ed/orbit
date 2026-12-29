@@ -46,6 +46,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count indexed relationship lookups, session ID replacements and on-demand reads in
   `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
+  The session panel reads project names and the selected page separately. Count scoped reads, hidden
+  catch-up and site lookups in `tests/renderer/ProjectPanel.test.tsx`. Check project evidence queries in
+  `tests/main/store/workTopics.test.ts`, bounded message reads in `tests/main/store/siteMessages.test.ts`
+  and registry lookups in `tests/main/sites/sessionOutputs.test.ts`.
   Plan reads only the linked Calendar Agent’s settled attempts and coalesces hidden changes on return.
   Count reads and hourly starts in `tests/renderer/DayWorkspace.test.tsx` and `tests/main/managedRuns.test.ts`.
   Searching for an inbox reply session reads the projection only on input. Count reads in

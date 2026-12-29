@@ -10,7 +10,7 @@
  */
 import { errorMessage } from '../../shared/errors'
 import { isRecord, trimmedText } from '../../shared/guards'
-import type { Site, SiteSourceId } from '../../shared/sites'
+import { SITES_REFRESH_AFTER_MS, type Site, type SiteSourceId } from '../../shared/sites'
 import { oneLine } from '../../shared/text'
 import { safeLine } from '../../shared/untrusted'
 import { httpUrl } from '../../shared/urls'
@@ -19,7 +19,7 @@ import { allPages } from '../providers/codex/pages'
 import { openAppServer, type Rpc, type SpawnAppServer, startEphemeralThread } from '../providers/codex/appServer'
 import { resultText } from './mcp/types'
 import { savedList, type SiteStore } from './saved'
-import { type RefreshResult, type SessionOf, type SiteEdits, type SiteReader, STOPPED } from './types'
+import { type LocalSite, type RefreshResult, type SessionOf, type SiteEdits, type SiteReader, sitesByUrl, STOPPED } from './types'
 
 const SOURCE: SiteSourceId = 'chatgpt-sites'
 const siteKey = (id: string): string => `${SOURCE}:${id}`
@@ -156,7 +156,7 @@ export const parseSavedChatgptSites = (raw: unknown): ChatgptSite[] | null => sa
 type Fetched = { sites: ChatgptSite[] } | { error: string }
 
 /** Build both directions once per current snapshot. Use the last item when a site ID repeats. */
-function editIndex(sites: ChatgptSite[]): SiteEdits {
+function editIndex(sites: ChatgptSite[]): SiteEdits & { outputSites: NonNullable<SiteReader['outputSites']> } {
   const bySite = new Map(sites.map((s) => [siteKey(s.id), s]))
   const byThread = new Map<string, string[]>()
   for (const [key, { threadId: thread }] of bySite) {
@@ -165,10 +165,26 @@ function editIndex(sites: ChatgptSite[]): SiteEdits {
     if (keys) keys.push(key)
     else byThread.set(thread, [key])
   }
+  let byUrl: Map<string, ChatgptSite[]> | undefined
   return {
     siteKeys: (threadId) => byThread.get(threadId) ?? [],
     titleOf: (key) => bySite.get(key)?.title ?? null,
     threadOf: (key) => bySite.get(key)?.threadId ?? null,
+    outputSites(urls, threads) {
+      const rows = new Map<string, ChatgptSite>()
+      for (const thread of threads) {
+        for (const key of byThread.get(thread) ?? []) rows.set(key, bySite.get(key)!)
+      }
+      if (urls.size) {
+        byUrl ??= sitesByUrl(bySite.values(), s => s.url)
+        for (const url of urls) {
+          for (const site of byUrl.get(url) ?? []) rows.set(siteKey(site.id), site)
+        }
+      }
+      return [...rows].map(([key, { title, url, threadId }]): LocalSite => ({
+        key, title, url, provider: 'codex', ...(threadId && { threadId }),
+      }))
+    },
   }
 }
 
@@ -198,6 +214,8 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
   // Saved titles are available offline. A timestamp cannot verify who is signed in on a new launch.
   let edits = saved ? editIndex(saved.value) : null
   let verified = false
+  let verifiedAt = -Infinity
+  const freshAt = (time: number) => verified && time >= verifiedAt && time - verifiedAt < SITES_REFRESH_AFTER_MS
   let account = 0
   let reset = false
   /** The last Sites a fetch found (or the saved copy's): a failed fetch keeps them saved, with no fetch time. */
@@ -221,12 +239,14 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
     last = found
     const changed = JSON.stringify(last) !== before
     if ('sites' in found) {
-      const gainedEdits = !verified && found.sites.length > 0
+      const fetchedAt = now()
+      const gainedOutputs = !freshAt(fetchedAt) && found.sites.length > 0
       verified = true
       if (changed || !edits) edits = editIndex(found.sites)
       good = found.sites
-      deps.store?.save({ value: good, fetchedAt: now() })
-      return { changed: changed || gainedEdits, ok: true }
+      verifiedAt = fetchedAt
+      deps.store?.save({ value: good, fetchedAt: verifiedAt })
+      return { changed: changed || gainedOutputs, ok: true }
     }
     // Keep the last successful listing on disk, marked stale, and stop answering relationship reads from it.
     verified = false
@@ -242,6 +262,9 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
       titleOf: (key) => edits?.titleOf(key) ?? null,
       siteKeys: (threadId) => verified ? edits?.siteKeys(threadId) ?? [] : [],
       threadOf: (key) => verified ? edits?.threadOf(key) ?? null : null,
+    },
+    outputSites(urls, threads) {
+      return freshAt(now()) ? edits?.outputSites(urls, threads) ?? [] : []
     },
     accountChanged() {
       account++

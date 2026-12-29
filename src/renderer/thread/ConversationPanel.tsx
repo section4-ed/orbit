@@ -1,4 +1,4 @@
-import { HoverTooltip, Text } from '@orbit/design-system'
+import { HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
 import { ChevronRight, MessageSquare } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { StatusKind } from '../../shared/types'
@@ -18,6 +18,8 @@ export interface PanelRow {
   latestLine: string | null
   /** What kind of conversation it is, when the panel lists more than one kind: an icon, named on hover and to a screen reader. */
   mark?: { icon: ReactNode; label: string }
+  /** Show only a status icon in a project, keeping the kind available to assistive technology. */
+  kindLabel?: string
 }
 
 /** A group of rows under a heading; a folded one shows only its heading until opened. */
@@ -83,7 +85,7 @@ function RowMark({ icon, label }: { icon: ReactNode; label: string }) {
 }
 
 /** One group: its name and count, then its rows. A folded group opens on click. */
-function Group({
+export function Group({
   group,
   openId,
   now,
@@ -124,10 +126,10 @@ function Group({
   )
 }
 
-function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
+export function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
   return (
     <li className={styles.thread}>
-      <button type="button" className={styles.row} aria-current={open || undefined} onClick={() => onOpen(row.id)}>
+      <button type="button" className={styles.row} title={row.kindLabel ? row.title + " · " + row.kindLabel : row.title} aria-current={open || undefined} onClick={() => onOpen(row.id)}>
         <span className={styles.rowIcon}>
           <StatusIcon status={row.look} />
         </span>
@@ -136,6 +138,7 @@ function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean } & Pick
             <Text variant="body-sm" as="span" tone="inherit" className={styles.title}>
               {row.title}
             </Text>
+            {row.kindLabel && <VisuallyHidden>{row.kindLabel}</VisuallyHidden>}
             {row.mark && <RowMark {...row.mark} />}
             {row.lastActivityAt && (
               <Text variant="body-xs" as="span" tone="tertiary" className={styles.age}>

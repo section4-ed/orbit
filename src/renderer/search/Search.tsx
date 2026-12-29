@@ -78,6 +78,7 @@ function SectionHeading({ id, label, onScope }: { id: SectionId; label: string; 
 }
 
 interface FamilyScope {
+  project?: string
   parent: string
   rows: readonly PanelRow[]
   open(id: string | null): void
@@ -86,7 +87,7 @@ export type SearchScope = SectionId | { folder: string } | FamilyScope
 
 export function scopeLabel(scope: SearchScope): string {
   if (typeof scope === 'string') return labels[scope]
-  return 'folder' in scope ? folderName(scope.folder) : 'Session & children'
+  return 'folder' in scope ? folderName(scope.folder) : scope.project ?? 'Session & children'
 }
 
 type Item =
@@ -172,7 +173,7 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
     case 'conversation':
       return {
         label: named(item.row ? <StatusIcon status={item.row.look} /> : <MessageSquare size={14} aria-hidden />, item.title),
-        count: item.row ? item.row.mark?.label ?? 'Subagent' : 'Parent session',
+        count: item.row ? item.row.kindLabel ?? item.row.mark?.label ?? 'Subagent' : 'Parent session',
       }
     case 'draft':
       return { label: named(<FilePenLine size={14} aria-hidden />, item.session.title), description: under(item.preview), count: 'Draft' }

@@ -47,7 +47,7 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
       if (event.kind === 'sessionLinksMoved' && (id
         ? event.neighbors.includes('orbit://project/' + id)
         : event.previous === url || event.replacement === url)) refresh()
-      if (event.kind === 'sessionProjects') {
+      if (event.kind === 'sessionProjects' && (event.members || event.metadataChanged)) {
         // A Linear association changes metadata for all existing members, with no change to the member page.
         const affected = id
           ? !event.metadataChanged && event.projectIds.includes(id)
@@ -107,13 +107,12 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   const projects: Project[] = []
   for (const page of [top, child]) {
     for (const project of page?.result.projects ?? []) {
-      if (page && !projects.some(p => p.id === project.id)) projects.push({ ...project, url: page.url })
+      if (page && project.native && !projects.some(p => p.id === project.id)) projects.push({ ...project, url: page.url })
     }
   }
   const root = parent?.id
-  const currentNative = (side ? child : top)?.result.projects.find(p => p.native)
-  const selected = projects.find(p => choice?.root === root && p.id === choice?.id)
-    ?? projects.find(p => p.id === currentNative?.id) ?? projects.find(p => p.native) ?? projects[0]
+  // Keep the parent’s project in view across workers unless the user chooses another saved project.
+  const selected = projects.find(p => choice?.root === root && p.id === choice?.id) ?? projects[0]
   const choose = (id: string) => setChoice({ root, id })
   const currentUrl = current && rowUrl(current)
   const target = current && currentUrl ? { url: currentUrl, title: rowTitle(current) } : undefined

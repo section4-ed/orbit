@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { ConnectorHint } from '../../../src/main/providers/types'
+import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 import type { SessionsDeps } from '../../../src/main/sessions'
 import { bindSessionTools } from '../../../src/main/sessionTools/bind'
 import { answerMcp, exposedToolNames, NATIVE_PROJECT_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
@@ -26,51 +28,40 @@ function setup(db: ReturnType<typeof openDb>) {
   }
   const lead = start('lead')
   const agentLive = vi.fn(() => true)
-  const confirm = vi.fn(async (_detail: string, _signal?: AbortSignal) => true)
+  const connectorSnapshot = vi.fn(async (): Promise<ConnectorHint[]> => [{ name: 'Linear', callable: true }])
+  const confirm = vi.fn(async () => { throw new Error('Unexpected tracker approval') })
   const notUsed = () => { throw new Error('Unexpected dependency') }
-  function bind(withConfirmation = true) {
+  function bind() {
     let tools!: SessionToolHandlers
     bindSessionTools({ db } as SessionsDeps, {
       ready: Promise.resolve(), server: { bind: handlers => { tools = handlers } },
-      waits: new TurnWaits(db, () => false), readUsage: notUsed, supervisor: { agentLive, connectorSnapshot: notUsed },
-      saveAgent: notUsed, conversation: { call: notUsed }, confirmProjectApproval: notUsed,
-      ...(withConfirmation && { confirmNativeProject: confirm }),
+      waits: new TurnWaits(db, () => false), readUsage: notUsed, supervisor: { agentLive, connectorSnapshot },
+      saveAgent: notUsed, conversation: { call: notUsed }, confirmProjectApproval: confirm,
     })
     return tools
   }
   const tools = bind()
   const call = (args: unknown, runId = lead.id, signal?: AbortSignal) =>
     answerMcp(runId, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: NATIVE_PROJECT_TOOL, arguments: args } }, tools, '1', signal)
-  return { start, lead, agentLive, confirm, bind, call }
+  return { start, lead, agentLive, connectorSnapshot, confirm, bind, call }
 }
 
-describe('reviewing a native project change', () => {
-  it('lists the tool only with a confirmation binding and saves an approved create with its local Linear link', async () => {
+describe('automatic local project changes', () => {
+  it('creates and links without a confirmation binding or tracker approval, once across retries', async () => {
     using db = openDb(':memory:')
     const { lead, confirm, bind, call } = setup(db)
-    expect(exposedToolNames(bind(false))).not.toContain(NATIVE_PROJECT_TOOL)
     expect(exposedToolNames(bind())).toContain(NATIVE_PROJECT_TOOL)
     const broadcast = vi.fn()
     onProjectChange(db, broadcast)
     const { signal } = new AbortController()
-    confirm.mockImplementationOnce(async (detail, actualSignal) => {
-      expect(detail).toContain('Create the Orbit project "Trail Map"')
-      expect(detail).toContain(lead.url)
-      expect(detail).toContain(linearUrl)
-      expect(detail).toContain('A Linear link grants no tracker access or permissions.')
-      expect(actualSignal).toBe(signal)
-      expect(projectList(db, '')).toEqual([])
-      expect(broadcast).not.toHaveBeenCalled()
-      return true
-    })
     const response = await call({ ...create, linearUrl }, lead.id, signal)
-    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm).not.toHaveBeenCalled()
     const [project] = projectList(db, 'Trail Map')
     expect(project).toMatchObject({ name: 'Trail Map', linearUrl, url: expect.stringMatching(/^orbit:\/\/project\/local_/) })
     expect(projectForSession(db, lead.url, project!.url)).toEqual(project)
     expect(response).toMatchObject({ result: { content: [{ text: expect.stringContaining(`${project!.url}\nLocal Linear link: ${linearUrl}`) }] } })
     expect(broadcast).toHaveBeenCalledExactlyOnceWith({ kind: 'sessionProjects', url: lead.url, projectIds: [project!.id],
-      members: [{ url: lead.url, role: 'member' }] })
+      members: [{ url: lead.url, role: 'member', source: 'agent' }] })
     expect(await call({ ...create, linearUrl })).toEqual(response)
     expect(projectList(db, '')).toEqual([project])
     expect(broadcast).toHaveBeenCalledTimes(1)
@@ -83,13 +74,13 @@ describe('reviewing a native project change', () => {
     const unrelated = start('unrelated')
     const project = editProject(db, owner.url, { action: 'create', name: 'Trail Map' })
     const bind = { action: 'bind', projectUrl: project.url, linearUrl }
-    expect(await call(bind)).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('must belong') }] } })
+    expect(await call(bind)).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('Join this Orbit project') }] } })
     expect(confirm).not.toHaveBeenCalled()
     expect(await call({ action: 'join', projectUrl: unknownProject })).toMatchObject({ result: { isError: true } })
     expect(await call({ action: 'join', projectUrl: project.url })).toMatchObject({
       result: { content: [{ text: expect.stringContaining(project.url) }] },
     })
-    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(project.url), undefined)
+    expect(confirm).not.toHaveBeenCalled()
     expect(projectForSession(db, lead.url, project.url)).toEqual(project)
     expect(projectForSession(db, unrelated.url, project.url)).toBeNull()
     expect(await call(bind)).toMatchObject({
@@ -99,7 +90,7 @@ describe('reviewing a native project change', () => {
     expect(projectForSession(db, lead.url, project.url)?.linearUrl).toBe(linearUrl)
   })
 
-  it('rejects malformed, cross-session and unsupported arguments before review', async () => {
+  it('rejects malformed, cross-session and unsupported arguments before saving', async () => {
     using db = openDb(':memory:')
     const { call, confirm } = setup(db)
     for (const args of [
@@ -134,56 +125,131 @@ describe('reviewing a native project change', () => {
     expect(confirm).not.toHaveBeenCalled()
   })
 
-  it.each(['declined', 'aborted', 'ended', 'ref changed', 'new turn'] as const)('does not save after review when %s', async outcome => {
-    using db = openDb(':memory:')
-    const { lead, agentLive, call, confirm } = setup(db)
-    const controller = new AbortController()
-    confirm.mockImplementationOnce(async () => {
-      if (outcome === 'declined') return false
-      if (outcome === 'aborted') controller.abort()
-      if (outcome === 'ended') agentLive.mockReturnValue(false)
-      if (outcome === 'ref changed') setNativeRef(db, lead.id, 'replacement')
-      if (outcome === 'new turn') {
-        appendEvent(db, lead.id, { type: 'turn.completed' })
-        appendEvent(db, lead.id, { type: 'message', role: 'user', text: 'Another request', composerRequest: 'Another request', final: true })
-        appendEvent(db, lead.id, { type: 'turn.started' })
-      }
-      return true
-    })
-    const response = await call(create, lead.id, controller.signal)
-    if (outcome === 'declined') expect(response).toMatchObject({ result: { content: [{ text: expect.stringContaining('declined') }] } })
-    else expect(response).toMatchObject({ result: { isError: true } })
-    expect(confirm).toHaveBeenCalledOnce()
-    expect(projectList(db, '')).toEqual([])
-  })
-
-  it('preserves a newer Linear link when the project changes during review', async () => {
+  it.each(['aborted', 'ended', 'new message', 'replay'] as const)('does not write on a stale or invalid turn (%s)', async outcome => {
     using db = openDb(':memory:')
     const { lead, call, confirm } = setup(db)
-    const project = editProject(db, lead.url, { action: 'create', name: 'Trail Map' })
-    confirm.mockImplementationOnce(async () => {
-      editProject(db, lead.url, { action: 'bind', projectUrl: project.url, linearUrl: otherLinearUrl })
-      return true
-    })
-    expect(await call({ action: 'bind', projectUrl: project.url, linearUrl })).toMatchObject({
-      result: { isError: true, content: [{ text: expect.stringContaining('changed during review') }] },
-    })
-    expect(projectForSession(db, lead.url, project.url)?.linearUrl).toBe(otherLinearUrl)
+    const controller = new AbortController()
+    if (outcome === 'aborted') controller.abort()
+    else {
+      appendEvent(db, lead.id, { type: 'turn.completed' })
+      if (outcome !== 'ended')
+        appendEvent(db, lead.id, { type: 'message', role: 'user', text: 'Another request', composerRequest: 'Another request', final: true })
+      if (outcome === 'replay') appendEvent(db, lead.id, { type: 'turn.started', replayed: true })
+    }
+    expect(await call(create, lead.id, controller.signal)).toMatchObject({ result: { isError: true } })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(projectList(db, '')).toEqual([])
   })
 
-  it('allows only one pending review per session and clears it after a decline', async () => {
+  it('follows the current session address and never replaces a different Linear link', async () => {
     using db = openDb(':memory:')
-    const { call, confirm } = setup(db)
-    confirm.mockImplementationOnce(async () => {
-      expect(await call(create)).toMatchObject({
-        result: { isError: true, content: [{ text: expect.stringContaining('already open for this session') }] },
-      })
-      return false
+    const { lead, call, confirm } = setup(db)
+    const project = editProject(db, lead.url, { ...create, action: 'create', linearUrl: otherLinearUrl })
+    setNativeRef(db, lead.id, 'replacement')
+    expect(await call({ action: 'bind', projectUrl: project.url, linearUrl })).toMatchObject({
+      result: { isError: true, content: [{ text: expect.stringContaining('different Linear link') }] },
     })
+    expect(projectForSession(db, 'orbit://session/codex/replacement', project.url)?.linearUrl).toBe(otherLinearUrl)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('reuses a verified external identity after a rename, without reviving a dismissed membership', async () => {
+    using db = openDb(':memory:')
+    const { lead, start, call, confirm } = setup(db)
+    const peer = start('peer')
+    const changed = vi.fn()
+    onProjectChange(db, changed)
+    const args = { ...create, linearUrl }
+    const renamed = { ...args, name: 'New title', linearUrl: linearUrl.replace('trail-map', 'new-title') }
+    await Promise.all([call(args), call(args)])
+    const [project] = projectList(db, '')
+    expect(changed).toHaveBeenCalledOnce()
+    expect(await call(renamed, peer.id)).toMatchObject({
+      result: { content: [{ text: expect.stringContaining(project!.url) }] },
+    })
+    expect(projectList(db, '')).toEqual([project])
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(projectForSession(db, peer.url, project!.url)).toEqual(project)
+    editProject(db, peer.url, { action: 'leave', projectUrl: project!.url })
+    expect(await call(renamed, peer.id)).toMatchObject({ result: { isError: true } })
+    expect(projectForSession(db, peer.url, project!.url)).toBeNull()
+    expect(projectForSession(db, lead.url, project!.url)).toEqual(project)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps a deliberate unlink across retries and renames until the user restores the link', async () => {
+    using db = openDb(':memory:')
+    const { lead, call, start } = setup(db)
+    const peer = start('peer')
+    await call({ ...create, linearUrl })
+    const [p] = projectList(db, '')
+    const bind = { action: 'bind' as const, projectUrl: p!.url, linearUrl }
+    editProject(db, lead.url, { ...bind, linearUrl: null })
+    expect(await call(bind)).toMatchObject({ result: { isError: true } })
+    expect(await call({ ...create, linearUrl: linearUrl.replace('trail-map', 'renamed') }, peer.id))
+      .toMatchObject({ result: { isError: true } })
+    expect(projectList(db, '')).toEqual([{ id: p!.id, name: create.name, url: p!.url }])
+    editProject(db, lead.url, bind)
+    await call({ ...create, linearUrl }, peer.id)
+    expect(projectForSession(db, peer.url, p!.url)).toEqual(p)
+  })
+
+  it('does not claim a shared project based on its title or recreate a dismissed local membership', async () => {
+    using db = openDb(':memory:')
+    const { lead, call, start, connectorSnapshot } = setup(db)
+    const peer = start('peer')
     await call(create)
-    expect(confirm).toHaveBeenCalledOnce()
+    const [p] = projectList(db, '')
+    await call({ action: 'join', projectUrl: p!.url }, peer.id)
+    expect(connectorSnapshot).not.toHaveBeenCalled()
+    expect(await call({ ...create, linearUrl })).toMatchObject({ result: { isError: true } })
+    expect(projectForSession(db, peer.url, p!.url)?.linearUrl).toBeUndefined()
+    editProject(db, lead.url, { action: 'leave', projectUrl: p!.url })
+    expect(await call(create)).toMatchObject({ result: { isError: true } })
+    expect(projectList(db, '')).toEqual([p])
+    expect(projectForSession(db, lead.url, p!.url)).toBeNull()
+    const replacement = editProject(db, lead.url, { action: 'create', name: create.name })
+    expect(await call(create)).toMatchObject({
+      result: { content: [{ text: expect.stringContaining(replacement.url) }] },
+    })
+    expect(projectForSession(db, lead.url, p!.url)).toBeNull()
+    expect(projectList(db, '')).toEqual([replacement, p])
+  })
+
+  it('honors disabled connectors and refusals without blocking local projects', async () => {
+    using db = openDb(':memory:')
+    const { call, connectorSnapshot } = setup(db)
+    for (const flag of [{ enabled: false }, { needsAuth: true }, { callable: false }]) {
+      connectorSnapshot.mockResolvedValueOnce([{ name: 'Linear', ...flag }])
+      expect(await call({ ...create, linearUrl })).toMatchObject({ result: { isError: true } })
+    }
+    connectorSnapshot.mockResolvedValueOnce([{ name: 'Linear', enabled: false }, { name: 'Linear', enabled: false }])
+    expect(await call({ ...create, linearUrl })).toMatchObject({ result: { isError: true } })
+    recordTrackerRefusal(db, 'codex', 'lead')
+    expect(await call({ ...create, linearUrl })).toMatchObject({ result: { isError: true } })
     expect(projectList(db, '')).toEqual([])
-    expect(await call(create)).toMatchObject({ result: { content: [{ text: expect.stringContaining('belongs to the local Orbit project') }] } })
-    expect(confirm).toHaveBeenCalledTimes(2)
+    await call(create)
+    expect(projectList(db, '')).toHaveLength(1)
+    expect(connectorSnapshot).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['ref', 'turn', 'refusal', 'abort'])('rejects a connector result after a change in %s', async change => {
+    using db = openDb(':memory:')
+    const { lead, call, connectorSnapshot } = setup(db)
+    const controller = new AbortController()
+    connectorSnapshot.mockImplementationOnce(async () => {
+      if (change === 'ref') setNativeRef(db, lead.id, 'replacement')
+      if (change === 'turn') {
+        appendEvent(db, lead.id, { type: 'turn.completed' })
+        appendEvent(db, lead.id, { type: 'message', role: 'user', text: 'New turn', composerRequest: 'New turn', final: true })
+        appendEvent(db, lead.id, { type: 'turn.started' })
+      }
+      if (change === 'refusal') recordTrackerRefusal(db, 'codex', 'lead')
+      if (change === 'abort') controller.abort()
+      return [{ name: 'Linear', callable: true }]
+    })
+    expect(await call({ ...create, linearUrl }, lead.id, controller.signal)).toMatchObject({ result: { isError: true } })
+    expect(projectList(db, '')).toEqual([])
   })
 })

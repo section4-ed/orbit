@@ -26,7 +26,7 @@ const AUTO_ORBIT_TOOLS = [
   'start_side_session', 'send_to_session', 'wait_for_session', 'read_session', 'list_side_sessions', 'session_cost',
   'notify', 'set_reminder', 'draft_pr_reviewer', 'draft_agent', 'list_managed_agents', 'read_managed_agent',
   'verify_managed_agent', 'request_managed_agent_action', 'orbit_update_status', 'check_orbit_update',
-  'request_orbit_restart', 'start_parent_session', 'tracker_permissions',
+  'request_orbit_restart', 'start_parent_session', 'tracker_permissions', 'request_orbit_project',
 ]
 
 const WRITE_AND_RUN = 'acp-write-and-run'
@@ -345,6 +345,7 @@ describe('GeminiAdapter', () => {
 
     it.each([
       'mcp_other_start_side_session',
+      'mcp_other_request_orbit_project',
       'mcp_orbit_request_project_tracker_approval',
       'mcp_orbit_create_linear_ticket',
       'mcp_orbit_complete_linear_ticket',

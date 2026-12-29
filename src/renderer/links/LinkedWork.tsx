@@ -169,9 +169,9 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
       // Invalidate any earlier in-flight resolution even if an edit or a hidden
       // window defers applying this change. Keep all unresolved keys together.
       ++generation
-      for (const { url, role } of event.members) {
+      for (const { url, role, source } of event.members) {
         pending.set(url, role === 'removed' ? null : role === 'worker'
-          ? { url, label: 'Delegated work' } : { url, source: 'manual' })
+          ? { url, label: 'Delegated work' } : { url, source: source ?? 'manual' })
       }
       reads.request(patch)
     })

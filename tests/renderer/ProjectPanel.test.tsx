@@ -9,8 +9,6 @@ import { sessionLink } from '../../src/shared/orbitLinks'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import { mockClipboard, outsideRow } from './helpers'
 
-const audit = { id: 'audit', name: 'Winter audit', context: ['Atlas', 'Editor'] }
-const access = { id: 'access', name: 'Keyboard access', context: ['Atlas'] }
 const link = (id: string) => sessionLink('claude', id)
 const page = (projects: SessionProjects['projects'], urls: string[] = [], more = false): SessionProjects => ({ projects, urls, more })
 const native = (suffix: string, name: string): NativeProject => {
@@ -18,6 +16,8 @@ const native = (suffix: string, name: string): NativeProject => {
   return { id, name, url: 'orbit://project/' + id }
 }
 const entry = (project: NativeProject) => ({ id: project.id, name: project.name, context: [], native: project })
+const audit = { ...entry(native('4', 'Winter audit')), context: ['Atlas', 'Editor'] }
+const access = entry(native('5', 'Keyboard access'))
 const atlas = native('1', 'Atlas launch')
 const winter = native('2', 'Winter release')
 const linearUrl = 'https://linear.app/example/project/winter-release-ab0123'
@@ -42,7 +42,7 @@ function setup(read: (url: string, id?: string, offset?: number) => Promise<Sess
     },
   } as unknown as OrbitBridge
   const emit = (url: string, id: string) => act(() => {
-    for (const listener of listeners) listener({ kind: 'sessionProjects', url, projectIds: [id] })
+    for (const listener of listeners) listener({ kind: 'sessionProjects', url, projectIds: [id], members: [{ url, role: 'member' }] })
   })
   const visit = vi.fn()
   function View({ id = 'origin', hidden = false, closed = false }) {
@@ -60,6 +60,34 @@ function setup(read: (url: string, id?: string, offset?: number) => Promise<Sess
     for (const listener of listeners) listener(event)
   }) }
 }
+
+it('keeps the parent project across workers, ignores topic updates and switches only among saved memberships', async () => {
+  const saved = { ...winter, linearUrl }
+  const topic = { id: 'audit', name: saved.name, context: ['Atlas'] }
+  const another = { ...topic, id: 'other', context: [] }
+  let direct = false
+  const { View, projects, notify, emit } = setup(async (url, id) => id ? page([])
+    : page(url === link('origin') ? [entry(saved), topic, another] : direct ? [entry(atlas)] : [another]))
+  const { rerender } = render(<View />)
+  await screen.findByText(winter.name)
+  rerender(<View id="worker" />)
+  await waitFor(() => expect(projects).toHaveBeenCalledTimes(3))
+  for (const ref of ['origin', 'worker']) {
+    notify({ kind: 'sessionProjects', url: link(ref), projectIds: [topic.id, another.id] })
+  }
+  expect(projects).toHaveBeenCalledTimes(3)
+  expect(screen.getByRole('button', { name: 'Linear' })).toHaveAttribute('title', linearUrl)
+  expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull()
+  direct = true
+  emit(link('worker'), atlas.id)
+  const picker = await screen.findByRole('combobox', { name: 'Project' })
+  expect(picker).toHaveValue(winter.id)
+  fireEvent.change(picker, { target: { value: atlas.id } })
+  expect(picker).toHaveValue(atlas.id)
+  rerender(<View />)
+  expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull()
+  expect(screen.getByText(winter.name)).toBeVisible()
+})
 
 it('groups peer families once, keeps titles and drafts in place, and toggles each family independently', async () => {
   const { View, visit, board, rows, projects } = setup(async (_, id) => id
@@ -142,7 +170,7 @@ it('discards a late project page and pages the selected project without duplicat
   render(<View />)
   const picker = await screen.findByRole('combobox', { name: 'Project' })
   await waitFor(() => expect(projects).toHaveBeenCalledTimes(2))
-  fireEvent.change(picker, { target: { value: 'access' } })
+  fireEvent.change(picker, { target: { value: access.id } })
   await screen.findByText('Session second')
   await act(async () => finish(page([], [link('elsewhere')])))
   expect(screen.queryByText('Session elsewhere')).toBeNull()

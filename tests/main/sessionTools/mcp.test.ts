@@ -113,22 +113,25 @@ describe('the orbit MCP server', () => {
     expect(tools.preferences).not.toHaveBeenCalled()
   })
 
-  it('exposes the reviewed Orbit project flow only with a binding and preserves provider approval', async () => {
+  it('exposes automatic local associations only with a binding and preserves connector verification', async () => {
     const nativeProject = vi.fn(async () => 'Orbit project response')
     const tools = handlers({ nativeProject })
     const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
     expect(listing.result.tools.find(tool => tool.name === NATIVE_PROJECT_TOOL)).toMatchObject({
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object', required: ['action'], additionalProperties: false,
         properties: { action: { enum: ['create', 'join', 'bind'] } },
       },
     })
     expect(exposedToolNames(handlers())).not.toContain(NATIVE_PROJECT_TOOL)
-    expect(LOCAL_TOOL_NAMES).not.toContain(NATIVE_PROJECT_TOOL)
+    expect(LOCAL_TOOL_NAMES).toContain(NATIVE_PROJECT_TOOL)
     const initialize = { jsonrpc: '2.0', id: 0, method: 'initialize' }
     expect(await ask(initialize, tools)).toMatchObject({
       result: { instructions: expect.stringContaining('verify the existing project, account and workspace using this session’s provider connector') },
+    })
+    expect(await ask(initialize, tools)).toMatchObject({
+      result: { instructions: expect.stringContaining('automatically use create') },
     })
     expect(await ask(initialize, handlers())).toMatchObject({
       result: { instructions: expect.not.stringContaining(NATIVE_PROJECT_TOOL) },

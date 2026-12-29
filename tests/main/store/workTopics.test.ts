@@ -10,6 +10,7 @@ import { contributions, type Contribution } from '../../../src/main/housekeeping
 import { directoryIdentity } from '../../../src/main/paths'
 import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import { transaction } from '../../../src/main/store/sqlite'
+import { editProject, panelProjects } from '../../../src/main/store/nativeProjects'
 import { openDb } from '../../../src/main/store/db'
 import { delegationRelations, dismissTopic, findWork, recordContributions, sessionProjects, workTopics } from '../../../src/main/store/workTopics'
 import { HIDDEN_KEY } from '../../../src/shared/agents'
@@ -40,6 +41,24 @@ function add(ref: string, parts: Contribution[], root = folder, provider: 'codex
 const url = (n: number) => sessionLink('codex', 'r' + n)
 const lookup = (name: string) => findWork(db, folder, name, 150).map(item => item.url).sort()
 const topic = (address: string, name: string) => workTopics(db, address, [], 0).topics.find(t => t.name === name)!.id
+
+it('keeps both product-scoped and unscoped evidence out of saved project choices and peer pages', () => {
+  const parts: Contribution[] = [{ ...base, project: audit }, { role: 'verified', project: audit }]
+  add('r1', parts)
+  add('r2', parts)
+  const topics = sessionProjects(db, url(1)).projects
+  expect(topics.map(t => t.name)).toEqual([audit, audit])
+  expect(panelProjects(db, url(1)).projects).toEqual([])
+  const saved = editProject(db, url(1), { action: 'create', name: audit, linearUrl: 'https://linear.app/example/project/audit-ab1234567890' })
+  expect(panelProjects(db, url(1)).projects.map(p => p.native)).toEqual([saved])
+  for (const topic of topics) {
+    expect(sessionProjects(db, url(1), topic.id).urls).toEqual([url(2)])
+    expect(panelProjects(db, url(1), topic.id).urls).toEqual([])
+  }
+  expect(panelProjects(db, url(1), saved.id).urls).toEqual([])
+  editProject(db, url(2), { action: 'join', projectUrl: saved.url })
+  expect(panelProjects(db, url(1), saved.id).urls).toEqual([url(2)])
+})
 
 it('lists only the source’s named projects and takes context from the same contribution', () => {
   const run = add('r1', [

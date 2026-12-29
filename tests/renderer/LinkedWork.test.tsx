@@ -183,10 +183,11 @@ it('preserves an in-flight task link when a project membership changes', async (
   const change = vi.spyOn(api, 'change')
   fireEvent.change(dialog.getByLabelText('Find work'), { target: { value: task } })
   fireEvent.click(dialog.getByRole('button', { name: 'Link task' }))
-  await emit({ kind: 'sessionProjects', url, projectIds: [projectId], members: [{ url, role: 'member' }] })
+  await emit({ kind: 'sessionProjects', url, projectIds: [projectId], members: [{ url, role: 'member', source: 'agent' }] })
   await act(async () => lookup.resolve(key))
   await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith(projectUrl, task, 'link'))
   expect(await dialog.findByRole('button', { name: 'Sample session' })).toBeEnabled()
+  expect(dialog.getByText('Agent')).toBeVisible()
 })
 
 it('updates an open worker when its parent leaves the project', async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { HIDDEN_KEY, isHiddenProvider, parseHidden } from '../../shared/agents'
-import type { NativeProject, ProjectEdit, SessionProjects, WorkRelation } from '../../shared/linkedWork'
+import type { LinkedWorkSource, NativeProject, ProjectEdit, SessionProjects, WorkRelation } from '../../shared/linkedWork'
 import { orbitUrl, parseOrbitTarget, parseOrbitUrl, sessionLink } from '../../shared/orbitLinks'
 import type { ChangeEvent } from '../../shared/types'
 import { linearKey, projectName } from '../projectInputs'
@@ -10,7 +10,7 @@ import { linkWork, objectUrl, unlinkWork } from './linkedWork'
 import { getSetting } from './settings'
 import { afterCommit, stmt, transaction } from './sqlite'
 import { onWorkerAddress } from './runs'
-import { delegationRelations, sessionProjects } from './workTopics'
+import { delegationRelations } from './workTopics'
 
 type Change = Extract<ChangeEvent, { kind: 'sessionProjects' }>
 const listeners = new WeakMap<DatabaseSync, (change: Change) => void>()
@@ -24,11 +24,13 @@ export function onProjectChange(db: DatabaseSync, notify: (change: Change) => vo
 
 // Notify only the edited session and direct workers whose inherited context changed.
 // An explicit edge or dismissal always supersedes a parent's membership.
-function membershipChanged(db: DatabaseSync, url: string, target: NativeProject, joined: boolean) {
+function membershipChanged(db: DatabaseSync, url: string, target: NativeProject, joined: boolean, source: LinkedWorkSource = 'manual') {
   afterCommit(db, () => {
     const notify = listeners.get(db)
     if (!notify) return
-    const members: NonNullable<Change['members']> = [{ url, role: joined ? 'member' : 'removed' }]
+    const members: NonNullable<Change['members']> = [
+      { url, role: joined ? 'member' : 'removed', ...(source === 'agent' && { source }) },
+    ]
     for (const child of delegationRelations(db, url)) {
       if (child.label !== 'Delegated to') continue
       if (stmt(db, 'SELECT 1 FROM linked_work WHERE first_url = ? AND second_url = ?').get(target.url, child.url)) continue
@@ -95,7 +97,21 @@ function checkExternal(db: DatabaseSync, url: string | null, id?: string) {
   return key
 }
 
-function create(db: DatabaseSync, url: string, name: string, linearUrl?: string) {
+// Connector results identify an effort by workspace and project key, even
+// across renamed slugs. Never pick a project on another session by title.
+function sessionEdit(db: DatabaseSync, edit: ProjectEdit): ProjectEdit {
+  if (edit.action === 'leave' || (edit.action === 'bind' && edit.linearUrl === null))
+    throw new Error('Remove project links from the sidebar.')
+  if (edit.action === 'join' || !edit.linearUrl) return edit
+  const key = linearKey(edit.linearUrl)
+  if (stmt(db, 'SELECT 1 FROM dismissed_project_links WHERE linear_key = ?').get(key))
+    throw new Error('This Linear link was removed. Restore it from the project sidebar.')
+  if (edit.action === 'bind') return edit
+  const owner = stmt(db, 'SELECT id FROM native_projects WHERE linear_key = ?').get(key)
+  return owner ? { action: 'join', projectUrl: PREFIX + owner.id } : edit
+}
+
+function create(db: DatabaseSync, url: string, source: LinkedWorkSource, name: string, linearUrl?: string) {
   const title = projectName(name)
   if (linearUrl === null) throw new Error('Invalid Linear project link.')
   // Only the same session and exact inputs constitute a retry. Similar titles
@@ -105,6 +121,12 @@ function create(db: DatabaseSync, url: string, name: string, linearUrl?: string)
     if (previous.length === 1 && previous[0]!.linearUrl === linearUrl) return previous[0]!
     throw new Error('This session already has a project with that name. Select it to edit its link.')
   }
+  if (source === 'agent' && linearUrl === undefined) {
+    const removed = stmt(db, `SELECT 1 FROM linked_work l CROSS JOIN native_projects p
+      ON p.id = substr(l.first_url, ?) WHERE l.second_url = ? AND l.dismissed = 1
+      AND l.first_url GLOB 'orbit://project/*' AND p.name = ? LIMIT 1`).get(PREFIX.length + 1, url, title)
+    if (removed) throw new Error('A project with this name was removed from this session. Restore it from the sidebar.')
+  }
   const key = checkExternal(db, linearUrl === undefined ? null : linearUrl)
   const address = objectUrl(db, 'project', randomUUID())
   const id = address.slice(PREFIX.length)
@@ -113,25 +135,35 @@ function create(db: DatabaseSync, url: string, name: string, linearUrl?: string)
   return nativeProject(db, address)!
 }
 
-export function editProject(db: DatabaseSync, url: string, edit: ProjectEdit): NativeProject {
+export function editProject(db: DatabaseSync, url: string, input: ProjectEdit, source: LinkedWorkSource = 'manual'): NativeProject {
   return transaction(db, () => {
     if (!available(db, url)) throw new Error('Session no longer available')
+    const edit = source === 'agent' ? sessionEdit(db, input) : input
     if (!edit || !['create', 'join', 'leave', 'bind'].includes(edit.action)) throw new Error('Invalid project action')
-    const target = edit.action === 'create' ? create(db, url, edit.name, edit.linearUrl) : nativeProject(db, edit.projectUrl)
+    const target = edit.action === 'create' ? create(db, url, source, edit.name, edit.linearUrl) : nativeProject(db, edit.projectUrl)
     if (!target) throw new Error('Orbit project not found on this Mac.')
     let changed: boolean
     if (edit.action === 'bind') {
       if (!member(db, url, target.url)) throw new Error('Join this Orbit project before changing its link.')
       const key = checkExternal(db, edit.linearUrl, target.id)
+      if (source === 'agent' && target.linearUrl && linearKey(target.linearUrl) !== key)
+        throw new Error('This Orbit project already has a different Linear link. Its link is unchanged.')
       changed = stmt(db, 'UPDATE native_projects SET linear_url = ?, linear_key = ? WHERE id = ? AND linear_url IS NOT ?')
         .run(edit.linearUrl, key, target.id, edit.linearUrl).changes !== 0
     } else {
-      changed = edit.action === 'leave' ? unlinkWork(db, url, target.url) : linkWork(db, url, target.url, 'manual')
+      changed = edit.action === 'leave' ? unlinkWork(db, url, target.url) : linkWork(db, url, target.url, source)
+      if (source === 'agent' && !changed && !member(db, url, target.url))
+        throw new Error('This project was removed from the session. Rejoin from the sidebar to restore it.')
+    }
+    if (changed && source === 'manual' && (edit.action === 'bind' || edit.action === 'create')) {
+      if (edit.action === 'bind' && target.linearUrl)
+        stmt(db, 'INSERT OR IGNORE INTO dismissed_project_links VALUES (?)').run(linearKey(target.linearUrl))
+      if (edit.linearUrl) stmt(db, 'DELETE FROM dismissed_project_links WHERE linear_key = ?').run(linearKey(edit.linearUrl))
     }
     if (changed && edit.action === 'bind') afterCommit(db, () => listeners.get(db)?.({
       kind: 'sessionProjects', url, projectIds: [target.id], metadataChanged: true,
     }))
-    else if (changed) membershipChanged(db, url, target, edit.action !== 'leave')
+    else if (changed) membershipChanged(db, url, target, edit.action !== 'leave', source)
     return edit.action === 'bind' ? nativeProject(db, target.url)! : target
   })
 }
@@ -168,16 +200,13 @@ const members = `WITH edges AS (
   )`
 
 export function panelProjects(db: DatabaseSync, url: string, id?: string, offset = 0): SessionProjects {
-  if (id === undefined) {
-    const topics = sessionProjects(db, url)
-    if (available(db, url)) {
-      const saved = memberships(db, url).map(native => ({ id: native.id, name: native.name, context: [], native }))
-      topics.projects.unshift(...saved)
-    }
-    return topics
-  }
-  if (typeof id !== 'string' || !id.startsWith('local_')) return sessionProjects(db, url, id, offset)
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid project offset')
+  // Topic evidence belongs in Related work. Only saved memberships have a project page.
+  if (id === undefined) {
+    const saved = available(db, url) ? memberships(db, url) : []
+    return { projects: saved.map(native => ({ id: native.id, name: native.name, context: [], native })), urls: [], more: false }
+  }
+  if (typeof id !== 'string' || !id.startsWith('local_')) return { projects: [], urls: [], more: false }
   const target = projectForSession(db, url, PREFIX + id)
   if (!target) return { projects: [], urls: [], more: false }
   const hidden = parseHidden(getSetting(db, HIDDEN_KEY))

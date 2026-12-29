@@ -134,7 +134,7 @@ describe('capability registry', () => {
       JSON.parse(sessionCapabilities(db, runId, { id: NATIVE_PROJECT_TOOL }, names, {})).matches[0]
     expect(lookup(lead.id, [])).toMatchObject({ exposure: 'absent', access: 'setup' })
     expect(lookup(lead.id)).toMatchObject({
-      exposure: 'listed', access: 'unverified', approval: 'review',
+      exposure: 'listed', access: 'unverified', approval: 'none',
       guidance: expect.stringContaining('verify the existing project, account and workspace'),
     })
     for (const run of [child, worker]) expect(lookup(run.id)).toMatchObject({ exposure: 'listed', access: 'denied' })

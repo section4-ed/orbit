@@ -116,8 +116,9 @@ const DISCOVERY =
   'Verify account, operation and permission. Stop refused actions. '
 
 const NATIVE_PROJECT_GUIDANCE =
-  'When explicitly asked to create or join an Orbit project or link it to an existing Linear project, ' +
-  `use ${NATIVE_PROJECT_TOOL} if listed. Orbit asks the user to confirm the change. ` +
+  `Use ${NATIVE_PROJECT_TOOL} if listed for local project changes without asking for confirmation. ` +
+  'When a verified Linear project is created or selected for this work, automatically use create with its name and linearUrl to create or reuse the Orbit project and link this session. ' +
+  'Use bind for a known Orbit project. Ignore mentions, candidates and unrelated results. ' +
   'Before supplying a Linear URL, verify the existing project, account and workspace using this session’s provider connector. ' +
   'If scope is unverified or access is refused, stop the association. Orbit saves the link locally and grants no tracker permissions. '
 
@@ -660,12 +661,12 @@ const TOOLS = [
   }),
   sessionTool('nativeProject', {
     name: NATIVE_PROJECT_TOOL,
-    title: 'Review an Orbit project change',
-    description: 'From a live top-level Mac composer turn, request an explicit change for this session. ' +
+    title: 'Connect this session to an Orbit project',
+    description: 'From a live top-level Mac composer turn, manage local links for this session. ' +
       'Create a project by name, join by exact Orbit project URL or bind a Linear URL to a project this session belongs to. ' +
-      NATIVE_PROJECT_GUIDANCE + 'After approval, report the returned Orbit project URL and local status.',
+      NATIVE_PROJECT_GUIDANCE + 'After saving, report the returned Orbit project URL and local status.',
     inputSchema: nativeProjectSchema,
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (request, { runId, args, signal }) => request(runId, args, signal)),
   sessionTool('projectApproval', {
     name: PROJECT_APPROVAL_TOOL,
@@ -720,7 +721,7 @@ export function sessionToolsInstructions(tools: SessionToolHandlers | undefined)
 export const LOCAL_TOOL_NAMES: readonly string[] = [
   START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL,
   MANAGED_TOOLS.list, MANAGED_TOOLS.read, MANAGED_TOOLS.verify, MANAGED_TOOLS.request,
-  UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, PARENT_TOOL, TRACKER_POLICY_TOOL,
+  UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, PARENT_TOOL, TRACKER_POLICY_TOOL, NATIVE_PROJECT_TOOL,
 ]
 
 const result = (id: RequestId, value: unknown) => ({ jsonrpc: '2.0', id, result: value })

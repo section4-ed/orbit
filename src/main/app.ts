@@ -1419,8 +1419,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
     showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
     projectApproved: (folder) => broadcast({ kind: 'trackerPermissions', folder }),
-    confirmNativeProject: (detail, signal) =>
-      reviewSettings('Update an Orbit project on this Mac?', 'Save project', detail, signal),
     confirmProjectApproval: (detail, signal) =>
       reviewSettings('Remember these tracker permissions for this project?', 'Allow for Project', detail, signal),
     preferences: {

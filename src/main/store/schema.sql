@@ -1200,6 +1200,11 @@ CREATE TABLE IF NOT EXISTS native_projects (
   linear_key TEXT UNIQUE
 );
 
+-- A deliberate unlink must survive the next connector result, even after a rename.
+CREATE TABLE IF NOT EXISTS dismissed_project_links (
+  linear_key TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
 -- One unordered edge. A dismissed row prevents refreshes from restoring the relationship.
 CREATE TABLE IF NOT EXISTS linked_work (
   first_url TEXT NOT NULL,

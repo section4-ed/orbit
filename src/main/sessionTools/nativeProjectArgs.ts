@@ -18,7 +18,7 @@ export const nativeProjectSchema = {
     name: { type: 'string', minLength: 1, maxLength: NAME_MAX, pattern: '\\S', description: 'Required for create.' },
     projectUrl: { type: 'string', pattern: projectUrlPattern.source, description: 'Required for join and bind. Use the exact Orbit project URL.' },
     linearUrl: { type: 'string', maxLength: URL_MAX, pattern: linearUrlPattern.source,
-      description: 'Required for bind, optional for create. Verify the existing project and its scope using this session’s Linear connector first.' },
+      description: 'Required for bind, optional for create. Create reuses the exact linked project across sessions. Verify the existing project and its scope using this session’s Linear connector first.' },
   },
 }
 

@@ -13,14 +13,16 @@ or pasting an exact Orbit project address. Copy that address from Project action
 through search and Related work, even if its last member leaves.
 
 On the Mac you can also ask in a live top-level conversation, “Create an Orbit project
-called Winter Audit from this session.” Review the proposed change in Orbit. An agent
-can request changes only for its own eligible session. Projects live on this Mac.
+called Winter Audit from this session.” Orbit saves the change directly. An agent
+can add only its own eligible session. Projects live on this Mac.
 They have stable addresses, so two projects can have the same title.
 
 To associate an existing Linear project, paste its HTTPS project link at creation or
-select **Link Linear project**. When asked to do this, a session should first check the
-existing project and workspace through its Linear connection. Orbit validates the address
-format locally. It does not check the remote record or grant access. One Linear project
+select **Link Linear project**. When the session creates or selects a project for the work
+and verifies it through the Linear connector, it can save the association automatically.
+Orbit reuses a matching workspace and project key, even if the title changed. There is
+no extra Orbit confirmation. Leaving or unlinking prevents automatic restoration of that
+relationship. Use the sidebar to restore it. Orbit validates the address format locally. It does not check the remote record or grant access. One Linear project
 can be linked to one Orbit project at a time. Unlinking removes only the shortcut.
 Creating a Linear project, moving issues and changing tracker permissions are separate actions.
 
@@ -28,9 +30,10 @@ The sidebar groups a member with its session family. Related work also shows dir
 delegations as context. A child can belong to a different project, and each session
 can join multiple projects. Family placement alone grants no membership.
 
-The session panel also uses named project evidence from the current parent or open side session.
-A shared product, folder or possible problem match alone never adds a project. Each parent keeps
-its own children. Project suggestions follow **Keep separate** and don't create tracker projects.
+Opening a child keeps the parent’s project in view. Only saved projects appear in the header.
+The switcher appears when the parent and open child have more than one distinct saved project
+between them. A child’s own links stay with that child. Inferred topics help find related work
+without adding project choices or changing membership.
 
 Sites in this panel come from the current session family. Orbit checks local publisher records,
 exact links in recently refreshed site collections, and assistant links to known site hosts or
@@ -114,7 +117,8 @@ The edge's uniqueness makes an accepted retry idempotent.
 Use `reviewedLinkedWork` for scoped reads. It checks the requested object before querying and filters
 each neighbor through current read policy before returning its address or provenance. Link navigation
 checks the destination again, using its own resolver. Raw lookups and local keys stay inside the host.
-The `request_orbit_project` session tool applies an explicit user-reviewed local change.
+The `request_orbit_project` session tool saves local changes during a live, top-level
+composer turn. It cannot replace an existing binding with a different Linear project.
 No connector or provider permission follows from a project link. New integrations follow Orbit's
 [plugin host checklist](plugin-architecture.md) for activation, account binding, projection and replay.
 

@@ -118,10 +118,11 @@ describe('readClaudeThread', () => {
     const ran = (command: string, stdout: string): ShellRun => ({ id: command, command, stdout, stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false })
     const first = withShellContext([ran('ls', 'a.txt\n')], 'Look at these')
     const second = withShellContext([ran('pwd', '/repo\n')], 'and this')
-    trustOrbitPosters([orbitPoster(4242, [first, second])])
+    const rename = renameRequestText('Catalog updates')
+    trustOrbitPosters([orbitPoster(4242, [first, rename, second])])
     const at = '2026-12-01T10:00:00.000Z'
     try {
-      expect((await readClaudeThread(write(peerLine('', { pid: 4242, members: [first, second], uuid: 'p-1', timestamp: at }) + '\n')))!.items).toEqual([
+      expect((await readClaudeThread(write(peerLine('', { pid: 4242, members: [first, rename, second], uuid: 'p-1', timestamp: at }) + '\n')))!.items).toEqual([
         { kind: 'shell', id: 'p-1:sh0', at, command: 'ls', stdout: 'a.txt', stderr: '' },
         { kind: 'shell', id: 'p-1:sh1', at, command: 'pwd', stdout: '/repo', stderr: '' },
         { kind: 'user', id: 'p-1', text: 'Look at these\n\nand this', at },

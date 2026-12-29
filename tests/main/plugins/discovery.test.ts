@@ -123,6 +123,26 @@ describe('official plugin discovery', () => {
     expect(officialPluginState(store, source)).toBe('available')
   })
 
+  it('reads only the catalog key while one of two installations changes', () => {
+    const otherSource = { ...source, ownerId: '123' }
+    const other = withRelease(undefined, { ...active, source: otherSource })
+    store.save(other)
+    store.save(withRelease(undefined, active))
+    const get = vi.spyOn(store, 'get')
+    const list = vi.spyOn(store, 'list')
+    const read = vi.spyOn(store, 'read')
+    expect(officialPluginState(store, source)).toBe('setup')
+    store.save({ ...approved, enabled: false })
+    expect(officialPluginState(store, source)).toBe('disabled')
+    expect(officialPluginState(store, otherSource)).toBe('available')
+    store.remove(key)
+    expect(officialPluginState(store, source)).toBe('available')
+    expect(get.mock.calls).toEqual([[key], [key], [key]])
+    expect(list).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(store.get(pluginKey(otherSource))).toEqual(other)
+  })
+
   it('leaves account verification to activation, even after an account change or a denial', async () => {
     signApproval()
     store.save(approved)
@@ -135,10 +155,12 @@ describe('official plugin discovery', () => {
     const assertDiscovery = () => {
       const prepare = vi.spyOn(db, 'prepare')
       const providerCalls = factory.mock.calls.length
+      const connectionChoices = access.choose.mock.calls.length
       try {
         expect(officialPluginState(store, source)).toBe('enabled')
         expect(prepare.mock.calls).toEqual([['SELECT state FROM plugin_installations WHERE plugin_id = ?']])
         expect(factory).toHaveBeenCalledTimes(providerCalls)
+        expect(access.choose).toHaveBeenCalledTimes(connectionChoices)
       } finally {
         prepare.mockRestore()
       }

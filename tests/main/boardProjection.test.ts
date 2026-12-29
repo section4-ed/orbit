@@ -7,10 +7,14 @@ import { MenuBar, menuState, needsYouItems, SETTLE_MS, TICK_MS, type MenuBarDeps
 import { mobileAlerts } from '../../src/main/mobile/alerts'
 import { mobileHome, mobileSummary } from '../../src/main/mobile/home'
 import { boardRows, dismissOutsideSession } from '../../src/main/outside/file'
-import { boardLayout, makeGroup, setPinned, ungroup } from '../../src/main/store/board'
+import { cardProjection } from '../../src/main/plugins/cardProjection'
+import { pluginCardEvents, pluginCardRows, cardUpdates } from '../../src/main/plugins/cardUpdates'
+import { publicRef } from '../../src/main/plugins/cards'
+import { relinkedRows, sessionRowChanges } from '../../src/main/rowChanges'
+import { boardLayout, boardRevision, makeGroup, setPinned, ungroup } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
-import { answerPending, openPending, setRunDone } from '../../src/main/store/runs'
+import { answerPending, bindNativeRef, openPending, setRunDone } from '../../src/main/store/runs'
 import * as ordered from '../../src/shared/ordered'
 import * as placement from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS } from '../../src/shared/outside'
@@ -97,6 +101,80 @@ it('shares one named patch across the menu, dot, Home and alerts, whichever read
     expect(sql.some(q => /FROM runs(?: r)? WHERE (?:r\.)?origin/i.test(q))).toBe(false)
     expect(sql.filter(q => /UNION ALL SELECT provider, native_ref|WHERE es.state = \?/i.test(q))).toEqual([])
   }
+})
+
+it('converges on the same rekeyed cards in Home, the menu and the plugin after a named batch', async () => {
+  const h = await pilot()
+  onTestFinished(h.dispose)
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const { db } = h.deps
+  insert(db, 1)
+  insert(db, 2, 1)
+  db.exec("UPDATE runs SET native_ref = NULL, provider = 'claude' WHERE id = 'r1'; UPDATE runs SET parent_ref = 'claude:new' WHERE id = 'r2'")
+  const covered = upsertExternalSession(db, outsideSession({ nativeRef: 'new', lastActivityAt: Date.now() })).id
+  const oldKey = 'run:r1'
+  setPinned(db, placement.childPinKey(oldKey), true)
+  openPending(db, 'r2', { providerRequestId: 'sample', kind: 'approval', prompt: {} })
+  const board = boardProjection(db, () => ({}))
+  const fresh = { ...h.deps, claude: { currentRequest: () => undefined }, interactive: () => true }
+  const macHome = mobileHome({ ...fresh, displayBoard: board }, 'phone', () => true)
+  const coldHome = mobileHome(fresh, 'phone', () => true)
+  const menu = menuState(board, () => [])
+  const request = { action: 'read', trackBoard: true }
+  const pluginRows = pluginCardRows((only, ids) => boardRows(db, [], { only, runIds: ids, outsideIds: ids }))
+  const pluginEvents = pluginCardEvents(pluginRows.changed)
+  const stop = new AbortController()
+  onTestFinished(() => stop.abort())
+  const updates = cardUpdates(pluginEvents.subscribe, stop.signal)
+  const identity = { workspaceId: 'sample', userId: 'example', workspaceSlug: null }
+  const plugin = cardProjection('sample', identity)
+  const prior = plugin.read(pluginRows.read(), new Map())
+  const published: ChangeEvent[] = []
+  const batch = sessionRowChanges(board.changed, e => { published.push(e); pluginEvents.changed(e) }, () => undefined, 75)
+  await macHome('phone', request)
+  menu(false)
+  const change = bindNativeRef(db, 'r1', 'new')!
+  batch.relink(relinkedRows(db, 'r1', change, () => null), change.cardKeys)
+  vi.advanceTimersByTime(75)
+  expect(published.map(e => e.kind)).toEqual(['outside', 'sessions'])
+  const dirty = updates.pending()!
+  expect(dirty).toEqual({ runs: new Set(['r1', 'r2']), outside: new Set([covered]) })
+  const finish = reads()
+  const projected = plugin.read(pluginRows.read(), new Map())
+  const latestMenu = menu(false)
+  const latestHome = await macHome('phone', request)
+  const { sql } = finish()
+  expect(sql.filter(q => q.includes('FROM board_cards') && q.includes('ORDER BY pin_position'))).toEqual([])
+  expect(sql.filter(q => q.includes('approval.id AS approval_id')).every(q => q.includes('WHERE r.id IN'))).toBe(true)
+  expect(board.read().find(row => row.id === 'r2')?.parentId).toBe('r1')
+  expect(board.read().filter(row => row.cardKey === 'claude:new').map(row => row.id)).toEqual(['r1'])
+  expect(latestHome).toEqual(await coldHome('phone', request))
+  expect(latestMenu.needsYou).toEqual(needsYouItems(boardProjection(db, () => ({})).read(), boardLayout(db), Date.now()))
+  expect(projected.snapshot).toEqual(cardProjection('sample', identity).read(boardRows(db, []), new Map()).snapshot)
+  expect(projected.targets.get(publicRef('sample', oldKey))?.session).toEqual({ type: 'run', id: 'r1' })
+  expect(prior.targets.get(publicRef('sample', oldKey))?.cardKey).toBe(oldKey)
+})
+
+it('reconsiders a covered child pin without advancing the stored layout revision', () => {
+  const db = openDb(':memory:')
+  onTestFinished(() => db.close())
+  insert(db, 1)
+  db.exec("UPDATE runs SET native_ref = NULL, provider = 'claude' WHERE id = 'r1'")
+  const covered = upsertExternalSession(db, outsideSession({ nativeRef: 'child', parentRef: 'parent' })).id
+  setPinned(db, 'claude:child', true)
+  const revision = boardRevision(db)
+  const board = boardProjection(db, () => ({}))
+  board.read()
+  expect(board.layout().pinned).toEqual(['child:claude:child'])
+  const change = bindNativeRef(db, 'r1', 'child')!
+  expect(change).toMatchObject({ coveredOutsideId: covered, cardKeys: ['claude:child'] })
+  expect(change.cardMoved).toBeUndefined()
+  const batch = sessionRowChanges(board.changed, () => {}, () => undefined, 75)
+  vi.useFakeTimers()
+  batch.relink(relinkedRows(db, 'r1', change, () => null), change.cardKeys)
+  expect(board.layout().pinned).toEqual(['claude:child'])
+  expect(boardRevision(db)).toBe(revision)
+  vi.advanceTimersByTime(75)
 })
 
 it('ages the settled menu with no SQL, including layout and notifications', () => {

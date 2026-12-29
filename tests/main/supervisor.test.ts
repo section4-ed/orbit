@@ -2577,7 +2577,10 @@ describe('events of a kept line, stored inside its commit', () => {
     const text = (value: string, options: { historical?: true; replayed?: true } = {}) =>
       own.emit(run.id, { type: 'message', role: 'assistant', text: value, final: false, ...options })
     const relink = (nativeRef: string) => own.emit(run.id, { type: 'run.started', nativeRef })
-    expect(changes).toEqual([{ id: run.id, relink: true, change: { prior: null }, nativeRef: run.nativeRef, last: 'run.started' }])
+    expect(changes).toEqual([{
+      id: run.id, relink: true, change: { nativeRef: { provider: 'claude', prior: null, nativeRef: run.nativeRef } },
+      nativeRef: run.nativeRef, last: 'run.started',
+    }])
     expect(() => keeperStateStore(db).commit(run.id, () => {
       relink('rolled-back')
       text('Rolled back')
@@ -2599,7 +2602,7 @@ describe('events of a kept line, stored inside its commit', () => {
       return { gen: 'g', n: 1 }
     })
     expect(changes.slice(1)).toMatchObject([
-      { id: run.id, relink: true, change: { prior: run.nativeRef }, nativeRef: replacement },
+      { id: run.id, relink: true, change: { nativeRef: { provider: 'claude', prior: run.nativeRef, nativeRef: replacement } }, nativeRef: replacement },
       { id: run.id, relink: undefined, change: { firstOutput: true }, nativeRef: replacement, last: 'message' },
     ])
     for (let i = 0; i < 100; i++) text('More chunks')
@@ -2625,7 +2628,9 @@ describe('events of a kept line, stored inside its commit', () => {
     const change = vi.fn()
     const s = new RunSupervisor(db, { claude: own, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, change)
     const run = await s.startRun('claude', msg('Start'), { folder: root })
-    expect(change.mock.calls.filter(([, relink]) => relink)).toEqual([[run.id, true, { prior: null }]])
+    expect(change.mock.calls.filter(([, relink]) => relink)).toEqual([
+      [run.id, true, { nativeRef: { provider: 'claude', prior: null, nativeRef: run.nativeRef } }],
+    ])
   })
 
   /** A supervisor whose broadcasts and hooks are recorded, each noting whether a transaction was still open. */

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { DropdownSelect, Text } from '@orbit/design-system'
 import { CHROME_KEYS, type ChromeProvider } from '../../shared/chrome'
 import { ON_OFF_OPTIONS, readOnOff } from '../../shared/onOff'
@@ -16,10 +16,18 @@ export const CHROME_MISSING = 'Google Chrome is not installed, so sessions start
  * (Claude's --chrome, Codex's ChatGPT browser runtime). On by default; while Google Chrome is not installed
  * (`installed` false), sessions start without it, which the line says.
  */
-export function ChromeLine({ provider, settings, installed }: { provider: ChromeProvider; settings: OrbitBridge['settings']; installed: boolean | null }) {
+export type ChromeSetup = (provider: ChromeProvider, reason?: string) => void
+
+export function ChromeLine({ provider, settings, installed, onSetup }: { onSetup?: ChromeSetup; provider: ChromeProvider; settings: OrbitBridge['settings']; installed: boolean | null }) {
   const key = CHROME_KEYS[provider]
   const read = useMemo(() => readOnOff(key), [key])
-  const { value, ready, write, error } = useSettingsChoice(settings, 'on', read)
+  const { value, ready, loaded, write, error } = useSettingsChoice(settings, 'on', read)
+  const reason = loaded && value === 'off' ? 'Chrome is off in Settings → Providers.'
+    : installed === false ? CHROME_MISSING : undefined
+  useEffect(() => {
+    onSetup?.(provider, reason)
+    return () => onSetup?.(provider)
+  }, [onSetup, provider, reason])
   return (
     <>
       <div className={styles.line}>

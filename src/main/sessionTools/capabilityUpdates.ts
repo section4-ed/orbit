@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { UserMessage } from '../../shared/attachments'
-import { CAPABILITY_VERSION } from '../../shared/capabilities'
+import { CAPABILITY_VERSION, capabilityVersion } from '../../shared/capabilities'
 import { CAPABILITY_NOTICE, protectQuotedNotice } from '../../shared/orbitContext'
 import { joinParagraphs } from '../../shared/text'
 import { isAcpProvider, isCliProvider, type Run } from '../../shared/types'
@@ -19,15 +19,31 @@ export function providerCopy(run: Run, message: UserMessage): UserMessage {
 /** A steer can arrive before the preceding start or send resolves. Only one carries the update. */
 export class CapabilityUpdates {
   private readonly pending = new Set<string>()
+  private binding?: readonly string[]
+  private version = CAPABILITY_VERSION
+
+  constructor(private readonly exposedTools?: () => readonly string[]) {}
+
+  private currentVersion(): string {
+    const binding = this.exposedTools?.()
+    if (binding !== this.binding) {
+      this.binding = binding
+      // Bindings can change without a catalog revision. Names are host evidence only, and their order is immaterial.
+      this.version = binding === undefined ? CAPABILITY_VERSION
+        : CAPABILITY_VERSION + '/' + capabilityVersion(binding.toSorted().map(id => ({ id, revision: 0 })))
+    }
+    return this.version
+  }
 
   /** A fresh CLI gets the current instructions at launch. Older Orbit runs may have no mark at all. */
   async deliver<T>(
     db: DatabaseSync, run: Run, message: UserMessage, mode: 'launch' | 'send', dispatch: (prompt: OutgoingMessage) => Promise<T>,
   ): Promise<T> {
-    if (run.origin !== 'orbit' || !isCliProvider(run.provider) || this.pending.has(run.id)) return dispatch(message)
+    if (run.origin !== 'orbit' || !isCliProvider(run.provider) || this.pending.has(run.id) ||
+      (mode === 'send' && providerCommand(run, message))) return dispatch(message)
     const key = capabilityRunKey(run.id)
-    const version = CAPABILITY_VERSION
-    if (mode === 'send' && (providerCommand(run, message) || getSetting(db, key) === version)) return dispatch(message)
+    const version = this.currentVersion()
+    if (mode === 'send' && getSetting(db, key) === version) return dispatch(message)
 
     this.pending.add(run.id)
     const finish = (accepted: boolean) => {

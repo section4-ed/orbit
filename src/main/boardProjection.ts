@@ -5,7 +5,7 @@ import { compareBoardRows } from '../shared/board'
 import type { ChangeEvent, OutsideRow } from '../shared/types'
 import { boardRowsByRef, outsideRows, parentKeyOf, parentRows, runRows, type BoardRowOptions } from './outside/file'
 import { boardReader } from './rowChanges'
-import { boardLayout, boardRevision, pinKey, pinnedKeys } from './store/board'
+import { boardLayoutReader } from './store/board'
 import { externalSessionsOfRuns, listExternalSessions, type ExternalSession } from './store/external'
 import { listBoardRuns, type BoardRun } from './store/runs'
 
@@ -74,9 +74,7 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
   }
   const ordered = homeList(false)
   const orderedWithDone = homeList(true)
-  let pinned = new Map<string, string>()
-  let revision: string | undefined
-  let layout: ReturnType<typeof boardLayout> | undefined
+  const layout = boardLayoutReader(db)
 
   const reader = boardReader((only, ids) => {
     const options = desktop()
@@ -93,9 +91,7 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
     // An existing standalone pin can become a child pin when a listing discovers its parent,
     // including through a filed outside record. No layout write accompanies that discovery.
     const patch = outside.concat(rows)
-    if (ids && layout && patch.some(({ cardKey }) => pinned.has(cardKey) && pinned.get(cardKey) !== pinKey(db, cardKey))) {
-      layout = undefined
-    }
+    if (ids) for (const { cardKey } of patch) layout.reconsider(cardKey)
     if (only !== 'outside') {
       ordered.invalidate(ids)
       orderedWithDone.invalidate(ids)
@@ -103,7 +99,7 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
     if (!ids) {
       candidates.clear()
       completed.clear()
-      layout = undefined
+      layout.invalidate()
     } else if (only === 'runs') {
       for (const id of ids) {
         candidates.delete(id)
@@ -134,20 +130,15 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
   return {
     changed(event: ChangeEvent) {
       reader.changed(event)
-      if (event.kind === 'board') layout = undefined
+      if (event.kind === 'board') layout.invalidate()
+      if (event.kind === 'sessions' || event.kind === 'outside') {
+        for (const key of event.cardKeys ?? []) layout.reconsider(key)
+      }
     },
     read: reader.read,
     readChanges: reader.readChanges,
-    layout() {
-      const current = boardRevision(db)
-      if (!layout || revision !== current) {
-        const pins = pinnedKeys(db)
-        layout = boardLayout(db, pins)
-        pinned = new Map([...pins].map(([resolved, stored]) => [stored, resolved]))
-        revision = current
-      }
-      return layout
-    },
+    layout: layout.read,
+    layoutIndex: { changesSince: layout.changesSince, forCards: layout.forCards, groupPosition: layout.groupPosition },
     homeRuns(ids: string[]) {
       reader.named('runs', ids, true)
       return ids.flatMap(id => candidates.get(id) ?? [])

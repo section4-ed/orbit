@@ -2,21 +2,18 @@ import type { DatabaseSync } from 'node:sqlite'
 import { compareBoardRows, sessionRefKey } from '../shared/board'
 import { DOT_PARENT_REF } from '../shared/dot'
 import type { DotBoard } from './outside/file'
-import type { ChangeEvent, OutsideRow, Provider } from '../shared/types'
+import type { ChangeEvent, OutsideRow } from '../shared/types'
 import { patchOrder } from '../shared/ordered'
 import { stmt } from './store/db'
-import { refsOfSessions } from './store/runs'
+import { refsOfSessions, type NativeRefChange } from './store/runs'
 import type { SessionRef } from './store/scans'
-import { throttle } from './throttle'
+import { throttle, throttleChanges } from './throttle'
 
 // Binding or replacing a native id changes the preferred parent for both keys. Include
 // siblings sharing the same provider ref, including a dot's cross-provider Codex tasks.
-export function relinkedRows(db: DatabaseSync, id: string, prior: string | null, dot: () => DotBoard | null) {
-  const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(id)
-  const provider = run?.provider as Provider
-  const keys = new Set<string>()
-  if (prior) keys.add(prior)
-  if (run?.native_ref) keys.add(String(run.native_ref))
+export function relinkedRows(db: DatabaseSync, id: string,
+  { provider, prior, nativeRef, coveredOutsideId }: NativeRefChange, dot: () => DotBoard | null) {
+  const keys = new Set(prior ? [prior, nativeRef] : [nativeRef])
   const refs: SessionRef[] = [...keys].map(nativeRef => ({ provider, nativeRef }))
   const parents = refs.map(ref => ({ ...ref, key: sessionRefKey(provider, ref.nativeRef) }))
   const room = provider === 'dot' ? dot() : null
@@ -26,12 +23,48 @@ export function relinkedRows(db: DatabaseSync, id: string, prior: string | null,
   }
   const { runs, outside } = refsOfSessions(db, refs)
   runs.add(id)
+  if (coveredOutsideId) outside.add(coveredOutsideId)
   for (const parent of parents) {
     for (const row of stmt(db, 'SELECT id FROM runs WHERE parent_ref = ?').all(parent.key)) runs.add(String(row.id))
     for (const row of stmt(db, `SELECT id FROM external_sessions
       WHERE provider = ? AND parent_ref = ? AND state = 'new'`).all(parent.provider, parent.nativeRef)) outside.add(String(row.id))
   }
   return { runs, outside }
+}
+
+/** Share the committed identities immediately with local readers and coalesce the same rows for the window. */
+export function sessionRowChanges(mark: (event: ChangeEvent) => void, publish: (event: ChangeEvent) => void,
+  settled: () => string[] | undefined, ms: number) {
+  const outside = new Set<string>()
+  const cards = new Set<string>()
+  const { change, include } = throttleChanges((runIds, heartbeatIds) => {
+    const outsideIds = [...outside]
+    const layout = cards.size ? { cardKeys: [...cards] } : undefined
+    outside.clear()
+    cards.clear()
+    const settledAgentIds = settled()
+    // An unknown folder change can expose worktree badges across both lists.
+    if (!runIds) publish({ kind: 'outside', pairedWithSessions: true })
+    else if (outsideIds.length) publish({ kind: 'outside', outsideIds })
+    publish(runIds ? { kind: 'sessions', runIds, heartbeatIds, settledAgentIds, ...layout }
+      : { kind: 'sessions', settledAgentIds, ...layout })
+  }, ms)
+  return {
+    include,
+    change(runId?: string) {
+      mark({ kind: 'sessions', runIds: runId === undefined ? undefined : [runId] })
+      change(runId)
+    },
+    relink(rows: ReturnType<typeof relinkedRows>, cardKeys?: string[]) {
+      if (rows.outside.size) {
+        for (const id of rows.outside) outside.add(id)
+        mark({ kind: 'outside', outsideIds: [...rows.outside] })
+      }
+      if (cardKeys) for (const key of cardKeys) cards.add(key)
+      mark({ kind: 'sessions', runIds: [...rows.runs], cardKeys })
+      for (const id of rows.runs) change(id)
+    },
+  }
 }
 
 /** Resolve provider refs at delivery time: a session may have been filed during the cost window. */

@@ -145,7 +145,7 @@ export interface SessionCompletion {
   family?: { generation: string; sideCount: number }
 }
 
-function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string, unknown>, deps: MobileDeps,
+function snapshot(read: ReturnType<typeof transcriptWindow>['read'], raw: Record<string, unknown>, deps: MobileDeps,
   run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
   turn?: ReturnType<typeof mobileTurn>, prompt?: MobilePrompt, completion?: SessionCompletion,
   settings?: ReturnType<typeof sessionSettings>, fastQueue = false, proposal = false) {
@@ -236,7 +236,7 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
 // middle of a write, the phone can look it up but never dispatch it again.
 export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string, completion?: SessionCompletion,
-  read = transcriptWindow()) {
+  transcript = transcriptWindow()) {
   const { db, supervisor } = deps
   if (!card) retireInactiveDeliveries(db) // Home retires these when its connection opens.
   const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
@@ -247,7 +247,10 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const { action, id: operation, text, generation, draftRevision } = raw
     const completedRead = action === 'read' && completion?.done && interactive()
     const run = completedRead && active() ? selected(deps, target, undefined, true, true) : current()
-    if (!run) return denied
+    if (!run) {
+      if (action === 'read') transcript.clear()
+      return denied
+    }
     const session = card ?? run.id
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
     const drafts = interactive() && deps.replyDrafts?.() === true && raw.session === session && typeof draftRevision === 'string' && draftRevision.length <= 64
@@ -269,7 +272,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         : approval(deps, run)
       const turn = enabled ? mobileTurn(deps, run, undefined, proposal || ask !== null) : undefined
       if (turn && completion?.done) turn.wire.stop = false
-      const page = snapshot(read, raw, deps, run, session, ask, busy(), turn,
+      const page = snapshot(transcript.read, raw, deps, run, session, ask, busy(), turn,
         controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
         completion, controls ? sessionSettings(deps, run) : undefined, enabled && !!supervisor.heldFor, proposal)
       // Only an opted-in phone allows a larger response. Keep draft bytes

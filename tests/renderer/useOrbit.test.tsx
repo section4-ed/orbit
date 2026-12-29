@@ -111,6 +111,70 @@ describe('useOrbit refresh', () => {
     expect(bridge.sessions.list).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 
+  it('refreshes the pin layout with the named outside row when a listing discovers its parent', async () => {
+    const { bridge, fire } = setup()
+    const outside = vi.spyOn(bridge.outside, 'list')
+    const sessions = vi.spyOn(bridge.sessions, 'list')
+    const layout = vi.spyOn(bridge.board, 'layout')
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.boardLayout.pinned).toEqual(['claude:o1']))
+    for (const read of [outside, sessions, layout]) read.mockClear()
+    outside.mockResolvedValue([outsideRow({ id: 'o1', parentId: 'parent' })])
+    layout.mockResolvedValue({ groups: [], groupOf: {}, pinned: ['child:claude:o1'] })
+    await fire({ kind: 'outside', outsideIds: ['o1'], cardKeys: ['claude:o1'], sourcesChanged: true })
+    expect(outside).toHaveBeenCalledExactlyOnceWith(['o1'])
+    expect(sessions).not.toHaveBeenCalled()
+    expect(layout).toHaveBeenCalledTimes(1)
+    expect(result.current.boardLayout.pinned).toEqual(['child:claude:o1'])
+  })
+
+  it.each([20, 20_000])('requests only named rows and one layout for a moved pin with %i unrelated pins', async count => {
+    const { bridge, fire } = setup()
+    const unrelated = Array.from({ length: count }, (_, i) => `codex:ref-${i}`)
+    const run = outsideRow({ kind: 'run', id: 'run', cardKey: 'run:run' })
+    const covered = outsideRow({ id: 'covered', cardKey: 'claude:first' })
+    const child = outsideRow({ id: 'child', parentId: covered.id })
+    const sessions = vi.spyOn(bridge.sessions, 'list').mockResolvedValue([run])
+    const outside = vi.spyOn(bridge.outside, 'list').mockResolvedValue([covered, child])
+    const board = { groups: [], groupOf: {}, pinned: ['child:run:run', ...unrelated] }
+    const layout = vi.spyOn(bridge.board, 'layout').mockResolvedValue(board)
+    const groups = vi.spyOn(bridge.tasks, 'groups')
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.boardLayout).toEqual(board))
+    for (const call of [sessions, outside, layout, groups]) call.mockClear()
+
+    const first = { ...run, cardKey: 'claude:first' }
+    sessions.mockResolvedValue([first])
+    await fire({ kind: 'sessions', runIds: [run.id] })
+    expect(sessions).toHaveBeenCalledExactlyOnceWith([run.id])
+    expect(layout).not.toHaveBeenCalled()
+    sessions.mockClear()
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const replacement = { ...run, cardKey: 'claude:after' }
+    const nextChild = { ...child, parentId: run.id }
+    const moved = { ...board, pinned: ['child:claude:after', ...unrelated] }
+    sessions.mockResolvedValue([replacement])
+    outside.mockResolvedValue([nextChild])
+    layout.mockResolvedValue(moved)
+    await fire({ kind: 'outside', outsideIds: [covered.id, child.id] })
+    await fire({ kind: 'sessions', runIds: [run.id], cardKeys: [first.cardKey, replacement.cardKey] })
+    await fire({ kind: 'sessions', runIds: [run.id] })
+    for (const call of [sessions, outside, layout, groups]) expect(call).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(sessions).toHaveBeenCalledExactlyOnceWith([run.id])
+    expect(outside).toHaveBeenCalledExactlyOnceWith([covered.id, child.id])
+    expect(layout).toHaveBeenCalledTimes(1)
+    expect(groups).not.toHaveBeenCalled()
+    expect(result.current.sessionRows).toEqual([replacement])
+    expect(result.current.outside).toEqual([nextChild])
+    expect(result.current.boardLayout).toEqual(moved)
+
+    await fire({ kind: 'sessions', runIds: [run.id], cardKeys: [first.cardKey, replacement.cardKey, 'group:dissolved'] })
+    expect(groups).toHaveBeenCalledTimes(1)
+  })
+
   it('patches a named outside row without fetching the runs', async () => {
     const { bridge, fire } = setup()
     const a = outsideRow({ id: 'a' })

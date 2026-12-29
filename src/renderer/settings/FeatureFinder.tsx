@@ -12,16 +12,20 @@ const providerOptions = CLI_PROVIDERS.map((value) => ({ value, label: PROVIDER_N
 type FeatureSetup = keyof typeof setupLabels
 const accessLabels = { available: 'Available', setup: 'Setup required', denied: 'Access denied', unverified: 'Unverified' }
 
-export const FeatureFinder = memo(function FeatureFinder({ onSetup }: { onSetup(section: FeatureSetup): void }) {
+export const FeatureFinder = memo(function FeatureFinder({ onSetup, chromeSetup }: {
+  chromeSetup?: Record<string, string | undefined>
+  onSetup(section: FeatureSetup): void
+}) {
   const { preferred, raw, hidden } = useAgents()
   const [selected, setSelected] = useState<CliProvider>()
   const provider = selected ?? preferred
   const providerSetup = hidden.includes(provider) ? 'Turn on Show for this provider in Settings.'
     : raw?.[provider] === 'missing' ? 'Set up this provider on this Mac.' : undefined
-  return <FeatureSearch provider={provider} providerSetup={providerSetup} onProvider={setSelected} onSetup={onSetup} />
+  return <FeatureSearch chromeSetup={chromeSetup?.[provider]} provider={provider} providerSetup={providerSetup} onProvider={setSelected} onSetup={onSetup} />
 })
 
-const FeatureSearch = memo(function FeatureSearch({ provider, providerSetup, onProvider, onSetup }: {
+const FeatureSearch = memo(function FeatureSearch({ provider, providerSetup, chromeSetup, onProvider, onSetup }: {
+  chromeSetup?: string
   provider: CliProvider
   providerSetup?: string
   onProvider(provider: CliProvider): void
@@ -31,7 +35,10 @@ const FeatureSearch = memo(function FeatureSearch({ provider, providerSetup, onP
   const input = useId()
   const topic = query.trim()
   const entries = useMemo(() => findCapabilities(topic), [topic])
-  const scope: CapabilityScope = { provider, evidence: () => providerSetup ? { access: 'setup', guidance: providerSetup } : undefined }
+  const scope: CapabilityScope = { provider, evidence: id => {
+    const guidance = providerSetup ?? (id === 'chrome' ? chromeSetup : undefined)
+    return guidance ? { access: 'setup', guidance } : undefined
+  } }
 
   return (
     <section className={finder.finder} aria-labelledby={`${input}-label`}>

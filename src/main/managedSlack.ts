@@ -6,6 +6,8 @@ import { codexBinPath } from './providers/codex/binary'
 import { allPages } from './providers/codex/pages'
 import { CODEX_APPS_SERVER, configuredMcpServers } from './sites/chatgptSites'
 import { unlessAborted } from './timeout'
+import type { ListMcpServerStatusResponse } from './providers/codex/protocol/v2/ListMcpServerStatusResponse'
+import { JsonRpcError } from './providers/jsonrpc'
 import { resultText } from './sites/mcp/types'
 
 type Message = { ts: string; text: string }
@@ -13,12 +15,29 @@ export type SlackCursor = { through: number; seen: string[]; since?: number }
 export type SlackScreen = (check: SlackCheck, previous: SlackCursor, at: number, signal: AbortSignal,
   verify: () => void) => Promise<{ cursor: SlackCursor; outcome: 'quiet' | 'filtered' | 'match'; ids: string[] }>
 
+// Restrict this to explicit errors on scheduled reads. A malformed page or a
+// transient failure does not revoke access, and message bodies are never inspected.
+function accessDenied(message: string) {
+  return /\b(?:denied|forbidden|unauthori[sz]ed|not authorized|not authenticated|not signed in|not allowed|no access|insufficient permissions?|authentication required|blocked by policy|request refused|declined to run|missing_scope|invalid_auth|token_revoked|not_authed|access_denied)\b/i.test(message) ||
+    /^(?:401|403)\b|\b(?:HTTP(?: error)?|status(?: code)?)\s*[:=]?\s*(?:401|403)\b/i.test(message.trim())
+}
+
+export class SlackReadDenied extends Error {
+  constructor() {
+    super('Slack access was denied. Check the connection and channel permissions before resuming this schedule.')
+  }
+}
+
 const invalid = () => new Error('Slack returned an incomplete channel check.')
 const OVERLAP = 60 * 60_000
 
 /** Slack's connector returns Markdown even for detailed reads. Fail closed on incomplete pages or a different channel. */
 export function slackPage(result: unknown, channel: string, search: boolean) {
-  if (!isRecord(result) || result.isError) throw invalid()
+  if (!isRecord(result)) throw invalid()
+  if (result.isError) {
+    if (accessDenied(resultText(result.content))) throw new SlackReadDenied()
+    throw invalid()
+  }
   const body: unknown = result.structuredContent ?? JSON.parse(resultText(result.content))
   if (!isRecord(body) || typeof body.pagination_info !== 'string') throw invalid()
   const page = body.pagination_info.trim()
@@ -45,10 +64,14 @@ export function slackPage(result: unknown, channel: string, search: boolean) {
 export async function readSlack(rpc: Rpc, cwd: string, channel: string, start: number, end: number, signal: AbortSignal, verify: () => void) {
   const servers = await configuredMcpServers(rpc)
   const threadId = await startEphemeralThread(rpc, cwd, Object.fromEntries(servers.map(name => [name, false])))
-  const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as {
-    data: { name: string; tools?: Record<string, unknown> }[]
-  }
-  const tools = status.data.find(s => s.name === CODEX_APPS_SERVER)?.tools
+  const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as ListMcpServerStatusResponse
+  const serversForThread = status.data.filter(s => s.name === CODEX_APPS_SERVER)
+  if (serversForThread.length !== 1) throw invalid()
+  const [server] = serversForThread
+  if (server?.runtimeStatus === 'authenticationRequired' || server?.authStatus === 'notLoggedIn' ||
+      (server?.toolsError && accessDenied(server.toolsError))) throw new SlackReadDenied()
+  if (!server || server.toolsError) throw invalid()
+  const tools = server.tools
   const after = String(Math.floor(start / 1000)), before = String(Math.ceil(end / 1000))
   const messages = new Map<string, Message>()
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -57,6 +80,11 @@ export async function readSlack(rpc: Rpc, cwd: string, channel: string, start: n
     if (!tools?.[tool]) throw invalid()
     const result = await rpc('mcpServer/tool/call', {
       threadId, server: CODEX_APPS_SERVER, tool, arguments: { ...args, response_format: 'detailed' },
+    }).catch((error: unknown) => {
+      if (error instanceof JsonRpcError && (error.code === 401 || error.code === 403 || accessDenied(error.message))) {
+        throw new SlackReadDenied()
+      }
+      throw error
     })
     return slackPage(result, channel, tool === 'slack.slack_search_public')
   }
@@ -103,7 +131,10 @@ export function slackScreen(jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited
     // Overlap catches late messages, but must not cross a project change.
     const start = Math.max(previous.through - OVERLAP, previous.since ?? 0)
     const rows = await fetch(check.channelId, start, at, signal, guard)
-      .catch(() => { throw new Error('Could not read Slack. Check Codex access and the public channel ID. The channel needs a searchable message. The next check will retry.') })
+      .catch((error: unknown) => {
+        if (error instanceof SlackReadDenied) throw error
+        throw new Error('Could not read Slack. Check Codex access and the public channel ID. The channel needs a searchable message. The next check will retry.')
+      })
     guard()
     const seen = new Set(previous.seen)
     // Oldest first. Keep the remainder eligible on the next check, even after an extended absence.

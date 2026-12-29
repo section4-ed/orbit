@@ -68,16 +68,16 @@ export type ChangeEvent =
   | { kind: 'settings'; key: string; reviewed?: true }
   | { kind: 'trackerPermissions'; folder: string }
   /** Named outside rows stay on that list. Structural changes refresh both unless paired with a sessions event.
-   * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
-  | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
+   * Card keys name pins whose parent changed. listOnly updates the lists without invalidating a transcript. */
+  | { kind: 'outside'; outsideIds?: string[]; cardKeys?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
   | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
   | { kind: 'sessionProjects'; url: string; projectIds: string[]; metadataChanged?: boolean
       members?: { url: string; role: 'member' | 'worker' | 'removed'; source?: 'agent' }[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }
   | { kind: 'foryou' }
-  /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */
-  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[]; settledAgentIds?: string[] }
+  /** Without runIds, refresh every run. Heartbeats only change activity time. Card keys name moved layout entries. */
+  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[]; settledAgentIds?: string[]; cardKeys?: string[] }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and

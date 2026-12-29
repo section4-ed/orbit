@@ -6,6 +6,7 @@ import sample from '../../examples/session-shortcut/manifest.json'
 import { officialPlugins, type PluginCatalog } from '../../src/shared/plugins/catalog'
 import { pluginKey, type InstalledPlugin, type PluginPreview } from '../../src/shared/plugins/install'
 import type { PluginSettingsBridge } from '../../src/shared/plugins/install'
+import * as details from '../../src/renderer/plugins/PluginDetails'
 import { PluginSettings } from '../../src/renderer/plugins/PluginSettings'
 import { PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
 import type { ChangeEvent } from '../../src/shared/types'
@@ -55,6 +56,79 @@ function setup(list: InstalledPlugin[] = [], catalog: PluginCatalog = { releases
 }
 
 describe('Settings → Plugins', () => {
+  const otherPlugin = {
+    ...installed,
+    source: { ...installed.source, ownerId: '74' },
+    manifest: { ...installed.manifest, name: 'Other shortcut' },
+  }
+
+  it('applies a named update and removal without reading or rendering the other card details', async () => {
+    const row = vi.spyOn(details, 'PluginRow')
+    onTestFinished(() => row.mockRestore())
+    const installedRenders = () => row.mock.calls.flatMap(([props]) => props.status ? [props.name] : [])
+    const { plugins, emit } = setup([installed, otherPlugin])
+    const other = await screen.findByRole('button', { name: /^Other shortcut/ })
+    fireEvent.click(other)
+    row.mockClear()
+
+    const readOther = vi.fn(() => otherPlugin.manifest)
+    const unrelated = { ...otherPlugin, get manifest() { return readOther() } }
+    const source = pluginKey(installed.source)
+    const updated = { ...installed, ...version2, enabled: false }
+    vi.mocked(plugins.list).mockResolvedValueOnce([updated, unrelated]).mockResolvedValueOnce([unrelated])
+    await act(async () => emit({ kind: 'plugins', source }))
+    expect(screen.getByRole('button', { name: /Session shortcut.*1\.1\.0 · Disabled/ })).toBeVisible()
+    expect(installedRenders()).toEqual(['Session shortcut'])
+
+    row.mockClear()
+    await act(async () => emit({ kind: 'plugins', source }))
+    expect(screen.queryByRole('button', { name: /^Session shortcut/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /^Other shortcut/ })).toBe(other)
+    expect(other).toHaveAttribute('aria-expanded', 'true')
+    expect(installedRenders()).toEqual([])
+    expect(readOther).not.toHaveBeenCalled()
+    expect(plugins.list).toHaveBeenCalledTimes(3)
+    expect(plugins.list).toHaveBeenNthCalledWith(2, [source])
+    expect(plugins.list).toHaveBeenNthCalledWith(3, [source])
+    expect(plugins.catalog).toHaveBeenCalledExactlyOnceWith()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
+  })
+
+  it('keeps a deferred installation invalidation when an earlier read returns while hidden', async () => {
+    const { plugins, emit } = setup([installed, otherPlugin])
+    await screen.findByRole('button', { name: /^Other shortcut/ })
+    const first = pluginKey(installed.source)
+    const second = pluginKey(otherPlugin.source)
+    let finish!: (list: InstalledPlugin[]) => void
+    vi.mocked(plugins.list).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([installed, { ...otherPlugin, enabled: false }])
+    act(() => emit({ kind: 'plugins', source: first }))
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    onTestFinished(() => hidden.mockRestore())
+    act(() => emit({ kind: 'plugins', source: second }))
+    await act(async () => finish([installed]))
+    expect(plugins.list).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: /^Other shortcut/ })).toBeInTheDocument()
+    hidden.mockReturnValue(false)
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(plugins.list).toHaveBeenCalledTimes(3)
+    expect(plugins.list).toHaveBeenLastCalledWith([first, second])
+    expect(screen.getByRole('button', { name: /Other shortcut.*Disabled/ })).toBeVisible()
+  })
+
+  it('preserves both pending keys when a newer snapshot overtakes the first', async () => {
+    const { plugins, emit } = setup([installed, otherPlugin])
+    await screen.findByRole('button', { name: /^Other shortcut/ })
+    let finish!: (plugins: InstalledPlugin[]) => void
+    vi.mocked(plugins.list).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([{ ...otherPlugin, enabled: false }])
+    act(() => emit({ kind: 'plugins', source: pluginKey(installed.source) }))
+    await act(async () => emit({ kind: 'plugins', source: pluginKey(otherPlugin.source) }))
+    await act(async () => finish([installed, otherPlugin]))
+    expect(screen.queryByRole('button', { name: /^Session shortcut/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Other shortcut.*Disabled/ })).toBeVisible()
+  })
+
   it('opens without fetching releases and requires consent showing publisher, version and access', async () => {
     const { plugins } = setup()
     await screen.findByText('No plugins installed.')

@@ -10,6 +10,7 @@ import { answerMcp, exposedToolNames, sessionToolsInstructions, type SessionTool
 const MAX_MESSAGE_BYTES = 1_000_000
 /** A connection that has not sent its one line within this long is closed. */
 const LINE_MS = 10_000
+const NO_TOOLS: readonly string[] = Object.freeze([])
 
 /**
  * The other end of every run's `orbit` MCP relay (launch.ts): each connection carries one line,
@@ -20,6 +21,7 @@ const LINE_MS = 10_000
 export class SessionToolsServer {
   private server: Server | null = null
   private tools?: SessionToolHandlers
+  private exposedNames?: readonly string[]
   /** Each tool call under way, so the CLI's cancelling it ends it (callKey). */
   private readonly calls = new Map<string, AbortController>()
   private readonly log: (message: string) => void
@@ -30,6 +32,7 @@ export class SessionToolsServer {
 
   bind(tools: SessionToolHandlers): void {
     this.tools = tools
+    this.exposedNames = undefined
   }
 
   /** Listens on the socket every run's relay reaches (launch.ts); on failure, logs why and runs on without the tools. */
@@ -46,9 +49,10 @@ export class SessionToolsServer {
     return this.server !== null
   }
 
-  /** What an eligible new launch can request from this server, independent of provider approvals. */
+  /** Host bindings, independent of the provider's cached tool list or approvals. Stable until the next bind. */
   exposed(): readonly string[] {
-    return this.listening && this.tools ? exposedToolNames(this.tools) : []
+    if (!this.listening || !this.tools) return NO_TOOLS
+    return this.exposedNames ??= Object.freeze(exposedToolNames(this.tools))
   }
 
   async listen(path: string): Promise<void> {

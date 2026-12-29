@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resolveLink } from '../../src/main/deepLink'
-import { nativeNotices, type ShowNotice } from '../../src/main/notices'
+import { desktopNoticeSender, nativeNotices, type ShowNotice } from '../../src/main/notices'
 import { MAX_NOTIFICATIONS, Notifications } from '../../src/main/notifications'
 import { Reminders } from '../../src/main/reminders'
 import { cleanupStatus } from '../../src/main/store/taskCleanup'
@@ -122,9 +122,9 @@ it('persists edits across launches, links the bell and desktop click to the orig
   reminders.stop()
   db.close()
   const open = vi.fn()
-  const notice = Object.assign(new EventEmitter(), { show: () => { notice.emit('show') } })
+  const notice = Object.assign(new EventEmitter(), { id: 'fixture', show: () => { notice.emit('show') } })
   vi.setSystemTime(new Date('2030-07-09T00:00Z'))
-  launch(nativeNotices({ open, create: () => notice }))
+  launch(desktopNoticeSender(nativeNotices({ open, create: () => notice }).deliver))
   expect(bell()).toEqual([expect.objectContaining({ kind: 'session', link: moved.link, body: request.message, read: false })])
   expect(deliveries()).toEqual([{ reminder_id: id, link: moved.link, created_at: Date.now() }])
   notice.emit('click')

@@ -43,7 +43,7 @@ export type PluginPreview = PluginReleaseInfo & {
 }
 
 export interface PluginSettingsBridge {
-  list(): Promise<InstalledPlugin[]>
+  list(keys?: readonly string[]): Promise<InstalledPlugin[]>
   catalog(check?: boolean, privateKey?: string): Promise<PluginCatalog>
   preview(key: string, version: string): Promise<string | undefined>
   inspectRelease(url: string, installationKey?: string, useCli?: boolean): Promise<PluginPreview>

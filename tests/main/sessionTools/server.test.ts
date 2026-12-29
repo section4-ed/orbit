@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import RELAY from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { readLines } from '../../../src/main/lines'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CALL_LIMIT_S, relayWaitS, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
-import { CAPABILITIES_TOOL, INSTRUCTIONS, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, CAPABILITIES_TOOL, INSTRUCTIONS, REMINDER_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { readFirstLine } from '../../../src/main/unixSocket'
 import { deferred } from '../../deferred'
@@ -76,6 +76,35 @@ describe('how long one call may take', () => {
 })
 
 describe('the session tools relay and socket', () => {
+  it('reuses the bound tool names until rebinding and refuses a removed tool from a stale list', async () => {
+    const listening = vi.spyOn(server, 'listening', 'get').mockReturnValue(true)
+    const reminder = vi.fn(async () => 'Synthetic reminder')
+    const readBinding = vi.fn(() => reminder)
+    server.bind({
+      ...handlers,
+      get reminder() { return readBinding() },
+    })
+    expect(readBinding).not.toHaveBeenCalled()
+    const first = server.exposed()
+    expect(first).toContain(REMINDER_TOOL)
+    expect(server.exposed()).toBe(first)
+    expect(readBinding).toHaveBeenCalledOnce()
+
+    server.bind(handlers)
+    const current = server.exposed()
+    expect(current).not.toContain(REMINDER_TOOL)
+    expect(server.exposed()).toBe(current)
+    const listing = await answerMcp('run-42', { id: 1, method: 'tools/list' }, handlers, '9.9.9') as {
+      result: { tools: { name: string }[] }
+    }
+    expect(listing.result.tools.map(tool => tool.name)).toEqual(current)
+    expect(await answerMcp('run-42', { id: 2, method: 'tools/call', params: { name: REMINDER_TOOL } }, handlers, '9.9.9'))
+      .toMatchObject({ error: { code: -32602 } })
+    expect(reminder).not.toHaveBeenCalled()
+    listening.mockRestore()
+    expect(server.exposed()).toEqual([])
+  })
+
   it('a call\'s signal aborts when its connection closes before the answer, so a wait it is in ends', async () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)

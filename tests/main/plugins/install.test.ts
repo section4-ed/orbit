@@ -94,6 +94,17 @@ async function apply(version: string, context = owner) {
 }
 
 describe('verified plugin installation', () => {
+  it('reads just the changed installation and returns no rows for a removed key', async () => {
+    await apply('1.0.0')
+    const list = vi.spyOn(store, 'list')
+    const get = vi.spyOn(store, 'get')
+    expect(await installer.list([ID])).toMatchObject([{ manifest: { version: '1.0.0' } }])
+    expect(await installer.list(['31:73:removed'])).toEqual([])
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(await installer.setEnabled(ID, false, current)).toMatchObject([{ enabled: false }])
+    expect(list).not.toHaveBeenCalled()
+  })
+
   it('lists without network, installs only after review, updates and rolls back in the same database', async () => {
     expect(await installer.list()).toEqual([])
     expect(fixture.calls).toEqual([])

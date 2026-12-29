@@ -9,6 +9,7 @@ import { userRequestParts } from '../../../src/main/providers/gemini/transcript'
 import { DeliveryCancelledError, StoppedBeforeSendError, type ProviderAdapter } from '../../../src/main/providers/types'
 import { reconcileRun } from '../../../src/main/recovery'
 import { capabilityRunKey } from '../../../src/main/sessionTools/capabilityUpdates'
+import { exposedToolNames, REMINDER_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
 import { getRun, lastUserTurn, listEventsForRun, openDelivery } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
@@ -16,6 +17,7 @@ import { addItem, setSession } from '../../../src/main/store/shifts'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { CAPABILITIES, CAPABILITY_VERSION, EVENT_TOOLS, capabilityVersion } from '../../../src/shared/capabilities'
 import { DELEGATION_KEY, parseDelegation } from '../../../src/shared/delegation'
+import { DEFAULT_MODEL, modelKey } from '../../../src/shared/models'
 import { CAPABILITY_NOTICE, DELEGATION_OPENER, withoutDelegation, withoutOrbitContext } from '../../../src/shared/orbitContext'
 import { isSettingKey, isWindowSettingKey } from '../../../src/shared/settingKeys'
 import { CLI_PROVIDERS, type Provider } from '../../../src/shared/types'
@@ -29,9 +31,9 @@ let tools: boolean
 let adapters: Record<Provider, FakeAdapter>
 let sup: RunSupervisor
 
-function restart() {
+function restart(exposedTools?: () => readonly string[]) {
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
-  sup = new RunSupervisor(db, adapters, () => {}, {}, { sessionTools: () => tools })
+  sup = new RunSupervisor(db, adapters, () => {}, {}, { sessionTools: () => tools, exposedTools })
 }
 
 beforeEach(() => {
@@ -47,6 +49,13 @@ afterEach(() => {
 
 const seen = (id: string) => getSetting(db, capabilityRunKey(id))
 const previous = (id: string, version = 'previous') => setSetting(db, capabilityRunKey(id), version)
+const synthetic = async () => 'Synthetic result'
+const handlers: SessionToolHandlers = {
+  start: synthetic, send: synthetic, wait: synthetic, read: synthetic, list: synthetic, cost: synthetic, notify: synthetic,
+  capabilities: synthetic,
+}
+const baseBinding = exposedToolNames(handlers)
+const reminderBinding = exposedToolNames({ ...handlers, reminder: synthetic })
 
 /** Read the provider copy back through Codex's history parser, including its separate policy part. */
 async function codexTurn(text: string) {
@@ -69,14 +78,15 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
   const sent = () => adapters[provider].callsOf('send').at(-1)!.text
 
   it('adds zero bytes on launch and unchanged sends, with one keyed read and no repeat write per send', async () => {
+    restart(() => baseBinding)
     const { id } = await start()
     expect(adapters[provider].callsOf('start')[0]?.firstMessage).toBe('Initial task')
     const key = capabilityRunKey(id)
     expect(isSettingKey(key)).toBe(true)
     expect(isWindowSettingKey(key)).toBe(false)
-    expect(seen(id)).toBe(CAPABILITY_VERSION)
+    expect(seen(id)).toMatch(/\//)
     finish(id)
-    restart()
+    restart(() => baseBinding)
     const reads = vi.spyOn(StatementSync.prototype, 'get')
     const writes = vi.spyOn(StatementSync.prototype, 'run')
     for (const text of ['First reply', 'Second reply']) {
@@ -89,13 +99,71 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
     expect(writes.mock.calls.filter(forRun)).toEqual([])
   })
 
+  it('notices bound-tool additions and removals once, including on resume, without idle work', async () => {
+    let binding = baseBinding
+    const exposed = vi.fn(() => binding)
+    restart(exposed)
+    const { id, nativeRef } = await start()
+    const originalVersion = seen(id)
+    expect(originalVersion).toMatch(/\//)
+    expect(adapters[provider].callsOf('start')[0]?.firstMessage).toBe('Initial task')
+    finish(id)
+    const originalEvents = listEventsForRun(db, id)
+    exposed.mockClear()
+    binding = reminderBinding
+    expect(binding).toContain(REMINDER_TOOL)
+    expect(exposed).not.toHaveBeenCalled()
+    expect(adapters[provider].calls.map(c => c.method)).toEqual(['start'])
+    expect(listEventsForRun(db, id)).toEqual(originalEvents)
+
+    restart(exposed)
+    tools = false
+    await sup.holdForVoice(id, nativeRef!)
+    expect(exposed).not.toHaveBeenCalled()
+    expect(adapters[provider].calls).toEqual([
+      { method: 'resume', cfg: expect.objectContaining({ nativeRef, runId: id }) },
+    ])
+    expect(adapters[provider].callsOf('resume')[0]?.cfg.sessionTools).toBeUndefined()
+    expect(seen(id)).toBe(originalVersion)
+
+    tools = true
+    await sup.continueRun(id, { ...msg('Continue'), composerRequest: 'Continue' })
+    expect(adapters[provider].callsOf('resume').at(-1)?.cfg.sessionTools).toBe(true)
+    expect(sent()).toBe('Continue\n\n' + CAPABILITY_NOTICE)
+    expect(sent()).toContain('If missing, reconnect or relaunch. No new permissions.')
+    expect(listEventsForRun(db, id).at(-1)).toMatchObject({ text: 'Continue', composerRequest: 'Continue' })
+    expect(seen(id)).not.toBe(originalVersion)
+    finish(id)
+
+    binding = reminderBinding.toReversed()
+    await sup.continueRun(id, msg('Same tools'))
+    expect(sent()).toBe('Same tools')
+    finish(id)
+
+    binding = baseBinding
+    await sup.continueRun(id, msg('After removal'))
+    expect(sent()).toBe('After removal\n\n' + CAPABILITY_NOTICE)
+    expect(seen(id)).toBe(originalVersion)
+    finish(id)
+
+    await sup.continueRun(id, msg('Unchanged'))
+    expect(adapters[provider].callsOf('send').map(c => c.text)).toEqual([
+      'Continue\n\n' + CAPABILITY_NOTICE, 'Same tools', 'After removal\n\n' + CAPABILITY_NOTICE, 'Unchanged',
+    ])
+    expect(adapters[provider].sessionsCreated).toBe(1)
+    expect(exposed).toHaveBeenCalledTimes(4)
+  })
+
   it.each([
+    ['legacy mark for the current catalog', CAPABILITY_VERSION],
     ['revision', capabilityVersion(CAPABILITIES.map((entry, i) => i ? entry : { ...entry, revision: entry.revision + 1 }))],
     ['addition of event tools', capabilityVersion(CAPABILITIES.filter(({ id }) => !Object.values<string>(EVENT_TOOLS).includes(id)))],
     ['removal', capabilityVersion([...CAPABILITIES, { id: 'retired-feature', revision: 1 }])],
-  ])('sends one generic notice after a registry %s and keeps the original message for recovery', async (_, version) => {
+  ])('sends one generic notice for a %s and keeps the original message for recovery', async (_, version) => {
+    restart(() => baseBinding)
     const { id } = await start()
     finish(id)
+    const current = seen(id)
     previous(id, version)
     const request = { ...msg('Continue'), composerRequest: 'Continue', mentions: ['example'] }
     await sup.continueRun(id, request)
@@ -105,7 +173,7 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
     expect(sent()).not.toContain('retired-feature')
     expect(Buffer.byteLength(sent()) - Buffer.byteLength(request.text)).toBeLessThan(240)
     expect(withoutOrbitContext(sent())).toBe('Continue')
-    expect(seen(id)).toBe(CAPABILITY_VERSION)
+    expect(seen(id)).toBe(current)
     expect(listEventsForRun(db, id).at(-1)).toMatchObject({ text: 'Continue', composerRequest: 'Continue', mentions: ['example'] })
     const userText = provider === 'claude' ? promptText({ type: 'user', message: { content: sent() } })
       : provider === 'gemini' ? userRequestParts('<USER_REQUEST>' + sent() + '</USER_REQUEST>').text
@@ -114,7 +182,7 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
       precision: 'ms', lastActivityAt: null, turns: [{ userText, status: 'completed', assistantFinal: 'Done', startedAt: null, endedAt: null }],
     })).toEqual({ kind: 'recovered', assistantFinal: 'Done' })
     finish(id)
-    restart()
+    restart(() => baseBinding)
     await sup.continueRun(id, msg('Next'))
     expect(sent()).toBe('Next')
   })
@@ -139,37 +207,44 @@ describe.each(CLI_PROVIDERS)('%s capability updates', (provider) => {
   })
 
   it('leaves a failed send pending for Send again, without saving the notice or changing the attachments', async () => {
+    let binding = baseBinding
+    restart(() => binding)
     const { id } = await start()
     finish(id)
-    previous(id)
+    const version = seen(id)
+    binding = reminderBinding
     const images = [{ mediaType: 'image/png' as const, path: '/synthetic/card.png' }]
     adapters[provider].sendError = new StoppedBeforeSendError()
     await expect(sup.continueRun(id, { text: '', images })).rejects.toThrow(StoppedBeforeSendError)
-    expect(seen(id)).toBe('previous')
+    expect(seen(id)).toBe(version)
     expect(openDelivery(db, id)?.event).toMatchObject({ type: 'delivery.uncertain', text: '' })
     adapters[provider].sendError = undefined
     expect(await sup.resolveDelivery(id, 'resend')).toEqual({ ok: true })
     expect(adapters[provider].callsOf('send').at(-1)).toMatchObject({ text: CAPABILITY_NOTICE, images })
     expect(lastUserTurn(db, id).lastUserText).toBe('')
-    expect(seen(id)).toBe(CAPABILITY_VERSION)
+    expect(seen(id)).not.toBe(version)
   })
 
   it('never advances a refused launch or withdrawn approval', async () => {
+    let binding = reminderBinding
+    restart(() => binding)
     const adapter = adapters[provider]
     adapter.startError = new Error('Launch failed')
     expect(seen((await start()).id)).toBeNull()
     adapter.startError = undefined
     const { id } = await start()
     finish(id)
-    previous(id)
+    const version = seen(id)
+    binding = baseBinding
     await expect(sup.continueRun(id, msg('Withheld'), (dispatch) => {
       if (dispatch) throw new DeliveryCancelledError('Withdrawn')
     })).rejects.toThrow('Withdrawn')
     expect(adapter.callsOf('send')).toEqual([])
-    expect(seen(id)).toBe('previous')
+    expect(seen(id)).toBe(version)
     expect(getRun(db, id)?.status).toBe('idle')
     await sup.continueRun(id, msg('Allowed'))
     expect(sent()).toBe('Allowed\n\n' + CAPABILITY_NOTICE)
+    expect(seen(id)).not.toBe(version)
   })
 
   it('checks the version when a held reply reaches the adapter and writes once', async () => {
@@ -231,33 +306,44 @@ it('keeps the update when a Codex steer starts a new turn and leaves skill argum
   expect(adapter.callsOf('send').at(-1)).toMatchObject({ command, text: '/example task\n\n' + CAPABILITY_NOTICE })
 })
 
-it('keeps a fork, a delegated worker and a shift repair independent of their source', async () => {
-  const provider = 'claude'
-  setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced' }))
+it.each(['claude', 'codex', 'gemini'] as const)('delivers binding changes independently to a %s fork, side session and shift worker', async provider => {
+  let binding = baseBinding
+  restart(() => binding)
+  const model = modelKey(DEFAULT_MODEL[provider].model, provider)
+  setSetting(db, DELEGATION_KEY, JSON.stringify({
+    ...parseDelegation(null), strategy: 'balanced', roles: { [model]: ['lead', 'execute', 'review'] },
+  }))
   const source = await sup.startRun(provider, msg('Original'), { folder })
   const parentRef = provider + ':' + source.nativeRef
-  previous(source.id)
+  const launched = seen(source.id)
   const item = addItem(db, { task: 'Run checks', folder, model: null, effort: null, check: '', sourceRunId: source.id, groupId: null })
   const fork = await sup.startRun(provider, msg('Fork'), { folder, parentRef, forkFrom: { provider, nativeRef: source.nativeRef! } })
   const side = await sup.startRun(provider, msg('Side'), { folder, parentRef, onCreated: (run) => {
     db.prepare("INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, 1, 'execute')").run(run.id, source.id)
   } })
   const shift = await sup.startRun(provider, msg('Shift'), { folder, parentRef, firstMessage: 'Run checks', onCreated: (run) => setSession(db, item.id, run.id) })
-  for (const run of [fork, side, shift]) {
-    expect(seen(run.id)).toBe(CAPABILITY_VERSION)
+  const children = [fork, side, shift]
+  for (const run of children) {
+    expect(seen(run.id)).toBe(launched)
     const adapter = adapters[provider]
     expect(adapter.callsOf('start').find(c => c.cfg.runId === run.id)?.firstMessage).not.toContain('orbit_capabilities')
     adapter.emit(run.id, { type: 'turn.completed' })
-    previous(run.id)
-    await sup.continueRun(run.id, { ...msg('Follow up'), ...(run === shift && { shiftRepair: true as const }) })
+  }
+  binding = reminderBinding
+  for (const run of children) {
+    const adapter = adapters[provider]
+    await sup.continueRun(run.id, { ...msg('Follow up'), ...(run.id === shift.id && { shiftRepair: true as const }) })
     const prompt = adapter.callsOf('send').at(-1)!.text
     if (run === side) expect(prompt).toContain('Never delegate')
     if (run === shift) expect(prompt).toContain('same shift request and worker budget')
     expect(prompt).toContain(CAPABILITY_NOTICE)
     expect(withoutDelegation(prompt)).toBe('Follow up')
-    expect(seen(run.id)).toBe(CAPABILITY_VERSION)
+    expect(seen(run.id)).not.toBe(launched)
+    adapter.emit(run.id, { type: 'turn.completed' })
+    await sup.continueRun(run.id, msg('Unchanged'))
+    expect(adapter.callsOf('send').at(-1)?.text).not.toContain(CAPABILITY_NOTICE)
   }
-  expect(seen(source.id)).toBe('previous')
+  expect(seen(source.id)).toBe(launched)
 })
 
 it('attaches a single update across overlapping steers', async () => {

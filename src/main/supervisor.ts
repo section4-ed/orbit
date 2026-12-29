@@ -58,7 +58,8 @@ import {
   reopenPending,
   runIdsOfSession,
   runsToReconcile,
-  setNativeRef,
+  bindNativeRef,
+  type NativeRefChange,
   setRunEffort,
   setRunFast,
   setRunModel,
@@ -202,7 +203,7 @@ interface TurnEnd {
 type StatusOptions = Parameters<typeof setRunStatus>[3]
 
 export interface RunChange {
-  prior?: string | null
+  nativeRef?: NativeRefChange
   firstOutput?: boolean
 }
 
@@ -382,7 +383,7 @@ export interface SupervisorOptions {
   terminalPromptWaitMs?: number
   /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
   sessionTools?: () => boolean
-  /** Bound server tools for explicit worker requirements only. */
+  /** Bound server tool names for explicit worker requirements and delivery notices. Stable until the binding changes. */
   exposedTools?: () => readonly string[]
   routerAvailable?: () => boolean
   /** A run's Chrome by its provider (RunConfig.chrome), read as each run starts or resumes. Absent: left to the provider. */
@@ -499,7 +500,7 @@ export class RunSupervisor {
   // A retry is exclusive in memory while its card stays durable. The outbox row or recorded prompt
   // takes ownership in the same transaction that resolves the original card.
   private readonly retrying = new Map<string, { message: UserMessage; savedMessageSeq: number }>()
-  private readonly capabilityUpdates = new CapabilityUpdates()
+  private readonly capabilityUpdates: CapabilityUpdates
   private readonly recoveryStop = new AbortController()
   /** Runs whose session Orbit is taking back from a process that outlived the last Orbit (reattach), until it is done. */
   private readonly reattaching = new Set<string>()
@@ -511,6 +512,9 @@ export class RunSupervisor {
     private hooks: RunHooks = {},
     private readonly opts: SupervisorOptions = {},
   ) {
+    // Without a session server, a launch requirement check alone is not evidence
+    // of the tools bound to the running conversation.
+    this.capabilityUpdates = new CapabilityUpdates(opts.sessionTools && opts.exposedTools)
     clearRunsStopping(this.db)
     this.outbox = new Outbox(db, 'run', opts.onDeliveryIdle)
     this.restored = new Set(this.outbox.keys())
@@ -1409,8 +1413,11 @@ export class RunSupervisor {
    * it, and goes once the run is idle (a failed start, or one a Stop came to, drops it).
    */
   private async launch(run: Run, cfg: RunConfig, message: UserMessage, seq: number, beforeWrite?: () => void, beforeCreate?: () => void, delivery?: DeliveryGuard): Promise<void> {
-    let relink = false
-    let prior: string | null = null
+    let nativeChange: NativeRefChange | undefined
+    const publish = () => {
+      this.broadcast(run.id, !!nativeChange, nativeChange && { nativeRef: nativeChange })
+      if (nativeChange?.cardMoved) this.notify('onCardMoved', run)
+    }
     const entry = message.command ? this.outbox.push(run.id, message, { stored: false }) : undefined
     const handle = this.outbox.sendSignal(run.id, entry)
     let ended: TurnEnd | null = null
@@ -1434,9 +1441,7 @@ export class RunSupervisor {
       }
       const { nativeRef } = await (cfg.sessionTools ? this.capabilityUpdates.deliver(this.db, run, outgoing, 'launch', start) : start(outgoing))
       await this.syncLaunch(run.id, cfg)
-      prior = this.requireRun(run.id).nativeRef
-      relink = prior !== nativeRef
-      if (setNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)) this.notify('onCardMoved', run)
+      nativeChange = bindNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
       if (taskGroupSend) settleTaskSendDispatch(this.db, run.id)
@@ -1455,8 +1460,7 @@ export class RunSupervisor {
           this.outbox.remove(run.id, entry)
           this.opts.heldChanged?.(run.id)
         }
-        if (relink) this.broadcast(run.id, true, { prior })
-        else this.broadcast(run.id, false)
+        publish()
         this.announce(ended)
         throw markRecorded(err)
       }
@@ -1464,8 +1468,7 @@ export class RunSupervisor {
       creating = false
       handle.done()
     }
-    if (relink) this.broadcast(run.id, true, { prior })
-    else this.broadcast(run.id, false)
+    publish()
     this.announce(ended)
     if (!entry) return
     this.outbox.remove(run.id, entry)
@@ -2884,8 +2887,9 @@ export class RunSupervisor {
     // event emitted inside a caller's transaction (a kept line's commit, with its handled-line cursor) joins it, so the
     // broadcast and the hooks wait for that commit, and are never told of writes it rolls back.
     // A run.started's ref is stored whatever the run's status.
-    const { cardMoved, seq, ended } = transaction(this.db, () => {
-      const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)
+    const { nativeChange, seq, ended } = transaction(this.db, () => {
+      const nativeChange = e.type === 'run.started'
+        ? bindNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged) : undefined
       const seq = appendEvent(this.db, runId, e)
       const expectsAnswer = e.type === 'turn.completed' && (this.finalSeen.has(runId) || e.hadFinal === true)
       const ended = this.applyRecorded(run, e)
@@ -2896,13 +2900,12 @@ export class RunSupervisor {
       } else if (e.type === 'run.failed') {
         finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)
       }
-      return { cardMoved, seq, ended }
+      return { nativeChange, seq, ended }
     })
     const liveMessage = e.type === 'message' && !e.historical && !e.replayed && !e.recovered ? e : null
     afterCommit(this.db, () => {
       // A new native ref can change parent links on other cards. Only this run wakes waiters.
-      const relink = e.type === 'run.started' && run.nativeRef !== e.nativeRef
-      if (relink || liveMessage?.role === 'user') this.earlyReplies.delete(runId)
+      if (nativeChange || liveMessage?.role === 'user') this.earlyReplies.delete(runId)
       if (liveMessage?.role === 'user' && !liveMessage.steer && !this.quitting && !run.stopping) this.awaitingFirstOutput.set(runId, seq)
       const user = liveMessage?.role === 'assistant' ? this.awaitingFirstOutput.get(runId) : undefined
       const firstOutput = user !== undefined && !run.stopping && !isTerminal(run.status) &&
@@ -2911,10 +2914,10 @@ export class RunSupervisor {
         this.earlyReplies.set(runId, { user, answer: seq, nativeRef: run.nativeRef, at: Date.now() })
         if (this.earlyReplies.size > 64) this.earlyReplies.delete(this.earlyReplies.keys().next().value!)
       }
-      if (relink) this.broadcast(runId, true, { prior: run.nativeRef })
+      if (nativeChange) this.broadcast(runId, true, { nativeRef: nativeChange })
       else if (firstOutput) this.broadcast(runId, undefined, { firstOutput: true })
       else this.broadcast(runId)
-      if (cardMoved) this.notify('onCardMoved', run)
+      if (nativeChange?.cardMoved) this.notify('onCardMoved', run)
       this.announce(ended)
     })
   }

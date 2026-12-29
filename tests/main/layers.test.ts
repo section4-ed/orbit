@@ -72,9 +72,10 @@ const namesNoRows = (event: string): boolean => !/\b(?:runIds|outsideIds|heartbe
  * be known. A new one needs the same, and a higher count here: first look for the ids.
  */
 const UNNAMED_CHANGES: Record<string, number> = {
-  'src/main/app.ts': 3,
+  'src/main/app.ts': 1,
   'src/main/dot/wiring.ts': 4,
   'src/main/ipc.ts': 7,
+  'src/main/rowChanges.ts': 2,
   'src/main/sessions.ts': 1,
 }
 

@@ -9,8 +9,10 @@ export function releaseInfo({ source, repository, publisher, url, manifest, deta
   return { source, repository, publisher, url, manifest, details, privateRelease }
 }
 
-export function listInstallations(store: PluginStore, trust: (row: PluginInstallation) => PluginTrustStatus): InstalledPlugin[] {
-  return store.list().map(row => ({
+export function listInstallations(store: PluginStore, trust: (row: PluginInstallation) => PluginTrustStatus,
+  keys?: readonly string[]): InstalledPlugin[] {
+  const rows = keys ? keys.flatMap(key => store.get(key) ?? []) : store.list()
+  return rows.map(row => ({
     ...releaseInfo(row.active), enabled: row.enabled, rollbackVersion: row.previous?.manifest.version ?? null,
     hasSavedConnectorData: store.hasSavedConnectorData(row.active.source),
     ...(row.active.manifest.grants && { trust: trust(row) }),

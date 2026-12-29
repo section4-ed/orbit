@@ -401,11 +401,13 @@ export function orbitReplyText(e: Entry): string | null {
  * shell commands ahead of their words (joinShellMessages); and those files' names.
  */
 export function orbitReplyParts(replies: readonly string[]): { text: string; files: string[] } {
-  const parts = replies.map((r) => parseFileLines(r, 'end'))
+  // Keep the raw members for delivery matching, but never display a coalesced rename as user text.
+  const parts = replies.filter(r => !isRename(r)).map((r) => parseFileLines(r, 'end'))
   return { text: joinShellMessages(parts.map((p) => p.text).filter(Boolean)), files: parts.flatMap((p) => p.files) }
 }
 
-const isRenameOnly = (replies: string[]): boolean => replies.every((r) => r.startsWith(RENAME_REQUEST_PREFIX))
+const isRename = (reply: string) => reply.startsWith(RENAME_REQUEST_PREFIX)
+const isRenameOnly = (replies: string[]): boolean => replies.every(isRename)
 
 /**
  * Whether the line is a rename request Orbit itself posted (orbitReplies verified its sender and text). Its turn, the

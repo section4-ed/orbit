@@ -16,8 +16,8 @@ import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { boardProjection } from '../../../src/main/boardProjection'
 import { boardRows } from '../../../src/main/outside/file'
 import { mobileHome, mobileSummary } from '../../../src/main/mobile/home'
+import * as mobileMessages from '../../../src/main/mobile/message'
 import { mobileRun, targetOf } from '../../../src/main/mobile/run'
-import * as explore from '../../../src/main/mobile/explore'
 import * as sessions from '../../../src/main/sessions'
 import * as sharedBoard from '../../../src/shared/board'
 import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
@@ -269,7 +269,7 @@ it('acknowledges only a current displayed result and refreshes that run on the b
   const gets = vi.spyOn(StatementSync.prototype, 'get')
   onTestFinished(() => gets.mockRestore())
   const stampReads = () => gets.mock.contexts.filter(context =>
-    (context as StatementSync).sourceSQL.includes('r.done_revision AS lifecycle')).length
+    (context as StatementSync).sourceSQL.includes("json_extract(m.payload, '$.final')")).length
   const session = h.page.cards[0]!.session
   const read = { action: 'read', session, trackTranscript: true, trackResultSeen: true }
   const ack = (generation: string, target = session) => ({ action: 'resultSeen', session: target, generation })
@@ -284,7 +284,7 @@ it('acknowledges only a current displayed result and refreshes that run on the b
   expect(stampReads()).toBe(0)
   const original = await full()
   expect(original.resultSeenToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
-  expect(stampReads()).toBe(1)
+  expect(stampReads()).toBe(0)
   expect(await full({ transcriptDigest: original.transcriptDigest })).toMatchObject({
     transcriptUnchanged: true, resultSeenToken: original.resultSeenToken,
   })
@@ -304,9 +304,9 @@ it('acknowledges only a current displayed result and refreshes that run on the b
   expect(latest.resultSeenToken).not.toBe(original.resultSeenToken)
   const boardRead = { action: 'read' }
   expect((await send(boardRead) as Board).cards[0]?.unseen).toBe(true)
-  expect(stampReads()).toBe(4)
+  expect(stampReads()).toBe(1)
   expect(await send(ack(latest.resultSeenToken!))).toEqual({ status: 'stale' })
-  expect(stampReads()).toBe(4)
+  expect(stampReads()).toBe(1)
   const beforeGrantChange = await full()
   h.controls(false)
   expect(await send(ack(beforeGrantChange.resultSeenToken!))).toEqual({ status: 'denied' })
@@ -317,12 +317,138 @@ it('acknowledges only a current displayed result and refreshes that run on the b
 
   const displayed = await full()
   expect(await send(ack(displayed.resultSeenToken!))).toEqual({ status: 'ok' })
+  expect(stampReads()).toBe(3)
   expect(await send(ack(displayed.resultSeenToken!))).toEqual({ status: 'stale' })
   expect(mobileOutputSeen).toHaveBeenCalledExactlyOnceWith(h.runId)
   expect((await send(boardRead) as Board).cards[0]?.unseen).toBeUndefined()
   const acknowledged = stampReads()
   expect((await full()).resultSeenToken).toBeUndefined()
   expect(stampReads()).toBe(acknowledged)
+})
+
+it('reuses clipped messages and unread answer metadata across polls, controls and appends', async () => {
+  const h = await setup()
+  h.controls(true)
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  for (let i = 0; i < 11; i++) appendEvent(db, run.id, {
+    type: 'message', role: 'user', text: `${i}`.padEnd(2600, 'x'), final: true,
+    ...(i === 10 ? { images: [{ mediaType: 'text/plain', name: 'notes.txt', path: join(h.root, 'notes.txt') },
+      { mediaType: 'image/png', path: join(h.root, 'sample.png') }] } : {}),
+  })
+  const cluster = '👩🏽‍💻'
+  const ending = '\n```\n\n**Ready**'
+  const answer = '## Long result\n\n```txt\n' + cluster.repeat(4) + 'x'.repeat(5980 - ending.length) + ending
+  appendEvent(db, run.id, { type: 'message', role: 'assistant', text: answer, final: true })
+
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const details = vi.spyOn(mobileMessages, 'messageDetail')
+  onTestFinished(() => { all.mockRestore(); gets.mockRestore(); details.mockRestore() })
+  const counts = () => {
+    const payloads = all.mock.results.flatMap((result, i) => result.type === 'return' &&
+      (all.mock.contexts[i] as StatementSync).sourceSQL.startsWith('SELECT seq, payload, CASE WHEN seq = 1')
+      ? (result.value as { payload: string }[]) : [])
+    return { rows: payloads.length, bytes: payloads.reduce((sum, row) => sum + Buffer.byteLength(row.payload), 0),
+      details: details.mock.calls.length, stamps: gets.mock.contexts.filter(context =>
+        (context as StatementSync).sourceSQL.includes("json_extract(m.payload, '$.final')")).length }
+  }
+  type Thread = { messages: string[]; details: unknown[]; messageKeys: string[]; transcriptDigest: string; resultSeenToken?: string }
+  const session = h.page.cards[0]!.session
+  const read = { action: 'read', session, trackTranscript: true, trackResultSeen: true }
+  const full = async (send: (value: typeof read) => Promise<unknown> = h.send) => await send(read) as Thread
+  const fresh = () => full(value => h.connect()('phone', value))
+  const body = ({ transcriptDigest: _digest, resultSeenToken: _token, ...wire }: Thread) => wire
+  const original = await full()
+  expect(original.messageKeys).toHaveLength(12)
+  expect(original.messages.at(-1)?.startsWith('…\n\n' + cluster.repeat(2))).toBe(true)
+  expect(original.details.at(-2)).toEqual({ files: ['notes.txt'], images: 1 })
+  expect(original.details.at(-1)).toMatchObject({ markdown: expect.arrayContaining([
+    expect.objectContaining({ t: 'code', v: expect.stringMatching(`^${cluster}`) }),
+  ]) })
+  expect(original.resultSeenToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  const warm = counts()
+  expect(warm).toMatchObject({ rows: 12, details: 12, stamps: 0 })
+  expect(warm.bytes).toBeGreaterThan(12 * 2600)
+  const refresh = { ...read, transcriptDigest: original.transcriptDigest }
+  for (let i = 0; i < 10; i++) expect(await h.send(refresh)).toMatchObject({
+    transcriptUnchanged: true, resultSeenToken: original.resultSeenToken,
+  })
+
+  setSetting(db, APPEARANCE_KEY, '{"color":"light"}')
+  tickets.recordTickets(db, run.provider, run.nativeRef!, {
+    created: [{ at: 1, createdAt: 1, ticket: { id: 'APP-8', url: 'https://linear.app/sample/issue/APP-8',
+      title: 'Fixture', status: 'Done', statusType: null, updatedAt: null, description: null } }], seen: [],
+  }, 1)
+  expect(await h.send(refresh)).toMatchObject({ transcriptUnchanged: true, resultSeenToken: original.resultSeenToken,
+    theme: { id: 'light' }, tickets: { items: [{ id: 'APP-8', state: 'completed' }] } })
+  expect(counts()).toEqual(warm)
+
+  const event = { type: 'message', role: 'assistant', text: '## Next result', final: true } as const
+  const seq = appendEvent(db, run.id, event)
+  const updated = await full()
+  expect(updated.messageKeys).toEqual([...original.messageKeys.slice(1), String(seq)])
+  expect(updated.resultSeenToken).not.toBe(original.resultSeenToken)
+  expect(counts()).toEqual({ rows: 13, bytes: warm.bytes + Buffer.byteLength(JSON.stringify(event)), details: 13, stamps: 0 })
+  expect(body(updated)).toEqual(body(await fresh()))
+  expect(Buffer.byteLength(JSON.stringify(updated))).toBeLessThanOrEqual(64_000)
+
+  const ack = (generation: string) => h.send({ action: 'resultSeen', session, generation })
+  const beforeGrant = counts()
+  h.controls(false)
+  const standard = await h.send({ ...read, transcriptDigest: updated.transcriptDigest })
+  expect(standard).not.toHaveProperty('resultSeenToken')
+  expect(standard).not.toHaveProperty('transcriptUnchanged')
+  h.controls(true)
+  expect(await ack(updated.resultSeenToken!)).toEqual({ status: 'stale' })
+  const replaced = await full()
+  expect(replaced.transcriptDigest).not.toBe(updated.transcriptDigest)
+  expect(replaced.resultSeenToken).not.toBe(updated.resultSeenToken)
+  expect(counts()).toMatchObject({ rows: beforeGrant.rows + 24, details: beforeGrant.details + 24, stamps: beforeGrant.stamps })
+  expect(body(replaced)).toEqual(body(await fresh()))
+
+  // A non-message event fences the prior offer without decoding that answer again.
+  const beforeTail = counts()
+  appendEvent(db, run.id, { type: 'turn.completed' })
+  expect(await ack(replaced.resultSeenToken!)).toEqual({ status: 'stale' })
+  const offered = await full()
+  expect(offered.resultSeenToken).not.toBe(replaced.resultSeenToken)
+  expect(offered.transcriptDigest).toBe(replaced.transcriptDigest)
+  expect(counts()).toEqual({ ...beforeTail, stamps: beforeTail.stamps + 1 })
+  expect(await ack(offered.resultSeenToken!)).toEqual({ status: 'ok' })
+  expect(await ack(offered.resultSeenToken!)).toEqual({ status: 'stale' })
+  expect((await full()).resultSeenToken).toBeUndefined()
+  expect((await fresh()).resultSeenToken).toBeUndefined()
+})
+
+it('drops cached excerpts when the session loses access or is replaced at the same event sequence', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const details = vi.spyOn(mobileMessages, 'messageDetail')
+  onTestFinished(() => details.mockRestore())
+  const session = h.page.cards[0]!.session
+  const read = { action: 'read', session, trackTranscript: true }
+  const first = await h.send(read)
+  if (!('transcriptDigest' in first)) throw new Error('Missing transcript')
+  expect(details).toHaveBeenCalledTimes(2)
+  const refresh = { ...read, transcriptDigest: first.transcriptDigest }
+  h.hidden.add('claude')
+  expect(await h.send(refresh)).toEqual({ status: 'unavailable' })
+  expect(details).toHaveBeenCalledTimes(2)
+  h.hidden.delete('claude')
+  const restored = await h.send(refresh)
+  expect(restored).toMatchObject({ messages: ['Check the checkout totals', 'Two checks failed. Should I rerun them?'] })
+  expect(details).toHaveBeenCalledTimes(4)
+  expect(restored).not.toHaveProperty('transcriptUnchanged')
+
+  setNativeRef(db, h.runId, 'replacement-fixture')
+  const replacement = (await h.board()).cards[0]!.session
+  expect(replacement).not.toBe(session)
+  const page = await h.send({ ...refresh, session: replacement })
+  expect(page).toMatchObject({ session: replacement, messageKeys: expect.any(Array) })
+  expect(page).not.toHaveProperty('transcriptUnchanged')
+  expect(details).toHaveBeenCalledTimes(6)
+  expect(await h.send(read)).toEqual({ status: 'unavailable' })
 })
 
 it('issues no seen token when the final answer is absent from the displayed tail', async () => {
@@ -1707,54 +1833,6 @@ it('validates the actual returned prefix through variable byte limits and update
     expect((await read(prefix)).prefixUnchanged).toBeUndefined()
   }
 })
-
-it('reuses search metadata and eligibility until the view changes and checks access on every hit', async () => {
-  const h = await setup()
-  const { db } = h.deps
-  seedPhoneBoard(db, h.root, 180, Date.now() - 10_000)
-  const projection = boardProjection(db, () => ({}))
-  h.controls(true)
-  let active = true
-  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => active)
-  const request = { action: 'search', text: 'needle' }
-  const read = (generation?: string) => home('phone', { ...request, ...(generation && { generation }) })
-  const empty = { status: 'ok', explore: '{"items":[]}' }
-  const search = vi.spyOn(explore, 'mobileSearch').mockReturnValue(empty)
-  const ownership = vi.spyOn(sessions, 'heldOnBoard')
-  const sql = vi.spyOn(StatementSync.prototype, 'all')
-  onTestFinished(() => { search.mockRestore(); ownership.mockRestore(); sql.mockRestore() })
-  await read()
-  const initial = search.mock.calls[0]![1]
-  expect(initial).toHaveLength(19)
-  expect(ownership).toHaveBeenCalledTimes(19)
-  ownership.mockClear()
-  sql.mockClear()
-  for (let i = 0; i < 6; i++) await read('continuation')
-  expect(search.mock.calls).toHaveLength(7)
-  expect(search.mock.calls.every(([, metadata]) => metadata === initial)).toBe(true)
-  expect(ownership).not.toHaveBeenCalled()
-  expect(sql).not.toHaveBeenCalled()
-
-  renameInOrbit(db, 'codex', 'ref-10', 'New title')
-  projection.changed({ kind: 'sessions', runIds: ['card-10'] })
-  await read('continuation')
-  const metadata = search.mock.calls.at(-1)![1]
-  expect(metadata).not.toBe(initial)
-  expect(metadata.find(session => session.id === 'card-10')?.title).toBe('New title')
-  expect(ownership).toHaveBeenCalledTimes(1)
-  const removed = metadata.find(session => session.id === 'card-10')!.session
-  const outdated = { status: 'ok', explore: JSON.stringify({ items: [{ session: removed }] }) }
-  search.mockReturnValue(outdated)
-  const terminal = vi.spyOn(h.deps.supervisor, 'terminalHolds').mockImplementation(id => id === 'card-10')
-  onTestFinished(() => { terminal.mockRestore() })
-  expect(await read('continuation')).toEqual({ status: 'stale' })
-  const calls = search.mock.calls.length
-  active = false
-  expect(await read('continuation')).toEqual({ status: 'denied' })
-  expect(await home('other-phone', request)).toEqual({ status: 'denied' })
-  expect(search).toHaveBeenCalledTimes(calls)
-})
-
 
 it('refreshes pagination, palette and layout while keeping a matching first page', async () => {
   const h = await setup()

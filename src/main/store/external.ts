@@ -8,7 +8,7 @@ import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '.
 import { parseJsonObject } from '../jsonl'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import { OBSERVE_ORDER } from './observeOrder'
-import { afterCommit, iso, sqlList, stmt, transaction } from './sqlite'
+import { iso, sqlList, stmt, transaction } from './sqlite'
 import type { SyncState } from './sessionTitles'
 
 export type ExternalState = 'new' | 'filed' | 'dismissed'
@@ -164,13 +164,15 @@ const SESSION_SELECT = `SELECT es.*, st.title AS session_title, st.sync AS sessi
  * activity refreshed (activity never moves back, a known title or parent is kept when the listing has none) and keeps its state, so a rescan never revives a dismissed session
  * or refiles a filed one.
  */
-export function upsertExternalSession(db: DatabaseSync, s: OutsideSession): { id: string; created: boolean; parentChanged?: true } {
+export function upsertExternalSession(db: DatabaseSync, s: OutsideSession, beforeParentWrite?: () => void): { id: string; created: boolean; parentChanged?: true } {
   const where = s.startedIn ?? startedIn(s.provider)
   const spawned = s.parentRef ? 1 : 0
   return transaction(db, () => {
     const existing = stmt(db, 'SELECT id, parent_ref FROM external_sessions WHERE provider = ? AND native_ref = ?').get(s.provider, s.nativeRef) as
       | { id: string; parent_ref: string | null }
       | undefined
+    const parentChanged = s.parentRef && s.parentRef !== existing?.parent_ref
+    if (parentChanged) beforeParentWrite?.()
     if (existing) {
       stmt(
         db,
@@ -178,7 +180,7 @@ export function upsertExternalSession(db: DatabaseSync, s: OutsideSession): { id
            started_in = ?, session_started_at = coalesce(?, session_started_at), parent_ref = coalesce(?, parent_ref), agent_started = max(agent_started, ?)
          WHERE id = ?`,
       ).run(s.folder, s.title, s.firstMessage, s.lastActivityAt, where, s.startedAt ?? null, s.parentRef ?? null, spawned, existing.id)
-      return { id: existing.id, created: false, ...(s.parentRef && s.parentRef !== existing.parent_ref && { parentChanged: true }) }
+      return { id: existing.id, created: false, ...(parentChanged && { parentChanged: true }) }
     }
     const id = randomUUID()
     stmt(
@@ -588,7 +590,8 @@ export type BoardAppState = Pick<AppState, 'desktopSessionId' | 'lastFocusedAt' 
  * since a quit, a focus there as a look (seen_at only moves forward), and the session that started it (a known parent is
  * kept when the app names none). True when any row changed.
  */
-export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<string, BoardAppState>, updated?: string[]): boolean {
+export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<string, BoardAppState>, updated?: string[],
+  beforeParentWrite?: (nativeRef: string) => void): boolean {
   const update = stmt(
     db,
     `UPDATE external_sessions
@@ -600,6 +603,7 @@ export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<s
   )
   let changed = false
   for (const [nativeRef, s] of states) {
+    if (s.parentRef) beforeParentWrite?.(nativeRef)
     const running = s.hostRunning == null ? null : s.hostRunning ? 1 : 0
     const spawned = s.spawned || s.parentRef ? 1 : 0
     if (Number(update.run(s.desktopSessionId, s.awaitingPerson ? 1 : 0, s.lastFocusedAt, nativeRef, provider, s.parentRef, running, spawned).changes) > 0) {
@@ -643,14 +647,6 @@ export function setTrackedSignature(db: DatabaseSync, id: string, sig: string | 
   stmt(db, "UPDATE external_sessions SET record_sig = ? WHERE id = ? AND state = 'new'").run(sig, id)
 }
 
-// A watcher can list a new session before its run gets the provider id.
-// After the takeover this id can no longer be resolved from the provider ref.
-const coveredRows = new WeakMap<DatabaseSync, (id: string) => void>()
-
-export function onCoveredRow(db: DatabaseSync, notify: (id: string) => void) {
-  coveredRows.set(db, notify)
-}
-
 /**
  * Gives the Claude session of a run Orbit started (by its run id, once it has a native ref) its one filed row, driven
  * by Orbit, so the watcher reads its record while Orbit runs no turn on it (observeOwnRuns): its background jobs, and
@@ -659,19 +655,24 @@ export function onCoveredRow(db: DatabaseSync, notify: (id: string) => void) {
  * Orbit's own run's. Nothing for a run of another provider or origin. True when a row was added or moved.
  */
 export function trackOrbitSession(db: DatabaseSync, runId: string, now = Date.now()): boolean {
+  return trackOrbitSessionIdentity(db, runId, now).changed
+}
+
+/** Keep the deleted row ID with the native-ref write so its observers can invalidate it after commit. */
+export function trackOrbitSessionIdentity(db: DatabaseSync, runId: string, now = Date.now()): { changed: boolean; coveredOutsideId?: string } {
   return transaction(db, () => {
     const run = stmt(db, "SELECT provider, native_ref, folder, title FROM runs WHERE id = ? AND origin = 'orbit' AND provider = 'claude'").get(runId) as
       | { provider: Provider; native_ref: string | null; folder: string | null; title: string | null }
       | undefined
-    if (!run?.native_ref) return false
+    if (!run?.native_ref) return { changed: false }
     const removed = stmt(db, "DELETE FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new' RETURNING id")
       .get(run.provider, run.native_ref)
-    if (removed) afterCommit(db, () => coveredRows.get(db)?.(String(removed.id)))
+    const coveredOutsideId = removed && String(removed.id)
     const row = stmt(db, 'SELECT id, native_ref FROM external_sessions WHERE run_id = ? ORDER BY created_at, id LIMIT 1').get(runId) as
       | { id: string; native_ref: string }
       | undefined
     if (row) {
-      if (row.native_ref === run.native_ref) return false
+      if (row.native_ref === run.native_ref) return { changed: false, coveredOutsideId }
       const moved = stmt(
         db,
         `UPDATE OR IGNORE external_sessions SET native_ref = ?, last_turn = NULL, record_activity_at = NULL, imported_through = NULL,
@@ -679,12 +680,13 @@ export function trackOrbitSession(db: DatabaseSync, runId: string, now = Date.no
            driven_at = coalesce(driven_at, ?)
          WHERE id = ?`,
       ).run(run.native_ref, now, row.id)
-      return Number(moved.changes) === 1
+      return { changed: Number(moved.changes) === 1, coveredOutsideId }
     }
     const sql = `INSERT INTO external_sessions (id, provider, native_ref, folder, title, first_message, last_activity_at, state, run_id, driven_at, created_at)
        VALUES (?, ?, ?, ?, NULL, ?, ?, 'filed', ?, ?, ?) ON CONFLICT (provider, native_ref) DO NOTHING`
     // Listed activity 0 until its transcript is listed: the first listing moves it, so that read is not skipped.
-    return Number(stmt(db, sql).run(randomUUID(), run.provider, run.native_ref, run.folder, run.title ?? '', 0, runId, now, now).changes) === 1
+    const changed = stmt(db, sql).run(randomUUID(), run.provider, run.native_ref, run.folder, run.title ?? '', 0, runId, now, now).changes
+    return { changed: Number(changed) === 1, coveredOutsideId }
   })
 }
 

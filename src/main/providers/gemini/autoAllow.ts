@@ -2,8 +2,8 @@ import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isRecord } from '../../../shared/guards'
-import { isInside } from '../../paths'
-import { inDataRoot, isProtected } from '../../protectedPaths'
+import { isInside, realHome } from '../../paths'
+import { belowWorktree, inDataRoot, isProtected, isProtectedFolder } from '../../protectedPaths'
 
 /**
  * The edit tools agy offers over ACP that `auto` may allow in-band, with every raw-input key each one sends and what
@@ -14,6 +14,9 @@ const AUTO_EDIT_TOOLS: Record<string, Record<string, 'path' | 'text' | 'flag'>> 
   write_file: { Path: 'path', Content: 'text', Overwrite: 'flag' },
   edit_file: { Path: 'path', Target: 'text', Replacement: 'text' },
 }
+
+const INSTRUCTION_FILES = new Set(['agents.md', 'claude.md', 'gemini.md'])
+const isInstructionFile = (path: string): boolean => INSTRUCTION_FILES.has(basename(path).toLowerCase())
 
 type Json = Record<string, unknown>
 const asJson = (v: unknown): Json | null => (isRecord(v) ? v : null)
@@ -77,33 +80,51 @@ function inside(root: string, path: string): string[] | null {
   return rel && isInside(root, path) ? rel.split(sep) : null
 }
 
+/**
+ * Home is too broad, and a protected folder cannot grant access to its own contents. Named worktrees still count as
+ * workspaces, using the same exception as the extra-folder and side-session checks.
+ */
+function protectedRoot(path: string, home: string): boolean {
+  return path === home || isProtectedFolder(belowWorktree(path.split(sep).filter(Boolean)))
+}
 
 /**
- * Whether `auto` may allow a permission request in-band: a known edit tool whose every named file is inside one of the
- * run's folders (its main folder and its extra folders) once symlinks are resolved on both sides (agy reports one file
- * as /tmp/... and /private/tmp/... in one request on macOS) and is not a protected config or hook location, by its real
- * path or as written within any of them (a link named .git counts), nor in Orbit's data root (inDataRoot).
+ * Whether Orbit may allow an ACP edit request in-band under Auto. The main folder must be eligible and every named
+ * file must be in an eligible run folder after symlink resolution (agy can use /tmp and /private/tmp for one file).
+ * Protected config, hooks and instruction files ask by their written or real paths, as do edits to Orbit's data root.
  */
 export async function autoAllowsEdit(folders: readonly string[], call: unknown): Promise<boolean> {
   const paths = editPaths(call)
   // A `..` is taken out by text before symlinks are resolved, but the file system follows a link before its `..`: such
   // a path can name a file other than the one checked, so it asks.
   if (!paths || paths.some((p) => p.split(sep).includes('..'))) return false
-  const roots = await Promise.all(folders.map(async (folder) => ({ folder: resolve(folder), real: await realpath(folder).catch(() => null) })))
+  const [home, resolvedRoots] = await Promise.all([
+    realHome(),
+    Promise.all(folders.map(async (folder) => ({ folder: resolve(folder), real: await realpath(folder).catch(() => null) }))),
+  ])
+  const roots = resolvedRoots.map((root) => ({
+    ...root,
+    needsApproval: protectedRoot(root.folder, home) || (root.real !== null && protectedRoot(root.real, home)),
+  }))
+  const main = roots[0]
+  if (main?.needsApproval || (main?.real && inDataRoot(main.real))) return false
+
   // One file usually comes three times (raw input, diff, location): each distinct path is resolved once, all at once.
   const unique = [...new Set(paths)]
   const reals = await Promise.all(unique.map(realLocation))
   return unique.every((path, i) => {
     const real = reals[i] ?? null
-    if (real === null || inDataRoot(real)) return false
+    if (real === null || isInstructionFile(path) || isInstructionFile(real) || inDataRoot(real)) return false
     const at = roots.some((r) => {
-      const segments = r.real === null ? null : inside(r.real, real)
+      const segments = r.real === null || r.needsApproval ? null : inside(r.real, real)
       return segments !== null && !isProtected(segments)
     })
-    // As written, within any folder (its form as given or its real one), it names no protected location either.
-    const written = (r: { folder: string; real: string | null }) => inside(r.folder, resolve(path)) ?? (r.real === null ? null : inside(r.real, resolve(path)))
+    const written = resolve(path)
     return at && roots.every((r) => {
-      const segments = written(r)
+      // A path written through a protected folder name still asks, even if another root grants access to its target.
+      const given = inside(r.folder, written)
+      if (given && r.needsApproval) return false
+      const segments = given ?? (r.real === null ? null : inside(r.real, written))
       return !segments || !isProtected(segments)
     })
   })

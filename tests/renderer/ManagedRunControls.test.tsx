@@ -332,6 +332,11 @@ it('uses the current instructions and selected model to distinguish setup, unver
   expect(requirements().getByText(/Optional for manual runs/)).toBeVisible()
   rerender('Summarize the weekly report whenever I run this manually.')
   expect(screen.queryByRole('region', { name: 'Capability requirements' })).toBeNull()
+  for (const prompt of ['Review linked work.', 'Review linked work in Linear.']) {
+    rerender(prompt)
+    expect(requirements().getByText('Browse linked work in Linear')).toBeVisible()
+    expect(requirements().getByText(/Review and enable Linear for Orbit/)).toBeVisible()
+  }
   rerender('Summarize the local notes.')
   expect(screen.queryByRole('region', { name: 'Capability requirements' })).toBeNull()
   expect(api.state).toHaveBeenCalledTimes(1)

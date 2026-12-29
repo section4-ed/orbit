@@ -13,12 +13,13 @@ import { macOSBlocks } from '../../../src/main/folderGrant'
 import { answerStartProposal, managedRequests, proposeStart, startProposals, type Pending } from '../../../src/main/managedRequests'
 import { dropWaitingFollowUps, wakeFollowUps } from '../../../src/main/mobile/controls'
 import { mobileHome } from '../../../src/main/mobile/home'
+import * as mobileMessages from '../../../src/main/mobile/message'
 import { mobileRun, selected, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { approval as copilotApproval, form as copilotForm } from '../../../src/main/providers/copilot/requests'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { openDb } from '../../../src/main/store/db'
-import { appendEvent, createRun, getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
+import { appendEvent, createRun, getRun, openDelivery, setRunDone, setRunModel } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
@@ -788,6 +789,57 @@ it('coalesces named queue wakeups and rechecks held messages before dispatch', a
   wake()
   await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id })).toEqual({ status: 'accepted' }))
   expect(h.agent.callsOf('send')).toHaveLength(1)
+})
+
+it('refits the cached transcript for a large live approval and restores it when the approval closes', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  for (let i = 0; i < 12; i++) appendEvent(db, h.run.id, {
+    type: 'message', role: 'assistant', text: `## Fixture ${i}\n\n`.padEnd(2500, 'x'), final: true,
+  })
+  const send = (request: object): Promise<unknown> => h.home('phone', request)
+  const board = await send({ action: 'read' }) as { cards: { session: string }[] }
+  const request = { action: 'read', session: board.cards[0]!.session, trackTranscript: true }
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  const details = vi.spyOn(mobileMessages, 'messageDetail')
+  onTestFinished(() => { all.mockRestore(); details.mockRestore() })
+  const payloadRows = () => all.mock.results.reduce((total, result, i) => total + (result.type === 'return' &&
+    (all.mock.contexts[i] as StatementSync).sourceSQL.startsWith('SELECT seq, payload, CASE WHEN seq = 1')
+    ? (result.value as unknown[]).length : 0), 0)
+  type Thread = { transcriptDigest: string; messageKeys: string[]; settings: { model: string; models: { id: string }[] } }
+  const before = await send(request) as Thread
+  expect(before.messageKeys).toHaveLength(12)
+  expect(details).toHaveBeenCalledTimes(12)
+  expect(payloadRows()).toBe(12)
+  const model = before.settings.models.find(option => option.id !== before.settings.model)!.id
+  setRunModel(db, h.run.id, model)
+  const refresh = { ...request, transcriptDigest: before.transcriptDigest }
+  expect(await send(refresh)).toMatchObject({ transcriptUnchanged: true, settings: { model } })
+
+  const providerRequestId = h.run.nativeRef + ':large-approval'
+  const command = 'printf ' + 'x'.repeat(11_000)
+  h.emit({ type: 'request.opened', providerRequestId, kind: 'approval', prompt: {
+    method: 'item/commandExecution/requestApproval', params: { threadId: h.run.nativeRef, itemId: 'large-approval',
+      turnId: 'turn-a', command, cwd: h.root, availableDecisions: ['accept', 'decline'] },
+  } })
+  const narrowed = await send(refresh) as Thread
+  expect(narrowed).toMatchObject({ settings: { model }, prompt: { kind: 'approval', details: expect.stringContaining(command) } })
+  expect(narrowed.messageKeys.length).toBeLessThan(12)
+  expect(narrowed.messageKeys).toEqual(before.messageKeys.slice(-narrowed.messageKeys.length))
+  expect(narrowed.transcriptDigest).not.toBe(before.transcriptDigest)
+  expect(Buffer.byteLength(JSON.stringify(narrowed))).toBeLessThanOrEqual(64_000)
+  expect(payloadRows()).toBe(12)
+  expect(details).toHaveBeenCalledTimes(12)
+
+  const fresh = mobileHome(h.deps, 'phone', () => true)
+  expect(await fresh('phone', request)).toEqual({ ...narrowed, transcriptDigest: expect.any(String) })
+  expect(payloadRows()).toBe(24)
+  expect(details).toHaveBeenCalledTimes(24)
+  h.emit({ type: 'request.closed', providerRequestId })
+  const restored = await send({ ...request, transcriptDigest: narrowed.transcriptDigest })
+  expect(restored).toEqual({ ...before, settings: expect.objectContaining({ model }) })
+  expect(payloadRows()).toBe(24)
+  expect(details).toHaveBeenCalledTimes(24)
 })
 
 it('reads exactly one scoped queue receipt with an unchanged conversation', async () => {

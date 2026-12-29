@@ -9,6 +9,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   patches only those rows. An event with no ids makes every consumer reload its whole list, so each one still sent
   has a comment saying why its rows cannot be known, and `tests/main/layers.test.ts` counts them per file.
   `tests/main/rowChanges.test.ts`.
+  “Binds and replaces the first provider ID” in `tests/main/rowChanges.test.ts` counts layout reads with 20,000 unrelated pins.
+  Count renderer requests in `tests/renderer/useOrbit.test.tsx` and compare the shared projection in `tests/main/boardProjection.test.ts`.
+  A real move sends the window one layout snapshot. A no-op sends none.
 - **Nothing in the main process rebuilds the board on a change event.** The menu bar, the dot, the iPhone and
   anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).
   `tests/main/layers.test.ts` lists the files that may use the board readers and how often: a new file or one more
@@ -199,6 +202,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   suggestions and per-group overflow in `tests/main/store/workTopics.test.ts`, bounded candidates and zero transcript reads
   in `tests/main/sessionTools/relatedWork.test.ts`, and on-demand topic reads in
   `tests/renderer/WorkTopics.test.tsx`.
+  “Reuses one search view” in `tests/main/mobile/explore.test.ts` counts membership transfers and requests through sparse batches.
+  “Reuses clipped messages” in `tests/main/mobile/home.test.ts` and the large approval check in `tests/main/mobile/controls.test.ts`
+  count payload reads, conversions and result checks. The Search recovery checks in `tests/main/mobile/ReceiptTests.swift`
+  count replacement reads and verify the retry limit.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Count impact reads only on Save draft in `tests/renderer/ManagedAgents.test.tsx`.
   Count at most 24 candidate checks per source page in `tests/main/sessionTools/managedPlans.test.ts`
@@ -210,6 +217,11 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   “Lists the last launch read before any read” in `tests/main/sites/saved.test.ts` counts zero provider
   starts for restored collection hints. Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
+  Count binding changes in `tests/main/sessionTools/capabilityUpdates.test.ts` and `tests/main/sessionTools/server.test.ts`.
+  Count installation reads in `tests/main/plugins/install.test.ts`, catalog lookups in `tests/main/plugins/discovery.test.ts`
+  and row updates in `tests/renderer/PluginSettings.test.tsx`. The Disable and Remove history cases in
+  `tests/renderer/App.test.tsx` check the source keys requested by both subscribers.
+  “Reuses the selected provider’s Chrome setting” in `tests/renderer/SettingsPage.test.tsx` counts browser checks.
 - **Composer work follows the edit and the destination.** Count Markdown lines, split link search ranges, visible decorations and file
   completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and
   `tests/renderer/SlashMenu.test.tsx`. Count task reads and session starts from the Home drawer in
@@ -248,6 +260,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   in `tests/main/cost/scan.test.ts`.
   Copilot reuses its live model and command lists without starting another CLI or injecting skills. Count changes and reads in
   `tests/main/models/service.test.ts` and `tests/main/skills/catalog.test.ts`.
+  “Pauses only the affected schedule” in `tests/main/managedRuns.test.ts` counts Slack reads and provider calls after denial.
+  The 51-notice check in `tests/main/notices.test.ts` verifies one navigation per click, including restored notifications.
 - **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the
   same under any load; a wall-clock assertion fails on this machine for reasons that are not the code's.
 

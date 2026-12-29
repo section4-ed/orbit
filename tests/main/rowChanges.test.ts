@@ -4,18 +4,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
+import { boardProjection } from '../../src/main/boardProjection'
+import { menuState, needsYouItems } from '../../src/main/menuBar/menuBar'
 import { boardRows } from '../../src/main/outside/file'
+import type { AppState } from '../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../src/main/outside/watcher'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import { boardReader, relinkedRows, rowChanges } from '../../src/main/rowChanges'
-import { setNativeRef } from '../../src/main/store/runs'
+import { boardReader, relinkedRows, rowChanges, sessionRowChanges } from '../../src/main/rowChanges'
+import { boardLayout, boardRevision, makeGroup, setPinned } from '../../src/main/store/board'
+import { bindNativeRef, getRun, openPending } from '../../src/main/store/runs'
 import { openDb, transaction } from '../../src/main/store/db'
-import { onCoveredRow, upsertExternalSession } from '../../src/main/store/external'
+import { getExternalSession, upsertExternalSession } from '../../src/main/store/external'
 import { setWorkFolder } from '../../src/main/store/workFolders'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { throttleChanges } from '../../src/main/throttle'
 import { outsideRow } from '../renderer/helpers'
-import { compareBoardRows } from '../../src/shared/board'
+import * as placement from '../../src/shared/board'
+import { childPinKey, compareBoardRows } from '../../src/shared/board'
 import type { ChangeEvent } from '../../src/shared/types'
 import { boardRun, outsideSession } from './outside/builders'
 import { fakeSource } from './outside/fakeSources'
@@ -45,33 +51,306 @@ function populate(count: number) {
     SELECT id, 'Sample', '/sample', id, started_at FROM runs WHERE provider = 'codex'`)
 }
 
-it('binds the provider id by key, including replaced cards and children of either ref', () => {
-  populate(20_000)
-  const parent = boardRun(db)
-  const child = boardRun(db)
-  db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run('claude:before', child.id)
-  const replaced = upsertExternalSession(db, outsideSession({ nativeRef: 'after' }))
-  const outside = upsertExternalSession(db, outsideSession({ parentRef: 'after' }))
-  const removed = vi.fn()
-  onCoveredRow(db, removed)
-  setNativeRef(db, parent.id, 'before')
-  expect(() => transaction(db, () => {
-    setNativeRef(db, parent.id, 'after')
-    throw new Error('rollback')
-  })).toThrow('rollback')
-  expect(removed).not.toHaveBeenCalled()
-  setNativeRef(db, parent.id, 'after')
-  expect(removed).toHaveBeenCalledExactlyOnceWith(replaced.id)
-  const queried = vi.spyOn(StatementSync.prototype, 'all')
-  const dot = vi.fn(() => null)
+it.each([false, true])('updates a pinned outside card before the first desktop layout read after a parent scan (relisted %s)', async relisted => {
+  const parent = outsideSession({ nativeRef: 'parent', lastActivityAt: Date.now() })
+  const child = outsideSession({ nativeRef: 'child', lastActivityAt: Date.now() })
+  const board = boardProjection(db, () => ({}))
+  const events: ChangeEvent[] = []
+  let archived = false
+  const watcher = new SessionWatcher(db, {
+    sources: [fakeSource('claude', {
+      list: async () => archived ? [parent] : [parent, child],
+      archived: async refs => new Set(refs.filter(ref => archived && ref === child.nativeRef)),
+    })],
+    housekeeper: () => null,
+    onChange(outsideIds, sourcesChanged, cardKeys) {
+      const event = { kind: 'outside' as const, outsideIds, sourcesChanged, cardKeys }
+      events.push(event)
+      board.changed(event)
+    },
+  })
   try {
-    const rows = relinkedRows(db, parent.id, 'before', dot)
-    expect(rows.runs).toEqual(new Set([parent.id, child.id]))
-    expect(rows.outside).toEqual(new Set([outside.id]))
-    expect(queried.mock.results.flatMap(result => result.value)).toHaveLength(3)
-    expect(dot).not.toHaveBeenCalled()
+    await watcher.scan()
+    const row = board.read().find(row => row.cardKey === 'claude:child')!
+    setPinned(db, row.cardKey, true)
+    expect(board.layout().pinned).toEqual(['claude:child'])
+    if (relisted) {
+      archived = true
+      await watcher.scan()
+      expect(getExternalSession(db, row.id)).toBeNull()
+      expect(board.layout().pinned).toEqual(['claude:child'])
+      archived = false
+    }
+    events.length = 0
+    child.parentRef = parent.nativeRef
+    await watcher.scan()
+    expect(events).toContainEqual({
+      kind: 'outside', outsideIds: relisted ? undefined : [row.id],
+      sourcesChanged: relisted ? undefined : true, cardKeys: ['claude:child'],
+    })
+    expect(board.layout().pinned).toEqual(['child:claude:child'])
+    const rows = board.read()
+    const restored = rows.find(session => session.cardKey === row.cardKey)
+    expect(restored?.parentId).toBe(rows.find(session => session.cardKey === 'claude:parent')?.id)
+    if (relisted) expect(restored?.id).not.toBe(row.id)
   } finally {
-    queried.mockRestore()
+    watcher.dispose()
+  }
+})
+
+it.each([null, 'parent'])('reports focus on a pinned outside session without changing its pin (parent %s)', async parentRef => {
+  const session = outsideSession({ lastActivityAt: Date.now(), parentRef })
+  const { id } = upsertExternalSession(db, session)
+  const cardKey = `claude:${session.nativeRef}`
+  setPinned(db, cardKey, true)
+  const board = boardProjection(db, () => ({}))
+  board.read()
+  const layout = board.layout()
+  const state: AppState = {
+    title: null, desktopSessionId: 'local_sample-desktop', lastFocusedAt: null, awaitingPerson: false, cwd: null,
+    scheduledTaskId: null, scheduled: false, startedAt: null, turnOpen: false, summary: null, wrapUp: null, parentRef,
+  }
+  const events: ChangeEvent[] = []
+  const watcher = new SessionWatcher(db, {
+    sources: [fakeSource('claude', {
+      list: async () => [session], appState: async () => new Map([[session.nativeRef, state]]),
+    })],
+    housekeeper: () => null,
+    onChange(outsideIds, sourcesChanged, cardKeys) {
+      const event = { kind: 'outside' as const, outsideIds, sourcesChanged, cardKeys }
+      events.push(event)
+      board.changed(event)
+    },
+  })
+  try {
+    await watcher.scan()
+    events.length = 0
+    state.lastFocusedAt = Date.now()
+    await watcher.scan()
+    expect(getExternalSession(db, id)?.seenAt).toBe(state.lastFocusedAt)
+    expect(events).toEqual([{ kind: 'outside', outsideIds: [id], sourcesChanged: true }])
+    expect(board.layout()).toBe(layout)
+  } finally {
+    watcher.dispose()
+  }
+})
+
+it.each([20, 20_000])('visits only the named menu component during a grouped rekey with %i unrelated runs and pins', count => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  populate(count)
+  db.exec(`INSERT INTO board_cards (card_key, pinned_at, pin_position)
+    SELECT 'codex:' || native_ref, 1, started_at FROM runs;
+    INSERT INTO board_groups (id, label, created_at)
+    SELECT id, 'Other group', started_at FROM runs;
+    INSERT INTO board_cards (card_key, group_id)
+    SELECT 'codex:first-' || native_ref, id FROM runs
+    UNION ALL SELECT 'codex:second-' || native_ref, id FROM runs`)
+  const run = boardRun(db)
+  const sibling = boardRun(db)
+  openPending(db, run.id, { kind: 'approval', providerRequestId: 'grouped', prompt: {} })
+  openPending(db, 'other-1', { kind: 'approval', providerRequestId: 'unrelated', prompt: {} })
+  makeGroup(db, [`run:${run.id}`, `run:${sibling.id}`], 'Example group')
+  const board = boardProjection(db, () => ({}))
+  const menu = menuState(board, () => [])
+  menu(false)
+  const desktopLayout = vi.spyOn(board, 'layout')
+  const indexed = vi.spyOn(placement, 'boardCardKey')
+  const families = vi.spyOn(placement, 'boardFamilies')
+  try {
+    const change = bindNativeRef(db, run.id, 'linked')!
+    board.changed({ kind: 'sessions', runIds: [run.id], cardKeys: change.cardKeys })
+    const result = menu(false)
+    expect(desktopLayout).not.toHaveBeenCalled()
+    expect(indexed.mock.calls.map(([, key]) => key).sort()).toEqual(['claude:linked', `run:${sibling.id}`].sort())
+    expect(families.mock.calls.map(([rows]) => rows.map(row => row.id).sort())).toEqual([[run.id, sibling.id].sort()])
+    const fresh = boardProjection(db, () => ({}))
+    expect(result.needsYou).toEqual(needsYouItems(fresh.read(), fresh.layout(), Date.now()))
+  } finally {
+    desktopLayout.mockRestore()
+    indexed.mockRestore()
+    families.mockRestore()
+  }
+})
+
+it('patches the menu after a desktop read already picked up a rekey that dissolved a group', () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const run = boardRun(db)
+  const outside = upsertExternalSession(db, outsideSession({ nativeRef: 'covered', lastActivityAt: Date.now() }))
+  const group = makeGroup(db, [`run:${run.id}`, 'claude:covered'], 'Example group')
+  setPinned(db, placement.groupCardKey(group.id), true)
+  openPending(db, run.id, { kind: 'approval', providerRequestId: 'grouped', prompt: {} })
+  const board = boardProjection(db, () => ({}))
+  const menu = menuState(board, () => [])
+  expect(menu(false).needsYou[0]?.card).toBe(placement.groupCardKey(group.id))
+  const change = bindNativeRef(db, run.id, 'covered')!
+  board.changed({ kind: 'outside', outsideIds: [outside.id] })
+  board.changed({ kind: 'sessions', runIds: [run.id], cardKeys: change.cardKeys })
+  expect(board.layout()).toEqual(boardLayout(db))
+  const full = vi.spyOn(board, 'layout')
+  try {
+    expect(menu(false).needsYou[0]?.card).toBe('claude:covered')
+    expect(full).not.toHaveBeenCalled()
+  } finally {
+    full.mockRestore()
+  }
+})
+
+it('keeps enrichment scoped when two relinks coalesce ten outside rows', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  populate(100)
+  const events: ChangeEvent[] = []
+  const batch = sessionRowChanges(() => {}, event => events.push(event), () => undefined, 75)
+  const children: string[] = []
+  for (const key of ['first', 'second']) {
+    const run = boardRun(db)
+    for (let i = 0; i < 5; i++) {
+      const session = outsideSession({ nativeRef: `${key}-${i}`, parentRef: key })
+      children.push(upsertExternalSession(db, session).id)
+      db.prepare(`INSERT INTO todos (id, text, origin, source_provider, source_ref, created_by, created_at, kind)
+        VALUES (?, 'Scoped check', 'session', 'claude', ?, 'for_you', 0, 'check')`).run(session.nativeRef, session.nativeRef)
+    }
+    const change = bindNativeRef(db, run.id, key)!
+    batch.relink(relinkedRows(db, run.id, change, () => null), change.cardKeys)
+  }
+  vi.advanceTimersByTime(75)
+  const outside = events.find(event => event.kind === 'outside')!
+  expect(outside.outsideIds).toHaveLength(10)
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  try {
+    const rows = boardRows(db, [], { only: 'outside', outsideIds: outside.outsideIds })
+    expect(rows.map(row => row.id).sort()).toEqual(children.sort())
+    expect(rows.every(row => row.parentId && row.checks?.[0]?.text === 'Scoped check')).toBe(true)
+    const sql = [...all.mock.contexts, ...get.mock.contexts].map(s => (s as StatementSync).sourceSQL)
+    for (const [table, filter] of [
+      ['session_tickets', 'WHERE s.provider = ? AND s.native_ref = ?'],
+      ['usage_scans', 'WHERE provider = ? AND native_ref = ?'],
+      ['git_progress', 'WHERE folder = ?'],
+      ['session_work_folders', 'WHERE provider = ? AND native_ref = ?'],
+      ['todos', '(source_provider, source_ref) IN'],
+    ] as const) {
+      const queries = sql.filter(q => q.includes(`FROM ${table}`))
+      expect(queries).not.toHaveLength(0)
+      expect(queries.every(q => q.includes(filter))).toBe(true)
+    }
+    expect(all.mock.results.flatMap(result => result.value)).toHaveLength(22)
+  } finally {
+    all.mockRestore()
+    get.mockRestore()
+  }
+})
+
+it('binds and replaces the first provider ID with bounded session and layout reads', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  async function measure(count: number, pin: boolean) {
+    populate(count)
+    db.exec(`INSERT INTO board_cards (card_key, pinned_at, pin_position)
+      SELECT 'codex:' || native_ref, 1, started_at FROM runs WHERE provider = 'codex'`)
+    const board = boardProjection(db, () => ({}))
+    const events: ChangeEvent[] = []
+    const batch = sessionRowChanges(board.changed, e => events.push(e), () => undefined, 75)
+    const claude = new FakeAdapter('claude')
+    const dot = vi.fn(() => null)
+    const changes: unknown[] = []
+    const ready = deferred<string>()
+    const start = deferred<void>()
+    claude.emitRunStarted = false
+    claude.beforeStartResolves = async ({ runId }) => { ready.resolve(runId); await start.promise }
+    const supervisor = new RunSupervisor(db, {
+      claude, codex: new FakeAdapter('codex'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'), gemini: new FakeAdapter('gemini'),
+    }, (id, _, change) => {
+      if (change?.nativeRef) {
+        changes.push(change.nativeRef)
+        batch.relink(relinkedRows(db, id, change.nativeRef, dot), change.nativeRef.cardKeys)
+      } else batch.change(id)
+    })
+    const launch = supervisor.startRun('claude', { text: 'Example', images: [] }, { folder: root })
+    const id = await ready.promise
+    const first = `fake-${id}`
+    const provisional = `run:${id}`
+    const covered = upsertExternalSession(db, outsideSession({ nativeRef: first }))
+    const child = boardRun(db)
+    db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run(`claude:${first}`, child.id)
+    const replace = upsertExternalSession(db, outsideSession({ nativeRef: 'after' }))
+    const outside = upsertExternalSession(db, outsideSession({ parentRef: 'after' }))
+    if (pin) setPinned(db, childPinKey(provisional), true)
+    vi.advanceTimersByTime(75)
+    events.length = 0
+    const before = board.readChanges().snapshot
+    const layout = board.layout()
+    const revision = boardRevision(db)
+    expect(before.find(row => row.id === child.id)?.parentId).toBe(covered.id)
+    const bind = (nativeRef: string) => claude.emit(id, { type: 'run.started', nativeRef })
+    expect(() => transaction(db, () => {
+      bind(first)
+      expect(changes).toEqual([])
+      throw new Error('rollback')
+    })).toThrow('rollback')
+    expect(changes).toEqual([])
+    expect(getRun(db, id)?.nativeRef).toBeNull()
+    expect(getExternalSession(db, covered.id)?.state).toBe('new')
+    expect(boardRevision(db)).toBe(revision)
+    expect(board.read()).toBe(before)
+    expect(board.layout()).toBe(layout)
+
+    bind(first)
+    expect(changes).toEqual([expect.objectContaining({ prior: null, nativeRef: first, coveredOutsideId: covered.id })])
+    vi.advanceTimersByTime(75)
+    const firstKeys = pin ? [provisional, `claude:${first}`] : undefined
+    expect(events).toEqual([
+      { kind: 'outside', outsideIds: [covered.id] },
+      { kind: 'sessions', runIds: [id, child.id], cardKeys: firstKeys },
+    ])
+    expect(boardRevision(db) === revision).toBe(!pin)
+    const all = vi.spyOn(StatementSync.prototype, 'all')
+    const get = vi.spyOn(StatementSync.prototype, 'get')
+    const next = board.readChanges(before)
+    const nextLayout = board.layout()
+    function countRows(layout: boolean) {
+      const isLayout = (s: StatementSync) => /board_(cards|groups)/.test(s.sourceSQL)
+      const records = (xs: typeof all | typeof get) => xs.mock.results.flatMap(({ value }, i) =>
+        isLayout(xs.mock.contexts[i] as StatementSync) === layout ? Array.isArray(value) ? value : value ? [value] : [] : [])
+      return records(all).length + records(get).length
+    }
+    const counts = { sessions: countRows(false), layout: countRows(true), layoutQueries: [...all.mock.contexts, ...get.mock.contexts]
+      .filter(s => /board_(cards|groups)/.test((s as StatementSync).sourceSQL)).length }
+    all.mockRestore()
+    get.mockRestore()
+    expect(next.delta?.added.size).toBe(2)
+    expect(next.delta?.removed.size).toBe(3)
+    expect(next.snapshot.find(row => row.id === child.id)?.parentId).toBe(id)
+    expect(next.snapshot.find(row => row.id === covered.id)).toBeUndefined()
+    expect(nextLayout).toEqual(boardLayout(db))
+    if (!pin) expect(nextLayout).toBe(layout)
+    expect(next.snapshot).toEqual(boardProjection(db, () => ({})).read())
+    expect(board.homeRuns([id]).map(item => item.row.cardKey)).toEqual([`claude:${first}`])
+
+    start.resolve()
+    await launch
+    vi.advanceTimersByTime(75)
+    events.length = 0
+    bind('after')
+    vi.advanceTimersByTime(75)
+    expect(events).toEqual([
+      { kind: 'outside', outsideIds: [replace.id, outside.id] },
+      { kind: 'sessions', runIds: [id, child.id], cardKeys: pin ? [`claude:${first}`, 'claude:after'] : undefined },
+    ])
+    const reconnect = boardProjection(db, () => ({}))
+    expect(board.read()).toEqual(reconnect.read())
+    expect(board.layout()).toEqual(reconnect.layout())
+    expect(board.homeRuns([id]).map(item => item.row.cardKey)).toEqual(['claude:after'])
+    expect(dot).not.toHaveBeenCalled()
+    return counts
+  }
+  for (const pin of [false, true]) {
+    const small = await measure(20, pin)
+    db.exec('DELETE FROM todos; DELETE FROM shift_items; DELETE FROM events; DELETE FROM external_sessions; DELETE FROM board_cards; DELETE FROM runs')
+    const large = await measure(20_000, pin)
+    expect(large).toEqual(small)
+    expect(large.sessions).toBe(4)
+    expect(large.layout).toBe(pin ? 1 : 0)
+    expect(large.layoutQueries).toBe(pin ? 4 : 0)
+    db.exec('DELETE FROM todos; DELETE FROM shift_items; DELETE FROM events; DELETE FROM external_sessions; DELETE FROM board_cards; DELETE FROM runs')
   }
 })
 

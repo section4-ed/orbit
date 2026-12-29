@@ -35,7 +35,7 @@ import { liveBackgroundJobs, runWaitingReason, runWorking } from '../shared/stat
 import { AUTOMATION_PROVIDERS, isAutomationProvider, type AgentChoice, type ChangeEvent, type Run } from '../shared/types'
 import type { ManagedEditorScope } from './agents/editorUpdates'
 import { HOUSEKEEPING_MODELS } from './housekeeping/types'
-import type { SlackCursor, SlackScreen } from './managedSlack'
+import { SlackReadDenied, type SlackCursor, type SlackScreen } from './managedSlack'
 import { directoryIdentity } from './paths'
 import type { PortableAgents } from './portableAgents'
 import { DeliveryCancelledError, type DeliveryGuard } from './providers/types'
@@ -1352,15 +1352,15 @@ export class ManagedRuns {
     let first: { runId: string; delivery: 'pending' | 'prevented' | 'started' } | undefined
     let paused = false
     let handedOff = false
-    const writeAttempt = (last: Attempt & { state: 'sent' | 'failed' }, folderChanged = false) => {
+    const writeAttempt = (last: Attempt & { state: 'sent' | 'failed' }, pause?: 'folder' | 'slack') => {
       // A pause or re-approval can replace the settings while a send is preparing, and deletion must stay final.
       const current = this.read(ref.id)
       if (!current) return
-      paused = folderChanged && current.enabledAt !== null && current.token === token
+      paused = !!pause && current.enabledAt !== null && current.token === token
       const firstWasRefused = last.state === 'failed' && first?.delivery === 'prevented' && current.runId === first.runId
       const runId = firstWasRefused ? null : current.runId
       transaction(this.sessions.db, () => {
-        this.write(ref.id, { ...current, runId, last, ...(paused && { enabledAt: null, pausedByFolder: true, token: randomUUID() }) })
+        this.write(ref.id, { ...current, runId, last, ...(paused && { enabledAt: null, pausedByFolder: pause === 'folder', token: randomUUID() }) })
         settleManagedHandoff(this.sessions.db, attemptId, last.state === 'sent' ? 'handed_off' : 'failed', last.error)
         // A failed preflight has no new prompt to displace the previous automatic mark.
         if (last.state === 'failed' && runId && runId === binding.runId) {
@@ -1496,7 +1496,8 @@ export class ManagedRuns {
       writeAttempt({ at, state: 'sent' })
       handedOff = true
     } catch (err) {
-      writeAttempt({ at, state: 'failed', error: errorMessage(err) }, err instanceof ProjectFolderChanged)
+      writeAttempt({ at, state: 'failed', error: errorMessage(err) },
+        err instanceof ProjectFolderChanged ? 'folder' : err instanceof SlackReadDenied ? 'slack' : undefined)
       if (!day) throw err
     } finally {
       this.preparing.delete(ref.id)

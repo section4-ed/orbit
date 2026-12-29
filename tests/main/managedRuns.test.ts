@@ -13,7 +13,7 @@ import type { ChangeEvent } from '../../src/shared/types'
 import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { answerTyped } from '../../src/main/typedAnswers'
-import { slackScreen } from '../../src/main/managedSlack'
+import { slackPage, slackScreen } from '../../src/main/managedSlack'
 import * as calendar from '../../src/main/agents/calendar'
 import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
@@ -2498,6 +2498,26 @@ it('validates and reviews Slack settings, keeping the check during unrelated sch
     await chat.answer(caller, proposal.id, true)
     expect(JSON.parse(chat.call(caller, 'verify', ref)).binding.slackCheck).toEqual(expected)
   }
+})
+
+it('pauses only the affected schedule after an explicit Slack read denial', async () => {
+  const fetch = vi.fn(async () => slackPage({
+    isError: true, content: [{ type: 'text', text: 'HTTP 403: private details' }],
+  }, gated.channelId, true).data)
+  const hk = { run: vi.fn() }
+  const jobs = { housekeeper: () => hk, limited: (work: () => Promise<unknown>) => work() }
+  const draft = withScreen(slackScreen(jobs as unknown as Parameters<typeof slackScreen>[0], fetch))
+  clock = local(18, 8, 30)
+  await managed.tick()
+  expect(managed.state(draft)).toMatchObject({
+    lastAttempt: 'failed', binding: { enabled: false, approved: true }, error: expect.stringMatching(/^Slack access was denied/),
+  })
+  expect(managed.state(draft).error).not.toContain('private')
+  clock = local(18, 9)
+  await managed.tick()
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(hk.run).not.toHaveBeenCalled()
+  expect(codex.calls).toHaveLength(0)
 })
 
 it('retries failed reads and failed handoffs from the previous Slack checkpoint', async () => {

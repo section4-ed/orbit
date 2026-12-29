@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest'
-import { readSlack, slackPage, slackScreen } from '../../src/main/managedSlack'
+import { readSlack, SlackReadDenied, slackPage, slackScreen } from '../../src/main/managedSlack'
 import { parseOutput } from '../../src/main/housekeeping/prompts'
 
 const check = { channelId: 'C0123456789', match: 'Release requests' }
@@ -60,6 +60,23 @@ it('hands off timestamps only, handles oversized and file-only batches, and surf
   await expect(screen(check, previous, at, signal, verify)).rejects.toThrow('Could not read Slack')
   expect(() => parseOutput('screen_slack', '{"match":"private"}')).toThrow()
   expect(() => parseOutput('screen_slack', '{"match":false,"extra":true}')).toThrow()
+})
+
+it.each([
+  { runtimeStatus: 'authenticationRequired' }, { authStatus: 'notLoggedIn' }, { toolsError: 'missing_scope' },
+])('halts before a scheduled read on explicit loss of access %o', async failure => {
+  const rpc = vi.fn(async (method: string) => {
+    if (method === 'config/read') return {}
+    if (method === 'thread/start') return { thread: { id: 'test' } }
+    return { data: [{ name: 'codex_apps', tools: {}, ...failure }] }
+  })
+  await expect(readSlack(rpc, '/demo', check.channelId, at, at + 60000, signal, verify)).rejects.toThrow(SlackReadDenied)
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(['config/read', 'thread/start', 'mcpServerStatus/list'])
+})
+
+it('keeps a temporary upstream outage retryable', () => {
+  expect(() => slackPage({ isError: true, content: [{ type: 'text', text: 'HTTP 503: upstream not connected' }] },
+    check.channelId, true)).toThrow('incomplete channel check')
 })
 
 it('checks public visibility before history, with only two read calls and no turn on an idle slot', async () => {

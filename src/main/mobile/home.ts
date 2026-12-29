@@ -18,11 +18,11 @@ import { oneDiscoveryPerAction } from '../skills/discover'
 import { boardLayout, boardRevision, setPinned } from '../store/board'
 import { stmt, transaction } from '../store/db'
 import { externalSessionsOfRuns, RUN_SESSION_JOIN, type ExternalSession } from '../store/external'
-import { boardWaitingReason, getRun, listBoardRuns, listOpenPendingForRun, markOutputSeen, runDoneMark, type BoardRun } from '../store/runs'
+import { boardWaitingReason, getRun, listBoardRuns, listOpenPendingForRun, markOutputSeen, openPendingKinds, runDoneMark, type BoardRun } from '../store/runs'
 import { getSetting } from '../store/settings'
 import { sessionTicketsRevision } from '../store/tickets'
 import { assertFolder } from '../supervisor'
-import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState, type SearchSession } from './explore'
+import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, mobileSearchScope, type MobileState } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
@@ -133,6 +133,7 @@ type DisplayRun = Pick<BoardRun, 'run' | 'parentRef' | 'instruction' | 'waitingR
 type DisplayEntry = DisplayRun & { row: OutsideRow }
 type Display = {
   patch?: { base: DisplayRun[]; added: DisplayEntry[] }
+  changes?: { base: DisplayRun[]; added: DisplayRun[]; removed: DisplayRun[] }
   runs: DisplayRun[]
   rows: () => OutsideRow[]
   layout: () => ReturnType<typeof boardLayout>
@@ -144,6 +145,16 @@ function sameMembers(a: Set<string>, b: Set<string>) {
   if (a.size !== b.size) return false
   for (const id of a) if (!b.has(id)) return false
   return true
+}
+
+function displayHolders(deps: MobileDeps) {
+  const current = deps.supervisor.boardHolders?.()
+  const waiting = deps.held ? deps.held.boardWaiting?.() : new Set<string>()
+  return current && waiting && { ...current, replies: waiting }
+}
+
+function sameHolders(a: ReturnType<typeof displayHolders>, b: ReturnType<typeof displayHolders>) {
+  return !!a && !!b && sameMembers(a.terminals, b.terminals) && sameMembers(a.codex, b.codex) && sameMembers(a.replies, b.replies)
 }
 
 /** One connection shares eligible rows between Home, search and status. Holders with no snapshot are read each time. */
@@ -158,15 +169,10 @@ export function mobileDisplay(deps: MobileDeps) {
     const snapshot = board.home(includeDone)
     const visible = new Set<Provider>(visibleProviders(deps, includeCopilot))
     const providers = [...visible].join(',')
-    const current = deps.supervisor.boardHolders?.()
-    const waiting = deps.held ? deps.held.boardWaiting?.() : new Set<string>()
-    const holders = current && waiting && { ...current, replies: waiting }
+    const holders = displayHolders(deps)
     const slot = Number(includeDone) + 2 * Number(includeCopilot)
     const before = cache[slot]
-    const previous = before?.holders
-    const sameHolders = !!previous && !!holders && sameMembers(previous.terminals, holders.terminals) &&
-      sameMembers(previous.codex, holders.codex) && sameMembers(previous.replies, holders.replies)
-    const sameScope = !!before && providers === before.providers && sameHolders
+    const sameScope = !!before && providers === before.providers && sameHolders(before.holders, holders)
     const eligible = sameScope ? before.eligible : new WeakMap<Entries[number], boolean>()
     const showEntry = (entry: Entries[number]) => {
       const saved = eligible.get(entry)
@@ -178,11 +184,13 @@ export function mobileDisplay(deps: MobileDeps) {
     }
     let runs: Entries
     let patch: Display['patch']
+    let changes: Display['changes']
     if (sameScope && snapshot.entries === before.entries) runs = before.runs
     else if (sameScope && snapshot.change?.base === before.entries) {
       const removed = snapshot.change.removed.filter(showEntry)
       const added = snapshot.change.added.filter(showEntry)
       runs = patchOrder(before.runs, new Set(removed), added, (a, b) => compareBoardRows(a.row, b.row))
+      changes = { base: before.runs, added, removed }
       // Only presentation changes can reuse the old placements, time boundaries and folder list.
       const prior = new Map(removed.map(entry => [entry.run.id, entry]))
       if (removed.length === added.length && added.every(entry => samePlacement(prior.get(entry.run.id), entry))) {
@@ -195,7 +203,7 @@ export function mobileDisplay(deps: MobileDeps) {
           runs.every((entry, index) => entry === before.runs[index])) runs = before.runs
     }
     const view = before?.runs === runs && before.view.sourceRows === snapshot.sourceRows ? before.view : {
-      runs, patch,
+      runs, patch, changes,
       rows: () => runs.map(entry => entry.row),
       layout: board.layout,
       allRows: snapshot.allRows,
@@ -257,41 +265,99 @@ export function summaryCards(runs: DisplayRun[]) {
   }))
 }
 
-function searchSessions(entries: DisplayRun[]): SearchSession[] {
-  return entries.map(({ run, instruction, waitingReason }) => {
-    const scratch = isScratchName(basename(run.folder))
-    return {
-      id: run.id, session: cardId(run), project: digest(scratch ? SCRATCH : run.folder),
-      title: excerpt(recordedText(boardRunTitle(run, firstLine(instruction))), 160),
-      folder: scratch ? 'Scratch' : excerpt(basename(run.folder), 100),
-      state: mobileState(run, waitingReason),
+function searchTitle(run: Run, line: string) {
+  return excerpt(recordedText(boardRunTitle(run, line)), 160)
+}
+
+function sameSearchRuns(before: DisplayRun[], after: DisplayRun[]) {
+  if (before === after) return true
+  if (before.length !== after.length) return false
+  const prior = new Map(before.map(entry => [entry.run.id, entry]))
+  return after.every(({ run, instruction }) => {
+    const previous = prior.get(run.id)
+    if (!previous) return false
+    const old = previous.run
+    return old.provider === run.provider && old.nativeRef === run.nativeRef && old.folder === run.folder &&
+      old.sessionTitle === run.sessionTitle && old.generatedTitle === run.generatedTitle &&
+      old.title === run.title && previous.instruction === instruction
+  })
+}
+
+function mobileSearchView(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>) {
+  const { db } = deps
+  let backup: { providers: string; changes: number; version: number; holders: ReturnType<typeof displayHolders>; view: Display } | undefined
+  type Cached = { runs: DisplayRun[]; members: DisplayRun[]; grant: string; project?: string; scope: ReturnType<typeof mobileSearchScope> }
+  let global: Cached | undefined
+  let selectedProject: Cached | undefined
+  return (includeDone: boolean, includeCopilot: boolean, project?: string) => {
+    const grant = JSON.stringify([deps.controlRevision?.(), includeDone, includeCopilot])
+    let view: Display
+    if (deps.displayBoard) view = display(includeDone, includeCopilot)
+    else {
+      // Standalone hosts have no change events from the shared projection.
+      const providers = visibleProviders(deps, includeCopilot).join(',') + ':' + includeDone
+      const changes = Number(stmt(db, 'SELECT total_changes() AS changes').get()?.changes)
+      const version = Number(stmt(db, 'PRAGMA data_version').get()?.data_version)
+      const holders = displayHolders(deps)
+      if (backup?.providers !== providers || backup.changes !== changes || backup.version !== version || !sameHolders(backup.holders, holders)) {
+        backup = { providers, changes, version, holders, view: display(includeDone, includeCopilot) }
+      }
+      view = backup.view
     }
-  }).sort((a, b) => a.session < b.session ? -1 : a.session > b.session ? 1 : 0)
-}
+    const { runs, changes } = view
+    const previous = project === undefined ? global : selectedProject
+    const sameGrant = previous?.grant === grant && previous.project === project
+    if (sameGrant && previous.runs === runs) return previous.scope
 
-export type MobileSearchScope = {
-  sessions: SearchSession[]
-  grant: string
-  current: () => boolean
-  canRead: (session: string) => boolean
-}
-
-function searchScope(
-  deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, runs: DisplayRun[], connection: string,
-  includeDone: boolean, includeCopilot: boolean, active: () => boolean,
-): MobileSearchScope {
-  const revision = deps.controlRevision?.()
-  const sessions = searchSessions(runs)
-  return {
-    sessions,
-    grant: digest([connection, revision, includeDone, includeCopilot]),
-    current: () => active() && !!deps.interactive?.() && deps.controlRevision?.() === revision &&
-      (!includeCopilot || deps.copilotHome?.() === true) && (!deps.displayBoard || display(includeDone, includeCopilot).runs === runs),
-    canRead: session => {
-      const run = getRun(deps.db, session.split(':')[0]!)
-      const target = run && targetOf(run, true, includeCopilot)
-      return !!(run && target && cardId(run) === session && selected(deps, target, run, true, includeDone))
-    },
+    const projects = new Map<string, { id: string; label: string }>()
+    function folderOf(folder: string) {
+      let info = projects.get(folder)
+      if (!info) {
+        const name = basename(folder)
+        const scratch = isScratchName(name)
+        info = { id: digest(scratch ? SCRATCH : folder), label: scratch ? 'Scratch' : excerpt(name, 100) }
+        projects.set(folder, info)
+      }
+      return info
+    }
+    const inProject = (entries: DisplayRun[]) => project === undefined ? entries : entries.filter(({ run }) => folderOf(run.folder).id === project)
+    const patch = sameGrant && changes?.base === previous.runs ? changes : undefined
+    if (sameGrant && patch && sameSearchRuns(inProject(patch.removed), inProject(patch.added))) {
+      previous.runs = runs
+      return previous.scope
+    }
+    const members = inProject(runs)
+    if (sameGrant && !patch && sameSearchRuns(previous.members, members)) {
+      previous.runs = runs
+      previous.members = members
+      return previous.scope
+    }
+    const sessions = members.map(({ run, instruction }) => {
+      const folder = folderOf(run.folder)
+      const line = firstLine(instruction)
+      const title = searchTitle(run, line)
+      const { id } = run
+      const session = cardId(run)
+      return {
+        id, session, project: folder.id, title, folder: folder.label,
+        liveRun: () => {
+          const current = getRun(db, id)
+          const target = current && targetOf(current, true, includeCopilot)
+          if (!current || !target || cardId(current) !== session ||
+              !selected(deps, target, current, true, includeDone)) return
+          return current
+        },
+        liveState: (current: Run) => {
+          if (searchTitle(current, line) !== title) return
+          return mobileState(current, boardWaitingReason(current, openPendingKinds(db, [id]).get(id) ?? []))
+        },
+      }
+    }).sort((a, b) => a.session < b.session ? -1 : a.session > b.session ? 1 : 0)
+    const scope = mobileSearchScope(sessions)
+    const cached = { runs, members, grant, project, scope }
+    if (project === undefined) global = cached
+    else selectedProject = cached
+    return scope
   }
 }
 
@@ -874,12 +940,14 @@ function workStartScope(deps: MobileDeps, choicesNow: ReturnType<typeof startCho
 const completionSession = /^[^:\s]{1,80}:[A-Za-z0-9_-]{43}$/
 const tokenShape = /^[A-Za-z0-9_-]{43}$/
 
-// Only issue a token when the actual transcript tail contains the run's latest
-// final answer. The event tail and lifecycle revision also fence a subsequent turn.
+const unreadResult = (run: Run) => run.hasOutput && !run.outputSeenAt && !isActive(run.status)
+const resultFence = `r.done_revision AS lifecycle,
+    (SELECT max(e.seq) FROM events e WHERE e.run_id = r.id) AS tail`
+
+// Acknowledgement rechecks the persisted answer, event tail and lifecycle revision.
 function resultStamp(deps: MobileDeps, run: Run) {
-  if (!run.hasOutput || run.outputSeenAt || isActive(run.status)) return
-  return stmt(deps.db, `SELECT m.seq, r.done_revision AS lifecycle,
-    (SELECT max(e.seq) FROM events e WHERE e.run_id = r.id) AS tail
+  if (!unreadResult(run)) return
+  return stmt(deps.db, `SELECT m.seq, ${resultFence}
     FROM runs r JOIN events m ON m.run_id = r.id AND m.seq = (
       SELECT seq FROM events WHERE run_id = r.id AND type = 'message' ORDER BY seq DESC LIMIT 1
     )
@@ -925,26 +993,28 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
   retireInactiveDeliveries(deps.db)
   // The grant's revision changes on consent changes. The connection nonce also fences a previous host or pairing.
   const connection = randomUUID()
-  const transcriptRead = transcriptWindow()
+  const excerpts = transcriptWindow()
   // The phone sends includeDone on reads only. Bind message access to the completed
   // thread it actually viewed on this connection, including the mark and grant revision.
   let completedThread: CompletedThread | undefined
   let seenOffer: { session: string; token: string } | undefined
-  const seenProof = (run: Run, stamp: NonNullable<ReturnType<typeof resultStamp>>) =>
-    digest([connection, deps.controlRevision?.(), cardId(run), stamp.seq, stamp.lifecycle, stamp.tail])
-  const transcript: typeof transcriptRead = (db, run, revision, page, raw) => {
-    seenOffer = undefined
-    const stamp = raw.trackResultSeen === true && deps.extended?.() === true && deps.interactive?.() === true ? resultStamp(deps, run) : undefined
-    if (!stamp) return transcriptRead(db, run, revision, page, raw)
-    const token = seenProof(run, stamp)
-    // Reserve the wire space ahead of clipping the window and its ticket badge.
-    const result = transcriptRead(db, run, revision, { ...page, resultSeenToken: token as string | undefined }, raw)
-    if ('lastMessage' in result && result.lastMessage === String(stamp.seq)) {
-      seenOffer = { session: page.session, token }
+  const seenProof = (session: string, revision: number | undefined, seq: number,
+    fence: NonNullable<ReturnType<typeof resultStamp>>) =>
+    digest([connection, revision, session, seq, fence.lifecycle, fence.tail])
+  const transcript: typeof excerpts = {
+    clear: excerpts.clear,
+    read(db, run, revision, page, raw) {
+      const track = raw.trackResultSeen === true && deps.extended?.() === true && deps.interactive?.() === true && unreadResult(run)
+      const result = excerpts.read(db, run, revision, page, raw, track ? seq => {
+        // The last message's eligibility comes from its cached decode. Only the
+        // lifecycle and log position can change without a new message.
+        const fence = stmt(db, `SELECT ${resultFence} FROM runs r WHERE r.id = ?`).get(run.id)
+        return fence && seenProof(page.session, revision, seq, fence)
+      } : undefined)
+      const token = 'resultSeenToken' in result ? result.resultSeenToken : undefined
+      seenOffer = token ? { session: page.session, token } : undefined
       return result
-    }
-    if ('resultSeenToken' in result) delete result.resultSeenToken
-    return result
+    },
   }
   let copilotOffer: { revision?: number } | undefined
   const copilotAvailable = () => active() && copilotEnabled(deps)
@@ -987,10 +1057,15 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
   }
   const legacy = boards(false)
   const withCopilot = boards(true)
-  let searchView: { runs: DisplayRun[]; scope: MobileSearchScope; revision?: number; includeCopilot: boolean } | undefined
+  const searchView = mobileSearchView(scoped, display)
+  const search = mobileSearch(deps.db)
   const work = mobileWork(scoped, active, cardId, () => workStartScope(deps, legacy.choicesNow), day)
   return async (sender: string, raw: unknown) => {
-    if (!active() || sender !== peer || !isRecord(raw)) return denied
+    if (sender !== peer || !isRecord(raw)) return denied
+    if (!active()) {
+      search.cancel()
+      return denied
+    }
     const { action, session, id } = raw
     if (typeof action === 'string' && action.startsWith('work')) {
       if (action === 'work' && raw.includeCopilot === true) {
@@ -1009,30 +1084,26 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
         (!completion || typeof session !== 'string' || !completionSession.test(session) || Object.keys(raw).length !== 2)) return denied
     if (action === 'search' || action === 'explore') {
       if (!exploreRequest(raw) || (action === 'search' ? session !== undefined : typeof session !== 'string')) return denied
-      if (!deps.interactive?.()) return exploreLocked
+      if (!deps.interactive?.()) {
+        search.cancel()
+        return exploreLocked
+      }
       if (!active()) return denied
       let response
-      let scope: MobileSearchScope | undefined
       // Search can be the first read after reconnecting on Plan or Agents.
       if (action === 'search' && raw.includeCopilot === true && copilotAvailable()) {
         copilotOffer = { revision: deps.controlRevision?.() }
       }
       const includeCopilot = copilotHome()
       if (action === 'search') {
-        const { runs } = display(!!completion, includeCopilot)
         const revision = deps.controlRevision?.()
-        if (searchView?.runs !== runs || searchView.revision !== revision || searchView.includeCopilot !== includeCopilot) {
-          searchView = { runs, scope: searchScope(scoped, display, runs, connection, !!completion, includeCopilot, active),
-            revision, includeCopilot }
-        }
-        scope = searchView.scope
-        response = mobileSearch(deps, scope.sessions, raw, scope.grant)
-        // A result may have been prepared by a worker before a run lost access.
-        if ('explore' in response && typeof response.explore === 'string') {
-          const { items = [] } = JSON.parse(response.explore) as { items?: { session?: string }[] }
-          const matched = new Set(items.flatMap(({ session }) => session === undefined ? [] : [session]))
-          for (const session of matched) if (!scope.canRead(session)) return { status: 'stale' }
-        }
+        response = search.read(raw, project => {
+          const view = searchView(!!completion, includeCopilot, project)
+          const current = () => active() && !!deps.interactive?.() && deps.controlRevision?.() === revision &&
+            (!completion || !!deps.saveSessionDone) && copilotHome() === includeCopilot &&
+            searchView(!!completion, includeCopilot, project) === view
+          return { view, current }
+        })
       } else {
         const card = session as string
         const run = getRun(deps.db, card.split(':')[0]!)
@@ -1043,7 +1114,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       }
       if (!active()) return denied
       if (!deps.interactive?.()) return exploreLocked
-      return scope && response.status === 'ok' && !scope.current() ? { status: 'stale' } : response
+      return response
     }
     const requestsCopilot = raw.includeCopilot === true && copilotAvailable()
     if (session === undefined) {
@@ -1070,7 +1141,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
         const target = run && targetOf(run, true, copilotHome())
         if (!run || !target || cardId(run) !== session || !selected(scoped, target, run, true, true)) return false
         const stamp = resultStamp(deps, run)
-        return !!stamp && seenProof(run, stamp) === generation && markOutputSeen(deps.db, run.id)
+        return !!stamp && seenProof(session, deps.controlRevision?.(), Number(stamp.seq), stamp) === generation && markOutputSeen(deps.db, run.id)
       })
       if (!seen) return { status: 'stale' }
       seenOffer = undefined
@@ -1092,6 +1163,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run) : undefined
     const threadCompletion = completion && completionMark && run ? completion(run, completionMark) : undefined
     if (!target || !run || cardId(run) !== session || !selected(threadDeps, target, run, true, threadCompletion?.done)) {
+      if (action === 'read') excerpts.clear()
       return doneOffer ? { status: 'stale' } : unavailable
     }
     if (action === 'sessionDoneOptions' && completion && threadCompletion) {

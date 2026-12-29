@@ -11,7 +11,7 @@ import type { CliProvider, OrbitBridge } from '../../shared/types'
 import { severityOf } from '../../shared/usage'
 import type { ProviderUsage, UsageWindow } from '../../shared/usage'
 import { AgentStatus } from '../AgentActions'
-import { ChromeLine } from './ChromeSettings'
+import { ChromeLine, type ChromeSetup } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { ModelsSettings } from './ModelsSettings'
@@ -47,8 +47,9 @@ const RESET_TICK_MS = 60_000
 export function ProvidersSettings({
   settings,
   chrome,
-  remoteControl,
+  remoteControl, onChromeSetup,
 }: {
+  onChromeSetup?: ChromeSetup
   settings: OrbitBridge['settings']
   chrome: OrbitBridge['chrome']
   remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
@@ -114,7 +115,7 @@ export function ProvidersSettings({
               now={now}
               onShow={(show) => setShown(p, show)}
             >
-              {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
+              {isChromeProvider(p) && <ChromeLine onSetup={onChromeSetup} provider={p} settings={settings} installed={chromeInstalled} />}
               {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
               <ModelsSettings provider={p} />
             </Provider>

@@ -626,8 +626,9 @@ describe('Claude history', () => {
   it("claude history: a merged line's turn opens with every reply's shell commands, its words after them", async () => {
     const ctx = (command: string) => `<bash-input>${command}</bash-input><bash-stdout>out</bash-stdout><bash-stderr></bash-stderr>`
     const [first, second] = [`${ctx('ls')}\n\nLook at these`, `${ctx('pwd')}\n\nand this`]
-    trustOrbitPosters([orbitPoster(ORBIT_PID, [first, second])])
-    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: orbit('', '2026-12-01T10:01:00.000Z', { members: [first, second] }) + '\n' } })
+    const rename = renameRequestText('Catalog updates')
+    trustOrbitPosters([orbitPoster(ORBIT_PID, [first, rename, second])])
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: orbit('', '2026-12-01T10:01:00.000Z', { members: [first, rename, second] }) + '\n' } })
     const history = await adapter.readHistory(SESSIONS.tools)
     expect(history?.turns.map((t) => t.userText)).toEqual([`${ctx('ls')}\n${ctx('pwd')}\n\nLook at these\n\nand this`])
   })

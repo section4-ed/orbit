@@ -2,6 +2,7 @@ import { watch as fsWatch } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
+import { sessionCardKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { RECENT_MS } from '../../shared/outside'
 import type { Housekeeper } from '../housekeeping'
@@ -11,6 +12,7 @@ import { assessWaiting, type TurnAssessment } from '../housekeeping/waiting'
 import { rolloutTurnMarker } from '../providers/codex/rollout'
 import { isCompressedRecord, recordRevision } from './thread/tail'
 import { refsOfSessions } from '../store/runs'
+import { standalonePin } from '../store/board'
 import { stmt, transaction } from '../store/sqlite'
 import type { SessionRef } from '../store/scans'
 import {
@@ -141,7 +143,7 @@ export interface WatcherDeps {
   /** Runs one housekeeping call in the shared model-call slots (HousekeeperJobs.limited). Default: unlimited. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
   /** New rows landed, or a tracked session moved (told as soon as its record was read). */
-  onChange: (outsideIds?: string[], sourcesChanged?: boolean) => void
+  onChange: (outsideIds?: string[], sourcesChanged?: boolean, cardKeys?: string[]) => void
   /**
    * What rows carry from their records changed, saying which: a session's Linear tickets (a new one, or a state) or
    * its cost (more tokens used, a record replaced or forgotten, or read through). Told once per scan pass however many
@@ -511,6 +513,14 @@ export class SessionWatcher {
     // in a fixed order: app states, then archived removals, then each source's listing in source order.
     const reads = await Promise.all(sources.map((source) => this.readSource(source, recordLookups, source.provider === 'claude' ? files : undefined)))
     if (this.disposed) return 0
+    // Capture the stored pin's resolved key before app state, archive removal or listing can change its parent.
+    const priorPins = new Map<string, string>()
+    const rememberPin = (provider: Provider, nativeRef: string) => {
+      const key = sessionCardKey(provider, nativeRef)
+      if (priorPins.has(key)) return
+      const pin = standalonePin(this.db, key)
+      if (pin !== undefined) priorPins.set(key, pin)
+    }
     // Each source's app state moves the board too (focused, waiting on Chad); its listing read titles and flags from it.
     const updated: SessionRef[] = []
     for (const { source, appState } of reads) {
@@ -520,7 +530,7 @@ export class SessionWatcher {
       }
       this.missingAppState.delete(source.provider)
       const refs: string[] = []
-      setAppStates(this.db, source.provider, appState, refs)
+      setAppStates(this.db, source.provider, appState, refs, ref => rememberPin(source.provider, ref))
       for (const nativeRef of refs) updated.push({ provider: source.provider, nativeRef })
     }
     for (const { source, archive } of reads) {
@@ -528,7 +538,10 @@ export class SessionWatcher {
       const { provider } = source
       const { page, confirmed } = archive
       if (!page) {
-        for (const ref of confirmed) removed += this.removeNew(provider, ref)
+        for (const ref of confirmed) {
+          rememberPin(provider, ref)
+          removed += this.removeNew(provider, ref)
+        }
         continue
       }
       const next = page.at(-1)!.native_ref
@@ -538,7 +551,9 @@ export class SessionWatcher {
         const remove = stmt(this.db, "DELETE FROM external_sessions WHERE id = ? AND provider = ? AND native_ref = ? AND state = 'new'")
         let count = 0
         for (const { id, native_ref } of page) {
-          if (confirmed.has(native_ref)) count += Number(remove.run(id, provider, native_ref).changes)
+          if (!confirmed.has(native_ref)) continue
+          rememberPin(provider, native_ref)
+          count += Number(remove.run(id, provider, native_ref).changes)
         }
         setSetting(this.db, archiveCursorKey(provider), next)
         return count
@@ -579,10 +594,13 @@ export class SessionWatcher {
               const reason = exclusionReason(s, orbitRefs, roots)
               if (s.provider === 'codex' && (!reason || reason === 'orbit run')) relistedCodex.add(s.nativeRef)
               if (reason) {
-                if (reason === 'orbit run' && touchFiled(this.db, s)) updated.push(s)
+                if (reason === 'orbit run') {
+                  if (s.parentRef) rememberPin(s.provider, s.nativeRef)
+                  if (touchFiled(this.db, s)) updated.push(s)
+                }
                 removed += this.removeNew(s.provider, s.nativeRef)
               } else {
-                const row = upsertExternalSession(this.db, s)
+                const row = upsertExternalSession(this.db, s, () => rememberPin(s.provider, s.nativeRef))
                 if (row.created) created++
                 if (row.parentChanged) updated.push(s)
               }
@@ -608,7 +626,9 @@ export class SessionWatcher {
     }
     // A session listed for the first time this scan had no row when the app states were applied above: they are applied
     // again, so it starts with what its app says (waiting on Chad, focused) rather than a scan later.
-    if (created > 0) for (const { source, appState } of reads) if (appState) setAppStates(this.db, source.provider, appState)
+    if (created > 0) for (const { source, appState } of reads) {
+      if (appState) setAppStates(this.db, source.provider, appState, undefined, ref => rememberPin(source.provider, ref))
+    }
     // After the listings, so a session listed for the first time this scan is one Orbit lists. Told once for the scan:
     // a first read of a whole log can name dozens of sessions at once.
     const titled = reads.flatMap((read) => this.observeAppTitles(read))
@@ -616,12 +636,21 @@ export class SessionWatcher {
     if (titled.length > 0) this.deps.onTitleChange?.(titled, titleRows)
     const { runs, outside } = refsOfSessions(this.db, updated)
     if (runs.size) this.deps.onRunChange?.([...runs])
+    const cardKeys: string[] = []
+    for (const [key, before] of priorPins) {
+      const after = standalonePin(this.db, key)
+      if (after !== undefined && after !== before) cardKeys.push(key)
+    }
+    const pinChanges = cardKeys.length ? cardKeys : undefined
     // New and removed parents can change links on either list. Bulk removal returns only a count.
-    if (created || removed) this.deps.onChange()
-    else if (updated.length || titled.length) {
+    if (created || removed) {
+      if (pinChanges) this.deps.onChange(undefined, undefined, pinChanges)
+      else this.deps.onChange()
+    } else if (updated.length || titled.length) {
       for (const id of titleRows.outside) outside.add(id)
       // Desktop attachment and title changes can also change a todo's source link.
-      this.deps.onChange([...outside], true)
+      if (pinChanges) this.deps.onChange([...outside], true, pinChanges)
+      else this.deps.onChange([...outside], true)
     }
     // Each source's app state, by native ref, so a queued turn ending carries the app's summary of the latest turn.
     const appStates = new Map(reads.flatMap(({ source, appState }) => (appState ? [[source.provider, appState] as const] : [])))

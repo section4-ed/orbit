@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { childPinCardKey, childPinKey, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
+import { patchOrder } from '../../shared/ordered'
 import type { BoardGroup, BoardLayout, Provider } from '../../shared/types'
 import { afterCommit, stmt, transaction } from './sqlite'
 
 // A read token expires after any committed arrangement change, even if the board later looks identical.
-const revisions = new WeakMap<DatabaseSync, string>()
+type Rekey = { keys: string[]; groups: string[] }
+const revisions = new WeakMap<DatabaseSync, { token: string; rekeys: Map<string, Rekey> }>()
 
 export function boardRevision(db: DatabaseSync): string {
   let revision = revisions.get(db)
-  if (!revision) revisions.set(db, revision = randomUUID())
-  return revision
+  if (!revision) revisions.set(db, revision = { token: randomUUID(), rekeys: new Map() })
+  return revision.token
 }
 
 function writeBoard<T>(db: DatabaseSync, write: () => T): T {
@@ -21,11 +23,25 @@ function writeBoard<T>(db: DatabaseSync, write: () => T): T {
   })
 }
 
+function movedLayout(db: DatabaseSync, move: Rekey) {
+  afterCommit(db, () => {
+    const revision = revisions.get(db)
+    if (!revision) return
+    revision.rekeys.set(revision.token, move)
+    revision.token = randomUUID()
+    if (revision.rekeys.size > 64) revision.rekeys.delete(revision.rekeys.keys().next().value!)
+  })
+}
+
+type Pin = { key: string; position: number | null }
+const pinRows = 'SELECT card_key AS key, pin_position AS position FROM board_cards WHERE pinned_at IS NOT NULL'
+const pinOrder = (a: Pin, b: Pin) => a.position === b.position ? Buffer.compare(Buffer.from(a.key), Buffer.from(b.key))
+  : a.position === null ? -1 : b.position === null ? 1 : a.position - b.position
+
 // A scan can discover a parent long after the card was pinned. Resolve the
 // tab on read, retaining the original storage key for reordering older pins.
 export function pinnedKeys(db: DatabaseSync): Map<string, string> {
-  const rows = stmt(db, 'SELECT card_key AS key FROM board_cards WHERE pinned_at IS NOT NULL ORDER BY pin_position, card_key')
-    .all() as { key: string }[]
+  const rows = stmt(db, `${pinRows} ORDER BY pin_position, card_key`).all() as Pin[]
   const keys = new Set(rows.map(({ key }) => key))
   const pins = new Map<string, string>()
   for (const key of keys) {
@@ -44,6 +60,162 @@ export function boardLayout(db: DatabaseSync, pins = pinnedKeys(db)): BoardLayou
      JOIN board_groups g ON g.id = c.group_id WHERE g.dissolved_at IS NULL`,
   ).all() as { key: string; groupId: string }[]
   return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), pinned: [...pins.keys()] }
+}
+
+/** Keep the keyed layout current even when the main-process menu is the only reader. */
+export function boardLayoutReader(db: DatabaseSync) {
+  let layout: BoardLayout | undefined
+  let token: string | undefined
+  let revision = 0
+  let ordered: Pin[] = []
+  let members: BoardLayout['groupOf'] = {}
+  const groups = new Map<string, { group: BoardGroup; position: number }>()
+  const pins = new Map<string, Pin>()
+  const resolved = new Map<string, string>()
+  const visiblePins = new Set<string>()
+  const dirty = new Set<string>()
+  const changes = new Map<number, Set<string>>()
+
+  function resolve(key: string) {
+    const before = resolved.get(key)
+    const after = pins.has(key) && !(isSessionCardKey(key) && pins.has(childPinKey(key))) ? pinKey(db, key) : undefined
+    if (before === after) return false
+    if (before !== undefined) visiblePins.delete(before)
+    if (after === undefined) resolved.delete(key)
+    else {
+      resolved.set(key, after)
+      visiblePins.add(after)
+    }
+    return true
+  }
+
+  function sync() {
+    const current = boardRevision(db)
+    const rekeys = revisions.get(db)!.rekeys
+    if (token === undefined || (token !== current && !rekeys.has(token))) {
+      ordered = stmt(db, `${pinRows} ORDER BY pin_position, card_key`).all() as Pin[]
+      pins.clear()
+      resolved.clear()
+      visiblePins.clear()
+      for (const pin of ordered) pins.set(pin.key, pin)
+      for (const pin of ordered) resolve(pin.key)
+      const full = boardLayout(db, new Map())
+      members = full.groupOf
+      groups.clear()
+      full.groups.forEach((group, position) => groups.set(group.id, { group, position }))
+      token = current
+      dirty.clear()
+      changes.clear()
+      revision++
+      layout = undefined
+      return
+    }
+    if (token === current && !dirty.size) return
+    const keys = new Set<string>()
+    const affectedGroups = new Set<string>()
+    // The journal contains only rekeys after the latest general layout write.
+    let collect = false
+    for (const [prior, move] of token === current ? [] : rekeys) {
+      if (prior === token) collect = true
+      if (!collect) continue
+      for (const key of move.keys) keys.add(key)
+      for (const id of move.groups) affectedGroups.add(id)
+    }
+
+    let changed = false
+    const removed = new Set<Pin>()
+    const added: Pin[] = []
+    for (const key of keys) {
+      const before = pins.get(key)
+      const after = stmt(db, `${pinRows} AND card_key = ?`).get(key) as Pin | undefined
+      if (Boolean(before) !== Boolean(after) || before?.position !== after?.position) {
+        if (before) removed.add(before)
+        if (after) {
+          pins.set(key, after)
+          added.push(after)
+        } else pins.delete(key)
+        changed = true
+      }
+      dirty.add(key)
+    }
+    ordered = patchOrder(ordered, removed, added, pinOrder)
+    for (const key of dirty) {
+      if (!resolve(key)) continue
+      keys.add(key)
+      changed = true
+    }
+    dirty.clear()
+
+    if (affectedGroups.size) {
+      for (const id of affectedGroups) {
+        if (!isLiveGroup(db, id) && groups.delete(id)) changed = true
+      }
+      for (const key of keys) {
+        const id = groupOf(db, key)
+        const group = id !== null && groups.has(id) ? id : undefined
+        if (group === members[key]) continue
+        if (group === undefined) delete members[key]
+        else members[key] = group
+        changed = true
+      }
+    }
+    token = current
+    if (changed) {
+      layout = undefined
+      changes.set(revision++, keys)
+      if (changes.size > 64) changes.delete(changes.keys().next().value!)
+    }
+  }
+
+  return {
+    invalidate() { token = undefined },
+    reconsider(key: string) {
+      if (resolved.has(key)) dirty.add(key)
+    },
+    read() {
+      sync()
+      // Only full-layout consumers need the ordered pins and a detached snapshot of membership.
+      return layout ??= {
+        groups: [...groups.values()].map(({ group }) => group),
+        groupOf: { ...members },
+        pinned: ordered.flatMap(({ key }) => resolved.get(key) ?? []),
+      }
+    },
+    changesSince(previous?: number) {
+      sync()
+      let keys: Set<string> | undefined
+      if (previous !== undefined && (previous === revision || changes.has(previous))) {
+        keys = new Set()
+        for (let i = previous; i < revision; i++) {
+          for (const key of changes.get(i)!) keys.add(key)
+        }
+      }
+      return { revision, keys }
+    },
+    forCards(keys: Iterable<string>): BoardLayout {
+      const selected = new Map<string, { group: BoardGroup; position: number }>()
+      const groupOf: BoardLayout['groupOf'] = {}
+      const pinned = new Set<string>()
+      for (const key of keys) {
+        if (visiblePins.has(key)) pinned.add(key)
+        const child = childPinKey(key)
+        if (visiblePins.has(child)) pinned.add(child)
+        const id = members[key]
+        const group = id && groups.get(id)
+        if (group) {
+          selected.set(id, group)
+          groupOf[key] = id
+          const groupKey = groupCardKey(id)
+          if (visiblePins.has(groupKey)) pinned.add(groupKey)
+        }
+      }
+      return {
+        groups: [...selected.values()].sort((a, b) => a.position - b.position).map(({ group }) => group),
+        groupOf, pinned: [...pinned],
+      }
+    },
+    groupPosition: (id: string) => groups.get(id)?.position ?? -1,
+  }
 }
 
 /**
@@ -81,6 +253,11 @@ const groupOf = (db: DatabaseSync, key: string): string | null =>
 
 const isPinned = (db: DatabaseSync, key: string): boolean =>
   stmt(db, 'SELECT 1 FROM board_cards WHERE card_key = ? AND pinned_at IS NOT NULL').get(key) !== undefined
+
+/** The exposed key of a stored standalone pin that has no explicit child pin. */
+export function standalonePin(db: DatabaseSync, key: string): string | undefined {
+  if (isPinned(db, key) && !isPinned(db, childPinKey(key))) return pinKey(db, key)
+}
 
 export function pinnedOnBoard(db: DatabaseSync, key: string): boolean {
   const group = groupOf(db, key)
@@ -297,21 +474,56 @@ export function movePin(db: DatabaseSync, cardKey: string, beforeCardKey: string
  * to the group (settle). Returns whether the old key held anything to move.
  */
 export function rekeyCard(db: DatabaseSync, from: string, to: string, now = Date.now()): boolean {
-  if (from === to) return false
-  return writeBoard(db, () => {
+  return !!rekeyCardLayout(db, from, to, now)
+}
+
+export function rekeyCardLayout(db: DatabaseSync, from: string, to: string, now = Date.now()): { dissolvedGroups: string[] } | undefined {
+  if (from === to) return
+  return transaction(db, () => {
     // Direct child pins have no group. As with card pins, the old key's pin and position win if both exist.
     const childMoved = stmt(db, 'UPDATE OR REPLACE board_cards SET card_key = ? WHERE card_key = ?').run(childPinKey(to), childPinKey(from)).changes
     const old = stmt(db, 'SELECT group_id, pinned_at, pin_position FROM board_cards WHERE card_key = ?').get(from) as
       | { group_id: string | null; pinned_at: number | null; pin_position: number | null }
       | undefined
-    if (!old) return Number(childMoved) > 0
+    if (!old && !childMoved) return
+    const keys = [from, to, childPinKey(from), childPinKey(to)]
+    const dissolvedGroups: string[] = []
+    if (!old) {
+      movedLayout(db, { keys, groups: [] })
+      return { dissolvedGroups }
+    }
+    const groups = [...new Set([old.group_id, groupOf(db, to)].filter(id => id !== null))]
     stmt(db, 'DELETE FROM board_cards WHERE card_key = ?').run(from)
-    if (old.group_id !== null) move(db, to, old.group_id, now)
+    if (old.group_id !== null) {
+      setGroup(db, to, old.group_id)
+      // Both keys may have belonged to the same group. A dissolved group
+      // can leave one unpinned member to remove from storage.
+      for (const id of groups) {
+        if (memberCount(db, id) >= 2) continue
+        const member = stmt(db, 'SELECT card_key FROM board_cards WHERE group_id = ?').get(id)
+        if (member) keys.push(String(member.card_key))
+        dissolve(db, id, now)
+        dissolvedGroups.push(id)
+      }
+    }
     if (old.pinned_at !== null) setPin(db, to, old.pinned_at, old.pin_position)
-    // Both keys in one group leave it one card short.
-    if (old.group_id !== null) dissolveIfUnderTwo(db, old.group_id, now)
-    // A pin landing on a member, or a member landing on a pin, goes to its group as a joining card's does.
-    settle(db)
-    return true
+    // Only the destination can have become both grouped and pinned. Transfer its pin as settle does.
+    const group = groupOf(db, to)
+    if (group !== null) {
+      const groupKey = groupCardKey(group)
+      keys.push(groupKey)
+      if (isLiveGroup(db, group) && !isPinned(db, groupKey)) {
+        stmt(db, `INSERT INTO board_cards (card_key, pinned_at, pin_position)
+          SELECT ?, pinned_at, pin_position FROM board_cards WHERE card_key = ? AND pinned_at IS NOT NULL
+          ON CONFLICT(card_key) DO UPDATE SET pinned_at = excluded.pinned_at, pin_position = excluded.pin_position`).run(groupKey, to)
+      }
+      unpin(db, to)
+    }
+    for (const id of groups) keys.push(groupCardKey(id))
+    for (const key of keys) {
+      stmt(db, 'DELETE FROM board_cards WHERE card_key = ? AND group_id IS NULL AND pinned_at IS NULL').run(key)
+    }
+    movedLayout(db, { keys: [...new Set(keys)], groups })
+    return { dissolvedGroups }
   })
 }

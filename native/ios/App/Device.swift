@@ -743,7 +743,7 @@ struct StartSubmission {
     // Only legacy search needs cards. Keep its unfiltered pages separate from
     // Home so searching from Pinned never changes the board or its scroll anchor.
     func searchPage(_ id: UUID, after page: HomePage?, refresh: Bool = false) async throws -> HomePage {
-        guard searchID == id, threadID == nil, online, let phone = session.phone else { throw PilotError.inactive }
+        guard searchID == id, threadID == nil, online, !recovering, let phone = session.phone else { throw PilotError.inactive }
         let scope = homeScope
         let previous = page ?? (home?.pinnedOnly == false ? home : nil)
         func batch(_ offset: Int) async throws -> HomePage {
@@ -902,7 +902,11 @@ struct StartSubmission {
         }
         if showsHome && !homeAlreadyRead {
             try await readHome(via: phone)
-        } else if !showsHome && probeHidden && searchID == nil {
+        } else if probeHidden && searchID != nil {
+            // Search cursors belong to the previous connection. Verify access before
+            // the visible search restarts with its current query on the new grant.
+            _ = try await readHomeBatch(at: 0, via: phone, pinnedOnly: false, scope: homeScope, trackBoard: false)
+        } else if !showsHome && probeHidden {
             let scope = homeScope
             // Reuse the recovery read when the day becomes visible. Detail
             // screens must verify their own endpoint within the retry budget.
@@ -1497,7 +1501,9 @@ struct StartSubmission {
                 return true
                 #endif
             }
-            for delay in [Duration.milliseconds(250), .seconds(1), .seconds(2)] {
+            // The Mac helper first restarts after five seconds. Keep three attempts,
+            // with the final one after that restart even for immediate failures.
+            for delay in [Duration.milliseconds(250), .seconds(1), .seconds(5)] {
                 do {
                     try await recoverySleep(delay)
                     guard current() else { return }

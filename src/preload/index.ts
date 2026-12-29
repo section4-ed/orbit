@@ -36,7 +36,7 @@ const orbit: OrbitBridge = {
   plugins: {
     catalog: (check, privateKey) => ipcRenderer.invoke('orbit:plugins:catalog', check, privateKey),
     preview: (key, version) => ipcRenderer.invoke('orbit:plugins:preview', key, version),
-    list: () => ipcRenderer.invoke('orbit:plugins:list'),
+    list: keys => ipcRenderer.invoke('orbit:plugins:list', keys),
     inspectRelease: (url, id, useCli) => ipcRenderer.invoke('orbit:plugins:inspect', url, id, useCli),
     cancel: () => ipcRenderer.invoke('orbit:plugins:cancel'),
     reviewInstalled: (id) => ipcRenderer.invoke('orbit:plugins:reviewInstalled', id),

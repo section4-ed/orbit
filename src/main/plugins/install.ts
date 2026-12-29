@@ -69,9 +69,9 @@ export class PluginInstaller {
     })
   }
 
-  async list(): Promise<InstalledPlugin[]> {
+  async list(keys?: readonly string[]): Promise<InstalledPlugin[]> {
     await this.ready()
-    return this.displays()
+    return this.displays(keys)
   }
 
   cancel(context: object): void {
@@ -279,7 +279,7 @@ export class PluginInstaller {
     this.checkCurrent(current)
     if (!row.active.manifest.grants && !row.approval) throw new Error('This plugin does not request connector access')
     this.save({ ...row, approval: { kind: 'revoked' } }, row)
-    return this.afterChange(row.active.source)
+    return this.afterChange(row.active.source, false)
   }
 
   retryTrust(id: string, current: () => boolean): Promise<InstalledPlugin[]> {
@@ -292,7 +292,7 @@ export class PluginInstaller {
       this.checkCurrent(current)
       this.verifySnapshot(id, prior)
       await this.restore(row, current)
-      return this.afterChange(row.active.source)
+      return this.afterChange(row.active.source, false)
     })
   }
 
@@ -304,7 +304,7 @@ export class PluginInstaller {
       this.checkCurrent(current)
       this.verifySnapshot(id, prior)
       this.store.save({ ...row, enabled, working: enabled || row.working })
-      return this.afterChange(row.active.source)
+      return this.afterChange(row.active.source, false)
     })
   }
 
@@ -358,21 +358,21 @@ export class PluginInstaller {
     return view
   }
 
-  private displays(): InstalledPlugin[] {
-    return listInstallations(this.store, row => this.trust.approvalStatus(this.store.db, row))
+  private displays(keys?: readonly string[]): InstalledPlugin[] {
+    return listInstallations(this.store, row => this.trust.approvalStatus(this.store.db, row), keys)
   }
 
-  private afterChange(source: PluginSource): InstalledPlugin[] {
+  private afterChange(source: PluginSource, archivesChanged = true): InstalledPlugin[] {
     try {
       this.changed(source)
     } catch (error) {
       console.warn('[plugins] could not notify views of the installation change', error)
     }
     try {
-      this.store.collect()
+      if (archivesChanged) this.store.collect()
     } catch (error) {
       console.warn('[plugins] could not collect retired archives', error)
     }
-    return this.displays()
+    return this.displays([pluginKey(source)])
   }
 }

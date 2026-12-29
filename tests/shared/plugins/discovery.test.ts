@@ -43,11 +43,14 @@ describe('plugin discovery state', () => {
 
 describe('plugin purpose discovery', () => {
   it.each([
-    ['Open the LINEAR tab', 'tab'],
-    ['Link sessions to Linear issues', 'session-links'],
-    ['Review issue context before sending', 'reviewed-context'],
-  ])('matches %s with no plugins installed', (query, kind) => {
-    expect(rankPluginPurposes(query)[0]).toMatchObject({ kind, source: linear.source, official: true, state: 'available' })
+    ['Open the LINEAR tab', 'tab', 'Open pinned Linear projects and see sessions grouped by issue.'],
+    ['Browse pinned Linear projects', 'tab', 'Open pinned Linear projects and see sessions grouped by issue.'],
+    ['Link sessions to Linear issues', 'session-links', 'Link a session to a Linear issue from Home.'],
+    ['Review issue context before sending', 'reviewed-context', 'Review issue context before sending a new session.'],
+  ])('matches %s with no plugins installed', (query, kind, summary) => {
+    expect(rankPluginPurposes(query)[0]).toMatchObject({
+      kind, summary, source: linear.source, official: true, state: 'available',
+    })
     expect(rankPluginPurposes('nonlinear')).toEqual([])
     expect(rankPluginPurposes('?!')).toEqual([])
   })

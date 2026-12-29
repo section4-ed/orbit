@@ -268,6 +268,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
       // A broad change or a failed read needs a complete snapshot before applying patches again.
       let reading: symbol | undefined
+      let inFlight: Set<string> | undefined
       let full = true
       let linkExpiry = Infinity
       const pending = new Set<string>()
@@ -277,20 +278,25 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         if (count) waiting.splice(0, count).forEach((done) => done(message))
       }
       const defer = () => {
+        if (reading) {
+          if (inFlight) for (const id of inFlight) pending.add(id)
+          else full = true
+        }
         reading = undefined
-        reads.request(load)
+        reads.request(resume)
       }
+      const resume = () => void load([])
       const load = async (ids?: string[], onRead?: (message: string | null) => void) => {
         if (onRead) waiting.push(onRead)
-        if (document.hidden) return defer()
         if (!ids) full = true
         else for (const id of ids) pending.add(id)
+        if (document.hidden) return defer()
         if (reading) return
         const request = Symbol()
         reading = request
         while (live && (full || pending.size)) {
           if (document.hidden) return defer()
-          const changed = full ? undefined : new Set(pending)
+          const changed = inFlight = full ? undefined : new Set(pending)
           const readers = waiting.length
           pending.clear()
           full = false
@@ -310,6 +316,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
             settle(readers, null)
           } catch (err) {
             if (!live || request !== reading) return
+            if (document.hidden) return defer()
             const message = errorMessage(err)
             if (!readers) setRefreshError(message)
             settled(kind)
@@ -380,9 +387,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
       if ((e.kind === 'outside' && (!e.outsideIds || e.sourcesChanged)) || e.kind === 'todos') reads.request(loadTodos)
       // A group's counts change with its todos, and its Home group (Open on Home) with the board.
-      if (e.kind === 'todos' || e.kind === 'board') reads.request(loadTaskGroups)
+      if (e.kind === 'todos' || e.kind === 'board' ||
+        (e.kind === 'sessions' && e.cardKeys?.some(key => key.startsWith('group:')))) reads.request(loadTaskGroups)
       if (e.kind === 'foryou') reads.request(loadForYou)
-      if (e.kind === 'board') reads.request(loadBoard)
+      if (e.kind === 'board' || ((e.kind === 'sessions' || e.kind === 'outside') && e.cardKeys?.length)) reads.request(loadBoard)
     })
     return () => {
       live = false

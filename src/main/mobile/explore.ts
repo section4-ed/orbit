@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { toUSVString } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
@@ -25,14 +25,23 @@ export function exploreRequest(raw: Record<string, unknown>) {
 }
 
 export type MobileState = 'working' | 'needsYou' | 'failed' | 'idle'
-export interface SearchSession {
+interface SearchSession {
   id: string
   session: string
   project: string
   title: string
   folder: string
-  state: MobileState
+  liveRun: () => Run | undefined
+  liveState: (run: Run) => MobileState | undefined
 }
+
+export function mobileSearchScope(sessions: SearchSession[]) {
+  const byID = new Map(sessions.map(entry => [entry.id, entry]))
+  const projects = new Map(sessions.map(entry => [entry.project, entry]))
+  return { key: randomBytes(16).toString('base64url'), sessions, byID, projects, runs: [...byID.keys()] }
+}
+
+type MobileSearchScope = ReturnType<typeof mobileSearchScope>
 
 export function cursor(scope: unknown, ...values: number[]) {
   const data = values.join('.')
@@ -273,131 +282,247 @@ const searchWorkerSource = String.raw`
   })
 `
 
-// Only one job can run at a time. Superseding the view retires both pending work
-// and its cached snippets, even when the next query has only title matches.
-type Scan = { scope: string; stopped: Int32Array; results: Map<number, SearchBatch | null> }
-const scans = new WeakMap<DatabaseSync, Scan>()
-
-export function cancelMobileSearch(db: DatabaseSync) {
-  const scan = scans.get(db)
-  if (!scan) return
-  Atomics.store(scan.stopped, 0, 1)
-  scans.delete(db)
-}
-
-function currentScan(db: DatabaseSync, scope: string): Scan {
-  const prior = scans.get(db)
-  if (prior?.scope === scope) return prior
-  cancelMobileSearch(db)
-  const scan: Scan = { scope, stopped: new Int32Array(new SharedArrayBuffer(4)), results: new Map() }
-  scans.set(db, scan)
-  return scan
-}
-
+// The host shares one batch worker. Each connection owns its own current page
+// and cancels at row boundaries without waiting for the worker to exit.
 let searchWorker: Worker | undefined
-let workerScope: string | undefined
+let workerRuns: string[] | undefined
+let inFlight: Promise<SearchBatch | null> | undefined
 let completeSearch: ((batch: SearchBatch | null) => void) | undefined
 
-function searchBatch(db: DatabaseSync, scan: Scan, before: number, query: string, runs: string[]) {
-  const { scope, results, stopped } = scan
-  const cached = results.get(before)
-  if (cached === null) results.delete(before)
-  if (cached !== undefined) return cached
-  const file = db.location()
-  if (!file) return null
-  if (completeSearch) return
-  const settle = (batch: SearchBatch | null) => {
-    completeSearch = undefined
-    if (scans.get(db) !== scan) return
-    results.set(before, batch)
-    if (results.size > 8) results.delete(results.keys().next().value!)
-  }
+async function searchBatch(file: string, query: string, before: number, runs: string[], stopped: Int32Array) {
+  while (inFlight && !Atomics.load(stopped, 0)) await inFlight
+  if (Atomics.load(stopped, 0)) return null
   try {
     if (!searchWorker) {
       const worker = new Worker(searchWorkerSource, { eval: true, execArgv: [] })
       searchWorker = worker
-      workerScope = undefined
+      workerRuns = undefined
       worker.on('message', (batch: SearchBatch | null) => {
         if (searchWorker === worker) completeSearch?.(batch)
       })
-      const stopped = () => {
+      const exited = () => {
         if (searchWorker !== worker) return
         searchWorker = undefined
+        workerRuns = undefined
         completeSearch?.(null)
       }
-      worker.on('error', stopped)
-      worker.on('exit', stopped)
+      worker.on('error', exited)
+      worker.on('exit', exited)
       worker.unref()
     }
-    completeSearch = settle
-    searchWorker.postMessage({ file, query, before, stopped, runs: scope === workerScope ? undefined : runs })
-    workerScope = scope
+    const batch = new Promise<SearchBatch | null>(resolve => {
+      completeSearch = result => {
+        inFlight = undefined
+        completeSearch = undefined
+        resolve(result)
+      }
+    })
+    inFlight = batch
+    searchWorker.postMessage({ file, query, before, stopped, runs: workerRuns === runs ? undefined : runs })
+    workerRuns = runs
+    return batch
   } catch {
-    completeSearch = undefined
+    workerRuns = undefined
+    completeSearch?.(null)
     return null
   }
 }
 
-// A display snapshot is immutable. Keep only its most recent query, including
-// the membership map used by the main process and the IDs sent to the worker.
-const searches = new WeakMap<SearchSession[], ReturnType<typeof prepareSearch>>()
-
-function prepareSearch(input: SearchSession[], query: string, project: unknown, grant: string) {
-  // Home supplies sessions in stable card order, including across cursor requests.
-  const sessions = project === undefined ? input : input.filter(session => session.project === project)
-  const scope = createHash('sha256').update(JSON.stringify(['authored', grant, query, project,
-    sessions.map(({ session, title, folder }) => [session, title, folder])])).digest('base64url')
-  const projects = new Map(sessions.map(({ project, folder }) => [project, folder]))
+function prepareSearch(view: MobileSearchScope, query: string, project: unknown) {
+  const scope = [view.key, query, project]
   const metadata = [
-    ...(!project ? [...projects].filter(([, folder]) => normalized(folder).includes(query))
-      .map(([project, title]) => ({ id: 'p:' + project, kind: 'project', title, project })) : []),
-    ...sessions.filter(({ title, folder }) => normalized(title).includes(query) || normalized(folder).includes(query))
-      .map(({ session, title, folder, state }) => ({ id: 's:' + session, kind: 'session', session, title, folder, state })),
+    ...(!project ? [...view.projects.values()].filter(({ folder }) => normalized(folder).includes(query))
+      .map(entry => ({ kind: 'project' as const, entry })) : []),
+    ...view.sessions.filter(({ title, folder }) => normalized(title).includes(query) || normalized(folder).includes(query))
+      .map(entry => ({ kind: 'session' as const, entry })),
   ]
-  const byID = new Map(sessions.map(session => [session.id, session]))
-  return { query, project, grant, scope, metadata, byID, runs: [...byID.keys()] }
+  return { view, query, project, scope, metadata }
 }
 
-export function mobileSearch(deps: MobileDeps, sessions: SearchSession[], raw: Record<string, unknown>, grant = '') {
-  const { text, project, generation } = raw
-  if (typeof text !== 'string' || text.length > 256 || text.includes('\0')) return exploreDenied
-  const query = normalized(text.trim())
-  if (!query && !project) return exploreDenied
-  let search = searches.get(sessions)
-  if (!search || search.query !== query || search.project !== project || search.grant !== grant) {
-    search = prepareSearch(sessions, query, project, grant)
-    searches.set(sessions, search)
+type SearchJob = {
+  ceiling: number
+  before: number
+  pending: string
+  stopped?: Int32Array
+  timer?: ReturnType<typeof setTimeout>
+  failed?: true
+}
+
+const searchCancellations = new WeakMap<DatabaseSync, Set<() => void>>()
+const searchLeaseMs = 2_000
+
+export function cancelMobileSearch(db: DatabaseSync) {
+  for (const cancel of searchCancellations.get(db) ?? []) cancel()
+}
+
+export function mobileSearch(db: DatabaseSync) {
+  let search: ReturnType<typeof prepareSearch> | undefined
+  let job: SearchJob | undefined
+  const pages = new Map<number, SearchBatch>()
+
+  function pause(pending: SearchJob) {
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+    if (pending.stopped) Atomics.store(pending.stopped, 0, 1)
+    pending.stopped = undefined
   }
-  const { scope, metadata, byID, runs } = search
-  if (project !== undefined && !runs.length) return unavailable
-  const position = generation === undefined ? [0, 0] : decodeCursor(scope, generation, 2)
-  if (!position) return stale
-  const scan = currentScan(deps.db, scope)
-  const [index, before] = position as [number, number]
-  const hasHistory = query.length > 0 && runs.length > 0
-  if (index < metadata.length) {
+
+  function stopJob() {
+    if (!job) return
+    pause(job)
+    job = undefined
+  }
+
+  function cancel() {
+    stopJob()
+    search = undefined
+    pages.clear()
+    searchCancellations.get(db)?.delete(cancel)
+  }
+
+  function renew(pending: SearchJob) {
+    clearTimeout(pending.timer)
+    // Phone backgrounding closes the client, which has no persistent request
+    // stream. Stop scanning after a missing poll, but keep the last continuation
+    // so an authorized slow client can resume at the last completed batch.
+    pending.timer = setTimeout(() => pause(pending), searchLeaseMs).unref()
+  }
+
+  async function advance(pending: SearchJob, stopped: Int32Array, current: () => boolean, prepared: ReturnType<typeof prepareSearch>) {
+    const file = db.location()
+    let batch: SearchBatch | null = null
+    if (file) {
+      do {
+        batch = await searchBatch(file, prepared.query, pending.before, prepared.view.runs, stopped)
+        if (job !== pending || pending.stopped !== stopped) return
+        if (!current()) {
+          cancel()
+          return
+        }
+        if (!batch?.before || batch.hits.length) break
+        pending.before = batch.before
+      } while (true)
+    }
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+    if (batch) {
+      pages.set(pending.ceiling, batch)
+      if (pages.size > 8) pages.delete(pages.keys().next().value!)
+    } else pending.failed = true
+  }
+
+  function read(raw: Record<string, unknown>, scopeFor: (project?: string) => { view: MobileSearchScope; current: () => boolean }) {
+    const { text, generation } = raw
+    const project = typeof raw.project === 'string' ? raw.project : undefined
+    if (typeof text !== 'string' || text.length > 256 || text.includes('\0')) return exploreDenied
+    const query = normalized(text.trim())
+    if (!query && !project) return exploreDenied
+    if (typeof generation === 'string' && !generation.includes('.') &&
+        (generation !== job?.pending || search?.query !== query || search.project !== project)) return stale
+    const { view, current } = scopeFor(project)
+    if (search && search.project === project && search.view !== view) cancel()
+    const position = generation === undefined ? [0, 0] :
+      job && generation === job.pending && search?.query === query && search.project === project
+        ? [search.metadata.length, job.ceiling]
+        : decodeCursor([view.key, query, project], generation, 2)
+    if (!position) return stale
+    if (!search || search.query !== query || search.project !== project) {
+      cancel()
+      search = prepareSearch(view, query, project)
+    } else if (generation === undefined) {
+      // A refresh retires its pending token. Completed pages are already keyed by the event ceiling.
+      stopJob()
+    }
+    if (!current()) {
+      cancel()
+      return stale
+    }
+    const { scope, metadata } = search
+    const { runs } = view
+    if (project !== undefined && !runs.length) return unavailable
+    const [index, before] = position as [number, number]
+    const hasHistory = query.length > 0 && runs.length > 0
+    const liveRuns = new Map<string, Run | undefined>()
+    const states = new Map<string, MobileState | undefined>()
+    let inaccessible = false
+    function liveRun(entry: SearchSession) {
+      if (!liveRuns.has(entry.id)) liveRuns.set(entry.id, entry.liveRun())
+      const run = liveRuns.get(entry.id)
+      if (!run) inaccessible = true
+      return run
+    }
+    function state(entry: SearchSession) {
+      if (!states.has(entry.id)) {
+        const run = liveRun(entry)
+        states.set(entry.id, run && entry.liveState(run))
+      }
+      const value = states.get(entry.id)
+      if (!value) inaccessible = true
+      return value
+    }
     function* titles() {
       for (let i = index; i < metadata.length; i++) {
-        yield { item: metadata[i]!, next: cursor(scope, i + 1, 0) }
+        const { entry, kind } = metadata[i]!
+        const { session, title, folder, project } = entry
+        const live = kind === 'session' ? state(entry) : undefined
+        if (kind === 'session' ? !live : !liveRun(entry)) return
+        yield {
+          item: kind === 'project' ? { id: 'p:' + project, kind, title: folder, project } :
+            { id: 's:' + session, kind, session, title, folder, state: live },
+          next: cursor(scope, i + 1, 0),
+        }
       }
     }
-    return page(titles(), hasHistory ? cursor(scope, metadata.length, 0) : undefined)
+    if (index < metadata.length) {
+      const response = page(titles(), hasHistory ? cursor(scope, metadata.length, 0) : undefined)
+      if (!inaccessible) return response
+      cancel()
+      return stale
+    }
+    if (!hasHistory) return result({ items: [] })
+    const ceiling = before || Number(stmt(db, 'SELECT max(rowid) AS latest FROM events').get()?.latest ?? 0) + 1
+    const batch = pages.get(ceiling)
+    if (batch === undefined) {
+      if (job?.ceiling !== ceiling) {
+        stopJob()
+        job = { ceiling, before: ceiling, pending: randomBytes(16).toString('base64url') }
+        let active = searchCancellations.get(db)
+        if (!active) searchCancellations.set(db, active = new Set())
+        active.add(cancel)
+      }
+      if (job.failed) {
+        stopJob()
+        return { status: 'failed' }
+      }
+      if (!job.stopped) {
+        const pending = job
+        const stopped = new Int32Array(new SharedArrayBuffer(4))
+        pending.stopped = stopped
+        void advance(pending, stopped, current, search).catch(() => {
+          if (job === pending && job.stopped === stopped) {
+            pause(pending)
+            pending.failed = true
+          }
+        })
+      }
+      renew(job)
+      return result({ items: [], next: job.pending })
+    }
+    const matches = batch.hits.flatMap(hit => {
+      const entry = view.byID.get(hit.run)
+      const live = entry && state(entry)
+      if (!entry || !live) return []
+      return [{
+        item: { id: 'm:' + entry.session + ':' + hit.seq, kind: 'message', session: entry.session, title: entry.title,
+          folder: entry.folder, state: live, snippet: hit.snippet, at: hit.at,
+          anchor: cursor([entry.session, 'history'], hit.seq, hit.end) },
+        next: cursor(scope, metadata.length, hit.rowid),
+      }]
+    })
+    if (!inaccessible) return page(matches, batch.before ? cursor(scope, metadata.length, batch.before) : undefined)
+    cancel()
+    return stale
   }
-  if (!hasHistory) return result({ items: [] })
-  const { db } = deps
-  const ceiling = before || Number(stmt(db, 'SELECT max(rowid) AS latest FROM events').get()?.latest ?? 0) + 1
-  const batch = searchBatch(db, scan, ceiling, query, runs)
-  if (batch === null) return { status: 'failed' }
-  if (!batch) return result({ items: [], next: cursor(scope, metadata.length, ceiling) })
-  const matches = batch.hits.flatMap(hit => {
-    const entry = byID.get(hit.run)
-    if (!entry) return []
-    return [{
-      item: { id: 'm:' + entry.session + ':' + hit.seq, kind: 'message', session: entry.session, title: entry.title,
-        folder: entry.folder, state: entry.state, snippet: hit.snippet, at: hit.at,
-        anchor: cursor([entry.session, 'history'], hit.seq, hit.end) },
-      next: cursor(scope, metadata.length, hit.rowid),
-    }]
-  })
-  return page(matches, batch.before ? cursor(scope, metadata.length, batch.before) : undefined)
+
+  return { read, cancel }
 }

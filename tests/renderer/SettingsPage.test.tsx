@@ -303,6 +303,24 @@ describe('Settings page', () => {
     expect(providers.getByRole('table', { name: 'Supported features' })).toBeVisible()
   })
 
+  it('reuses the selected provider’s Chrome setting without another installation check', async () => {
+    const bridge = createFixtureBridge({
+      agents: { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' },
+      settings: { 'agent.preferred': 'codex', 'codex.chrome': 'off' },
+    })
+    render(<App bridge={bridge} />)
+    await screen.findByRole('tablist', { name: 'Navigation' })
+    const installed = vi.spyOn(bridge.chrome, 'installed').mockResolvedValue(true)
+    await openSettings()
+    fireEvent.click(section('Providers'))
+    const field = screen.getByRole('searchbox', { name: 'Find a feature' })
+    fireEvent.change(field, { target: { value: 'Chrome' } })
+    const evidence = await screen.findByText('Chrome is off in Settings → Providers.')
+    expect(evidence.closest('li')).toHaveTextContent('Setup required')
+    fireEvent.change(field, { target: { value: 'browser control' } })
+    expect(installed).toHaveBeenCalledOnce()
+  })
+
   it('finds features by provider and takes keyboard users to existing setup', async () => {
     const bridge = await start({ 'agent.preferred': 'codex' })
     const list = vi.spyOn(bridge.plugins, 'list')

@@ -66,6 +66,24 @@ function model() {
   }
 }
 
+it('moves a provisional child pin to a covered provider card and keeps unrelated family identity', () => {
+  const { projection, snapshot, patch, layout } = model()
+  const parent = row('parent')
+  const covered = row('covered', { cardKey: 'claude:shared' })
+  const child = row('child', { kind: 'run', cardKey: 'run:child', parentId: parent.id })
+  const unrelated = row('unrelated')
+  snapshot('outside', [parent, covered, unrelated])
+  snapshot('run', [child])
+  layout({ ...EMPTY_LAYOUT, pinned: [childPinKey(child.cardKey), unrelated.cardKey] })
+  const otherFamily = projection.familyOf(unrelated.id)
+  patch('outside', [covered.id], [])
+  patch('run', [child.id], [{ ...child, cardKey: covered.cardKey }])
+  layout({ ...EMPTY_LAYOUT, pinned: [childPinKey(covered.cardKey), unrelated.cardKey] })
+  expect(projection.byCard.get(covered.cardKey)?.id).toBe(child.id)
+  expect(projection.byCard.has(child.cardKey)).toBe(false)
+  expect(projection.familyOf(unrelated.id)).toBe(otherFamily)
+})
+
 it('matches fresh derivation through filing, reparenting, deletion, pins, groups and aged ancestors', () => {
   const { projection, snapshot, patch, layout, clock } = model()
   const external = row('original', { cardKey: 'claude:shared', jobs: [job('before')] })

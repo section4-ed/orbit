@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AGY_ACP_ARGS, GeminiAdapter, NOT_SIGNED_IN, type GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import { agentPath, TOOLLESS_AGENT, TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
 import { GEMINI_PERMISSION_METHOD } from '../../../src/shared/pendingPrompt'
@@ -543,6 +543,106 @@ describe('GeminiAdapter', () => {
       for (const file of files) {
         const t = await autoWrite(ws, writeAt(ws, join(ws, file)))
         expect({ file, asked: asked(t) }).toEqual({ file, asked: true })
+      }
+    })
+
+    it('asks for edits from protected session folders, including aliases and edits in ordinary extra folders', async () => {
+      const base = tempDir('orbit-gemini-roots-')
+      onTestFinished(() => rmSync(base, { recursive: true, force: true }))
+      const home = join(base, 'home')
+      const claude = join(home, '.claude')
+      const repo = join(home, 'project')
+      const git = join(repo, '.git', 'hooks')
+      const worktree = join(repo, '.claude', 'worktrees', 'checkout')
+      const extra = join(base, 'extra')
+      for (const folder of [claude, git, worktree, extra]) mkdirSync(folder, { recursive: true })
+      vi.stubEnv('HOME', home)
+      onTestFinished(() => { vi.unstubAllEnvs() })
+
+      const homeAlias = join(base, 'home-link')
+      const gitAlias = join(base, 'hooks-link')
+      const claudeAlias = join(base, '.claude')
+      symlinkSync(home, homeAlias)
+      symlinkSync(git, gitAlias)
+      symlinkSync(repo, claudeAlias)
+
+      for (const folder of [home, claude, git, homeAlias, gitAlias, claudeAlias]) {
+        const path = join(realpathSync(folder), 'ordinary.txt')
+        const t = await autoWrite(folder, writeAt(folder, path))
+        t.adapter.dispose()
+        expect({ folder, asked: asked(t) }).toEqual({ folder, asked: true })
+      }
+      const elsewhere = await autoWrite(home, writeAt(home, join(extra, 'ordinary.txt')), {}, [extra])
+      elsewhere.adapter.dispose()
+      expect(asked(elsewhere)).toBe(true)
+
+      for (const folder of [repo, worktree]) {
+        const t = await autoWrite(folder, writeAt(folder, join(folder, 'ordinary.txt')))
+        t.adapter.dispose()
+        expect(t.writeAnswers).toEqual([ALLOWED])
+      }
+    })
+
+    it('asks for edits from a protected extra folder while an ordinary workspace edit still goes through', async () => {
+      const base = tempDir('orbit-gemini-extra-roots-')
+      onTestFinished(() => rmSync(base, { recursive: true, force: true }))
+      const ws = join(base, 'workspace')
+      const hooks = join(base, 'other', '.git', 'hooks')
+      mkdirSync(ws)
+      mkdirSync(hooks, { recursive: true })
+      const extra = join(base, 'hooks-link')
+      const protectedAlias = join(base, '.claude')
+      symlinkSync(hooks, extra)
+      symlinkSync(ws, protectedAlias)
+
+      const extras = [extra, protectedAlias]
+      for (const folder of extras) {
+        const t = await autoWrite(ws, writeAt(ws, join(folder, 'ordinary.txt')), {}, extras)
+        t.adapter.dispose()
+        expect({ folder, asked: asked(t) }).toEqual({ folder, asked: true })
+      }
+      const workspaceEdit = await autoWrite(ws, writeAt(ws, join(ws, 'ordinary.txt')), {}, extras)
+      workspaceEdit.adapter.dispose()
+      expect(workspaceEdit.writeAnswers).toEqual([ALLOWED])
+    })
+
+    it('asks for all three agent instruction filenames, including when only the edit input, diff or location names one', async () => {
+      const ws = tempDir('orbit-gemini-instructions-')
+      onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+      const changes: [string, (call: Json, path: string) => void][] = [
+        ['nested/AGENTS.md', (call, path) => void ((call['rawInput'] as Json)['Path'] = path)],
+        ['Claude.md', (call, path) => void (((call['content'] as Json[])[0]!)['path'] = path)],
+        ['gemini.MD', (call, path) => void (call['locations'] = [{ path }])],
+      ]
+      for (const [file, change] of changes) {
+        const fixture = writeTurn(ws, ws, (call) => {
+          call['name'] = 'edit_file'
+          call['rawInput'] = { Path: join(ws, 'hello.txt'), Target: 'a', Replacement: 'b' }
+          change(call, join(ws, file))
+          call['args'] = call['rawInput']
+        })
+        const t = await autoWrite(ws, fixture)
+        t.adapter.dispose()
+        expect({ file, firstCard: t.firstCard, writeAnswers: t.writeAnswers }).toEqual({ file, firstCard: 'edit_file', writeAnswers: [] })
+      }
+    })
+
+    it('asks for instruction files by their written and resolved names', async () => {
+      const ws = tempDir('orbit-gemini-instruction-links-')
+      onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+      const instruction = join(ws, 'AGENTS.md')
+      const notes = join(ws, 'notes.txt')
+      const alias = join(ws, 'instructions.txt')
+      const namedInstruction = join(ws, 'GEMINI.md')
+      writeFileSync(instruction, 'Synthetic instructions')
+      writeFileSync(notes, 'Synthetic notes')
+      symlinkSync(instruction, alias)
+      symlinkSync(notes, namedInstruction)
+
+      for (const path of [alias, namedInstruction]) {
+        const t = await autoWrite(ws, writeAt(ws, path))
+        t.adapter.dispose()
+        expect({ path, asked: asked(t) }).toEqual({ path, asked: true })
       }
     })
 

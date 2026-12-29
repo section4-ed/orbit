@@ -200,13 +200,13 @@ export function outsideRows(
   sessions = listExternalSessions(db, 'new', outsideIds),
 ): OutsideRow[] {
   if (!sessions.length) return []
-  const small = placementOnly || (outsideIds && sessions.length <= 8)
-  const checks = placementOnly ? null : sharedChecks ?? openChecks(db, small ? sessions : undefined)
+  const scoped = placementOnly || outsideIds !== undefined
+  const checks = placementOnly ? null : sharedChecks ?? openChecks(db, scoped ? sessions : undefined)
   const rowByRef = sharedRefs ?? (outsideIds ? parentRows(db, sessions.map(s => s.parentRef && parentKeyOf(s.provider, s.parentRef)), dot) : boardRowsByRef(db))
-  const tickets = small ? null : ticketsBySession(db)
-  const costs = small ? null : costsBySession(db)
-  const git = small ? null : gitProgressByFolder(db)
-  const work = small ? null : workFoldersByRef(db)
+  const tickets = scoped ? null : ticketsBySession(db)
+  const costs = scoped ? null : costsBySession(db)
+  const git = scoped ? null : gitProgressByFolder(db)
+  const work = scoped ? null : workFoldersByRef(db)
   return sessions.map((s) => {
     const at = placementOnly ? null : work ? workFolderIn(work, s.provider, s.nativeRef, s.folder) : workFolderOf(db, s.provider, s.nativeRef, s.folder)
     const { url, resume } = placementOnly ? { url: null, resume: null } : openWays(sources, s)

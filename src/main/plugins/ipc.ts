@@ -14,7 +14,11 @@ export function registerPluginIpc(installer: PluginInstaller, updates: PluginUpd
   trustedHandle('orbit:plugins:catalog', (_event, check, privateKey) => check === true
     ? updates.check(true, privateKey === undefined ? undefined : installationKey(privateKey)) : updates.catalog())
   trustedHandle('orbit:plugins:preview', (_event, id, version) => installer.preview(installationKey(id), version))
-  trustedHandle('orbit:plugins:list', () => installer.list())
+  trustedHandle('orbit:plugins:list', (_event, keys: unknown) => {
+    if (keys === undefined) return installer.list()
+    if (!Array.isArray(keys)) throw new Error('Invalid plugin sources')
+    return installer.list([...new Set(keys.map(installationKey))])
+  })
   trustedHandle('orbit:plugins:inspect', (event, url: unknown, id: unknown, useCli: unknown) =>
     installer.inspect(event.sender, url, id === undefined ? undefined : installationKey(id), captureTrustedRenderer(event), useCli === true),
   )

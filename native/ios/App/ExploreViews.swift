@@ -112,6 +112,9 @@ struct ExploreSearch<Legacy: View>: View {
             } legacy: { legacy() }
         }
         .frame(maxHeight: .infinity)
+        .onChange(of: device.recovering) { _, recovering in
+            if !recovering && device.online { reset() }
+        }
         .task(id: revision) {
             if cursors.count == 1, project == nil {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -164,13 +167,13 @@ struct ExploreSearch<Legacy: View>: View {
         let selectedProject = project?.project
         let searchText = selectedProject == nil ? query : ""
         var cursor = cursors.last ?? nil
-        let current = {
-            self.revision == version && self.loading == request && self.device.online && self.device.threadID == nil
+        let current: @MainActor @Sendable () -> Bool = {
+            self.revision == version && self.loading == request && self.device.online && !self.device.recovering && self.device.threadID == nil
         }
         await read.load(current: current) {
             while current() && !Task.isCancelled {
                 let result = try await device.mobileRead(Request(action: "search", text: searchText,
-                                                                 generation: cursor, project: selectedProject))
+                                                                 generation: cursor, project: selectedProject), current: current)
                 guard result.status == "ok", let json = result.explore else { return result }
                 let page = try JSONDecoder().decode(ExplorePage<ExploreSearchHit>.self, from: Data(json.utf8))
                 guard page.items.isEmpty, let next = page.next else { return result }

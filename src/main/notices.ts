@@ -1,12 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { trimmedText } from '../shared/guards'
 import { errorMessage } from '../shared/errors'
+import { settingsSectionOf } from '../shared/navigate'
+import { parseOrbitUrl, SESSION_ID } from '../shared/orbitLinks'
 
-/**
- * Sessions' notifications (the `orbit` server's notify tool) as macOS shows them: the session's title under the
- * notification's, and a click that opens the session in Orbit.
- */
-
-/** A notification a session asked for: what it says, which session it is from, and the orbit:// link a click opens. */
+/** A desktop notice, with the session as its subtitle and a local route for a click. */
 export interface SessionNotice {
   title: string
   body: string
@@ -68,23 +66,30 @@ export function noticeText(value: unknown, name: string, max: number): string {
 
 /** The part of Electron's Notification Orbit uses, so tests can pass a fake. */
 export interface NativeNotice {
+  readonly id: string
   on(event: 'show' | 'click' | 'close', listener: () => void): unknown
   on(event: 'failed', listener: (event: unknown, error: string) => void): unknown
   show(): void
 }
 
 export interface NoticeDeps {
-  create(options: { title: string; subtitle: string; body: string }): NativeNotice
-  /** Opens the session a link names, as a link from outside Orbit does (DeepLinks.open: logged, never thrown). */
+  create(options: { id: string; title: string; subtitle: string; body: string }): NativeNotice
+  /** macOS notifications still in Notification Center, checked at launch and after batches of deliveries. */
+  history?(): Promise<NativeNotice[]>
+  /** Opens the session, Settings page or window identified by the notice. */
   open(link: string): void
 }
 
-/**
- * The most notifications held at once. macOS may never say a notification left Notification Center (Electron's `close`
- * is not promised), so the oldest are let go past this, and macOS then drops one let go from Notification Center once
- * it is garbage collected (Electron: only getHistory() notifications outlive their object).
- */
-export const HELD_NOTICES = 50
+const ROUTE_ID = /^orbit-notice-v1:[a-f0-9-]{36}:(.*)$/
+
+/** Only local navigation targets go in Notification Center's identifier. */
+function isNoticeRoute(link: string): boolean {
+  if (link !== link.trim()) return false
+  if (link === '' || parseOrbitUrl(link)) return true
+  if (link.startsWith('run:')) return SESSION_ID.test(link.slice(4))
+  const section = settingsSectionOf(link)
+  return section !== null && /^[a-z-]{1,40}$/.test(section)
+}
 
 /**
  * How long a notification waits for macOS to show or refuse it before the call answers waiting. macOS holds the first
@@ -92,53 +97,116 @@ export const HELD_NOTICES = 50
  */
 export const SHOW_WAIT_MS = 5_000
 
-/** What the agent is told when macOS refuses a notification: most often, Orbit's notifications are turned off. */
-const refused = (error: string): Error =>
-  new Error(`macOS did not show the notification (${error}). Notifications from Orbit may be off: the user can turn them on in System Settings > Notifications > Orbit.`)
+export type DesktopNoticeOutcome =
+  | { state: 'shown' | 'deferred' }
+  | { state: 'refused'; reason: string }
 
-/**
- * Shows each notice as a native notification, settled once macOS shows it or refuses it (a refusal rejects with why, so
- * the agent can tell the user), or as waiting after SHOW_WAIT_MS. Each one is held (up to HELD_NOTICES) until it is
- * clicked or closed: Electron drops a notification's click handler once nothing references it. `held` is the set that
- * keeps them, passed in only by tests, which watch it.
- */
-export function nativeNotices(deps: NoticeDeps, held = new Set<NativeNotice>()): ShowNotice {
-  return (notice) =>
-    new Promise<NoticeOutcome>((resolve, reject) => {
-      const n = deps.create({ title: notice.title, subtitle: notice.session, body: notice.body })
-      const release = () => held.delete(n)
-      held.add(n)
-      // One is added at a time, so at most the oldest (a Set iterates oldest first) goes.
-      if (held.size > HELD_NOTICES) held.delete(held.values().next().value!)
-      // Settling twice is a no-op, so a show or refusal after the wait only releases the notification.
-      let settled = false
-      const waited = setTimeout(() => {
-        settled = true
-        resolve('waiting')
-      }, SHOW_WAIT_MS)
+/** Compatibility with the existing notice callers, including the notify tool. */
+export function desktopNoticeSender(deliver: (notice: SessionNotice) => Promise<DesktopNoticeOutcome>): ShowNotice {
+  return async (notice) => {
+    const result = await deliver(notice)
+    if (result.state === 'refused') {
+      throw new Error(`macOS did not show the notification (${result.reason}). Notifications from Orbit may be off: the user can turn them on in System Settings > Notifications > Orbit.`)
+    }
+    return result.state === 'shown' ? 'shown' : 'waiting'
+  }
+}
+
+export function nativeNotices(deps: NoticeDeps, held = new Map<string, NativeNotice>()) {
+  // Electron drops the click handler when the wrapper is collected, and can also withdraw a new notice from the OS.
+  // Keep each known live wrapper until a terminal event. A count limit would remove notices macOS still has.
+  // macOS may remove delivered notifications without sending close. Reconcile
+  // only older deliveries, never a pending permission prompt or a newer notice.
+  let delivered = 0
+  let reconciling = false
+  const shown = new Set<string>()
+  async function reconcile() {
+    if (!deps.history || reconciling || ++delivered < 50) return
+    delivered = 0
+    reconciling = true
+    const previous = new Set(shown)
+    try {
+      for (const notice of await deps.history()) previous.delete(notice.id)
+      for (const id of previous) {
+        held.delete(id)
+        shown.delete(id)
+      }
+    } catch (err) {
+      console.warn('[orbit] could not reconcile desktop notifications:', errorMessage(err))
+    } finally {
+      reconciling = false
+    }
+  }
+
+  function hold(n: NativeNotice, link: string): () => boolean {
+    const id = n.id
+    const release = () => {
+      if (held.get(id) !== n) return false
+      shown.delete(id)
+      return held.delete(id)
+    }
+    held.set(id, n)
+    n.on('close', release)
+    n.on('click', () => {
+      if (release()) deps.open(link)
+    })
+    return release
+  }
+
+  async function restore(): Promise<void> {
+    if (!deps.history) return
+    try {
+      for (const n of await deps.history()) {
+        const link = ROUTE_ID.exec(n.id)?.[1]
+        if (link !== undefined && isNoticeRoute(link) && !held.has(n.id)) {
+          hold(n, link)
+          shown.add(n.id)
+        }
+      }
+    } catch (err) {
+      console.warn('[orbit] could not restore desktop notification clicks:', errorMessage(err))
+    }
+  }
+
+  async function deliver(notice: SessionNotice): Promise<DesktopNoticeOutcome> {
+    const uuid = randomUUID()
+    const id = isNoticeRoute(notice.link) ? `orbit-notice-v1:${uuid}:${notice.link}` : uuid
+    let n: NativeNotice
+    try {
+      n = deps.create({ id, title: notice.title, subtitle: notice.session, body: notice.body })
+    } catch (err) {
+      return { state: 'refused', reason: errorMessage(err) }
+    }
+    return new Promise((resolve) => {
+      const release = hold(n, notice.link)
+      let outcome: DesktopNoticeOutcome | undefined
+      const finish = (result: DesktopNoticeOutcome) => {
+        if (outcome) return
+        outcome = result
+        clearTimeout(waited)
+        resolve(result)
+      }
+      const waited = setTimeout(() => finish({ state: 'deferred' }), SHOW_WAIT_MS)
+      const refuse = (reason: string) => {
+        if (!release()) return
+        if (outcome?.state === 'deferred') console.warn(`[orbit] macOS refused a deferred notification: ${reason}`)
+        finish({ state: 'refused', reason })
+      }
       n.on('show', () => {
-        settled = true
-        clearTimeout(waited)
-        resolve('shown')
+        if (held.get(id) === n && !shown.has(id)) {
+          void reconcile()
+          shown.add(id)
+        }
+        finish({ state: 'shown' })
       })
-      n.on('failed', (_event, error) => {
-        clearTimeout(waited)
-        release()
-        // Refused after the call answered waiting (most often the user chose Don't Allow): say so in the log, at least.
-        if (settled) console.warn(`[orbit] macOS refused a notification after it was sent: ${error}`)
-        reject(refused(error))
-      })
-      n.on('close', release)
-      n.on('click', () => {
-        release()
-        deps.open(notice.link)
-      })
+      n.on('failed', (_event, error) => refuse(error))
       try {
         n.show()
       } catch (err) {
-        clearTimeout(waited)
-        release()
-        throw err
+        refuse(errorMessage(err))
       }
     })
+  }
+
+  return { deliver, restore }
 }

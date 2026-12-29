@@ -161,7 +161,9 @@ final class TranscriptRow: Identifiable, Equatable {
             // A save may have reached the Mac before its response was lost.
             recordSaved(remote, resetTiming: false)
         } else if hasLocalText && conflict == nil && baselineStillCurrent && remote.text.utf8.elementsEqual(baseline.utf8) {
-            recordSaved(remote, resetTiming: false)
+            // An unchanged baseline cannot confirm an in-flight save. Keep the
+            // retry explicit until the Mac reports the attempted text.
+            if attemptedText == nil { recordSaved(remote, resetTiming: false) }
         } else if hasLocalText || protectsAttachments || conflict != nil {
             reportConflict(remote)
         } else {

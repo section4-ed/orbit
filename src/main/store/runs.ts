@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
-import { parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
+import { groupCardKey, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
 import { sessionLink } from '../../shared/orbitLinks'
 import { DOT_PARENT_REF } from '../../shared/dot'
 import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../shared/extraFolders'
@@ -16,12 +16,12 @@ import { type NeedsYouReason, type PendingRequest, type RunOutside, type Started
 import { parseJsonObject } from '../jsonl'
 import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/codex/requests'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
-import { rekeyCard } from './board'
+import { rekeyCardLayout, standalonePin } from './board'
 import { rekeySessionLinks } from './linkedWork'
 import { readReplyDraft } from './replyDrafts'
 import { indexMessage } from './messageIndex'
 import { afterCommit, iso, onRollback, sqlList, stmt, transaction } from './sqlite'
-import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSessionIdentity, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -630,9 +630,26 @@ export function onWorkerAddress(db: DatabaseSync, notify: (url: string) => void)
  */
 export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
   draftChanged?: (runId: string, revision: string) => void, notificationsChanged?: () => void): boolean {
+  return !!bindNativeRef(db, runId, nativeRef, draftChanged, notificationsChanged)?.cardMoved
+}
+
+export interface NativeRefChange {
+  provider: Provider
+  prior: string | null
+  nativeRef: string
+  coveredOutsideId?: string
+  cardKeys?: string[]
+  cardMoved?: true
+}
+
+/** Capture both identities at the write. Publish the result only after the outer transaction commits. */
+export function bindNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
+  draftChanged?: (runId: string, revision: string) => void, notificationsChanged?: () => void): NativeRefChange | undefined {
   return transaction(db, () => {
     const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
-    if (!run) return false
+    if (!run) return
+    const to = sessionCardKey(run.provider, nativeRef)
+    const priorPin = standalonePin(db, to)
     if (run.native_ref !== nativeRef) {
       stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
       if (run.native_ref !== null && draftChanged) {
@@ -640,10 +657,12 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
         afterCommit(db, () => draftChanged(runId, revision))
       }
     }
-    trackOrbitSession(db, runId)
-    if (run.native_ref === nativeRef) return false
+    const { coveredOutsideId } = trackOrbitSessionIdentity(db, runId)
+    // A standalone pin on a covered outside child can change its displayed key even without a layout write.
+    const cardKeys = priorPin && priorPin !== standalonePin(db, to) ? [to] : undefined
+    const change = { provider: run.provider, prior: run.native_ref, nativeRef, coveredOutsideId, cardKeys }
+    if (run.native_ref === nativeRef) return coveredOutsideId ? change : undefined
     const from = sessionCardKey(run.provider, run.native_ref, runId)
-    const to = sessionCardKey(run.provider, nativeRef)
     // Follow a replacement only if the old conversation no longer opens.
     if (run.native_ref && stmt(db, `SELECT 1
       WHERE NOT EXISTS (SELECT 1 FROM runs WHERE provider = ?1 AND native_ref = ?2)
@@ -667,7 +686,8 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string,
       afterCommit(db, () => notify(sessionLink(run.provider, nativeRef)))
     }
     rekeyRecords(db, from, to)
-    return rekeyCard(db, from, to)
+    const move = rekeyCardLayout(db, from, to)
+    return move ? { ...change, cardMoved: true, cardKeys: [from, to, ...move.dissolvedGroups.map(groupCardKey)] } : change
   })
 }
 

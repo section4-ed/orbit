@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { fakeDeps } from './voiceFakes'
 import sample from '../../examples/session-shortcut/manifest.json'
-import type { InstalledPlugin } from '../../src/shared/plugins/install'
+import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/install'
 import type { ChangeEvent } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
@@ -983,11 +983,12 @@ it.each(['Disable', 'Remove'])('preserves both history directions when Settings 
     enabled: true, hasSavedConnectorData: false, rollbackVersion: null, manifest: sample as InstalledPlugin['manifest'],
   }
   let installed: InstalledPlugin | null = plugin
-  bridge.plugins.list = async () => installed ? [installed] : []
+  const read = vi.fn(async (_keys?: string[]) => installed ? [installed] : [])
+  bridge.plugins.list = read
   const updatePlugin = (source: string, next: InstalledPlugin | null) => {
     installed = next
     for (const receive of listeners) receive({ kind: 'plugins', source })
-    return bridge.plugins.list()
+    return Promise.resolve(installed ? [installed] : [])
   }
   bridge.plugins.setEnabled = (source, enabled) => updatePlugin(source, { ...plugin, enabled })
   bridge.plugins.remove = (source) => updatePlugin(source, null)
@@ -1006,8 +1007,11 @@ it.each(['Disable', 'Remove'])('preserves both history directions when Settings 
 
   const panel = within(await openSettingsSection('Plugins'))
   if (action === 'Remove') fireEvent.click(await panel.findByRole('button', { name: /^Session shortcut/ }))
+  read.mockClear()
   fireEvent.click(await panel.findByRole('button', { name: action }))
   await waitFor(() => expect(screen.queryByRole('tab', { name: 'Shortcut' })).not.toBeInTheDocument())
+  const source = pluginKey(plugin.source)
+  expect(read.mock.calls).toEqual([[[source]], [[source]]])
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   await screen.findByRole('region', { name: 'Needs you' })
   expect(forward()).toBeEnabled()

@@ -78,7 +78,7 @@ import { startCheckSweep } from './checkSweep'
 import { broadcast, firstThreadOutput, forgetThreadUpdates, notifyTodos, onBroadcast, replyDraftChanged, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { localNoticeKey, Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
-import { relinkedRows, rowChanges } from './rowChanges'
+import { relinkedRows, rowChanges, sessionRowChanges } from './rowChanges'
 import type { SessionRef } from './store/scans'
 import { boardProjection } from './boardProjection'
 import { codexBinPath } from './providers/codex/binary'
@@ -101,10 +101,10 @@ import { runRetention } from './retention'
 import { NeedsYouNotices, turnNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { Reminders } from './reminders'
-import { listedNotices, nativeNotices } from './notices'
+import { desktopNoticeSender, listedNotices, nativeNotices } from './notices'
 import { ORBIT_SCHEME, parseOrbitUrl } from '../shared/orbitLinks'
 import { Updater } from './updater'
-import { NAVIGATE_PENDING_CHANNEL, settingsPlace } from '../shared/navigate'
+import { NAVIGATE_PENDING_CHANNEL, settingsPlace, settingsSectionOf } from '../shared/navigate'
 import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
 import { guardWebContents, isOrbitPage, onAppReload, setOrbitPage } from './navigation'
@@ -135,7 +135,7 @@ import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_M
 import { ClaudeAdapter } from './providers/claude/adapter'
 import { pendingClaudeJobs } from './providers/claude/history'
 import { onSessionLinksMoved } from './store/linkedWork'
-import { onCoveredRow, ownRecord } from './store/external'
+import { ownRecord } from './store/external'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { createKeychain, keychainService } from './openrouter/keychain'
@@ -163,7 +163,7 @@ import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, menuStat
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { readHistoryCapped } from './recovery'
-import { throttle, throttleChanges } from './throttle'
+import { throttle } from './throttle'
 import { acceptancePaths, pluginAcceptanceTransport } from './plugins/acceptanceMode'
 import { GitHubPlugins } from './plugins/github'
 import { PluginUpdates } from './plugins/updates'
@@ -847,21 +847,16 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     directBoardChanges.add(event)
     broadcast(event)
   }
-  const { change: queueSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
-    // Folder grants can expose worktree badges across both lists, including aliases.
-    if (!runIds) publishBoardBatch({ kind: 'outside', pairedWithSessions: true })
+  const sessionRows = sessionRowChanges(event => board.changed(event), event => {
+    publishBoardBatch(event)
+    if (event.kind === 'sessions') watches?.refresh()
+  }, () => {
     const settledAgentIds = settledAgents.size ? [...settledAgents] : undefined
     settledAgents.clear()
-    publishBoardBatch(runIds ? { kind: 'sessions', runIds, heartbeatIds, settledAgentIds } : { kind: 'sessions', settledAgentIds })
-    watches?.refresh()
+    return settledAgentIds
   }, RUN_BROADCAST_MS)
-  function throttledSessions(runId?: string) {
-    // A phone read can arrive before the renderer's trailing batch.
-    board.changed({ kind: 'sessions', runIds: runId === undefined ? undefined : [runId] })
-    queueSessions(runId)
-  }
+  const throttledSessions = sessionRows.change
   onSessionLinksMoved(db, move => broadcast({ kind: 'sessionLinksMoved', ...move }))
-  onCoveredRow(db, id => broadcast({ kind: 'outside', outsideIds: [id] }))
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
   // Todo and shift notifications do not identify every affected check or shift link across the two lists.
   // A check closed (by Tasks, a done session, age, or Chad from a card's checks chip) leaves its session's card: the
@@ -961,7 +956,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   function readCopilotUsage(nativeRef: string) {
     void watcher?.refreshCopilot(nativeRef)
   }
-  // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const notificationsChanged = () => broadcast({ kind: 'notifications' })
   const supervisor: RunSupervisor = new RunSupervisor(
@@ -969,19 +963,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     { claude, codex, gemini, copilot, dot },
     // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
     // whose session now waits on Chad (or works again) moves.
-    (runId, relink, change) => {
-      if (relink) {
-        const rows = relinkedRows(db, runId, change?.prior ?? null, dotParts.board)
-        if (rows.outside.size) broadcast({ kind: 'outside', outsideIds: [...rows.outside] })
-        for (const id of rows.runs) throttledSessions(id)
-      } else throttledSessions(runId)
+    (runId, _relink, change) => {
+      if (change?.nativeRef) sessionRows.relink(relinkedRows(db, runId, change.nativeRef, dotParts.board), change.nativeRef.cardKeys)
+      else throttledSessions(runId)
       if (change?.firstOutput && inView()) firstThreadOutput(runId, watching)
       turnWaits.changed(runId)
       shifts.sessionsChanged(runId)
     },
     // The housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
     combineHooks(analyzedOnly(jobs), {
-      onCardMoved: () => broadcast({ kind: 'board' }),
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
         usageService.turnEnded(run.provider)
@@ -999,7 +989,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         if (run.status === 'failed' && handlesTurnNotice(run)) notifyTurnEnd(run, seq)
       },
       onTurnCompleted: (run, seq) => {
-        if (run.managedResult || !handlesTurnNotice(run) || run.stopping || !run.hasOutput || !sessionDesktop || !workNoticeOn('notices.finished')) return
+        if (run.managedResult || !handlesTurnNotice(run) || run.stopping || !run.hasOutput || !showDesktop || !workNoticeOn('notices.finished')) return
         housekeeperJobs.afterWaiting(run.id, seq, current => notifyTurnEnd(current, seq))
       },
     }),
@@ -1019,7 +1009,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         })
       },
       onHeartbeat: (id) => {
-        includeHeartbeat(id)
+        sessionRows.include(id)
         // A heartbeat may be the only activity for minutes. Keep local readers current
         // even when no other change flushes the renderer's silent ids.
         const event = { kind: 'sessions' as const, runIds: [id] }
@@ -1246,17 +1236,22 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onChange: notificationsChanged,
   })
   // macOS notifications: a session's click opens that session; an update's brings Orbit forward, where it waits.
-  const desktop = (open: (link: string) => void) =>
-    Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open }) : undefined
-  const sessionDesktop = desktop((link) => {
-    if (link.startsWith('run:')) showLocalNotice(link)
-    else deepLinks.open(link)
-  })
+  const desktop = Notification.isSupported() ? nativeNotices({
+    create: (options) => new Notification(options),
+    ...(process.platform === 'darwin' && !SMOKE && !pluginAcceptance ? { history: () => Notification.getHistory() } : {}),
+    open: (link) => {
+      if (link === '') deepLinks.show()
+      else if (settingsSectionOf(link) !== null) deepLinks.showPlace(link)
+      else if (link.startsWith('run:')) showLocalNotice(link)
+      else deepLinks.open(link)
+    },
+  }) : undefined
+  void desktop?.restore()
+  const showDesktop = desktop && desktopNoticeSender(desktop.deliver)
   // A setting that started sending session content to a company (store/settings.ts keeps its notice in the bell as it
   // moves there, by any path, reading housekeeping's and Tasks' agent from the detection as found): shown once on the
   // desktop, at the change or, for one kept before this listener (a write at startup, or one the last run quit before
   // showing), here at launch. A click opens the Settings page that turns it off.
-  const sendingDesktop = desktop((place) => deepLinks.showPlace(place))
   pluginUpdates = new PluginUpdates(db, github, {
     ready: () => plugins.ready(),
     installed: () => pluginStore.list().map(row => row.active),
@@ -1265,7 +1260,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     changed: () => broadcast({ kind: 'pluginCatalog' }),
     notice: (key, name, version) => {
       if (!notifications.pluginUpdate(key, name, version) || !version || pluginAcceptance || SMOKE) return
-      sendingDesktop?.({ title: pluginUpdateTitle(name, version), body: 'Review the update in Plugins.',
+      showDesktop?.({ title: pluginUpdateTitle(name, version), body: 'Review the update in Plugins.',
         session: '', link: settingsPlace('plugins') }).catch((error: unknown) =>
         console.warn(`[orbit] Plugin notification failed: ${errorMessage(error)}`))
     },
@@ -1273,7 +1268,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerPluginIpc(plugins, pluginUpdates)
   const showSending = () => {
     for (const n of notifications.takeUnshownSending()) {
-      sendingDesktop?.({ title: n.title, body: n.body, session: '', link: settingsPlace(n.section) }).catch((err: unknown) =>
+      showDesktop?.({ title: n.title, body: n.body, session: '', link: settingsPlace(n.section) }).catch((err: unknown) =>
         console.warn(`[orbit] a sending notice was not shown on the desktop (it is in the bell): ${errorMessage(err)}`))
     }
   }
@@ -1284,17 +1279,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const notifyTurnEnd = turnNotices({
     ...attention,
     enabled: workNoticeOn,
-    show: sessionDesktop,
+    show: showDesktop,
     endEvent: (run, seq) => listEventsForRun(db, run.id, { afterSeq: seq - 1, uptoSeq: seq })[0],
-    busy: (run) => reportsToAgent(db, run.id) || (run.status === 'idle' &&
-      (supervisor.heldFor(run.id).length > 0 || listOpenPendingForRun(db, run.id).length > 0)),
+    busy: (run) => reportsToAgent(db, run.id) ||
+      supervisor.heldFor(run.id).length > 0 || listOpenPendingForRun(db, run.id).length > 0,
     viewing: (run) => watching(sessionKey({ type: 'run', id: run.id })) ||
       (run.nativeRef !== null && shownInThread(db, watching, run.provider, run.nativeRef)),
   })
   const needsYouNotices = new NeedsYouNotices({
     ...attention,
     enabled: workNoticeOn,
-    show: sessionDesktop,
+    show: showDesktop,
     keep: (notice) => notifications.addSessionNotice(notice),
     startedAt: Date.now() - process.uptime() * 1000,
     viewing: (item) => {
@@ -1305,11 +1300,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   const updateNotice = updateNotices({
     ...attention,
-    show: desktop(() => void deepLinks.show()),
+    show: showDesktop,
     shown: () => getSetting(db, UPDATE_SHOWN_KEY),
     markShown: (version) => setSetting(db, UPDATE_SHOWN_KEY, version),
   })
-  const reminders = new Reminders(db, notificationsChanged, sessionDesktop,
+  const reminders = new Reminders(db, notificationsChanged, showDesktop,
     ids => broadcast({ kind: 'reminders', ids }), notifyTodos)
   stopReminders = () => {
     powerMonitor.off('resume', reminders.wake)
@@ -1417,7 +1412,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       return current && { staged: !!current.stagedVersion }
     },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
-    showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
+    showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), showDesktop),
     projectApproved: (folder) => broadcast({ kind: 'trackerPermissions', folder }),
     confirmProjectApproval: (detail, signal) =>
       reviewSettings('Remember these tracker permissions for this project?', 'Allow for Project', detail, signal),
@@ -1479,6 +1474,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerIpc(db, supervisor, jobs, {
     ensurePlanDay: planDay.read,
     briefingRows: board.read,
+    readBoardLayout: board.layout,
     mcpProgress,
     cliUpdates: createCliUpdates(() =>
       MANAGES_USER_HOOKS && readsUsage(process.env, SMOKE) && !pluginAcceptance && !quitGuard.quitting && inView() ? visibleProviders() : []),
@@ -1725,8 +1721,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         replies: housekeeperJobs.replies,
         // Waiting checks share after-turn housekeeping's model-call slots.
         limit: (fn) => housekeeperJobs.limited(fn),
-        onChange: (outsideIds, sourcesChanged) => {
-          broadcast({ kind: 'outside', outsideIds, sourcesChanged })
+        onChange: (outsideIds, sourcesChanged, cardKeys) => {
+          broadcast({ kind: 'outside', outsideIds, sourcesChanged, ...(cardKeys && { cardKeys }) })
           void heldReplies.sendDue()
         },
         // A turn in a terminal's TUI ending (its run's status, read from the record) may let a pending quit-when-idle go,

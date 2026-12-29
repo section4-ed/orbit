@@ -6,9 +6,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { dismissOutsideSession, fileOutsideSession } from '../../../src/main/outside/file'
-import { boardLayout, dropCard, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, renameGroup, setPinned, ungroup } from '../../../src/main/store/board'
+import { boardLayout, boardLayoutReader, boardRevision, dropCard, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, renameGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { openDb } from '../../../src/main/store/db'
-import { childPinKey, GROUP_KEYS_MAX } from '../../../src/shared/board'
+import { childPinKey, groupCardKey, GROUP_KEYS_MAX } from '../../../src/shared/board'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import type { Provider } from '../../../src/shared/types'
@@ -402,8 +402,10 @@ describe('rekeying a card', () => {
 
   it('does nothing for a key with nothing stored, or the same key, and says so', () => {
     const g = makeGroup(db, [A, B], 'Billing')
+    const revision = boardRevision(db)
     expect(rekeyCard(db, D, C)).toBe(false)
     expect(rekeyCard(db, A, A)).toBe(false)
+    expect(boardRevision(db)).toBe(revision)
     expect(boardLayout(db).groupOf).toEqual({ [A]: g.id, [B]: g.id })
     expect(rekeyCard(db, A, D)).toBe(true)
   })
@@ -411,8 +413,13 @@ describe('rekeying a card', () => {
   it("the old key's group wins; the new key's old group dissolves when left with one", () => {
     const first = makeGroup(db, [D, A], 'First', 100)
     const second = makeGroup(db, [C, B], 'Second', 200)
+    setPinned(db, groupCardKey(second.id), true)
+    const cached = boardLayoutReader(db)
+    cached.read()
     rekeyCard(db, D, C, 300)
     expect(boardLayout(db)).toEqual({ groups: [first], groupOf: { [A]: first.id, [C]: first.id }, pinned: [] })
+    expect(cached.read()).toEqual(boardLayout(db))
+    expect(cardRows()).toEqual([A, C].sort())
     expect(groupRow(second.id).dissolved_at).toBe(300)
   })
 

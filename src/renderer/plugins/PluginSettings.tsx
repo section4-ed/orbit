@@ -1,11 +1,12 @@
 import { Button, HStack, Input, Text, VStack } from '@orbit/design-system'
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { gt } from 'semver'
 import { officialPlugin, officialPlugins, type PluginCatalog } from '../../shared/plugins/catalog'
+import { applyInstallations, installationReads } from './installationReads'
 import { PluginDescription, PluginRow } from './PluginDetails'
 import css from './PluginSettings.module.css'
 import { errorMessage } from '../../shared/errors'
-import { keychainUnavailable, needsUpdateApproval, pluginKey, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
+import { keychainUnavailable, needsUpdateApproval, pluginKey, type InstalledPlugin, type PluginPreview, type PluginTrustMode } from '../../shared/plugins/install'
 import { pluginDiscoveryState, rankPluginPurposes, type PluginDiscoveryState, type PluginPurposeMatch } from '../../shared/plugins/discovery'
 import { ORBIT_PLUGIN_API_VERSION, type PluginManifest } from '../../shared/plugins/manifest'
 import type { OrbitBridge } from '../../shared/types'
@@ -93,6 +94,111 @@ const PluginPurposeFinder = memo(function PluginPurposeFinder({ installed, unava
   )
 })
 
+type PluginAction = (key: string, run: () => Promise<InstalledPlugin[]>) => void
+
+const InstalledPluginRow = memo(function InstalledPluginRow({
+  cardId, plugin, api, release, useCli, releaseCheckFailed, locked, checking, changing, removing,
+  openForm, inspect, change, check, setRemoving,
+}: {
+  cardId: string
+  plugin: InstalledPlugin
+  api: OrbitBridge['plugins']
+  release?: PluginCatalog['releases'][string]
+  useCli: boolean
+  releaseCheckFailed: boolean
+  locked: boolean
+  checking: boolean
+  changing: boolean
+  removing: boolean
+  openForm(plugin: InstalledPlugin): void
+  inspect(load: () => Promise<PluginPreview>): void
+  change: PluginAction
+  check(key: string): void
+  setRemoving(key: string | null): void
+}) {
+  const key = pluginKey(plugin.source)
+  const official = officialPlugin(plugin.source)
+  const details = plugin.details ?? official
+  const { name, version, contributes } = plugin.manifest
+  const state = pluginDiscoveryState(plugin)
+  const outdated = state === 'incompatible'
+  const trust = outdated ? undefined : plugin.trust
+  const needsTrust = state === 'setup' || trust?.status === 'required' || trust?.status === 'revoked'
+  const lockedKeychain = trust?.changes.includes(keychainUnavailable)
+  const status = state === 'installed' || state === 'enabled' ? 'Enabled' : purposeStatus[state]
+  const access = connectorAccess(plugin.manifest)
+  const update = release && gt(release.version, version) ? release : null
+  return <div id={`${cardId}-${key}`} className={css.card}><PluginRow name={name} official={!!official}
+    summary={details?.summary ?? `Adds the ${contributes.tabs[0].label} tab and ${contributes['home.sessionActions'][0].label} on Home.`}
+    status={<Text variant="body-sm" tone="secondary">
+      {version} · {status}
+      {trust?.changes.map(message => <span key={message}> · {message}</span>)}
+    </Text>}
+    action={!outdated && <button className={css.toggle} disabled={locked} aria-label={plugin.enabled ? 'Disable' : 'Enable'}
+      aria-pressed={plugin.enabled} onClick={() => change(key, () => api.setEnabled(key, !plugin.enabled))} />}
+    actions={(update || needsTrust || outdated) && <>
+      {update && <Button size="xs" hierarchy="primary" disabled={locked} onClick={() =>
+        inspect(() => api.inspectRelease(update.url, key, !!useCli))
+      }>Update available · {update.version}</Button>}
+      {outdated && !update && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => openForm(plugin)}>Update</Button>}
+      {lockedKeychain && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => change(key, () => api.retryTrust(key))}>Try again</Button>}
+      {needsTrust && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
+        inspect(() => api.reviewInstalled(key))
+      }>{lockedKeychain ? 'Review access' : 'Trust on this Mac'}</Button>}
+    </>}>
+    {details && <PluginDescription key={version} name={name} details={details} installed={outdated ? undefined : plugin} api={api} />}
+    <dl className={css.facts}>
+      <Text as="dt" variant="body-sm" tone="secondary">Source</Text>
+      <Text as="dd" variant="body-sm">{plugin.repository} · {plugin.manifest.id} · v{version}</Text>
+      <Text as="dt" variant="body-sm" tone="secondary">Access</Text>
+      <Text as="dd" variant="body-sm">{outdated ? 'Update this plugin to review its connector permissions.' : access
+        ? `${access} Read session cards, save links, open conversations and prepare drafts.`
+        : 'Runs a local view with the Orbit theme and a temporary shortcut reference.'}</Text>
+      {trust && <>
+        <Text as="dt" variant="body-sm" tone="secondary">Approval</Text>
+        <Text as="dd" variant="body-sm">{trust.status === 'local' ? 'Trusted on this Mac'
+          : trust.status === 'signed' ? 'Signed approval'
+            : trust.status === 'revoked' ? 'Trust revoked' : 'Connector approval required'}</Text>
+      </>}
+    </dl>
+    {releaseCheckFailed && !useCli && <>
+      <Text as="p" variant="body-sm">Public check failed. For a private repository, use GitHub CLI for this and future checks.</Text>
+      <Button size="xs" hierarchy="secondary" disabled={locked || checking} onClick={() => check(key)}>
+        Check with GitHub CLI
+      </Button>
+    </>}
+    <HStack gap="gap-md" wrap>
+      {(trust?.status === 'local' || trust?.status === 'signed') && (
+        <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
+          change(key, () => api.revokeTrust(key))
+        }>Revoke trust</Button>
+      )}
+      {(!outdated || update) && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => openForm(plugin)}>
+        {update ? 'Update from URL' : 'Update'}
+      </Button>}
+      {plugin.rollbackVersion && (
+        <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
+          change(key, () => api.rollback(key))
+        }>Roll back to {plugin.rollbackVersion}</Button>
+      )}
+      <Button size="xs" hierarchy="secondary" className={css.remove} disabled={locked} onClick={() =>
+        plugin.manifest.grants || plugin.hasSavedConnectorData
+          ? setRemoving(key) : change(key, () => api.remove(key))
+      }>Remove</Button>
+    </HStack>
+    {removing && (
+      <VStack role="group" aria-label="Remove plugin" gap="gap-lg">
+        <Text as="p" variant="body-sm">Keep links and preferences for a future install from this publisher and repository? Erasing affects all accounts. Conversations stay in Orbit.</Text>
+        <HStack gap="gap-md" wrap>
+          <Button size="xs" disabled={changing} onClick={() => setRemoving(null)}>Cancel</Button>
+          <Button size="xs" disabled={changing} onClick={() => change(key, () => api.remove(key, true))}>Remove and keep data</Button>
+          <Button size="xs" disabled={changing} onClick={() => change(key, () => api.remove(key, false))}>Remove and erase data</Button>
+        </HStack>
+      </VStack>
+    )}
+  </PluginRow></div>
+})
+
 export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins' | 'onChange'> }) {
   const api = bridge.plugins
   const cardId = useId()
@@ -109,7 +215,7 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
   const [error, setError] = useState<string | null>(null)
   const urlInput = useRef<HTMLInputElement>(null)
   const operation = useRef(0)
-  const [removing, setRemoving] = useState<InstalledPlugin | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
 
   const releases = useMemo(() => latestRead<PluginCatalog, { privateKey?: string }>(
     (request) => request ? api.catalog(true, request.privateKey) : api.catalog(),
@@ -118,16 +224,17 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
   ), [api])
 
   useEffect(() => {
-    const installations = latestRead(
-      () => api.list(),
-      (list) => setInstalled((current) => sameData(current, list) ? current : list),
-      (reason) => setError(errorMessage(reason)),
-    )
+    const installations = installationReads(api, (list, keys) => {
+      setInstalled(current => applyInstallations(current, list, keys))
+    }, (reason) => setError(errorMessage(reason)))
     const refresh = installations.reread
     const refreshCatalog = releases.reread
     const reads = visibleReads()
     const unsubscribe = bridge.onChange((event) => {
-      if (event.kind === 'plugins') reads.request(refresh)
+      if (event.kind === 'plugins') {
+        installations.invalidate(event.source)
+        reads.request(refresh)
+      }
       if (event.kind === 'pluginCatalog') reads.request(refreshCatalog)
     })
     reads.request(refreshCatalog)
@@ -147,22 +254,22 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
     else if (adding) urlInput.current?.focus()
   }, [adding, target, review])
 
-  const check = async (privateKey?: string) => {
+  const check = useCallback(async (privateKey?: string) => {
     setChecking(true)
     setError(null)
     setChecked(true)
     await releases.reread({ privateKey })
     setChecking(false)
-  }
+  }, [releases])
 
-  const openForm = (plugin: InstalledPlugin | null) => {
+  const openForm = useCallback((plugin: InstalledPlugin | null) => {
     setTarget(plugin)
     setUrl('')
     setError(null)
     setAdding(true)
     setRemoving(null)
     urlInput.current?.focus()
-  }
+  }, [])
 
   const cancel = () => {
     operation.current++
@@ -175,7 +282,7 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
     void api.cancel().catch(() => {})
   }
 
-  const inspect = (load: () => Promise<PluginPreview>) => {
+  const inspect = useCallback((load: () => Promise<PluginPreview>) => {
     const id = ++operation.current
     setError(null)
     setRemoving(null)
@@ -187,16 +294,16 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
     }).finally(() => {
       if (operation.current === id) setBusy(null)
     })
-  }
+  }, [])
 
-  const change = (run: () => Promise<InstalledPlugin[]>) => {
+  const change = useCallback<PluginAction>((key, run) => {
     const id = ++operation.current
     setError(null)
     setRemoving(null)
     setBusy('change')
     void run().then((list) => {
       if (operation.current !== id) return
-      setInstalled((current) => sameData(current, list) ? current : list)
+      setInstalled(current => applyInstallations(current, list, new Set([key])))
       setAdding(false)
       setReview(null)
       setTarget(null)
@@ -208,9 +315,11 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
     }).finally(() => {
       if (operation.current === id) setBusy(null)
     })
-  }
+  }, [])
 
   const reviewRelease = (useCli = false) => inspect(() => api.inspectRelease(url.trim(), target ? pluginKey(target.source) : undefined, useCli))
+  const confirm = (release: PluginPreview, mode?: PluginTrustMode) =>
+    change(pluginKey(release.source), () => mode ? api.confirm(release.token, mode) : api.confirm(release.token))
   const updating = review?.action === 'update'
   const choosingTrust = !!review?.manifest.grants && (review.action === 'install' || review.action === 'review'
     || (updating && needsUpdateApproval(review.trust)))
@@ -301,18 +410,18 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
           <HStack gap="gap-md" wrap>
             {choosingTrust ? (
               <>
-                <Button size="xs" hierarchy="primary" disabled={!!busy} onClick={() => change(() => api.confirm(review.token, 'local'))}>
+                <Button size="xs" hierarchy="primary" disabled={!!busy} onClick={() => confirm(review, 'local')}>
                   {updating ? 'Trust and update' : review.action === 'install' ? 'Trust and install' : 'Trust on this Mac'}
                 </Button>
-                <Button size="xs" hierarchy="secondary" disabled={!!busy} onClick={() => change(() => api.confirm(review.token, 'signed'))}>
+                <Button size="xs" hierarchy="secondary" disabled={!!busy} onClick={() => confirm(review, 'signed')}>
                   {updating ? 'Update with signed approval' : review.action === 'install' ? 'Install with signed approval' : 'Use signed approval'}
                 </Button>
-                {updating && <Button size="xs" hierarchy="secondary" disabled={!!busy} onClick={() => change(() => api.confirm(review.token))}>
+                {updating && <Button size="xs" hierarchy="secondary" disabled={!!busy} onClick={() => confirm(review)}>
                   Update without trusting
                 </Button>}
               </>
             ) : review.action !== 'installed' && (
-              <Button size="xs" hierarchy="primary" disabled={!!busy} onClick={() => change(() => api.confirm(review.token))}>
+              <Button size="xs" hierarchy="primary" disabled={!!busy} onClick={() => confirm(review)}>
                 {review.action === 'update' ? 'Confirm update' : 'Install plugin'}
               </Button>
             )}
@@ -324,88 +433,11 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
       {installed && installed.length > 0 && <div className={css.list} hidden={!!review}>
         {installed.map(plugin => {
           const key = pluginKey(plugin.source)
-          const official = officialPlugin(plugin.source)
-          const details = plugin.details ?? official
-          const { name, version, contributes } = plugin.manifest
-          const state = pluginDiscoveryState(plugin)
-          const outdated = state === 'incompatible'
-          const trust = outdated ? undefined : plugin.trust
-          const needsTrust = state === 'setup' || trust?.status === 'required' || trust?.status === 'revoked'
-          const lockedKeychain = trust?.changes.includes(keychainUnavailable)
-          const status = state === 'installed' || state === 'enabled' ? 'Enabled' : purposeStatus[state]
-          const access = connectorAccess(plugin.manifest)
-          const useCli = plugin.privateRelease || catalog.privateChecks?.includes(key)
-          const release = catalog.releases[key]
-          const update = release && gt(release.version, version) ? release : null
-          return <div key={key} id={`${cardId}-${key}`} className={css.card}><PluginRow name={name} official={!!official}
-            summary={details?.summary ?? `Adds the ${contributes.tabs[0].label} tab and ${contributes['home.sessionActions'][0].label} on Home.`}
-            status={<Text variant="body-sm" tone="secondary">
-              {version} · {status}
-              {trust?.changes.map(message => <span key={message}> · {message}</span>)}
-            </Text>}
-            action={!outdated && <button className={css.toggle} disabled={locked} aria-label={plugin.enabled ? 'Disable' : 'Enable'}
-              aria-pressed={plugin.enabled} onClick={() => change(() => api.setEnabled(key, !plugin.enabled))} />}
-            actions={(update || needsTrust || outdated) && <>
-              {update && <Button size="xs" hierarchy="primary" disabled={locked} onClick={() =>
-                inspect(() => api.inspectRelease(update.url, key, !!useCli))
-              }>Update available · {update.version}</Button>}
-              {outdated && !update && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => openForm(plugin)}>Update</Button>}
-              {lockedKeychain && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => change(() => api.retryTrust(key))}>Try again</Button>}
-              {needsTrust && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
-                inspect(() => api.reviewInstalled(key))
-              }>{lockedKeychain ? 'Review access' : 'Trust on this Mac'}</Button>}
-            </>}>
-            {details && <PluginDescription key={version} name={name} details={details} installed={outdated ? undefined : plugin} api={api} />}
-            <dl className={css.facts}>
-              <Text as="dt" variant="body-sm" tone="secondary">Source</Text>
-              <Text as="dd" variant="body-sm">{plugin.repository} · {plugin.manifest.id} · v{version}</Text>
-              <Text as="dt" variant="body-sm" tone="secondary">Access</Text>
-              <Text as="dd" variant="body-sm">{outdated ? 'Update this plugin to review its connector permissions.' : access
-                ? `${access} Read session cards, save links, open conversations and prepare drafts.`
-                : 'Runs a local view with the Orbit theme and a temporary shortcut reference.'}</Text>
-              {trust && <>
-                <Text as="dt" variant="body-sm" tone="secondary">Approval</Text>
-                <Text as="dd" variant="body-sm">{trust.status === 'local' ? 'Trusted on this Mac'
-                  : trust.status === 'signed' ? 'Signed approval'
-                    : trust.status === 'revoked' ? 'Trust revoked' : 'Connector approval required'}</Text>
-              </>}
-            </dl>
-            {catalog.failed.includes(key) && !useCli && <>
-              <Text as="p" variant="body-sm">Public check failed. For a private repository, use GitHub CLI for this and future checks.</Text>
-              <Button size="xs" hierarchy="secondary" disabled={locked || checking} onClick={() => check(key)}>
-                Check with GitHub CLI
-              </Button>
-            </>}
-            <HStack gap="gap-md" wrap>
-              {(trust?.status === 'local' || trust?.status === 'signed') && (
-                <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
-                  change(() => api.revokeTrust(key))
-                }>Revoke trust</Button>
-              )}
-              {(!outdated || update) && <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => openForm(plugin)}>
-                {update ? 'Update from URL' : 'Update'}
-              </Button>}
-              {plugin.rollbackVersion && (
-                <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() =>
-                  change(() => api.rollback(key))
-                }>Roll back to {plugin.rollbackVersion}</Button>
-              )}
-              <Button size="xs" hierarchy="secondary" className={css.remove} disabled={locked} onClick={() =>
-                plugin.manifest.grants || plugin.hasSavedConnectorData
-                  ? setRemoving(plugin) : change(() => api.remove(key))
-              }>Remove</Button>
-            </HStack>
-            {removing && pluginKey(removing.source) === key && (
-              <VStack role="group" aria-label="Remove plugin" gap="gap-lg">
-                <Text as="p" variant="body-sm">Keep links and preferences for a future install from this publisher and repository? Erasing affects all accounts. Conversations stay in Orbit.</Text>
-                <HStack gap="gap-md" wrap>
-                  <Button size="xs" disabled={!!busy} onClick={() => setRemoving(null)}>Cancel</Button>
-                  <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(key, true))}>Remove and keep data</Button>
-                  <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(key, false))}>Remove and erase data</Button>
-                </HStack>
-              </VStack>
-            )}
-          </PluginRow></div>
+          return <InstalledPluginRow key={key} cardId={cardId} plugin={plugin} api={api}
+            release={catalog.releases[key]} useCli={!!(plugin.privateRelease || catalog.privateChecks?.includes(key))}
+            releaseCheckFailed={catalog.failed.includes(key)} locked={locked} checking={checking}
+            changing={!!busy} removing={removing === key}
+            openForm={openForm} inspect={inspect} change={change} check={check} setRemoving={setRemoving} />
         })}
       </div>}
       {!review && installed && available.length > 0 && <>

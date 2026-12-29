@@ -393,6 +393,7 @@ export interface IpcOptions {
   remoteControl?: RemoteControlService
   /** The shared board projection, read on demand for dot briefings. */
   briefingRows?: () => OutsideRow[]
+  readBoardLayout?: () => ReturnType<typeof boardLayout>
   /**
    * The ChatGPT dot (experimental): where it stands, a fresh look for it, its delegated tasks as the board shows them,
    * and every task id it named this launch (DotWiring.taskIds: a row of one is the dot's own work, connected or not).
@@ -493,6 +494,7 @@ export function registerIpc(
     mobile, updateMobileWork,
     remoteControl,
     briefingRows,
+    readBoardLayout = () => boardLayout(db),
     dot,
     openrouter,
     shifts,
@@ -1012,7 +1014,7 @@ export function registerIpc(
     }
   const sessionKey = keyOf(isSessionCardKey, 'session card')
   const pinnableKey = keyOf(isPinnableKey, 'card')
-  early('orbit:board:layout', () => boardLayout(db), board)
+  early('orbit:board:layout', readBoardLayout, board)
   mutate(
     'orbit:board:group',
     (keys: unknown, label: unknown) => {

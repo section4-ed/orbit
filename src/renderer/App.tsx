@@ -5,6 +5,7 @@ import { pluginKey, type InstalledPlugin } from '../shared/plugins/install'
 import type { SessionRef } from '../shared/thread'
 import type { ProjectNotice } from '../shared/plugins/projects'
 import { matchesPluginAccess, useHomeReferences } from './plugins/homeReferences'
+import { applyInstallations, installationReads } from './plugins/installationReads'
 import { PluginSurface } from './plugins/PluginSurface'
 import { createSessionExtensions } from './plugins/SessionExtensions'
 import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
@@ -564,17 +565,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null)
   const [shortcut, setShortcut] = useState<{ plugin: string; version: string; session: SessionRef } | null>(null)
   useEffect(() => {
-    let active = true
-    let revision = 0
-    const read = () => {
-      const current = ++revision
-      void bridge.plugins.list().then((list) => {
-        if (active && current === revision) setPlugins(list.filter(plugin => plugin.enabled && (!plugin.manifest.grants ||
-          plugin.trust?.status === 'local' || plugin.trust?.status === 'signed')))
-      }).catch(() => {
-        if (active && current === revision) setPlugins([])
-      })
-    }
+    const installations = installationReads(bridge.plugins, (list, keys) => {
+      const enabled = list.filter(plugin => plugin.enabled && (!plugin.manifest.grants ||
+        plugin.trust?.status === 'local' || plugin.trust?.status === 'signed'))
+      setPlugins(current => applyInstallations(current, enabled, keys))
+    }, () => setPlugins([]))
     const unsubscribe = bridge.onChange(event => {
       if (event.kind !== 'plugins') return
       if (event.source) {
@@ -582,10 +577,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         clearReferences(event.source)
         setProposal(old => old?.source === event.source ? null : old)
       }
-      read()
+      installations.invalidate(event.source)
+      void installations.reread()
     })
-    read()
-    return () => { active = false; unsubscribe() }
+    void installations.reread()
+    return () => { installations.dispose(); unsubscribe() }
   }, [bridge, clearReferences])
   const findPlugin = (key: string) => plugins?.find(plugin => pluginKey(plugin.source) === key)
   const selectedPlugin = view.kind === 'plugin' ? findPlugin(view.plugin) : undefined

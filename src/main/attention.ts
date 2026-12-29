@@ -118,7 +118,7 @@ interface TurnNoticeDeps extends AttentionDeps {
   enabled(key: WorkNoticeKey): boolean
   /** The event that ended this turn, read by its sequence. */
   endEvent(run: Run, seq: number): NormalizedEvent | undefined
-  /** The run reports to another agent, has a pending request, or has another prompt on its way. */
+  /** Whether to suppress a routine completion because the run reports to an agent or still has work. */
   busy(run: Run): boolean
   viewing(run: Run): boolean
 }
@@ -130,7 +130,7 @@ export function turnNotices(deps: TurnNoticeDeps): (run: Run, seq: number) => vo
     const failed = run.status === 'failed'
     const finished = run.status === 'idle' && run.hasOutput && !run.waitsOnYou
     if ((!failed && !finished) || !deps.enabled(failed ? 'notices.blocked' : 'notices.finished')) return
-    if (deps.busy(run) || (deps.focused() && deps.viewing(run))) return
+    if ((finished && deps.busy(run)) || (deps.focused() && deps.viewing(run))) return
     const end = deps.endEvent(run, seq)
     if (end?.replayed || (finished && (end?.type !== 'turn.completed' || end.interrupted))) return
     onDesktop(deps, {

@@ -486,6 +486,13 @@ import SwiftUI
         holdRead = false
         precondition(device.session.thread.sharedReply.revision == currentRevision && device.session.draft == "Phone version")
 
+        let shared = device.session.thread.sharedReply
+        device.session.draft = "New local edit"
+        shared.reportFailure(attemptedText: "New local edit")
+        shared.receive(saved, in: device.session.composer)
+        precondition(shared.failed && device.session.draft == "New local edit")
+        shared.retry()
+
         loseSave = true
         device.session.draft = "Response lost"
         await waitFor { clock.sleeps.durations.count == 2 }
@@ -1205,9 +1212,9 @@ import SwiftUI
             } catch TailcatError.closed {}
             await waitFor { !device.recovering }
             precondition(device.online && device.session.phone === replacement && device.searchID == id)
-            precondition(replacement.requests.isEmpty && device.destination == .agents)
+            precondition(replacement.requests.map(\.action) == ["read"] && device.destination == .agents)
             try await read()
-            precondition(replacement.requests.map(\.action) == [fallback ? "read" : "search"])
+            precondition(replacement.requests.map(\.action) == ["read", fallback ? "read" : "search"])
         }
     }
 
@@ -1599,6 +1606,38 @@ import SwiftUI
         await waitFor { delay.durations.count == 1 }
         await preempted.reconnect()
         precondition(created == 1 && preempted.online && !preempted.recovering && manual.homeReads.count == 1)
+
+        // Search must authenticate the replacement even when Home is hidden.
+        for denied in [false, true] {
+            let dropped = FakePhone()
+            let recovered = FakePhone()
+            let timer = Clock()
+            let search = Device(connectPhone: { _ in recovered }, recoverySleep: { try await timer.sleep($0) })
+            search.credential = try credential()
+            search.session.phone = dropped
+            search.online = true
+            search.openSearch()
+            let searchID = search.searchID
+            dropped.handler = { _ in throw TailcatError.closed }
+            recovered.handler = { request in
+                precondition(request.action == "read")
+                if denied { return ResultPage(status: "denied") }
+                if timer.durations.reduce(.zero, +) < .seconds(5) { throw TailcatError.closed }
+                return homeResult("ready")
+            }
+            do {
+                _ = try await search.mobileRead(Request(action: "search", text: "fixture"))
+                preconditionFailure("Expected the initial connection to drop")
+            } catch TailcatError.closed {}
+            for attempt in 1...(denied ? 1 : 3) {
+                await waitFor { timer.durations.count == attempt }
+                timer.tick()
+            }
+            await waitFor { !search.recovering }
+            precondition(search.online == !denied && recovered.requests.count == (denied ? 1 : 3))
+            if denied { precondition(search.error.contains("denied")) }
+            else { precondition(search.searchID == searchID) }
+        }
 
         let permanent = FakePhone()
         let nextDelay = Clock()

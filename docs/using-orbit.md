@@ -218,7 +218,7 @@ as one group. You can also follow future successful scheduled Night shifts. See
 
 You can also ask for follow-ups when a project task, shift or shift item finishes, or an agent fails. Open **Manage triggers** to inspect the history and revoke a connection. After editing a plan, ask to restore each connection you still want and review the new proposal. See [events, actions and subscriptions](automation.md) for the four registries, supported sources and recovery steps.
 
-In **Agents**, open **Manage agent** on the receiving agent, choose **Manage triggers** and switch on a source. Both agents need approved plans in the same project. Future successful source runs share their final answer with the receiving agent’s provider. The private Calendar Agent stays separate. A receiving agent with Slack screening needs its scheduled check.
+In **Agents**, open **Manage agent** on the receiving agent, choose **Manage triggers** and switch on a source. Both agents need approved plans in the same project. Future successful source runs share their final answer with the receiving agent’s provider. The private Calendar Agent stays separate. A receiving agent with Slack screening needs its scheduled check. If Slack denies a scheduled read, Orbit pauses that schedule. Check the connection and channel permissions before resuming. Temporary read failures retry on the next scheduled check.
 
 Orbit asks the source to end a successful report with **Run complete.** on a separate line. A missing marker, a marker alone or an interrupted run won’t trigger delivery. Keep any existing schedule you still want. If you used a later schedule only to wait for a report, pause it to avoid a second run.
 

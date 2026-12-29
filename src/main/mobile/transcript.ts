@@ -18,7 +18,8 @@ function displayMessage(seq: number, payload: string, first: unknown) {
   const detailBytes = detail ? Buffer.byteLength(JSON.stringify(detail)) : 0
   const bytes = Buffer.byteLength(JSON.stringify(message)) + 24
   // Never retain the full payload, or a Markdown tree too large to send.
-  return { key: String(seq), role, message, bytes, detail: detailBytes <= 12_000 ? detail : null, detailBytes }
+  const finalAnswer = role === 'assistant' && (event.final === true || event.final === 1) && event.historical == null
+  return { seq, key: String(seq), role, message, bytes, detail: detailBytes <= 12_000 ? detail : null, detailBytes, finalAnswer }
 }
 
 /** One connection, one conversation, at most twelve clipped messages. Only the
@@ -28,14 +29,18 @@ export function transcriptWindow() {
   let nonce = ''
   let latest = 0
   let rows: ReturnType<typeof displayMessage>[] = []
-  return function read<T extends { session: string }>(db: DatabaseSync, run: Run, revision: number | undefined,
-    page: T, request: Record<string, unknown>) {
+  const clear = () => {
+    scope = undefined
+    latest = 0
+    rows = []
+  }
+  function read<T extends { session: string }>(db: DatabaseSync, run: Run, revision: number | undefined,
+    page: T, request: Record<string, unknown>, resultProof?: (seq: number) => string | undefined) {
     const identity = JSON.stringify([page.session, run.id, run.nativeRef, revision])
     if (scope !== identity) {
+      clear()
       scope = identity
       nonce = randomUUID()
-      latest = 0
-      rows = []
     }
     const updates = stmt(db, `SELECT seq, payload, ${instructionColumn} FROM events
       WHERE run_id = ? AND type = 'message' AND seq > ? ORDER BY seq DESC LIMIT ${limit}`).all(run.id, latest)
@@ -50,7 +55,10 @@ export function transcriptWindow() {
     const details: (MessageDetail | null)[] = []
     const keys: string[] = []
     const track = request.trackTranscript === true
+    const head = rows[0]
+    const resultSeenToken = head?.finalAnswer ? resultProof?.(head.seq) : undefined
     const full = { ...page, messages, roles, details, lastMessage: null as string | null,
+      ...(resultSeenToken ? { resultSeenToken } : {}),
       ...(track ? { messageKeys: keys, transcriptDigest: ' '.repeat(43) } : {}) }
     let remaining = 64_000 - Buffer.byteLength(JSON.stringify(full)) - 24
     if (remaining < 0) return { status: 'denied' as const }
@@ -66,16 +74,19 @@ export function transcriptWindow() {
       details.unshift(detail)
       keys.unshift(row.key)
     }
+    if (resultSeenToken && full.lastMessage !== head?.key) delete full.resultSeenToken
     // A control may change how many rows or which details fit. A new
     // connection, session or grant always requires a fresh full window.
     if (track) {
       const transcriptDigest = createHash('sha256').update(JSON.stringify([nonce, keys, details.map(Boolean)])).digest('base64url')
       if (request.transcriptDigest === transcriptDigest) {
-        const short = { ...page, lastMessage: full.lastMessage, transcriptDigest, transcriptUnchanged: true }
+        const short = { ...page, ...(full.resultSeenToken ? { resultSeenToken: full.resultSeenToken } : {}),
+          lastMessage: full.lastMessage, transcriptDigest, transcriptUnchanged: true }
         return { ...short, tickets: threadTickets(db, run, short, remaining) }
       }
       full.transcriptDigest = transcriptDigest
     }
     return { ...full, tickets: threadTickets(db, run, full, remaining) }
   }
+  return { read, clear }
 }

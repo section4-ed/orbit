@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, ClipboardList, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
-import { capabilityById, resolveCapability, type CapabilityId } from '../../shared/capabilities'
+import { capabilityById, findCapabilities, resolveCapability, type CapabilityId } from '../../shared/capabilities'
 import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
@@ -321,6 +321,9 @@ const CapabilityRequirements = memo(function CapabilityRequirements({ instructio
     else if (/\bbrows(?:er|ing)\b/i.test(instructions)) add('browser')
     if (/\b(?:slack|gmail|email|google drive|notion|github|linear|external sources?)\b/i.test(instructions))
       add('connectors')
+    // Require the phrase, not an isolated mention of work or a link. Reuse the same reviewed destination as search.
+    const linked = /\blinked\s+work\b/i.exec(instructions)
+    if (linked && findCapabilities(linked[0]).some(entry => entry.id === 'linear-projects')) add('linear-projects')
     return rows
   }, [instructions, provider, schedule, slackScreening, hasConversation, visible, covered])
   if (!requirements.length) return null

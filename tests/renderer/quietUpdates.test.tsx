@@ -220,7 +220,7 @@ it('updates only the named family on Sites and defers sorting running jobs until
   expect(outsideList).not.toHaveBeenCalled()
   hidden.mockReturnValue(false)
   await visibility()
-  expect(outsideList.mock.calls).toEqual([[undefined]])
+  expect(outsideList.mock.calls).toEqual([[[renamed.id]]])
   expect(agentsTab()).toHaveTextContent(/^Agents$/)
   expect(buildDetails).not.toHaveBeenCalled()
 

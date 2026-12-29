@@ -24,6 +24,7 @@ import { ReleaseNotesSettings } from './ReleaseNotesSettings'
 import { ScheduleSettings } from './ScheduleSettings'
 import { ShiftSettings } from './ShiftSettings'
 import { SuggestedRepliesSetting } from './SuggestedRepliesSetting'
+import type { ChromeSetup } from './ChromeSettings'
 import { FeatureFinder } from './FeatureFinder'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
@@ -169,6 +170,11 @@ export function SettingsPage({
     if (focusSchedule) scheduleRef.current?.focus()
   }, [section, focusSchedule])
 
+  // Reuse the existing Chrome controls' evidence. Finding a feature performs no extra settings or browser reads.
+  const [chromeSetup, setChromeSetup] = useState<Record<string, string | undefined>>({})
+  const onChromeSetup = useCallback<ChromeSetup>((provider, reason) => {
+    setChromeSetup(previous => previous[provider] === reason ? previous : { ...previous, [provider]: reason })
+  }, [])
   const providerSetup = useRef<HTMLDivElement>(null)
   const setupFocus = useRef<SettingsSection | null>(null)
   const openFeatureSetup = useCallback((next: SettingsSection) => {
@@ -224,7 +230,7 @@ export function SettingsPage({
       case 'providers':
         return (
           <>
-            {section === 'providers' && !setupCovers && <FeatureFinder onSetup={openFeatureSetup} />}
+            {section === 'providers' && !setupCovers && <FeatureFinder chromeSetup={chromeSetup} onSetup={openFeatureSetup} />}
             <div className={styles.group}>
               <DefaultModelPicker />
               <details className={styles.comparison}>
@@ -236,7 +242,7 @@ export function SettingsPage({
               </details>
             </div>
             <div ref={providerSetup} tabIndex={-1} role="group" aria-label="Provider setup" className={finder.providerSetup}>
-              <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
+              <ProvidersSettings onChromeSetup={onChromeSetup} settings={settings} chrome={chrome} remoteControl={phone} />
             </div>
           </>
         )

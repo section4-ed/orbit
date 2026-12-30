@@ -312,6 +312,8 @@ interface Proc {
    * waits out STALE_GRACE_MS as before.
    */
   unstarted: number
+  /** A scheduled turn can start before a guarded reply. Only its matching command confirms the write. */
+  pendingPrompt?: { uuid: string; settle(started: boolean): void }
   /** The commands the CLI last reported (initialize's answer, then commands_changed); null before any. */
   commands: ReportedCommand[] | null
   /** The commands its latest system/init lists as working only in the CLI's own terminal; null before the first. */
@@ -596,7 +598,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     // A Stop while the message was prepared (its files, the skills): it never reaches the child.
     assertNotStopped(signal)
     // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
-    const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0
+    const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0 || !!proc.pendingPrompt
     if (message.beforeWrite) {
       if (held) throw new Error('The worker is still busy. Wait for it to finish.')
       const pendingSettings = waitNotice(session, proc)
@@ -605,8 +607,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
     for (const p of byPath) session.sentFiles.add(p)
+    const uuid = message.beforeWrite && message.deliveryResult ? randomUUID() : undefined
+    if (uuid) message.deliveryResult?.(new Promise<boolean>(resolve => {
+      proc.pendingPrompt = { uuid, settle(started) {
+        delete proc.pendingPrompt
+        resolve(started)
+      } }
+    }))
     message.onPromptDispatch?.()
-    this.write(session, line)
+    this.write(session, uuid ? { ...line, uuid } : line)
     if (wait) this.emit(runId, { type: 'notice', message: SKILLS_WAIT[wait] })
     await this.untilAnswered(session, proc, false, signal)
   }
@@ -651,7 +660,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   private async dropStaleIdle(session: Session): Promise<void> {
     const proc = session.proc
-    const held = () => session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0
+    const held = () => session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0 || !!proc?.pendingPrompt
     if (!proc || !launchStale(session, proc) || held()) return
     const jobs = await this.readJobs(session.cfg)
     // Something moved while the record was read: that path owns the child now.
@@ -1183,6 +1192,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private async interruptTurn(session: Session, proc: Proc): Promise<void> {
+    proc.pendingPrompt?.settle(false)
     session.busy = false
     this.opts.mcpProgress?.clear(session.cfg.runId)
     session.dropping = true
@@ -2141,6 +2151,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private rejectControls(proc: Proc, err: Error): void {
+    proc.pendingPrompt?.settle(false)
     for (const c of proc.controls.values()) {
       clearTimeout(c.timer)
       c.reject(err)
@@ -2187,6 +2198,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.touchIdle(session)
     const runId = session.cfg.runId
     switch (m.type) {
+      case 'command_lifecycle': {
+        const pending = proc.pendingPrompt
+        if (pending && !this.replayingKept && m['command_uuid'] === pending.uuid) {
+          if (m['state'] === 'started') pending.settle(true)
+          else if (m['state'] === 'cancelled') pending.settle(false)
+        }
+        return
+      }
       case 'system': {
         if (m['subtype'] === 'commands_changed') {
           proc.commands = claudeCommands(m['commands']) ?? proc.commands

@@ -98,7 +98,7 @@ function fakeBridge(first: SessionThread) {
       retryHeld: vi.fn(async (_ref: SessionRef) => {}),
       rename: vi.fn(async (_ref: SessionRef, _title: string): Promise<RenameReach> => ({ orbitOnly: false })),
     },
-    pending: { clearBlocker: vi.fn(async () => {}), answer: vi.fn(async () => ({ ok: true as const })) },
+    pending: { respondBlocker: vi.fn(async (): Promise<import('../../src/shared/thread').BlockerResult> => ({ sent: true })), clearBlocker: vi.fn(async () => {}), answer: vi.fn(async () => ({ ok: true as const })) },
     approvals: {
       answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
       full: vi.fn(async (): Promise<string | null> => null),
@@ -131,6 +131,42 @@ function fakeBridge(first: SessionThread) {
   }
 }
 
+it('targets a blocker reply, keeps failed input for retry and never sends through the normal composer', async () => {
+  const request = { id: 'one', blocker: 'Design review', action: 'Choose a color', ticket: '' }
+  const t = thread({ blockers: [request], run: run({ id: 'r1', provider: 'claude', nativeRef: 'target' }) })
+  const f = show(t)
+  const card = within(await screen.findByRole('group', { name: request.blocker }))
+  f.fake.pending.respondBlocker.mockResolvedValueOnce({ sent: false, error: 'Sign in first' })
+  fireEvent.click(card.getByRole('button', { name: 'Reply' }))
+  const input = card.getByLabelText('Reply to blocker')
+  const send = card.getByRole('button', { name: 'Send reply' })
+  expect(send).toBeDisabled()
+  fireEvent.change(input, { target: { value: 'Blue' } })
+  fireEvent.click(send)
+  expect(await card.findByText('Sign in first')).toBeVisible()
+  expect(input).toHaveValue('Blue')
+  expect(f.fake.pending.respondBlocker).toHaveBeenCalledExactlyOnceWith(t.ref.id, request.id, 'target', { kind: 'reply', text: 'Blue' })
+  fireEvent.click(send)
+  expect(await card.findByText('Sent')).toBeVisible()
+  expect(f.fake.pending.clearBlocker).not.toHaveBeenCalled()
+  expect(f.fake.sessions.reply).not.toHaveBeenCalled()
+})
+
+it('keeps resolution separate from pending approvals and sends only after the turn ends', async () => {
+  const request = { id: 'one', blocker: 'Missing account', action: 'Sign in', ticket: '' }
+  const t = thread({ blockers: [request], run: run({ id: 'r1', provider: 'claude', nativeRef: 'target' }) })
+  const f = show({ ...t, working: true })
+  const button = await screen.findByRole('button', { name: 'Resolve and resume' })
+  expect(button).toBeDisabled()
+  f.set(t)
+  act(() => f.emit({ kind: 'sessions', runIds: [t.ref.id] }))
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.click(button)
+  await waitFor(() => expect(button).toBeDisabled())
+  expect(f.fake.pending.respondBlocker).toHaveBeenCalledExactlyOnceWith(t.ref.id, request.id, 'target', { kind: 'resolve' })
+  expect(f.fake.pending.answer).not.toHaveBeenCalled()
+})
+
 it('clears one blocker without answering a pending approval or sending a reply', async () => {
   const first = { id: 'one', blocker: 'Access pending', action: 'Sign in on the Mac', ticket: 'DEMO-42' }
   const second = { id: 'two', blocker: 'Review needed', action: 'Check the draft', ticket: '' }
@@ -139,7 +175,7 @@ it('clears one blocker without answering a pending approval or sending a reply',
   const card = await screen.findByRole('group', { name: first.blocker })
   expect(within(card).getByText(first.action)).toBeVisible()
   expect(within(card).getByText(first.ticket)).toBeVisible()
-  fireEvent.click(within(card).getByRole('button', { name: 'Clear blocker' }))
+  fireEvent.click(within(card).getByRole('button', { name: 'Dismiss' }))
   expect(f.fake.pending.clearBlocker).toHaveBeenCalledExactlyOnceWith(t.ref.id, first.id)
   f.set({ ...t, blockers: [second] })
   act(() => f.emit({ kind: 'sessions', runIds: [t.ref.id] }))

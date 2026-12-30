@@ -827,7 +827,11 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
           {!!data?.blockers?.length && (
             <section ref={open.length ? undefined : pendingRef} aria-label="Session blockers" className={styles.pending}>
               {data.blockers.map(request => (
-                <BlockerCard key={request.id} request={request} onClear={() => bridge.pending.clearBlocker(data.ref.id, request.id)} />
+                <BlockerCard key={request.id} request={request} recipient={data.title}
+                  wait={open.length || data.approvals.length ? 'Review the pending question or approval before sending.'
+                    : data.working ? 'You can send when the current turn finishes.' : null}
+                  onClear={() => bridge.pending.clearBlocker(data.ref.id, request.id)}
+                  onRespond={response => bridge.pending.respondBlocker(data.ref.id, request.id, data.run?.nativeRef ?? '', response)} />
               ))}
             </section>
           )}

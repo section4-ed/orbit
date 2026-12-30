@@ -1,7 +1,7 @@
 import { Button, Input, InputControlItem, RadioGroup, Stack, Text } from '@orbit/design-system'
 import { useMemo, useState } from 'react'
 import { describePending } from '../../shared/pendingPrompt'
-import type { SessionBlocker } from '../../shared/thread'
+import type { BlockerResponse, BlockerResult, SessionBlocker } from '../../shared/thread'
 import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { ApprovalControls, ApprovalHeading } from './ApprovalControls'
@@ -12,8 +12,22 @@ import { useAnswerOnce } from '../state/useAnswerOnce'
 import styles from './PendingCard.module.css'
 import shared from '../shared.module.css'
 
-export function BlockerCard({ request, onClear }: { request: SessionBlocker; onClear(): Promise<void> }) {
-  const clear = useAnswerOnce<void>(() => ({ settled: 'Cleared' }))
+export function BlockerCard({ request, recipient, wait, onClear, onRespond }: {
+  request: SessionBlocker
+  recipient: string
+  wait: string | null
+  onClear(): Promise<void>
+  onRespond(response: BlockerResponse): Promise<BlockerResult>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState('')
+  const answer = useAnswerOnce<BlockerResult | void>(result => !result ? { settled: 'Dismissed' }
+    : result.sent ? { settled: 'Sent' } : { error: result.error })
+  const locked = answer.locked || !!wait || !!request.delivery
+  const send = () => answer.send(() => onRespond({ kind: 'reply', text: text.trim() }))
+  const note = request.delivery === 'sending' ? 'Waiting for delivery confirmation…'
+    : request.delivery === 'uncertain' ? 'Delivery uncertain. Check this conversation before dismissing.'
+    : wait ?? (editing ? 'Only this session receives your reply.' : 'Resolve asks the session to verify and continue. Dismiss sends nothing.')
   return (
     <Stack gap="gap-sm" role="group" aria-label={request.blocker} className={styles.box}>
       <Stack direction="row" align="center" gap="gap-md">
@@ -22,14 +36,23 @@ export function BlockerCard({ request, onClear }: { request: SessionBlocker; onC
       </Stack>
       <Text variant="body-emphasis-md" className={styles.verbatim}>{request.blocker}</Text>
       <Text variant="body-md" className={styles.verbatim}>{request.action}</Text>
-      <Stack direction="row" align="center" gap="gap-md">
-        <Button hierarchy="secondary" size="sm" disabled={clear.locked} onClick={() => clear.send(onClear)}>
-          Clear blocker
-        </Button>
-        <Text variant="body-sm" tone={clear.isError ? 'system-destructive' : 'secondary'} role="status">
-          {clear.status ?? 'Dismisses this request without sending a reply.'}
-        </Text>
-      </Stack>
+      <Text variant="body-sm" tone="secondary" className={styles.verbatim}>Session · {recipient}</Text>
+      {editing && <Input autoFocus size="sm" aria-label="Reply to blocker" autoComplete="off" value={text}
+        disabled={answer.locked} onChange={e => setText(e.target.value)} />}
+      <div className={styles.buttons}>
+        {editing ? <>
+          <Button hierarchy="primary" size="sm" disabled={locked || !text.trim()} onClick={send}>Send reply</Button>
+          <Button hierarchy="secondary" size="sm" disabled={answer.locked} onClick={() => setEditing(false)}>Cancel</Button>
+        </> : <>
+          <Button hierarchy="primary" size="sm" disabled={answer.locked || !!request.delivery} onClick={() => setEditing(true)}>Reply</Button>
+          <Button hierarchy="secondary" size="sm" disabled={locked}
+            onClick={() => answer.send(() => onRespond({ kind: 'resolve' }))}>Resolve and resume</Button>
+          <Button hierarchy="tertiary" size="sm" disabled={answer.locked || request.delivery === 'sending'} onClick={() => answer.send(onClear)}>Dismiss</Button>
+        </>}
+      </div>
+      <Text variant="body-sm" tone={answer.isError ? 'system-destructive' : 'secondary'} role="status">
+        {answer.status ?? (answer.locked ? 'Waiting for delivery confirmation…' : note)}
+      </Text>
     </Stack>
   )
 }

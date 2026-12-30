@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { respondToBlocker } from '../../src/main/blockerResponse'
+import { addBlocker, sessionBlockers } from '../../src/main/store/sessionBlockers'
 import { turnNotices } from '../../src/main/attention'
 import type { ShowNotice } from '../../src/main/notices'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
@@ -61,6 +63,7 @@ let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
 let gemini: FakeAdapter
+let copilot: FakeAdapter
 /** How many times the supervisor told the board its sessions changed. */
 let broadcasts: number
 let sup: RunSupervisor
@@ -73,8 +76,9 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   gemini = new FakeAdapter('gemini')
+  copilot = new FakeAdapter('copilot')
   broadcasts = 0
-  sup = new RunSupervisor(db, { claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
+  sup = new RunSupervisor(db, { claude, codex, gemini, copilot, dot: new FakeAdapter('dot') }, () => void broadcasts++)
 })
 
 /** How many runs are stored. */
@@ -95,6 +99,26 @@ afterEach(() => {
 })
 
 describe('RunSupervisor', () => {
+  it.each(['claude', 'codex', 'gemini', 'copilot'] as const)('resumes the same %s conversation from a blocker using the guarded send path', async provider => {
+    const run = await sup.startRun(provider, msg('Prepare a sample'), { folder: root })
+    const adapter = { claude, codex, gemini, copilot }[provider]
+    adapter.emit(run.id, { type: 'turn.completed' })
+    addBlocker(db, run.id, { blocker: 'Access', action: 'Sign in', ticket: 'DEMO-4' })
+    const id = sessionBlockers(db, run.id)[0]!.id
+    const send = adapter.send.bind(adapter)
+    if (provider === 'gemini' || provider === 'copilot') vi.spyOn(adapter, 'send').mockImplementation(async (target, message, signal) => {
+      await send(target, message, signal)
+      message.deliveryResult!(Promise.resolve(true))
+    })
+    const result = await respondToBlocker({ db, supervisor: sup, home: root, sources: [], folderChecks: macOSBlocks(async () => {}) }, run.id, id, run.nativeRef!, { kind: 'resolve' }, vi.fn())
+    expect(result).toEqual({ sent: true })
+    expect(adapter.calls.filter(call => call.method === 'send')).toMatchObject([{ runId: run.id, text: expect.stringContaining('DEMO-4') }])
+    expect(sessionBlockers(db, run.id)).toEqual([])
+    const receipt = db.prepare('SELECT outcome, message_seq FROM blocker_records WHERE id = ?').get(id)!
+    expect(receipt.outcome).toBe('resolved')
+    expect(allEvents().find(e => e.seq === receipt.message_seq)?.event).toMatchObject({ type: 'message', text: expect.stringContaining('Verify it') })
+  })
+
   it('announces opted-in live completions once and uses the blocked setting for turn failures', async () => {
     const show = vi.fn<ShowNotice>(async () => 'shown')
     const settings = new Map<WorkNoticeKey, string>()

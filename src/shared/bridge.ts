@@ -15,7 +15,7 @@ import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftRun, Shi
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ThreadUpdate } from './threadUpdates'
-import type { ChildDefaults, NewSession, ReplyDraft, SavedReplyDraft, SessionRef, SessionThread, ThreadToolCall } from './thread'
+import type { BlockerResponse, BlockerResult, ChildDefaults, NewSession, ReplyDraft, SavedReplyDraft, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
@@ -109,6 +109,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     list(target: CommandTarget, extraFolders?: string[]): Promise<FileListing>
   }
   pending: {
+    respondBlocker(runId: string, id: string, nativeRef: string, response: BlockerResponse): Promise<BlockerResult>
     clearBlocker(runId: string, id: string): Promise<void>
     /** Delivers the answer once; a second answer to the same request resolves {ok:false, reason:'already_answered'}. */
     answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult>

@@ -115,6 +115,23 @@ CREATE TABLE IF NOT EXISTS session_blockers (
   UNIQUE(run_id, blocker, action, ticket)
 );
 
+-- One local record per request. Keep the small open set separate for the board and existing installs.
+-- The user's words stay in the target transcript at message_seq.
+CREATE TABLE IF NOT EXISTS blocker_records (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  requester_id TEXT,
+  native_ref TEXT,
+  blocker TEXT NOT NULL,
+  action TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  message_seq INTEGER,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS blocker_recent ON blocker_records(run_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS blocker_by_requester ON blocker_records(run_id, requester_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS pending_requests (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES runs(id),

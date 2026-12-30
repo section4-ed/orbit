@@ -11,13 +11,15 @@ it('keeps stable public facts, host facts and action verbs in disjoint namespace
   const actions = Object.keys(EVENT_ACTIONS)
   expect(topics.sort()).toEqual([
     'agent.output.ready', 'agent.run.failed', 'project.changed', 'session.attention.required',
+    'session.blocker.answered', 'session.blocker.dismissed', 'session.blocker.raised', 'session.blocker.resolved',
     'shift.completed', 'shift.item.completed', 'shift.night.completed', 'task.completed',
   ])
   expect(hidden.sort()).toEqual(['calendar.snapshot.ready', 'plugin.cards.changed', 'session.turn.completed'])
   expect(actions.sort()).toEqual(['agent.run', 'notification.create'])
   const names = [...topics, ...hidden, ...actions]
   expect(new Set(names).size).toBe(names.length)
-  for (const topic of [...topics, ...hidden]) expect(topic).toMatch(/^[a-z]+(?:\.[a-z]+)?\.(changed|completed|failed|ready|required)$/)
+  for (const topic of [...topics, ...hidden])
+    expect(topic).toMatch(/^[a-z]+(?:\.[a-z]+)?\.(changed|completed|failed|ready|required|raised|answered|resolved|dismissed)$/)
   for (const topic of hidden) expect(JSON.stringify(automationCatalog)).not.toContain(topic)
 })
 

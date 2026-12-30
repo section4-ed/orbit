@@ -1,7 +1,10 @@
 // @vitest-environment node
+import { macOSBlocks } from '../../../src/main/folderGrant'
 import { tmpdir } from 'node:os'
 import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { respondToBlocker } from '../../../src/main/blockerResponse'
+import { addBlocker, sessionBlockers } from '../../../src/main/store/sessionBlockers'
 import { promptText } from '../../../src/main/providers/claude/history'
 import { CodexAdapter, ticketContext, userInput } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
@@ -411,4 +414,38 @@ it('preserves historical delegation, stored context and truncated Claude preview
     })
     expect(result).toMatchObject({ kind: 'recovered' })
   }
+})
+
+it.each(['gemini', 'copilot'] as const)('retains a queued %s blocker until confirmation alongside the capability notice', async provider => {
+  const run = await sup.startRun(provider, msg('Begin'), { folder })
+  const adapter = adapters[provider]
+  adapter.emit(run.id, { type: 'turn.completed' })
+  previous(run.id)
+  addBlocker(db, run.id, { blocker: 'Review required', action: 'Check the release', ticket: '' })
+  const id = sessionBlockers(db, run.id)[0]!.id
+  const send = adapter.send.bind(adapter)
+  const ready = deferred<void>()
+  const confirmation = deferred<boolean>()
+  vi.spyOn(adapter, 'send').mockImplementation(async (target, message, signal) => {
+    await send(target, message, signal)
+    message.deliveryResult!(confirmation.promise)
+    ready.resolve()
+  })
+  const result = respondToBlocker({ db, supervisor: sup, home: folder, sources: [], folderChecks: macOSBlocks(async () => {}) }, run.id, id, run.nativeRef!,
+    { kind: 'reply', text: 'Use the updated draft.' }, vi.fn())
+  await ready.promise
+  expect(sessionBlockers(db, run.id)).toMatchObject([{ delivery: 'sending' }])
+  expect(seen(run.id)).toBe('previous')
+  const accepted = provider === 'gemini'
+  const renewed = { blocker: 'Review required', action: 'Check the release', ticket: '' }
+  expect(addBlocker(db, run.id, renewed, 'parent')).toBe(false)
+  if (accepted) {
+    expect(addBlocker(db, run.id, renewed)).toBe(true)
+    expect(addBlocker(db, run.id, renewed)).toBe(false)
+  }
+  confirmation.resolve(accepted)
+  expect((await result).sent).toBe(accepted)
+  expect(seen(run.id)).toBe(accepted ? CAPABILITY_VERSION : 'previous')
+  expect(sessionBlockers(db, run.id)).toMatchObject(accepted ? [{ ...renewed, id: expect.not.stringMatching(id) }] : [{ delivery: 'uncertain' }])
+  expect(db.prepare('SELECT outcome FROM blocker_records WHERE id = ?').get(id)?.outcome).toBe(accepted ? 'answered' : 'uncertain')
 })

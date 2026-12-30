@@ -240,7 +240,7 @@ it('keeps enrichment scoped when two relinks coalesce ten outside rows', () => {
   }
 })
 
-it('binds and replaces the first provider ID with bounded session and layout reads', async () => {
+it.each([false, true])('binds and replaces the first provider ID with bounded session and layout reads (pinned %s)', async pin => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   async function measure(count: number, pin: boolean) {
     populate(count)
@@ -342,16 +342,13 @@ it('binds and replaces the first provider ID with bounded session and layout rea
     expect(dot).not.toHaveBeenCalled()
     return counts
   }
-  for (const pin of [false, true]) {
-    const small = await measure(20, pin)
-    db.exec('DELETE FROM todos; DELETE FROM shift_items; DELETE FROM events; DELETE FROM external_sessions; DELETE FROM board_cards; DELETE FROM runs')
-    const large = await measure(20_000, pin)
-    expect(large).toEqual(small)
-    expect(large.sessions).toBe(4)
-    expect(large.layout).toBe(pin ? 1 : 0)
-    expect(large.layoutQueries).toBe(pin ? 4 : 0)
-    db.exec('DELETE FROM todos; DELETE FROM shift_items; DELETE FROM events; DELETE FROM external_sessions; DELETE FROM board_cards; DELETE FROM runs')
-  }
+  const small = await measure(20, pin)
+  db.exec('DELETE FROM todos; DELETE FROM shift_items; DELETE FROM events; DELETE FROM external_sessions; DELETE FROM board_cards; DELETE FROM runs')
+  const large = await measure(20_000, pin)
+  expect(large).toEqual(small)
+  expect(large.sessions).toBe(4)
+  expect(large.layout).toBe(pin ? 1 : 0)
+  expect(large.layoutQueries).toBe(pin ? 4 : 0)
 })
 
 it.each(['usage', 'subagent'])('one %s update reads a fixed number of statements and rows with a small and large board', async (what) => {

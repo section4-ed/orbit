@@ -13,6 +13,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count renderer requests in `tests/renderer/useOrbit.test.tsx` and compare the shared projection in `tests/main/boardProjection.test.ts`.
   “Patches only the flagged session” in `tests/main/sessionTools/attention.test.ts` counts named updates
   across retries and independent blockers. The board reads presence by run ID. Only the thread loads request text.
+  “Dispatches one targeted reply” in `tests/main/sessionTools/attention.test.ts` counts provider sends across
+  concurrent answers. “Skips the run lookup” in `tests/main/store/blockerEvents.test.ts` covers unsubscribed events.
   “Reevaluates an observed run’s quiet period” in `tests/renderer/ThreadView.test.tsx` counts reads on unrelated
   blocker changes. “Pushes new blockers once” in `tests/main/mobile/alerts.test.ts` counts pushes across turns.
   A real move sends the window one layout snapshot. A no-op sends none.

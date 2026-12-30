@@ -1,8 +1,11 @@
 import { feature } from './capabilityDefinition'
-import { MANAGED_TOOLS, NATIVE_PROJECT_TOOL, START_TOOL } from './sessionToolNames'
+import { ATTENTION_TOOL, READ_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
+  feature('blocker-response', 'Orbit', 'Respond to a blocker', 'resolve and resume reply dismiss escalation blocked request human feedback decision', 'plan',
+    'Reply to a specific request, ask the session to verify and continue, or dismiss silently.', 'On Mac, open the blocked session in Needs you. Send after the current turn finishes.',
+    'Only the user can respond. No automatic approval. Check recent outcomes with read_session part=blockers.', 'review', [ATTENTION_TOOL, READ_TOOL]),
   feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up day composer linked work add task meeting context email', 'plan',
     'Ask for meeting context in the Plan composer. New tasks and sessions link to the selected meeting or work block.', 'Select a meeting and check whether to include its title and time before sending.',
     'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts', 'calendar-agent'], 5),

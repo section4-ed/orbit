@@ -1540,6 +1540,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     pending: {
+      respondBlocker: async (runId, id) => {
+        await bridge.pending.clearBlocker(runId, id)
+        return { sent: true }
+      },
       clearBlocker: async (runId, id) => {
         const r = run(runId)
         blockers[runId] = (blockers[runId] ?? []).filter(b => b.id !== id)

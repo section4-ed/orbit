@@ -259,9 +259,17 @@ For a standalone site, document or analysis, the agent can start a **Scratch** s
 
 Home and Plan show one card for a parent and its side sessions. If any of them needs a reply, the card moves to **Needs You**. Otherwise, it stays in **Working** while any of them is running. In Plan, **Pinned** also lets you open a side session you pinned directly.
 
-Ask an agent to “flag anything that needs me and keep working on the rest.” With session tools connected, it can flag its own session or a direct side session. **Blocked** in **Needs you** opens the conversation with the reason, the action you need to take and an optional ticket reference. Approvals and questions take priority. A blocker stays until you clear it, even across replies and restarts.
+Ask an agent to “flag anything that needs me and keep working on the rest.” With session tools connected, it can flag its own session or a direct side session. **Blocked** in **Needs you** opens the conversation with the reason, the action you need to take and an optional ticket reference. Approvals and questions take priority. Ordinary conversation messages and restarts leave these requests open.
 
-On Mac, choose **Clear blocker** to dismiss one request once it is resolved or no longer needed. Reply separately if the agent needs an answer. Clearing a blocker leaves other requests, permissions and ticket statuses unchanged.
+On Mac, open a request in **Needs you** and check the destination shown on its card.
+
+- **Reply** sends your answer with the specific request to that conversation. Your regular composer draft stays separate.
+- **Resolve and resume** tells the session you handled a prerequisite and asks it to verify and continue. Use this after signing in, for example.
+- **Dismiss** removes just that request silently.
+
+You can draft a reply while the session works. Send it after the turn finishes and any approvals or questions are handled. If a send fails before dispatch, retry on the card. If delivery is uncertain, check the conversation before dismissing. None of these actions approves a provider prompt or changes a ticket.
+
+With session tools, an agent can check the latest 32 blocker records with `read_session` and `part=blockers`. Use an exact session link. History shows that session’s own requests to its agent, and shows other agents only requests they raised there. Messages sent to the conversation follow normal transcript access rules. A response records what you chose. The agent still needs to verify the result.
 
 On the parent card, click the stack count to see all side sessions. Click the spinning count to see working sessions or the green dot count to see recent sessions with new output. **Review** opens the side session that needs you. When several side sessions need you, the warning count opens their list.
 

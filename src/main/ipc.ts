@@ -1,3 +1,4 @@
+import { respondToBlocker } from './blockerResponse'
 import { clearBlocker } from './store/sessionBlockers'
 import { savePlanDay } from './store/planDay'
 import { dotBriefing } from './dot/briefing'
@@ -639,6 +640,11 @@ export function registerIpc(
       answerPending: (pendingId, answer) => supervisor.answer(pendingId, answer),
     }, runId, message.text)
 
+  handle('orbit:pending:respondBlocker', (_e, runId, blockerId, nativeRef, response) => oneDiscoveryPerAction(async () => {
+    const target = id(runId, 'session')
+    return respondToBlocker(sessions, target, id(blockerId, 'request'), id(nativeRef, 'destination'), response,
+      () => broadcast({ kind: 'sessions', runIds: [target], blockersOnly: true }))
+  }))
   handle('orbit:pending:clearBlocker', (_e, runId: string, id: string) => {
     if (clearBlocker(db, runId, id)) broadcast({ kind: 'sessions', runIds: [runId], blockersOnly: true })
   })

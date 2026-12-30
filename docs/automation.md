@@ -85,7 +85,15 @@ managed schedule review for changes. Report incomplete results if the list was t
 | `shift.night.completed` | `night:schedule` | Follow up or notify on a successful scheduled Night shift in one project |
 | `shift.item.completed` | `shift-item:<id>` | Follow up or notify when that item reaches done |
 | `session.attention.required` | `run:<id>` | Notify on a new question or approval in a session with a verified launch folder |
+| `session.blocker.raised` | `run:<id>` | Notify when a blocker is raised |
+| `session.blocker.answered` | `run:<id>` | Notify when a blocker is answered |
+| `session.blocker.resolved` | `run:<id>` | Notify when a blocker is resolved |
+| `session.blocker.dismissed` | `run:<id>` | Notify when a blocker is dismissed |
 | `project.changed` | `run:<id>` | Notify when the session's extra project folders change |
+
+Blocker events require a verified launch folder. Each notice includes the transition and the session's
+run reference. Orbit uses the stored blocker ID to deduplicate each transition. Blocker text, suggested
+actions, replies and ticket references stay out of event receipts and notices.
 
 A follow-up other than a report receives the event type and source ID only. There is no generic publish tool. A notification uses an approved agent in the same project as its local owner. The Calendar Agent and a receiver with scheduled screening are excluded. GitHub and Slack activity are not event sources. A trusted, reviewed connector would be needed for those triggers.
 
@@ -100,6 +108,7 @@ run settled and can include a failed item.
 - **Events describe facts.** Use `domain[.subject].outcome` in lowercase ASCII. Name the owning
   domain first. Add a subject for a distinct object within it, as in `shift.item.completed`.
   Reuse the reviewed outcomes `ready`, `failed`, `completed`, `required` and `changed`.
+  Blockers use `raised`, `answered`, `resolved` and `dismissed`.
 - **Actions describe commands.** Use `domain.verb`, such as `agent.run`. A trigger is a saved
   connection between an exact event, source and allowed action. There are no wildcard subscriptions
   or independently named trigger types.
@@ -121,7 +130,7 @@ after restart. Live UI signals and transport messages stay with their owners.
 
 [Private routes](../src/main/automation/privateRegistry.ts) never appear in session discovery. Tasks stores a provider-qualified receipt alongside a live completion or outside observation. It prepares a bounded history read when needed and commits queue insertion and receipt removal with the claim. Off-mode marks advance without backfill. Calendar settlement retains an attempt reference and digest. Plan checks the current binding, day, active account, exclusions, revocation and freshness before merging into the saved day. Manual meetings, identities and notes survive. Mac and authorized phone reads use the same saved projection. Existing reviewed plugin card changes remain live, scoped to the approved activation. They cannot create agent triggers.
 
-A task group needs a provider that can start a separate session per task. The single-conversation provider cannot supply this guarantee. Task-group sends record the run, first prompt and send receipt before dispatch. Startup releases a reservation only with proof the provider handoff never began. Older sessions without a recorded launch folder identity cannot supply attention or project events. Night shift records its slot and run in one transaction. Schedules, reminders, live waits, streaming, board updates, approvals, the message outbox and Shift execution retain their existing owners.
+A task group needs a provider that can start a separate session per task. The single-conversation provider cannot supply this guarantee. Task-group sends record the run, first prompt and send receipt before dispatch. Startup releases a reservation only with proof the provider handoff never began. Older sessions without a recorded launch folder identity cannot supply attention, blocker or project events. Night shift records its slot and run in one transaction. Schedules, reminders, live waits, streaming, board updates, approvals, the message outbox and Shift execution retain their existing owners.
 
 ## Extend and verify
 

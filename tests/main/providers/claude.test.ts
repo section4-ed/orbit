@@ -681,6 +681,24 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned).toHaveLength(0)
   })
 
+  it.each([true, false])('confirms a guarded reply only when Claude starts its turn (started %s)', async started => {
+    const { adapter, child } = setup([])
+    await adapter.resume({ ...cfg(), nativeRef: SESSION })
+    let confirmation: Promise<boolean> | undefined
+    await adapter.send('run-1', { ...msg('Check access'), beforeWrite: () => {}, deliveryResult: result => { confirmation = result } })
+    const uuid = child().userMessages[0]!['uuid']
+    expect(uuid).toEqual(expect.any(String))
+    child().emitLine({ type: 'command_lifecycle', command_uuid: 'scheduled', state: 'started' })
+    child().emitLine({ type: 'system', subtype: 'init', session_id: SESSION })
+    child().emitLine({ type: 'result', subtype: 'success', is_error: false, result: 'Scheduled output' })
+    await expect(adapter.send('run-1', { ...msg('Another reply'), beforeWrite: () => {}, deliveryResult: vi.fn() }))
+      .rejects.toThrow(/still busy/)
+    if (started) child().emitLine({ type: 'command_lifecycle', command_uuid: uuid, state: 'started' })
+    else child().die(1)
+    expect(await confirmation).toBe(started)
+    await adapter.stop('run-1')
+  })
+
   it('exit while idle does not fail the run; the next send resumes the session in a new process', async () => {
     const { adapter, spawned, events, types, waitFor } = setup('two-turns')
     await adapter.start(cfg(), msg('Remember PLUM. Reply OK.'))

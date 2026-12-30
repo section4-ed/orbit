@@ -1,6 +1,8 @@
 // Review the subject and outcome vocabulary before adding a topic. Only exact catalog keys are routable.
-export type EventName<Subject extends string> = `${Subject}.${'ready' | 'failed' | 'completed' | 'required' | 'changed'}`
-type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'shift.night' | 'session.attention' | 'project'
+type EventOutcome = 'ready' | 'failed' | 'completed' | 'required' | 'changed' | 'raised' | 'answered' | 'resolved' | 'dismissed'
+export type EventName<Subject extends string> = `${Subject}.${EventOutcome}`
+type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'shift.night' |
+  'session.attention' | 'session.blocker' | 'project'
 type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'night' | 'run'
 
 /** Public contracts. A topic describes evidence, never permission to emit or consume it. */
@@ -20,6 +22,10 @@ export const PUBLIC_EVENTS = {
   'shift.item.completed': { sourceKind: 'shift-item', publisher: 'Shifts', evidence: 'Shift item completed', reference: 'Shift item ID', actions: both },
   'shift.night.completed': { sourceKind: 'night', publisher: 'Night shift', evidence: 'Scheduled Night shift succeeded', reference: 'Reviewed schedule and single-project run', actions: both },
   'session.attention.required': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Open question or approval', reference: 'Run ID', actions: bell },
+  'session.blocker.raised': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker raised', reference: 'Run ID', actions: bell },
+  'session.blocker.answered': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker answered', reference: 'Run ID', actions: bell },
+  'session.blocker.resolved': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker resolved', reference: 'Run ID', actions: bell },
+  'session.blocker.dismissed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker dismissed', reference: 'Run ID', actions: bell },
   'project.changed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Project session folders changed', reference: 'Run ID', actions: bell },
 } as const satisfies Partial<Record<EventName<PublicSubject>, {
   sourceKind: SourceKind

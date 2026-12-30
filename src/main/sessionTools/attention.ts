@@ -30,7 +30,7 @@ export function requestAttention(db: DatabaseSync, runId: string, args: Record<s
   }
   const added = addBlocker(db, target, {
     blocker: field('blocker', blocker), action: field('action', action), ticket: ticket === undefined ? '' : field('ticket', ticket),
-  })
+  }, runId)
   if (added) changed(target)
   return added ? 'Flagged in Needs you. Continue independent work.' : 'Already flagged in Needs you.'
 }

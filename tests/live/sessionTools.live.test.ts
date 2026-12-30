@@ -29,6 +29,7 @@ import { sessionToolHandlers } from '../../src/main/sessionTools/tools'
 import { TurnWaits } from '../../src/main/sessionTools/waits'
 import { openDb } from '../../src/main/store/db'
 import { createRun, getRun } from '../../src/main/store/runs'
+import { respondToBlocker } from '../../src/main/blockerResponse'
 import { requestAttention } from '../../src/main/sessionTools/attention'
 import { sessionBlockers } from '../../src/main/store/sessionBlockers'
 import { RunSupervisor } from '../../src/main/supervisor'
@@ -142,6 +143,39 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       await stopCodexServer()
     }
   }
+
+  it('delivers a targeted blocker reply to the original Codex conversation', { timeout: 240_000 }, async () => {
+    using db = openDb(':memory:')
+    const codex = new CodexAdapter({ injectSkills: noSkills })
+    const seen = record(codex, /^(?:orbit\.|mcp__orbit__)request_attention$/)
+    const supervisor = new RunSupervisor(db, {
+      claude: new FakeAdapter('claude'), codex, gemini: new FakeAdapter('gemini'),
+      copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
+    }, () => {})
+    const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), folderChecks: macOSBlocks(async () => {}) }
+    server.bind({ ...recording, attention: async (id, args) => requestAttention(db, id, args, () => {}) })
+    let run
+    try {
+      const text = 'Call Orbit request_attention once with blocker "Missing color" and action "Pick a color". Reply with just READY. Do nothing else.'
+      run = await supervisor.startRun('codex', { text, images: [] }, { folder: temp(), permissionProfile: 'auto' })
+      const { id, nativeRef } = run
+      await vi.waitFor(() => expect(seen.ended(id)).toBe(true), { timeout: 100_000, interval: 500 })
+      expect(seen.failures(id)).toEqual([])
+      const [request] = sessionBlockers(db, id)
+      expect(request).toMatchObject({ action: 'Pick a color' })
+      seen.clear()
+      expect(await respondToBlocker(deps, id, request!.id, nativeRef!,
+        { kind: 'reply', text: 'Blue. Do not use tools. Reply with just COLOR-BLUE.' }, () => {})).toEqual({ sent: true })
+      await vi.waitFor(() => expect(seen.ended(id)).toBe(true), { timeout: 100_000, interval: 500 })
+      expect(seen.answer(id)).toContain('COLOR-BLUE')
+      expect(seen.unexpected).toEqual([])
+      expect(seen.failures(id)).toEqual([])
+      expect(getRun(db, id)?.nativeRef).toBe(nativeRef)
+      expect(sessionBlockers(db, id)).toEqual([])
+    } finally {
+      await closeAdapter(codex, run?.id ?? '', run?.nativeRef ?? undefined)
+    }
+  })
 
   it.each(['claude', 'codex', 'gemini'] as const)('%s proposes work preferences in plain language', { timeout: 240_000 }, async provider => {
     const adapter = openAdapter(provider)

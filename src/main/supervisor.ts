@@ -1838,7 +1838,7 @@ export class RunSupervisor {
       assertNotStopped(signal)
       beforeDelivery?.()
       const tools = isCliProvider(run.provider) && (this.opts.sessionTools?.() ?? true)
-      const send = (prompt: UserMessage) => {
+      const send = (prompt: OutgoingMessage) => {
         assertSteerCurrent()
         const prepare = () => delegationMessage(this.db, run, prompt, recordedSeq, this.opts)
         const observe = !beforeDelivery && (run.provider === 'claude' || run.provider === 'codex')
@@ -1854,6 +1854,14 @@ export class RunSupervisor {
         if (steer && isAcpProvider(run.provider)) return adapter.send(runId, { ...outgoing, onSteerDispatch: beforeWrite }, signal)
         const guarded = beforeDelivery || isAcpProvider(run.provider) ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
           : run.provider === 'claude' ? { ...outgoing, beforeCreate: beforeResume } : outgoing
+        if (beforeDelivery?.deliveryResult) {
+          const report = beforeDelivery.deliveryResult
+          const notice = prompt.deliveryResult
+          return adapter.send(runId, { ...guarded, deliveryResult: result => {
+            notice?.(result)
+            report(result)
+          } }, signal)
+        }
         if (observe) return adapter.send(runId, { ...guarded, onPromptDispatch }, signal)
         return adapter.send(runId, message.dotDestination ? { ...guarded, dotDestination: message.dotDestination } : guarded, signal)
       }

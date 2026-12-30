@@ -215,6 +215,7 @@ export function migrate(db: DatabaseSync): void {
         WHERE next IS NOT NULL`)
     }
     // Capture the existing backlog exactly once. A fresh installation gets an empty review.
+    const upgradeBlockers = hasTable(db, 'session_blockers') && !hasTable(db, 'blocker_records')
     const firstCleanup = !hasTable(db, 'task_cleanup') && hasTable(db, 'todo_events')
     // Keep source IDs and row order: prompts batch equal-time inputs in insertion order and tasks retain their source IDs.
     const unqualifiedInputs = db.prepare(`SELECT 1 FROM pragma_index_list('todo_inputs') AS idx
@@ -224,6 +225,10 @@ export function migrate(db: DatabaseSync): void {
       db.exec('DROP INDEX IF EXISTS idx_todo_inputs_pending; ALTER TABLE todo_inputs RENAME TO todo_inputs_unqualified')
     }
     db.exec(schema)
+    // Earlier versions stored only open requests. Their original requester is unknown.
+    if (upgradeBlockers) db.prepare(`INSERT INTO blocker_records (id, run_id, native_ref, blocker, action, ticket, outcome, updated_at)
+      SELECT b.id, b.run_id, r.native_ref, b.blocker, b.action, b.ticket, 'raised', ?
+      FROM session_blockers b JOIN runs r ON r.id = b.run_id`).run(Date.now())
     if (unqualifiedInputs) db.exec(`INSERT INTO todo_inputs
       (rowid, id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
       SELECT rowid, id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at

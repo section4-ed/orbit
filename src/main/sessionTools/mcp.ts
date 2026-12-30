@@ -359,7 +359,7 @@ const TOOLS = [
       properties: {
         session: { type: 'string', description: 'The session\'s orbit:// link.' },
         query: { type: 'string', description: 'Title, first message or folder words instead of a link.' },
-        part: { type: 'string', enum: ['answer', 'transcript'], description: 'Latest answer (default) or transcript with tool calls, newest page first.' },
+        part: { type: 'string', enum: ['answer', 'transcript', 'blockers'], description: 'Latest answer (default), transcript with tool calls, or blockers (session link required) for the last 32 request outcomes on this session or raised by you on the target.' },
         before: { type: 'integer', minimum: 1, description: 'End the transcript before this message number.' },
         limit: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Only with part=transcript. Maximum messages on the page. Combine with before for a range.' },
       },
@@ -414,7 +414,7 @@ const TOOLS = [
   sessionTool('attention', {
     name: ATTENTION_TOOL,
     title: 'Flag a blocker in Needs you',
-    description: 'Keep a blocker visible in Needs you until the user clears it on Mac. Use once per concrete action only the user can take. Continue other work without a duplicate notification. This grants no approval and changes no tickets.',
+    description: 'Keep a blocker visible in Needs you until the user replies, resolves or dismisses it on Mac. Check outcomes with read_session part=blockers. Use once per concrete action only the user can take. Continue other work without a duplicate notification. This grants no approval and changes no tickets.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -1752,7 +1752,8 @@ describe('claude adapter: a start whose keeper is held', () => {
     await adapter.resume({ ...run, nativeRef })
     const written = recordWrites(keptOf(adapter, run.runId))
     const stop = new AbortController()
-    const refused = adapter.send(run.runId, msg('held'), stop.signal).then(
+    let delivered: Promise<boolean> | undefined
+    const refused = adapter.send(run.runId, { ...msg('held'), beforeWrite: () => {}, deliveryResult: result => { delivered = result } }, stop.signal).then(
       () => null,
       (err: unknown) => err,
     )
@@ -1763,6 +1764,7 @@ describe('claude adapter: a start whose keeper is held', () => {
     stop.abort()
     expect(await adapter.interrupt(run.runId)).toEqual({ unfinished: false })
     expect(await refused).toBeInstanceOf(StoppedBeforeSendError)
+    expect(await delivered).toBe(false)
     await waitUntil(() => expect(alive(keeperPid)).toBe(false))
     expect(kinds(events)).toEqual(DONE)
 

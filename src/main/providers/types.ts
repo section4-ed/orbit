@@ -25,6 +25,8 @@ export interface DeliveryGuard {
   onNativeCreate?: () => void
   /** Record which stored prompt this dispatch owns, after the guard accepts it. */
   onDispatch?: (runId: string, messageSeq: number) => void
+  /** A provider may queue before confirming a prompt. The guard may also need that confirmation. */
+  deliveryResult?: OutgoingMessage['deliveryResult']
 }
 
 /** An explicit withdrawal of authorization before dispatch. The recorded message must stay unsent. */

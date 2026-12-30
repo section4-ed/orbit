@@ -488,7 +488,11 @@ export interface ChildDefaults {
   live: boolean
 }
 
+export type BlockerResponse = { kind: 'reply'; text: string } | { kind: 'resolve' }
+export type BlockerResult = { sent: true } | { sent: false; error: string }
+
 export interface SessionBlocker {
+  delivery?: 'sending' | 'uncertain'
   id: string
   blocker: string
   action: string

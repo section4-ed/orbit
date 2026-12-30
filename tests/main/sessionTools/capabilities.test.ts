@@ -335,6 +335,9 @@ describe('capability registry', () => {
     expect(discoveryAnswer({ id: 'notify' }, { ...scope, exposed: [] }).matches[0]).toMatchObject({ exposure: 'absent', access: 'setup' })
     expect(evidence).toHaveBeenCalledTimes(10)
     expect(discoveryAnswer({ topic: 'needs you' }, scope).matches[0]).toMatchObject({ id: 'request_attention', access: 'available' })
+    expect(discoveryAnswer({ topic: 'resolve and resume' }, scope).matches[0]).toMatchObject({
+      id: 'blocker-response', owner: 'Orbit', approval: 'review',
+    })
     expect(discoveryAnswer({ id: 'request_attention' }, { provider, exposed: [] }).matches[0]?.exposure).toBe('absent')
     expect(discoveryAnswer({ id: 'session-approvals' }, scope).matches[0]?.supported).toBe(provider === 'claude' || provider === 'codex')
     expect(discoveryAnswer({ id: 'chrome' }, scope).matches[0]?.supported).toBe(provider === 'claude' || provider === 'codex')

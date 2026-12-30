@@ -33,6 +33,8 @@ The breadcrumb shows your path from Home or a shift brief to the session you’r
 
 Use the folder button on the right to create or join an [Orbit project](linked-work.md#follow-a-project-from-a-session). You can also ask in a top-level Mac session. Orbit saves local links without an extra confirmation. Link an existing Linear project to browse tickets, open associated sessions or start a new session from an unlinked ticket. The draft is yours to review before sending.
 
+Collapse **Working**, **Idle**, **Needs you** or **Finished** independently to make room for tickets. Counts and session search stay available. Project tickets use the project’s verified Codex or Claude connection, including when you work in Gemini or Copilot.
+
 The right panel shows the parent’s saved project and other sessions working on it. You can switch when there are multiple saved projects. Explore inferred topics in **Related work**. Use the child count under each parent to expand or collapse its sessions independently. Search includes loaded families even when folded.
 
 **Sites & artifacts** lists published pages and site links shared by the assistant in this session and its side sessions. Select a title to open it in your browser. The message button takes you to the first matching reply. When Orbit only knows the publisher, the button opens the source session. See [Related work](linked-work.md#follow-a-project-from-a-session) for coverage.

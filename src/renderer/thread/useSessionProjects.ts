@@ -132,7 +132,7 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
     const key = id + ':' + row
     setFolds(last => new Map(last).set(key, !(last.get(key) ?? (row === root))))
   }, [id, root])
-  const ticket = current && (current.provider === 'codex' || current.provider === 'claude')
+  const ticket = current && current.provider !== 'dot'
     ? current.tickets?.find(t => t.url)?.id : undefined
   return { active, board, bridge, ticket, isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
 }

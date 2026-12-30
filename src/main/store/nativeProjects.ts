@@ -157,10 +157,19 @@ export function editProject(db: DatabaseSync, url: string, input: ProjectEdit, s
         throw new Error('This Orbit project already has a different Linear link. Its link is unchanged.')
       changed = stmt(db, 'UPDATE native_projects SET linear_url = ?, linear_key = ? WHERE id = ? AND linear_url IS NOT ?')
         .run(edit.linearUrl, key, target.id, edit.linearUrl).changes !== 0
+      if (changed && target.linearUrl && linearKey(target.linearUrl) !== key)
+        stmt(db, 'DELETE FROM project_linear_readers WHERE project_id=?').run(target.id)
     } else {
       changed = edit.action === 'leave' ? unlinkWork(db, url, target.url) : linkWork(db, url, target.url, source)
       if (source === 'agent' && !changed && !member(db, url, target.url))
         throw new Error('This project was removed from the session. Rejoin from the sidebar to restore it.')
+    }
+    if (changed && (edit.action === 'create' || edit.action === 'bind') && edit.linearUrl) {
+      // The linking session is a routing hint, never proof of the account.
+      const session = parseOrbitUrl(url)
+      const hint = session?.provider === 'codex' || session?.provider === 'claude' ? session.provider : null
+      stmt(db, 'INSERT OR IGNORE INTO project_linear_readers(project_id, generation, hint) VALUES (?,?,?)')
+        .run(target.id, randomUUID(), hint)
     }
     if (changed && source === 'manual' && (edit.action === 'bind' || edit.action === 'create')) {
       if (edit.action === 'bind' && target.linearUrl)

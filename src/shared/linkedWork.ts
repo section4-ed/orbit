@@ -54,6 +54,9 @@ export interface ProjectTicket {
   sessions: string[]
 }
 
+export type ProjectReader = 'codex' | 'claude'
+export type ProjectTicketPage = { reader: ProjectReader; tickets: ProjectTicket[] }
+
 export interface ProjectTicketStart {
   member: string
   activeSession: string

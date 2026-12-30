@@ -156,7 +156,7 @@ function ProjectDetails({ mode, busy, back, submit, suggestion }: {
     {suggestion && !linear && <Button type="button" hierarchy="ghost" disabled={busy} onClick={() =>
       suggestion.find((title, url) => { if (!name.trim()) setName(title); setLinear(url) })
     }>Use project from {suggestion.ticket}</Button>}
-    <Text variant="body-xs" tone="secondary">Orbit saves the link on this Mac and reads tickets through this session’s Linear connection.</Text>
+    <Text variant="body-xs" tone="secondary">Orbit saves the link on this Mac and verifies the project’s Linear connection automatically.</Text>
     <FormActions back={back} busy={busy} ready={ready} label={creating ? 'Create project' : 'Link Linear project'} />
   </VStack>
 }

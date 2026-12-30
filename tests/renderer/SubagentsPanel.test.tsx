@@ -350,6 +350,24 @@ describe('SessionSubagents', () => {
       await waitFor(() => expect(search).toHaveBeenCalledWith('closed'))
     })
 
+    it('folds Working and Idle independently and keeps counts and the active conversation', async () => {
+      const { bridge } = bridgeWith(() => [])
+      render(<SessionSubagents bridge={bridge} session={SESSION} provider="claude" sides={SIDES}
+        activeSideId="c2">{SessionView(JOB)}</SessionSubagents>)
+      const working = await screen.findByRole('button', { name: 'Working 1' })
+      const idle = screen.getByRole('button', { name: 'Idle 1' })
+      fireEvent.click(working)
+      expect(working).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByText('Runs the tests')).toBeNull()
+      expect(screen.getByText('Resting reply')).toBeVisible()
+      fireEvent.click(idle)
+      expect(screen.queryByText('Resting reply')).toBeNull()
+      expect(screen.getByText('Asks a question')).toBeVisible()
+      fireEvent.click(working)
+      expect(screen.getByText('Runs the tests')).toBeVisible()
+      expect(idle).toHaveAttribute('aria-expanded', 'false')
+    })
+
     it('lists them with subagents in one panel: Needs you, Working, Idle, then Finished folded, each side session marked', async () => {
       const { bridge } = bridgeWith(() => [agent('a1', 'Survey', 'working'), agent('a2', 'Check layout', 'finished')])
       render(<SessionSubagents bridge={bridge} session={SESSION} provider="claude" sides={SIDES}>{SessionView(JOB)}</SessionSubagents>)

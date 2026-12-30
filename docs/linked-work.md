@@ -24,10 +24,16 @@ Orbit reuses a matching workspace and project key, even if the title changed. Th
 no extra Orbit confirmation. Leaving or unlinking prevents automatic restoration of that
 relationship. Use the sidebar to restore it. One Linear project can be linked to one Orbit project at a time.
 
-While **Tickets** is open, Orbit uses the current session’s Codex or Claude Linear connection to verify
-the workspace and project and read its issues, including completed work. This requires the current
-read-only connector tools. Use **Refresh tickets** for changes in Linear. If access is unavailable,
-the project link and local sessions still work. A denied project read stops there. Orbit remembers a refusal for the verified account and project across restarts.
+The first successful read saves the verified Linear account and reader for this project on this Mac.
+Orbit uses an associated Linear connection or the linking session’s connector. Without a clear association
+it checks which signed-in accounts match the workspace. If two different accounts match, the tickets
+stay unavailable. Orbit never switches readers to repeat a declined request.
+
+Claude, Codex, Gemini and Copilot sessions can all browse **Tickets** through that connection. The
+heading shows which provider reads Linear. Each session retains its own restrictions, model and
+permissions. The project link and local sessions still work if the connection is unavailable.
+Use **Refresh tickets** for changes in Linear. Unlinking clears the saved reader. A refusal remains
+in effect for the verified account and project across restarts.
 
 Expand a ticket to see the session that created it and any sessions started here. A mention alone
 doesn't count. **Unlinked** means no matching session is visible on this Mac. Choose **Start session**

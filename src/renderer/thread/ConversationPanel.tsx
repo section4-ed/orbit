@@ -91,10 +91,10 @@ export function Group({
   now,
   onOpen,
 }: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & { group: PanelGroup }) {
-  // A folded group shows while it holds the open row, so the open row is always in view.
-  const [opened, setOpened] = useState(!group.folded)
-  const holdsOpen = group.rows.some((r) => r.id === openId)
-  const open = opened || holdsOpen
+  // Reveal a newly selected search result, while allowing a deliberate collapse
+  // even when the current session is in this group.
+  const [fold, setFold] = useState({ expanded: !group.folded, collapsedFor: null as string | null })
+  const open = fold.expanded || (openId !== fold.collapsedFor && group.rows.some(r => r.id === openId))
   const heading = (
     <>
       <Text variant="body-emphasis-sm" as="span" tone="inherit">
@@ -107,14 +107,11 @@ export function Group({
   )
   return (
     <section className={styles.group} aria-label={group.label}>
-      {group.folded ? (
-        <button type="button" className={styles.heading} aria-expanded={open} onClick={() => setOpened(!opened)} disabled={holdsOpen}>
-          <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
-          {heading}
-        </button>
-      ) : (
-        <div className={styles.heading}>{heading}</div>
-      )}
+      <button type="button" className={styles.heading} aria-expanded={open}
+        onClick={() => setFold({ expanded: !open, collapsedFor: openId })}>
+        <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
+        {heading}
+      </button>
       {open && (
         <ul className={styles.rows}>
           {group.rows.map((r) => (

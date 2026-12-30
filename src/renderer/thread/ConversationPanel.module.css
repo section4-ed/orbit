@@ -100,8 +100,8 @@ button.heading {
   cursor: pointer;
 }
 
-button.heading:disabled {
-  cursor: default;
+button.heading:hover {
+  color: var(--fg-primary);
 }
 
 .rows {

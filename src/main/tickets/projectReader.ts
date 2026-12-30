@@ -1,23 +1,31 @@
 import { isRecord, isUuid, trimmedText } from '../../shared/guards'
-import type { ProjectTicket } from '../../shared/linkedWork'
+import type { ProjectReader, ProjectTicket } from '../../shared/linkedWork'
 import { isTicketId } from '../../shared/tickets'
 import { openManagedClaude } from '../plugins/claudeSession'
-import { connectProvider } from '../plugins/connector'
+import { AccessError, connectProvider } from '../plugins/connector'
 import { linearKey } from '../projectInputs'
 import { openAppServer } from '../providers/codex/appServer'
 import { issueWorkspace } from './parse'
 
 const tools = ['GetCurrentUser', 'RetrieveEntities', 'ListIssues']
-type Read = (name: string, args: Record<string, unknown>) => Promise<unknown>
+export type Read = (name: string, args: Record<string, unknown>) => Promise<unknown>
 const unavailable = () => new Error('Could not verify the linked Linear project.')
 
-async function identity(read: Read, workspace: string | undefined) {
+export async function readerIdentity(read: Read, workspace: string | undefined) {
   const result = await read('GetCurrentUser', { select: { id: true, organization: true } })
   const user = isRecord(result) && result.user
   const org = isRecord(user) && user.organization
   if (!isRecord(user) || !isUuid(user.id) || !isRecord(org) || !isUuid(org.id) ||
-      org.slug !== workspace || org.url !== 'https://linear.app/' + workspace) throw unavailable()
-  return org.id + '/' + user.id
+      typeof org.slug !== 'string' || org.url !== 'https://linear.app/' + org.slug) throw unavailable()
+  return org.slug === workspace ? org.id + '/' + user.id : null
+}
+
+export class DifferentWorkspace extends Error {}
+
+async function identity(read: Read, workspace: string | undefined) {
+  const account = await readerIdentity(read, workspace)
+  if (!account) throw new DifferentWorkspace()
+  return account
 }
 
 export async function projectFromTicket(id: string, url: string, read: Read, verified?: (account: string) => void) {
@@ -84,9 +92,10 @@ function binding(catalog: Awaited<ReturnType<typeof connectProvider>>['tools']) 
   const links = tools.map(tool => {
     const name = 'linear.' + tool
     const entry = catalog?.[name]
-    const meta = entry?._meta
-    const hints = entry?.annotations
-    if (entry?.name !== name || !isRecord(hints) || hints.readOnlyHint !== true || hints.destructiveHint !== false ||
+    if (!entry) throw new AccessError('unavailable', 'Linear connector unavailable.')
+    const meta = entry._meta
+    const hints = entry.annotations
+    if (entry.name !== name || !isRecord(hints) || hints.readOnlyHint !== true || hints.destructiveHint !== false ||
         !isRecord(meta) || !trimmedText(meta.connector_id) || !trimmedText(meta.link_id)) throw unavailable()
     return JSON.stringify([meta.connector_id, meta.link_id])
   })
@@ -94,13 +103,13 @@ function binding(catalog: Awaited<ReturnType<typeof connectProvider>>['tools']) 
   return links[0]
 }
 
-export type ProjectReaders = Record<'codex' | 'claude', () => Promise<string | null>>
+export type ProjectReaders = Record<ProjectReader, () => Promise<string | null>>
 
 export async function projectRead<T>(readers: ProjectReaders, provider: keyof ProjectReaders, run: (read: Read) => Promise<T>,
   signal: AbortSignal, check: () => void) {
   const bin = await readers[provider]()
   check()
-  if (!bin) throw unavailable()
+  if (!bin) throw new AccessError('unavailable', 'Provider unavailable.')
   const guarded = (call: Read): Read => async (tool, args) => {
     check()
     const data = await call(tool, args)

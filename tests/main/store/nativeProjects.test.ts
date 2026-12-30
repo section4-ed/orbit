@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { projectTicketPanel, ticketSessions } from '../../../src/main/tickets/projectPanel'
@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { linearPlugin } from '../../../src/shared/plugins/catalog'
+import { pluginKey } from '../../../src/shared/plugins/install'
 import { HIDDEN_KEY } from '../../../src/shared/agents'
 import { sessionLink } from '../../../src/shared/orbitLinks'
 import { openDb } from '../../../src/main/store/db'
@@ -177,14 +179,15 @@ it('checks the active session and starts once, carrying restrictions through fir
   const owner = new EventEmitter() as unknown as WebContents
   const panel = projectTicketPanel(db, { codex: vi.fn(), claude: vi.fn() })
   const list = (active = lead) => panel.list(owner, lead, active, project.url, linearUrl, 'test')
-  const ticket = { uuid: 'sample', id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
+  const ticket = { uuid: randomUUID(), id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
     title: 'Verify', sessions: [], parent: null, status: 'Todo' }
-  const read = vi.mocked(projectRead).mockReset().mockResolvedValue([ticket])
+  const { read } = connections(ticket)
+  editProject(db, peer, { action: 'join', projectUrl: project.url })
   recordTrackerRefusal(db, 'claude', 'peer')
   await expect(list(peer)).rejects.toThrow()
   expect(read).not.toHaveBeenCalled()
   recordTrackerRefusal(db, 'codex', 'lead', 'ticket creation')
-  await expect(list()).resolves.toEqual([ticket])
+  await expect(list()).resolves.toEqual({ reader: 'codex', tickets: [ticket] })
   const notify = vi.fn()
   onProjectChange(db, notify)
   const input = { projectUrl: project.url, member: lead, activeSession: lead, linearUrl, ticket }
@@ -208,8 +211,8 @@ it('checks the active session and starts once, carrying restrictions through fir
 
 it('does not repeat a declined project read from a different session after restart', async () => {
   const project = editProject(db, lead, create)
-  session('other', 'codex')
-  const other = sessionLink('codex', 'other')
+  session('other', 'claude')
+  const other = sessionLink('claude', 'other')
   editProject(db, other, { action: 'join', projectUrl: project.url })
   const owner = new EventEmitter() as unknown as WebContents
   const user = { id: randomUUID(), organization: { id: randomUUID(), slug: 'example', url: 'https://linear.app/example' } }
@@ -221,8 +224,160 @@ it('does not repeat a declined project read from a different session after resta
   const list = (member: string) => projectTicketPanel(db, { codex: vi.fn(), claude: vi.fn() })
     .list(owner, member, member, project.url, linearUrl, 'test')
   await expect(list(lead)).rejects.toThrow(/declined/)
+  db.exec('DELETE FROM project_linear_readers')
   db.close()
   db = openDb(join(root, 'orbit.db'))
+  user.id = randomUUID()
   await expect(list(other)).rejects.toThrow(/declined/)
   expect(read.mock.calls.map(([name]) => name)).toEqual(['GetCurrentUser', 'RetrieveEntities', 'GetCurrentUser'])
+})
+
+function connections(ticket?: { id: string; title: string; uuid: string; url: string; status: string }) {
+  const identity = { id: randomUUID(), organization: { id: randomUUID(), slug: 'example', url: 'https://linear.app/example' } }
+  const users = { codex: identity, claude: identity }
+  const project = { id: randomUUID(), url: linearUrl }
+  const calls: string[] = []
+  const read = vi.mocked(projectRead).mockReset().mockImplementation(async (_bins, provider, run) =>
+    run(async tool => {
+      calls.push(provider + '/' + tool)
+      if (tool === 'GetCurrentUser') return { user: users[provider] }
+      if (tool === 'RetrieveEntities') return { entities: [project] }
+      if (tool !== 'ListIssues') throw new Error(tool)
+      const issues = ticket ? [{ ...ticket, id: ticket.uuid, identifier: ticket.id, project }] : []
+      return { issues, page: { offset: 0, count: issues.length, hasMore: false } }
+    }))
+  return { read, users, calls }
+}
+
+function drawer(url: string) {
+  const panel = projectTicketPanel(db, { codex: vi.fn(), claude: vi.fn() })
+  const owner = new EventEmitter() as unknown as WebContents
+  return {
+    panel, owner,
+    list: (member: string, active = member) => panel.list(owner, member, active, url, linearUrl, 'sample'),
+  }
+}
+
+it('inherits the linking session’s reader across providers and restart, and preserves the executing session on start', async () => {
+  const project = editProject(db, peer, create)
+  const ticket = { uuid: randomUUID(), id: 'WIN-7', url: 'https://linear.app/example/issue/WIN-7', title: 'Check', status: 'Todo' }
+  const { read, users, calls } = connections(ticket)
+  for (const provider of ['gemini', 'copilot', 'codex', 'claude'] as const) {
+    const member = sessionLink(provider, provider)
+    session(provider, provider)
+    editProject(db, member, { action: 'join', projectUrl: project.url })
+    const { panel, owner, list } = drawer(project.url)
+    const result = await list(member)
+    expect(result.reader).toBe('claude')
+    expect(result.tickets[0]?.id).toBe(ticket.id)
+    if (provider === 'gemini') {
+      db.exec("INSERT INTO runs(id,provider,instruction,status) VALUES ('start','gemini','sample','starting')")
+      onProjectChange(db, vi.fn())
+      panel.start(owner, { member, activeSession: member, projectUrl: project.url, linearUrl, ticket })({ id: 'start' })
+      setNativeRef(db, 'start', 'work')
+      expect(projectForSession(db, sessionLink('gemini', 'work'), project.url)).toEqual(project)
+      db.close()
+      db = openDb(join(root, 'orbit.db'))
+    } else expect(result.tickets[0]?.sessions).toEqual([sessionLink('gemini', 'work')])
+  }
+  expect(read.mock.calls.map(c => c[1])).toEqual(Array(4).fill('claude'))
+  users.claude = { ...users.claude, id: randomUUID() }
+  calls.length = 0
+  await expect(drawer(project.url).list(sessionLink('copilot', 'copilot'))).rejects.toThrow()
+  expect(calls).toEqual(['claude/GetCurrentUser'])
+  setSetting(db, HIDDEN_KEY, '["claude"]')
+  await expect(drawer(project.url).list(sessionLink('gemini', 'gemini'))).rejects.toThrow()
+  expect(calls).toHaveLength(1)
+})
+
+it('uses an existing Linear association without a chooser and verifies the account before disclosing a project', async () => {
+  const project = editProject(db, lead, create)
+  const { calls, users } = connections()
+  const source = pluginKey(linearPlugin.source)
+  const user = users.claude
+  const fingerprint = createHash('sha256').update(JSON.stringify([user.organization.id, user.id, 'example'])).digest('hex')
+  db.prepare('INSERT INTO plugin_installations VALUES (?,?)').run(source, JSON.stringify({ enabled: true }))
+  db.prepare("INSERT INTO plugin_connections VALUES (?,'claude',?,'rev')").run(source, fingerprint)
+  const { list } = drawer(project.url)
+  users.claude = { ...user, id: randomUUID() }
+  await expect(list(lead)).rejects.toThrow()
+  expect(calls).toEqual(['claude/GetCurrentUser'])
+  users.claude = user
+  await expect(list(lead)).resolves.toEqual({ reader: 'claude', tickets: [] })
+  expect(calls.every(c => c.startsWith('claude/'))).toBe(true)
+  for (const link of [null, linearUrl]) editProject(db, lead, { action: 'bind', projectUrl: project.url, linearUrl: link })
+  users.claude = { ...user, organization: { id: randomUUID(), slug: 'other', url: 'https://linear.app/other' } }
+  calls.length = 0
+  await expect(list(lead)).resolves.toEqual({ reader: 'codex', tickets: [] })
+  expect(calls.filter(c => c.startsWith('claude/'))).toEqual(['claude/GetCurrentUser'])
+})
+
+it('compares only identities for an unassociated project and stops on ambiguity or a refusal', async () => {
+  session('start', 'copilot')
+  const member = sessionLink('copilot', 'start')
+  const project = editProject(db, member, create)
+  const { calls, users, read } = connections()
+  users.claude = { ...users.codex, id: randomUUID() }
+  const { list } = drawer(project.url)
+  await expect(list(member)).rejects.toThrow()
+  expect(calls).toEqual(['codex/GetCurrentUser', 'claude/GetCurrentUser'])
+  read.mockRejectedValueOnce(new Error('denied'))
+  await expect(list(member)).rejects.toThrow(/declined/)
+  await expect(list(member)).rejects.toThrow(/declined/)
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('finds the matching workspace from Gemini and rejects stale reads and launches across a relink', async () => {
+  session('start', 'gemini')
+  const member = sessionLink('gemini', 'start')
+  const project = editProject(db, member, create)
+  const ticket = { uuid: randomUUID(), id: 'WIN-7', url: 'https://linear.app/example/issue/WIN-7', title: 'Check', status: 'Todo' }
+  const { calls, users } = connections(ticket)
+  users.codex = { ...users.codex, organization: { id: randomUUID(), slug: 'other', url: 'https://linear.app/other' } }
+  const { panel, owner, list } = drawer(project.url)
+  const relink = () => {
+    for (const link of [null, linearUrl]) editProject(db, member, { action: 'bind', projectUrl: project.url, linearUrl: link })
+  }
+  expect((await list(member)).reader).toBe('claude')
+  expect(calls.filter(c => c.startsWith('codex/'))).toEqual(['codex/GetCurrentUser'])
+  relink()
+  const start = panel.start(owner, { member, activeSession: member, projectUrl: project.url, linearUrl, ticket })
+  expect(() => start({ id: 'invalid' })).toThrow(/Refresh/)
+  const pending = list(member)
+  relink()
+  await expect(pending).rejects.toThrow()
+})
+
+it('verifies nested session ancestry and restrictions before starting any connector', async () => {
+  const project = editProject(db, lead, create)
+  session('child', 'gemini')
+  session('nested', 'copilot')
+  const nested = sessionLink('copilot', 'nested')
+  const { read } = connections()
+  const { list } = drawer(project.url)
+  await expect(list(lead, nested)).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  db.exec("UPDATE runs SET parent_ref='codex:lead' WHERE id='child'")
+  db.exec("UPDATE runs SET parent_ref='gemini:child' WHERE id='nested'")
+  await expect(list(lead, nested)).resolves.toEqual({ reader: 'codex', tickets: [] })
+  recordTrackerRefusal(db, 'gemini', 'child')
+  await expect(list(lead, nested)).rejects.toThrow()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('recognizes a legacy refusal from a different connected account before any project request', async () => {
+  const project = editProject(db, lead, create)
+  editProject(db, peer, { action: 'join', projectUrl: project.url })
+  db.exec('DELETE FROM project_linear_readers')
+  const { users, calls } = connections()
+  users.claude = { ...users.codex, id: randomUUID() }
+  const scope = JSON.stringify(['codex', 'issues/example/ab1234567890'])
+  const previous = users.codex.organization.id + '/' + users.codex.id
+  const legacy = createHash('sha256').update(JSON.stringify([scope, previous])).digest('hex')
+  db.prepare('INSERT INTO project_read_refusals VALUES (?)').run(legacy)
+  await expect(drawer(project.url).list(peer)).rejects.toThrow(/declined/)
+  expect(calls).toEqual(['codex/GetCurrentUser'])
+  users.codex = users.claude
+  await expect(drawer(project.url).list(peer)).rejects.toThrow(/declined/)
+  expect(calls).toEqual(['codex/GetCurrentUser', 'codex/GetCurrentUser'])
 })

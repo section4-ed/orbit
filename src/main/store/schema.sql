@@ -1210,6 +1210,16 @@ CREATE TABLE IF NOT EXISTS native_projects (
   linear_key TEXT UNIQUE
 );
 
+-- A link has its own lifetime, even if it is removed and later restored to the same URL.
+CREATE TABLE IF NOT EXISTS project_linear_readers (
+  project_id TEXT PRIMARY KEY REFERENCES native_projects(id) ON DELETE CASCADE,
+  generation TEXT NOT NULL,
+  hint TEXT CHECK (hint IN ('codex','claude')),
+  provider TEXT CHECK (provider IN ('codex','claude')),
+  account TEXT,
+  CHECK ((provider IS NULL) = (account IS NULL))
+) WITHOUT ROWID;
+
 -- One-way fingerprints of the verified account, read operation and Linear destination.
 CREATE TABLE IF NOT EXISTS project_read_refusals (
   scope TEXT PRIMARY KEY

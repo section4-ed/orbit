@@ -2,7 +2,7 @@ import { Button, Input, Text } from '@orbit/design-system'
 import { ChevronDown, ChevronRight, ExternalLink, RefreshCw } from 'lucide-react'
 import { memo, useEffect, useMemo, useState, type MutableRefObject } from 'react'
 import { rowUrl } from '../../shared/board'
-import type { ProjectTicket, ProjectTicketStart } from '../../shared/linkedWork'
+import type { ProjectReader, ProjectTicket, ProjectTicketStart } from '../../shared/linkedWork'
 import { familyMembers, rowTitle } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
 import { Row } from './ConversationPanel'
@@ -21,6 +21,7 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
   const [open, setOpen] = useState(true)
   const [revision, refresh] = useState(0)
   const [denied, setDenied] = useState(false)
+  const [reader, setReader] = useState<ProjectReader>()
   const [page, setPage] = useState<ProjectTicket[] | null>()
   const [filter, setFilter] = useState('')
   const [warning, setWarning] = useState('')
@@ -31,10 +32,15 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
     let live = true
     const token = crypto.randomUUID()
     setPage(undefined)
+    setReader(undefined)
     setWarning('')
     queueMicrotask(() => {
       if (live) void read(member, activeSession, projectUrl, linearUrl, token).then(
-        tickets => { if (live) setPage(tickets) },
+        result => {
+          if (!live) return
+          setReader(result.reader)
+          setPage(result.tickets)
+        },
         error => {
           if (!live) return
           setDenied(String(error).includes('Linear declined'))
@@ -77,7 +83,7 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
     <div className={styles.header}>
       <button type="button" className={styles.heading} aria-expanded={open} onClick={() => setOpen(!open)}>
         <Text variant="body-emphasis-sm" as="span">Tickets</Text>
-        <Text variant="body-xs" tone="secondary" as="span" className={styles.grow}>{page && tickets.length}</Text>
+        <Text variant="body-xs" tone="secondary" as="span" className={styles.grow}>{page && tickets.length}{reader && (reader === 'codex' ? ' · via Codex' : ' · via Claude')}</Text>
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </button>
       {open && <Button size="xs" hierarchy="ghost" iconOnly startIcon={<RefreshCw />} aria-label="Refresh tickets"
@@ -85,7 +91,7 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
     </div>
     {visible && <>
       {!page && <Text variant="body-sm" tone="secondary" role="status">{denied ? 'Linear declined this project read.' : page === null
-        ? 'Tickets unavailable. Check Linear access and the linked workspace in this session’s provider.' : 'Loading tickets…'}</Text>}
+        ? 'Tickets unavailable. Check the project’s Linear account and workspace. Run Refresh tickets after reconnecting.' : 'Loading tickets…'}</Text>}
       {page && !tickets.length && <Text variant="body-sm" tone="secondary">No tickets in this project.</Text>}
       {(tickets.length > 6 || filter) && <Input type="search" aria-label="Filter tickets" placeholder="Filter tickets"
         value={filter} onChange={e => setFilter(e.target.value)} />}

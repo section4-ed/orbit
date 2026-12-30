@@ -425,14 +425,15 @@ it('reads linked tickets only while visible, expands exact sessions and leaves u
   const { View, bridge, visit, notify } = setup(async (_, id) => id ? page([]) : page([entry(saved)]))
   const ticket = { uuid: 'one', id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
     status: 'In Progress', title: 'Verify totals', parent: null, sessions: [link('second')] }
-  const read = vi.fn().mockResolvedValue([ticket, { ...ticket, id: 'WIN-2', uuid: 'two', title: 'Publish totals',
-    status: 'Backlog', sessions: [], parent: 'one' }])
+  const read = vi.fn().mockResolvedValue({ reader: 'codex', tickets: [ticket, { ...ticket, id: 'WIN-2', uuid: 'two', title: 'Publish totals',
+    status: 'Backlog', sessions: [], parent: 'one' }] })
   bridge.links!.projectTickets = read
   const { rerender } = render(<View hidden />)
   expect(read).not.toHaveBeenCalled()
   rerender(<View />)
   const first = await screen.findByText('WIN-1')
   expect(read).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(/via Codex/)).toBeVisible()
   fireEvent.click(first)
   fireEvent.click(screen.getByText('Session second'))
   expect(visit).toHaveBeenCalledWith({ type: 'outside', id: 'second' })

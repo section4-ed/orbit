@@ -1,14 +1,14 @@
 import { sideLook } from './sessionLook'
 import { SessionSiteMessages, useSessionSites } from './SessionSites'
 import { ProjectActions } from './ProjectActions'
-import { ProjectPanel } from './ProjectPanel'
+import { ProjectPanel, sessionRow } from './ProjectPanel'
 import { useSessionProjects, type ProjectBoard } from './useSessionProjects'
 import { SearchButton } from '../search/SearchButton'
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
 import { Folder, PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { activityAt, isLive, rowTitle, type SessionFamily } from '../../shared/outside'
+import { rowTitle, type SessionFamily } from '../../shared/outside'
 import { subagentsOfJob, SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -48,11 +48,8 @@ const SIDE = 'side:'
 
 /** A side session as a panel row: its status, name, age and, while its turn runs, its latest step; marked as a side session. */
 const sideRow = ({ row, placement }: SessionFamily['children'][number]): PanelRow => ({
+  ...sessionRow(row, placement),
   id: SIDE + row.id,
-  title: rowTitle(row),
-  look: sideLook(placement),
-  lastActivityAt: activityAt(row),
-  latestLine: isLive(placement) ? (stepLine(row.provider, row.step ?? null, true)?.line ?? null) : null,
   mark: SIDE_MARK,
 })
 
@@ -216,7 +213,7 @@ export function SessionSubagents({
     aria-label="Project actions" title="Project actions" aria-haspopup="dialog" ref={projectTrigger}
     onClick={() => setProjectsOpenFor(projectTarget.url)} />
   const outputs = useSessionSites(bridge, topSession?.row,
-    sidebarOpen === false && (hasSides || hasAgents || !!project.selected), sides, activeSideId, onProjectSession)
+    project.selected ? sidebarOpen === false || project.tab !== 'Context' : sidebarOpen === false && (hasSides || hasAgents), sides, activeSideId, onProjectSession)
   const hasContext = !!project.selected || !!outputs.section
   const any = hasSides || hasAgents || hasContext
   // A job's row opens only once its subagent has been read. Read through a ref, so a new read does not re-render the

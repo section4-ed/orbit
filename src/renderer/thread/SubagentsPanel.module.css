@@ -41,6 +41,11 @@
   }
 }
 
+/* A manually widened drawer can reach the dock even past the responsive breakpoints. */
+.layout[data-panel='open'][data-project-drawer-over-dock]:not([data-subagent-open]) > aside {
+  bottom: anchor(--prompt-dock top, 0px);
+}
+
 @container (width < 900px) {
   .layout > .rail {
     bottom: anchor(--prompt-dock top, 0px);

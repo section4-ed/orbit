@@ -1,7 +1,7 @@
 import { Button, Text } from '@orbit/design-system'
 import { ChevronDown, ChevronRight, Folder, Link2 } from 'lucide-react'
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
-import { activityAt, familyMembers, rowTitle, type SessionFamily } from '../../shared/outside'
+import { memo, useCallback, useId, useMemo, useState, type ReactNode } from 'react'
+import { activityAt, familyMembers, isLive, rowTitle, type SessionFamily } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
 import { projectLabel } from '../links/useProjectSearch'
 import { SearchButton } from '../search/SearchButton'
@@ -9,18 +9,30 @@ import { useNow } from '../state/useNow'
 import { Group, Row, type PanelGroup, type PanelRow } from './ConversationPanel'
 import { sideLook } from './sessionLook'
 import { ProjectTickets, type TicketStartRef } from './ProjectTickets'
-import type { PanelProject } from './useSessionProjects'
+import { PROVIDER_NAME } from '../../shared/providerNames'
+import { rovingFocus } from '../tabs/rovingFocus'
+import { ProjectResize } from './ProjectResize'
+import { stepLine } from './toolViews'
+import { projectTabs, type PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 
 type Family = { parent: PanelRow; children: PanelRow[] }
 
-function peerRows(family: SessionFamily): Family {
-  const [parent, ...children] = familyMembers(family).map(({ row, placement }, i) => ({
+export function sessionRow(row: SessionFamily['row'], placement: SessionFamily['ownPlacement']): PanelRow {
+  const ticket = row.provider !== 'dot' && row.tickets?.find(t => t.url)?.id
+  return {
     id: row.id,
     title: rowTitle(row),
     look: sideLook(placement),
     lastActivityAt: activityAt(row),
-    latestLine: null,
+    sourceLabel: [PROVIDER_NAME[row.provider], ticket].filter(Boolean).join(' · '),
+    latestLine: isLive(placement) ? (stepLine(row.provider, row.step ?? null, true)?.line ?? null) : null,
+  }
+}
+
+function peerRows(family: SessionFamily): Family {
+  const [parent, ...children] = familyMembers(family).map(({ row, placement }, i) => ({
+    ...sessionRow(row, placement),
     kindLabel: i ? 'Side session of ' + rowTitle(family.row) : 'Project session',
   }))
   return { parent: parent!, children }
@@ -55,17 +67,14 @@ function ProjectHeader({ project, action, openExternal, children }: {
             </select>
           </>}
         </div>
-        {children}
-      </div>
-      {selected.native && <div className={styles.projectDetail}>
-        <Text variant="body-xs" tone="secondary" as="span">Orbit project</Text>
-        {linear && <Button size="xs" hierarchy="ghost" startIcon={<Link2 />} title={linear}
+        {linear && <Button size="xs" hierarchy="ghost" iconOnly aria-label="Linear" startIcon={<Link2 />} title={linear}
           onClick={() => {
             setFailed(undefined)
             void openExternal(linear).catch(() => setFailed(linear))
-          }}>Linear</Button>}
-        {linear && linear === failed && <span role="alert">Couldn’t open link.</span>}
-      </div>}
+          }} />}
+        {children}
+      </div>
+      {linear && linear === failed && <span role="alert">Couldn’t open link.</span>}
       {selected.context.length > 0 && (
         <Text variant="body-xs" tone="secondary" as="span" className={styles.context}>{selected.context.join(' · ')}</Text>
       )}
@@ -126,12 +135,11 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
   projectAction?: ReactNode
   close: ReactNode
 }) {
-  const now = useNow(30_000)
+  const now = useNow(30_000, project.active && project.tab === 'Sessions')
   const [folded, setFolded] = useState(false)
-  const { peers, isOpen, toggle } = project
-  const parent: PanelRow = {
-    id: top.row.id, title: rowTitle(top.row), look: sideLook(top.ownPlacement), lastActivityAt: null, latestLine: null,
-  }
+  const { peers, isOpen, toggle, tab, selectTab } = project
+  const prefix = useId()
+  const parent = sessionRow(top.row, top.ownPlacement)
   const open = isOpen(parent.id)
   const visible = useMemo(() => groups.filter(g => g.rows.length).map(group => ({
     ...group, rows: group.rows.map(({ mark, ...row }) => ({ ...row, kindLabel: mark?.label ?? 'Read-only subagent' })),
@@ -155,8 +163,9 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
 
   return (
     <aside className={`${styles.panel} ${styles.project}`} aria-label={project.selected ? 'Project sessions' : 'Session details'}>
+      {project.selected && <ProjectResize />}
       <ProjectHeader project={project} action={projectAction} openExternal={openExternal}>
-        <SearchButton scope={{
+        {tab === 'Sessions' && <SearchButton scope={{
           project: project.selected?.name,
           parent: parent.title,
           rows: [...rows, ...searchRows],
@@ -165,41 +174,69 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
             if (id && !open) toggle(parent.id)
             onOpen(id)
           },
-        }} />
+        }} />}
         {close}
       </ProjectHeader>
-      <div className={styles.pinned}>
-        <ul className={styles.rows}>
-          <Row row={parent} open={selected === null} now={now} onOpen={() => onOpen(null)} />
-        </ul>
-        <Disclosure parent={parent} rows={rows} open={open} toggle={toggle} />
+      {project.selected && <div role="tablist" aria-label="Project views" className={styles.views} onKeyDown={rovingFocus}>
+        {projectTabs.map(name => <button type="button" role="tab" key={name} className={styles.view}
+          id={prefix + name} aria-controls={prefix + name + '-panel'} aria-selected={tab === name}
+          tabIndex={tab === name ? 0 : -1} onClick={() => selectTab(name)}>
+          <Text as="span" variant="body-emphasis-sm" tone="inherit">{name}</Text>
+        </button>)}
+      </div>}
+      <div className={styles.sessionPane} hidden={tab !== 'Sessions'} role={project.selected ? 'tabpanel' : undefined}
+        id={prefix + 'Sessions-panel'} aria-labelledby={project.selected ? prefix + 'Sessions' : undefined}>
+        <div className={styles.pinned}>
+          <ul className={styles.rows}>
+            <Row row={parent} open={selected === null} now={now} onOpen={() => onOpen(null)} />
+          </ul>
+          <Disclosure parent={parent} rows={rows} open={open} toggle={toggle} />
+        </div>
+        <div className={styles.scroll} key={(project.selected?.id ?? '') + ':' + parent.id}>
+          {!project.selected && outputs}
+          {open && rows.length > 0 && <div className={styles.groups}>
+            {visible.map(group => <Group key={group.label} group={group} openId={selected} now={now} onOpen={onOpen} />)}
+          </div>}
+          {(peers.length > 0 || project.more) && <section className={styles.others}>
+            <button type="button" className={styles.heading} aria-expanded={!folded} onClick={() => setFolded(!folded)}>
+              <Text variant="body-emphasis-sm" as="span" tone="inherit">Other project sessions</Text>
+              <Text variant="body-xs" as="span" tone="tertiary" className={styles.grow}>{peers.length}{project.more && !project.failed ? '+' : ''}</Text>
+              {folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {!folded && <>
+              {peers.map(family => <Peer key={family.row.id} family={family} open={isOpen(family.row.id)}
+                toggle={toggle} now={now} onSession={onSession} />)}
+              {project.more && <button type="button" className={styles.disclosure} onClick={project.more}>
+                {project.failed ? 'Try again' : 'Show more'}
+              </button>}
+            </>}
+          </section>}
+        </div>
       </div>
-      <div className={styles.scroll} key={(project.selected?.id ?? '') + ':' + parent.id}>
-        {outputs}
-        {open && rows.length > 0 && <div className={styles.groups}>
-          {visible.map(group => <Group key={group.label} group={group} openId={selected} now={now} onOpen={onOpen} />)}
-        </div>}
-        {project.target && project.selected?.native?.linearUrl && <ProjectTickets
-          key={project.target.url + project.selected.url + project.selected.native.linearUrl}
-          active={project.active} bridge={project.bridge} board={project.board} projectId={project.selected.id}
-          member={project.selected.url} activeSession={project.target.url}
-          projectUrl={project.selected.native.url} linearUrl={project.selected.native.linearUrl}
-          start={ticketStart} onSession={onSession} />}
-        {(peers.length > 0 || project.more) && <section className={styles.others}>
-          <button type="button" className={styles.heading} aria-expanded={!folded} onClick={() => setFolded(!folded)}>
-            <Text variant="body-emphasis-sm" as="span" tone="inherit">Other project sessions</Text>
-            <Text variant="body-xs" as="span" tone="tertiary" className={styles.grow}>{peers.length}{project.more && !project.failed ? '+' : ''}</Text>
-            {folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          </button>
-          {!folded && <>
-            {peers.map(family => <Peer key={family.row.id} family={family} open={isOpen(family.row.id)}
-              toggle={toggle} now={now} onSession={onSession} />)}
-            {project.more && <button type="button" className={styles.disclosure} onClick={project.more}>
-              {project.failed ? 'Try again' : 'Show more'}
-            </button>}
-          </>}
-        </section>}
-      </div>
+      {project.selected && <>
+        <div hidden={tab !== 'Tickets'} role="tabpanel" id={prefix + 'Tickets-panel'} aria-labelledby={prefix + 'Tickets'}
+          className={styles.sessionPane}>
+          {project.target && project.selected.native?.linearUrl && project.bridge.links?.projectTickets ? <ProjectTickets
+            key={project.target.url + project.selected.url + project.selected.native.linearUrl}
+            active={project.active} shown={tab === 'Tickets'} bridge={project.bridge} board={project.board} projectId={project.selected.id}
+            member={project.selected.url} activeSession={project.target.url}
+            projectUrl={project.selected.native.url} linearUrl={project.selected.native.linearUrl}
+            start={ticketStart} onSession={onSession} />
+            : <Text className={styles.others} variant="body-sm" tone="secondary">
+              {project.selected.native?.linearUrl ? 'Tickets unavailable for this session.'
+                : projectAction ? 'Use Project actions to link a Linear project.' : 'No Linear project linked.'}
+            </Text>}
+        </div>
+        <div hidden={tab !== 'Context'} role="tabpanel" id={prefix + 'Context-panel'} aria-labelledby={prefix + 'Context'}
+          className={styles.scroll} tabIndex={0}>
+          <div className={styles.source}>
+            <Text variant="body-emphasis-sm">Parent session</Text>
+            <Text variant="body-sm">{parent.title} · {PROVIDER_NAME[top.row.provider]}</Text>
+            {top.row.folder && <Text variant="body-xs" tone="secondary">{top.row.folder}</Text>}
+          </div>
+          {outputs ?? <Text variant="body-sm" tone="secondary" className={styles.others}>No sites or artifacts to show for this session family.</Text>}
+        </div>
+      </>}
     </aside>
   )
 }

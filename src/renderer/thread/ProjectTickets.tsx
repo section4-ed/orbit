@@ -1,6 +1,8 @@
 import { Button, Input, Text } from '@orbit/design-system'
-import { ChevronDown, ChevronRight, ExternalLink, RefreshCw } from 'lucide-react'
-import { memo, useEffect, useMemo, useState, type MutableRefObject } from 'react'
+import { ChevronRight, ExternalLink, RefreshCw } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { HIDDEN_KEY } from '../../shared/agents'
+import { PROVIDER_NAME } from '../../shared/providerNames'
 import { rowUrl } from '../../shared/board'
 import type { ProjectReader, ProjectTicket, ProjectTicketStart } from '../../shared/linkedWork'
 import { familyMembers, rowTitle } from '../../shared/outside'
@@ -13,25 +15,46 @@ import styles from './ConversationPanel.module.css'
 export type TicketStartRef = MutableRefObject<((start: ProjectTicketStart) => void) | null>
 const empty: ProjectTicket[] = []
 
-export const ProjectTickets = memo(function ProjectTickets({ bridge, board, active, projectId, member, activeSession,
+export const ProjectTickets = memo(function ProjectTickets({ bridge, board, active, shown, projectId, member, activeSession,
   projectUrl, linearUrl, start, onSession }: Pick<PanelProject, 'bridge' | 'board' | 'active'> & {
-  projectId: string; member: string; activeSession: string; projectUrl: string; linearUrl: string
+  shown: boolean; projectId: string; member: string; activeSession: string; projectUrl: string; linearUrl: string
   start: TicketStartRef; onSession(ref: SessionRef): void
 }) {
-  const [open, setOpen] = useState(true)
-  const [revision, refresh] = useState(0)
+  const scroller = useRef<HTMLElement>(null)
+  const position = useRef(0)
+  const expanded = useRef(new Set<string>())
   const [denied, setDenied] = useState(false)
   const [reader, setReader] = useState<ProjectReader>()
   const [page, setPage] = useState<ProjectTicket[] | null>()
   const [filter, setFilter] = useState('')
   const [warning, setWarning] = useState('')
+  const visible = active && shown
   const read = bridge.links?.projectTickets
-  const visible = active && open
+  useLayoutEffect(() => {
+    if (visible && page && scroller.current) scroller.current.scrollTop = position.current
+  }, [visible, page])
+  // A completed page also validates the pending ticket draft in the main process.
+  // Reuse it across drawer tabs. A covered session must revalidate on return.
   useEffect(() => {
-    if (!visible || denied || !linearUrl || !read) return
+    if (!active) {
+      if (!denied) setPage(undefined)
+      return
+    }
+    if (denied) return
+    return bridge.onChange(event => {
+      if (event.kind === 'settings' && event.key === HIDDEN_KEY) {
+        setPage(undefined)
+        return
+      }
+      if (event.kind !== 'sessionProjects' || !event.ticketUuid || !event.projectIds.includes(projectId)) return
+      setPage(old => old?.map(t => t.uuid === event.ticketUuid && !t.sessions.includes(event.url)
+        ? { ...t, sessions: [...t.sessions, event.url] } : t) ?? old)
+    })
+  }, [bridge, active, denied, projectId])
+  useEffect(() => {
+    if (!visible || page !== undefined || denied || !linearUrl || !read) return
     let live = true
     const token = crypto.randomUUID()
-    setPage(undefined)
     setReader(undefined)
     setWarning('')
     queueMicrotask(() => {
@@ -48,17 +71,11 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
         },
       )
     })
-    const unsubscribe = bridge.onChange(event => {
-      if (event.kind !== 'sessionProjects' || !event.ticketUuid || !event.projectIds.includes(projectId)) return
-      setPage(old => old?.map(t => t.uuid === event.ticketUuid && !t.sessions.includes(event.url)
-        ? { ...t, sessions: [...t.sessions, event.url] } : t) ?? old)
-    })
     return () => {
-      unsubscribe()
       live = false
       void bridge.links?.stopProjectTickets?.(token).catch(() => {})
     }
-  }, [bridge, visible, denied, read, member, activeSession, projectId, projectUrl, linearUrl, revision])
+  }, [bridge, visible, page, denied, read, member, activeSession, projectUrl, linearUrl])
 
   const tickets = page ?? empty
   const urls = useMemo(() => tickets.flatMap(t => t.sessions), [tickets])
@@ -79,15 +96,14 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
     return { rows, parents }
   }, [tickets, query])
   if (!read || !linearUrl) return null
-  return <section className={styles.others} aria-label="Linear tickets">
+  return <section ref={scroller} className={styles.ticketList} aria-label="Linear tickets"
+    onScroll={event => { if (visible && page) position.current = event.currentTarget.scrollTop }}>
     <div className={styles.header}>
-      <button type="button" className={styles.heading} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Text variant="body-emphasis-sm" as="span">Tickets</Text>
-        <Text variant="body-xs" tone="secondary" as="span" className={styles.grow}>{page && tickets.length}{reader && (reader === 'codex' ? ' · via Codex' : ' · via Claude')}</Text>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-      {open && <Button size="xs" hierarchy="ghost" iconOnly startIcon={<RefreshCw />} aria-label="Refresh tickets"
-        disabled={page === undefined || denied} onClick={() => refresh(r => r + 1)} />}
+      <Text variant="body-xs" tone="secondary" as="span" className={styles.grow}>
+        {page && (tickets.length === 1 ? '1 issue' : tickets.length + ' issues')}{reader && (reader === 'codex' ? ' · via Codex' : ' · via Claude')}
+      </Text>
+      <Button size="xs" hierarchy="ghost" iconOnly startIcon={<RefreshCw />} aria-label="Refresh tickets"
+        disabled={page === undefined || denied} onClick={() => setPage(undefined)} />
     </div>
     {visible && <>
       {!page && <Text variant="body-sm" tone="secondary" role="status">{denied ? 'Linear declined this project read.' : page === null
@@ -101,7 +117,11 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
         const { id, uuid, title, url, status, parent } = ticket
         const linked = ticket.sessions.flatMap(link => sessions.get(link) ?? [])
         const summary = linked.length ? linked.length === 1 ? '1 session' : linked.length + ' sessions' : 'Unlinked'
-        return <details key={uuid} className={styles.ticket}>
+        return <details key={uuid} className={styles.ticket} open={expanded.current.has(uuid)}
+          onToggle={event => {
+            if (event.currentTarget.open) expanded.current.add(uuid)
+            else expanded.current.delete(uuid)
+          }}>
           <summary title={title}>
             <ChevronRight size={14} aria-hidden />
             <span>
@@ -114,7 +134,7 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
           {parent && parents.has(parent) && <Text variant="body-xs" tone="secondary">Subticket of {parents.get(parent)}</Text>}
           {!!linked.length && <ul className={styles.rows}>
             {linked.map(({ row, placement }) => <Row key={row.id} row={{
-              id: row.id, title: rowTitle(row), look: sideLook(placement), latestLine: null, lastActivityAt: null,
+              id: row.id, title: rowTitle(row), look: sideLook(placement), latestLine: PROVIDER_NAME[row.provider], lastActivityAt: null,
             }} open={activeSession === rowUrl(row)} now={0} onOpen={() => onSession({ type: row.kind, id: row.id })} />)}
           </ul>}
           <div className={styles.projectDetail}>

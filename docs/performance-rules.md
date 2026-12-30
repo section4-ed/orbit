@@ -56,7 +56,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
   “Reads linked tickets only while visible” in `tests/renderer/ProjectPanel.test.tsx` counts connector loads across
-  disclosure, navigation and visibility changes. `tests/main/tickets/projectReader.test.ts` counts page reads
+  disclosure, navigation and visibility changes. “Keeps drawer navigation local” counts ticket and artifact reads
+  across inactive tabs and project switches. `tests/renderer/ProjectResize.test.tsx` checks saved width changes. `tests/main/tickets/projectReader.test.ts` counts page reads
   and verifies that a mismatched project stops before the first issue page.
   “Inherits the linking session’s reader” and “Compares only identities” in
   `tests/main/store/nativeProjects.test.ts` count provider starts and identity-only reads across session switches.

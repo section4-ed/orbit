@@ -29,6 +29,12 @@ Orbit uses an associated Linear connection or the linking session’s connector.
 it checks which signed-in accounts match the workspace. If two different accounts match, the tickets
 stay unavailable. Orbit never switches readers to repeat a declined request.
 
+In a project, switch between **Sessions**, **Tickets** and **Context** above the list.
+The arrow keys move focus. Press Enter or Space to select a view. Sessions keeps families
+together and shows the provider and current step when available. Context shows the parent
+session’s folder and the family’s sites and artifacts. Drag the drawer’s left edge or focus it
+and use the arrow keys to resize. Double-click the edge or press Enter to reset the saved width.
+
 Claude, Codex, Gemini and Copilot sessions can all browse **Tickets** through that connection. The
 heading shows which provider reads Linear. Each session retains its own restrictions, model and
 permissions. The project link and local sessions still work if the connection is unavailable.

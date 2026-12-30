@@ -20,6 +20,7 @@ export interface PanelRow {
   mark?: { icon: ReactNode; label: string }
   /** Show only a status icon in a project, keeping the kind available to assistive technology. */
   kindLabel?: string
+  sourceLabel?: string
 }
 
 /** A group of rows under a heading; a folded one shows only its heading until opened. */
@@ -124,6 +125,7 @@ export function Group({
 }
 
 export function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
+  const subtitle = row.mark || !row.sourceLabel ? row.latestLine : [row.sourceLabel, row.latestLine].filter(Boolean).join(' · ')
   return (
     <li className={styles.thread}>
       <button type="button" className={styles.row} title={row.kindLabel ? row.title + " · " + row.kindLabel : row.title} aria-current={open || undefined} onClick={() => onOpen(row.id)}>
@@ -143,9 +145,9 @@ export function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean }
               </Text>
             )}
           </span>
-          {row.latestLine && (
+          {subtitle && (
             <Text variant="body-xs" as="span" tone="tertiary" className={styles.latest}>
-              {row.latestLine}
+              {subtitle}
             </Text>
           )}
         </span>

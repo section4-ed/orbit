@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HIDDEN_KEY } from '../../shared/agents'
 import { compareBoardRows, rowUrl, sessionCardKey } from '../../shared/board'
 import type { SessionProjects } from '../../shared/linkedWork'
@@ -10,12 +10,21 @@ import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
 
 export type ProjectBoard = Pick<ReturnType<typeof createBoardProjection>, 'byCard' | 'familyOf' | 'subscribe' | 'revision'>
+export const projectTabs = ['Sessions', 'Tickets', 'Context'] as const
+type ProjectTab = typeof projectTabs[number]
 type Project = SessionProjects['projects'][number] & { url: string }
 type Page = { url: string; id?: string; result: SessionProjects; failed?: boolean }
 const empty: SessionProjects = { projects: [], urls: [], more: false }
 
 // A root read only discovers names. Fetch members of the chosen project while the panel is open.
-function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?: string) {
+function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?: string, paused = false) {
+  // Retain loaded pages on a tab switch. Coalesce any membership changes into one catch-up.
+  const deferred = useRef<(() => void) | undefined>(undefined)
+  const asleep = useRef(paused)
+  useEffect(() => {
+    asleep.current = paused
+    if (!paused) deferred.current?.()
+  }, [paused])
   const read = bridge.links?.projects
   const [page, setPage] = useState<Page>()
   const [request, setRequest] = useState<{ more(): void }>()
@@ -41,7 +50,15 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
         }
       }
     }
-    const refresh = () => { if (live) void load(url) }
+    const refresh = () => {
+      if (!live) return
+      if (asleep.current) {
+        deferred.current = refresh
+        return
+      }
+      deferred.current = undefined
+      void load(url)
+    }
     queueMicrotask(refresh)
     const unsubscribe = bridge.onChange(event => {
       if (event.kind === 'sessionLinksMoved' && (id
@@ -59,7 +76,7 @@ function usePage(bridge: OrbitBridge, visible: boolean, url?: string | null, id?
         refresh()
       }
     })
-    return () => { live = false; unsubscribe() }
+    return () => { live = false; deferred.current = undefined; unsubscribe() }
   }, [bridge, read, visible, url, id])
   return page && page.url === url && page.id === id ? { ...page, more: request?.more } : undefined
 }
@@ -69,7 +86,7 @@ const noop = () => () => {}
 
 // Resolve just this page's board keys. A worker is never another independent project session.
 // An unrelated board publication returns the very same snapshot, so the panel need not render.
-export function usePeers(board: ProjectBoard | undefined, urls: string[], currentId?: string) {
+export function usePeers(board: ProjectBoard | undefined, urls: string[], currentId?: string, paused = false) {
   const snapshot = useMemo(() => {
     const keys = new Set<string>()
     for (const url of urls) {
@@ -78,8 +95,8 @@ export function usePeers(board: ProjectBoard | undefined, urls: string[], curren
     }
     let last = none
     let revision = -1
-    return () => {
-      if (!board || revision === board.revision()) return last
+    return (freeze = false) => {
+      if (freeze || !board || revision === board.revision()) return last
       revision = board.revision()
       const found = new Set<SessionFamily>()
       for (const key of keys) {
@@ -93,7 +110,7 @@ export function usePeers(board: ProjectBoard | undefined, urls: string[], curren
       return last
     }
   }, [board, urls, currentId])
-  return useSyncExternalStore(board && urls.length ? board.subscribe : noop, snapshot)
+  return useSyncExternalStore(!paused && board && urls.length ? board.subscribe : noop, paused ? () => snapshot(true) : snapshot)
 }
 
 export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | undefined,
@@ -113,7 +130,13 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   const root = parent?.id
   // Keep the parent’s project in view across workers unless the user chooses another saved project.
   const selected = projects.find(p => choice?.root === root && p.id === choice?.id) ?? projects[0]
-  const choose = (id: string) => setChoice({ root, id })
+  const [view, setView] = useState<{ id: string; tab: ProjectTab }>()
+  const tab = selected && view?.id === selected.id ? view.tab : 'Sessions'
+  const selectTab = (tab: ProjectTab) => { if (selected) setView({ id: selected.id, tab }) }
+  const choose = (id: string) => {
+    setView(undefined)
+    setChoice({ root, id })
+  }
   const currentUrl = current && rowUrl(current)
   const target = current && currentUrl ? { url: currentUrl, title: rowTitle(current) } : undefined
   // The name reads identify direct memberships. The displayed family can include other sessions.
@@ -123,8 +146,8 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   const membership = selected?.native && member && memberUrl
     ? { project: selected.native, url: memberUrl, title: rowTitle(member) } : undefined
   const active = visible && expanded
-  const page = usePage(bridge, active, selected?.url, selected?.id)
-  const peers = usePeers(active ? board : undefined, page?.result.urls ?? empty.urls, parent?.id)
+  const page = usePage(bridge, active, selected?.url, selected?.id, tab !== 'Sessions')
+  const peers = usePeers(active ? board : undefined, page?.result.urls ?? empty.urls, parent?.id, tab !== 'Sessions')
   const [folds, setFolds] = useState(new Map<string, boolean>())
   const id = selected?.id
   const isOpen = (row: string) => folds.get(id + ':' + row) ?? (row === root)
@@ -134,7 +157,7 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   }, [id, root])
   const ticket = current && current.provider !== 'dot'
     ? current.tickets?.find(t => t.url)?.id : undefined
-  return { active, board, bridge, ticket, isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
+  return { active, tab, selectTab, board, bridge, ticket, isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
 }
 
 export type PanelProject = ReturnType<typeof useSessionProjects>

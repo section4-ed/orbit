@@ -2,12 +2,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { formatElapsed } from '../../shared/jobs'
 
 /** Now, moving on every `ms` while mounted, so a relative time ("2m ago", an elapsed time) stays true on screen. */
-export function useNow(ms: number): number {
+export function useNow(ms: number, active = true): number {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
+    if (!active) return
     const timer = setInterval(() => setNow(Date.now()), ms)
     return () => clearInterval(timer)
-  }, [ms])
+  }, [ms, active])
   return now
 }
 

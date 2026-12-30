@@ -354,3 +354,35 @@ button.heading:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.views {
+  composes: tabs from '../tabs/NavTabs.module.css';
+  flex: none;
+  justify-content: space-around;
+  gap: var(--gap-sm);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.view {
+  composes: tab from '../tabs/NavTabs.module.css';
+}
+
+.sessionPane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+  padding: var(--padding-lg);
+  overflow-wrap: anywhere;
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.ticketList {
+  composes: scroll others;
+}

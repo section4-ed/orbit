@@ -40,6 +40,8 @@ extension CharacterSet {
     @ObservationIgnored private var textRevision = 0
     @ObservationIgnored var onTextEdited: (() -> Void)?
     var supportsSharedReply = false
+    var supportsLongText = false
+    var textLimit: Int { supportsLongText ? Request.textLimit : (supportsSharedReply ? 32_000 : 1000) }
     var text: String {
         didSet {
             guard !text.utf8.elementsEqual(oldValue.utf8) else { return }
@@ -65,10 +67,12 @@ extension CharacterSet {
     }
 
     var textWarning: String? {
-        let limit = supportsSharedReply ? ReplyDraft.textLimit : 1000
-        if text.utf16.count > limit {
-            if supportsSharedReply { return "Shorten your message to 32,000 characters." }
-            return isTask ? "Shorten your task to 1,000 characters." : "Shorten your message to 1,000 characters."
+        if text.utf16.count > textLimit {
+            if !supportsLongText && text.utf16.count <= Request.textLimit {
+                return "Update Orbit on your Mac to send more than \(textLimit.formatted()) characters."
+            }
+            let limit = textLimit.formatted()
+            return isTask ? "Shorten your task to \(limit) characters." : "Shorten your message to \(limit) characters."
         }
         if isTask {
             // Keep the same ASCII control-character filter as task capture on the Mac.

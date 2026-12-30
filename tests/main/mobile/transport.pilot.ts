@@ -101,6 +101,13 @@ async function pairedTransport(card?: string) {
   return { host, send, exited: Promise.race([phone.done, gateway.done]) }
 }
 
+it('delivers a full-length reply without draft sync over the paired Swift connection', async () => {
+  const { host, send } = await pairedTransport()
+  const text = '界'.repeat(100_000)
+  expect((await send({ action: 'reply', id: 'plain', text })).status).toBe('accepted')
+  expect(host.agent.callsOf('send')).toMatchObject([{ text }])
+})
+
 it('carries an attachment beyond the original frame limit from the paired Swift client', async () => {
   const { host, send } = await pairedTransport()
   const bytes = Buffer.alloc(48 * 1024, 255) // Exercises base64 slashes and binary preservation.
@@ -136,12 +143,13 @@ it('changes a working session’s model and queues a file from the paired Swift 
 
 it('round-trips a long unsent reply over the paired Swift connection and clears it on delivery', async () => {
   const { host, send } = await pairedTransport('fixture')
-  const first = await send({ action: 'read', draftRevision: '' })
-  const text = '界'.repeat(32_000)
-  const saved = await send({ action: 'saveDraft', draftRevision: first.replyDraft.revision, text })
+  const first = await send({ action: 'read', draftRevision: '', longText: true })
+  expect(first.longText).toBe(true)
+  const text = '界\u0001'.repeat(50_000)
+  const saved = await send({ action: 'saveDraft', draftRevision: first.replyDraft.revision, text, longText: true })
   expect(saved.replyDraft.text).toBe(text)
   const draftRevision = saved.replyDraft.revision
-  expect((await send({ action: 'read', draftRevision: '' })).replyDraft).toEqual(saved.replyDraft)
+  expect((await send({ action: 'read', draftRevision: '', longText: true })).replyDraft).toEqual(saved.replyDraft)
   expect(await send({ action: 'read', draftRevision })).not.toHaveProperty('replyDraft')
   expect(host.agent.callsOf('send')).toHaveLength(0)
   expect((await send({ action: 'reply', id: 'long-text', draftRevision, text })).status).toBe('accepted')

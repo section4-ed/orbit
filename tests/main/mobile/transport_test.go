@@ -23,7 +23,8 @@ import (
 
 func TestRequestLimits(t *testing.T) {
 	upload := `{"action":"reply","images":[{"data":"` + strings.Repeat("A", 40*1024) + `"}]}`
-	draft := `{"action":"saveDraft","draftRevision":"v","text":"` + strings.Repeat("界", 32000) + `"}`
+	draft := `{"action":"saveDraft","draftRevision":"v","text":"` + strings.Repeat(`\u0001`, 100_000) + `"}`
+	plain := strings.Replace(draft, `"draftRevision":"v",`, "", 1)
 	queue := strings.Replace(upload, "reply", "queue", 1)
 	for _, c := range []struct {
 		name, frame     string
@@ -31,8 +32,12 @@ func TestRequestLimits(t *testing.T) {
 	}{
 		{"paired draft", draft, true, true},
 		{"bootstrap draft", draft, false, false},
+		{"plain steer", strings.Replace(plain, "saveDraft", "steer", 1), true, true},
+		{"task", strings.Replace(plain, "saveDraft", "workTaskAdd", 1), true, true},
+		{"meeting task", strings.Replace(plain, "saveDraft", "workMeetingTaskAdd", 1), true, true},
 		{"paired long steer", strings.Replace(draft, "saveDraft", "steer", 1), true, true},
-		{"oversized draft", draft + strings.Repeat(" ", 256*1024), true, false},
+		{"oversized draft", draft + strings.Repeat(" ", smallRequestLimit), true, false},
+		{"missing revision", plain, true, false},
 		{"small read", `{"action":"read"}`, false, true},
 		{"paired upload", upload, true, true},
 		{"bootstrap upload", upload, false, false},

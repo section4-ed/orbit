@@ -123,19 +123,28 @@ it('keeps pasted paths and multiline task text without treating them as commands
 
 it('lets the reviewed task start through Home with the chosen project and model', async () => {
   const h = await setup()
-  const text = 'Review the report'
-  await h.send({ action: 'workTaskAdd', id: randomUUID(), text })
-  const [task] = (await h.read<TaskPage>('tasks')).tasks
-  const draft = await h.send({ action: 'workTaskDraft', workTarget: task!.id, generation: task!.generation })
-  expect(draft).toEqual({ status: 'ok', workDraft: text })
+  const text = '界'.repeat(100_000)
+  const add = { action: 'workTaskAdd', id: randomUUID(), text }
+  expect(await h.send({ ...add, text: text + 'x' })).toEqual({ status: 'invalid' })
+  expect(await h.send(add)).toEqual({ status: 'accepted' })
+  expect((await h.read<TaskPage>('tasks')).tasks[0]?.canDraft).toBe(false)
+  const page = await h.send({ action: 'work', workSection: 'tasks', longText: true }) as TaskPage
+  const [task] = page.tasks
+  expect(task?.canDraft).toBe(true)
+  const draft = { action: 'workTaskDraft', workTarget: task!.id, generation: task!.generation }
+  expect(await h.send(draft)).toEqual({ status: 'unavailable' })
+  expect(await h.send({ ...draft, longText: true })).toEqual({ status: 'ok', workDraft: text })
   expect(h.agent.callsOf('start')).toHaveLength(1)
   const home = await h.send({ action: 'read' }) as {
     status: string; revision: string; projects: { id: string }[]; models: { id: string; effort: string }[]
   }
+  expect(home).toMatchObject({ longText: true })
   const [choice] = home.models
   const [project] = home.projects
-  const result = await h.send({ action: 'start', id: randomUUID(), text, model: choice!.id, effort: choice!.effort,
-    project: project!.id, revision: home.revision })
+  const start = { action: 'start', id: randomUUID(), text, model: choice!.id, effort: choice!.effort,
+    project: project!.id, revision: home.revision }
+  expect(await h.send({ ...start, text: text + 'x' })).toEqual({ status: 'invalid' })
+  const result = await h.send(start)
   expect(result).toMatchObject({ status: 'accepted', session: expect.any(String) })
   expect(h.agent.callsOf('start').at(-1)?.firstMessage).toBe(text)
 })

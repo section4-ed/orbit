@@ -288,7 +288,7 @@ final class TranscriptRow: Identifiable, Equatable {
         let tracks = mode.isLive
         return Request(action: "read", session: session, trackTranscript: tracks ? true : nil,
                        transcriptDigest: tracks ? transcriptDigest : nil, includeDone: includeDone,
-                       draftRevision: mode == .home && session != nil ? "" : nil)
+                       draftRevision: mode == .home && session != nil ? "" : nil, longText: true)
     }
     var thread = ThreadState()
     var draft: String {
@@ -296,7 +296,10 @@ final class TranscriptRow: Identifiable, Equatable {
         set { composer.text = newValue }
     }
     var composer: MobileDraft { thread.composer }
-    func clearDraft() { thread.composer = MobileDraft() }
+    func clearDraft() {
+        thread.composer = MobileDraft()
+        composer.supportsLongText = page?.longText == true
+    }
 
     func clearSubmittedDraft(_ write: PendingWrite) {
         if write.request.isReplyMessage, write.request.draftRevision != nil, let version = write.draftVersion {
@@ -472,6 +475,7 @@ final class TranscriptRow: Identifiable, Equatable {
         if decided != WriteTarget(result) { decided = nil }
         refreshNeeded = false
         macTheme = result.theme
+        if composer.supportsLongText != (result.longText == true) { composer.supportsLongText = result.longText == true }
         page = result
     }
 

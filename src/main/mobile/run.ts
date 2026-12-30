@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { toUSVString } from 'node:util'
 import { isRecord } from '../../shared/guards'
 import { isObserved, markHolds } from '../../shared/outside'
-import { REPLY_DRAFT_LIMIT, validReplyText, type ReplyDraft, type SessionRef } from '../../shared/thread'
+import { validReplyText, type ReplyDraft, type SessionRef } from '../../shared/thread'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { discardAttachments, isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
 import type { BoardProjection } from '../boardProjection'
@@ -24,7 +24,7 @@ import { readReplyDraft, replaceReplyDraft, reserveReplyDraft, saveReplyDraft } 
 import { appendEvent, getRun, hasOpenPendingForRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
 import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileToolProgress, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
-import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
@@ -157,7 +157,7 @@ function snapshot(read: ReturnType<typeof transcriptWindow>['read'], raw: Record
   const toolProgress = raw.trackResultSeen === true && deps.extended?.() === true && !completion?.done &&
     !proposal && ask === null ? mobileToolProgress(deps, run, turn?.start) : undefined
   const page = {
-    status: 'ok' as const, session, title: mobileTitle(run), ...mobileAttachmentSupport, theme: mobileTheme(db),
+    status: 'ok' as const, session, title: mobileTitle(run), ...mobileComposerSupport, theme: mobileTheme(db),
     folder: run.folder,
     ...(toolProgress ? { toolProgress } : {}),
     ...(settings ? { settings } : {}),
@@ -254,12 +254,16 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const session = card ?? run.id
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
     const drafts = interactive() && deps.replyDrafts?.() === true && raw.session === session && typeof draftRevision === 'string' && draftRevision.length <= 64
+    // A legacy phone cannot decode a larger draft, including one returned on a save conflict.
+    const fitsPhone = (value: string) => raw.longText === true || value.length <= 32_000
     if (action === 'saveDraft') {
       if (!drafts || !draftRevision) return denied
-      if (!validReplyText(text) || Object.keys(raw).some(key => !['action', 'session', 'text', 'draftRevision'].includes(key))) {
+      if (!validReplyText(text) || !fitsPhone(text) ||
+          Object.keys(raw).some(key => !['action', 'session', 'text', 'draftRevision', 'longText'].includes(key))) {
         return { status: 'invalid' }
       }
       const replyDraft = saveReplyDraft(db, run, draftRevision, text, deps.replyDraftChanged)
+      if (!fitsPhone(replyDraft.text)) return { status: 'conflict' }
       return { status: replyDraft.text === text ? 'ok' : 'conflict', replyDraft }
     }
     if (action === 'read') {
@@ -278,7 +282,9 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       // Only an opted-in phone allows a larger response. Keep draft bytes
       // independent of the transcript window and its unchanged digest.
       const replyDraft = drafts && page.status === 'ok' && readReplyDraft(db, run, draftRevision)
-      if (typeof draftRevision === 'string' && page.status === 'ok' && !drafts) return { ...page, replyDraftsDisabled: true }
+      if (typeof draftRevision === 'string' && page.status === 'ok' && (!drafts || (replyDraft && !fitsPhone(replyDraft.text)))) {
+        return { ...page, replyDraftsDisabled: true }
+      }
       return replyDraft ? { ...page, replyDraft } : page
     }
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
@@ -288,7 +294,6 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     if (action === 'receipt') return { status: priorStatus ? String(priorStatus) : 'missing' }
     const shared = draftRevision !== undefined && (action === 'reply' || action === 'queue' || action === 'steer')
     if (shared && (!drafts || !draftRevision)) return { status: 'stale' }
-    const limit = shared ? REPLY_DRAFT_LIMIT : undefined
     const reserve = (hash: string, status: string) => {
       const release = shared && typeof draftRevision === 'string' ? reserveReplyDraft(db, run, draftRevision, text) : undefined
       if (shared && !release) return
@@ -316,11 +321,11 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         : action === 'stop' ? ['confirmed'] : action === 'answer' ? ['answers'] : []
       if (shared) fields.push('draftRevision')
       if (Object.keys(raw).some(key => !['action', 'id', 'session', 'generation'].includes(key) && !fields.includes(key))) return { status: 'invalid' }
-      // The control envelope keeps its limit. Bound shared text and files separately.
+      // The control envelope keeps its limit. Bound message text and files separately.
       const { images, ...envelope } = raw
-      if (shared) delete envelope.text
+      if (action === 'queue' || action === 'steer') delete envelope.text
       if (Buffer.byteLength(JSON.stringify(envelope)) >= 8192) return { status: 'invalid' }
-      const queuedMessage = action === 'queue' ? mobileMessage(text, images, limit) : undefined
+      const queuedMessage = action === 'queue' ? mobileMessage(text, images) : undefined
       if (action === 'queue' && (!queuedMessage || (images !== undefined && !queuedMessage.images.length))) return { status: 'invalid' }
       const hash = createHash('sha256').update(JSON.stringify([session, action, generation, text, raw.answers, raw.confirmed,
         ...(action === 'sessionSetting' ? [raw.model, raw.effort] : []),
@@ -367,7 +372,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       if (typeof generation !== 'string' || generation !== (turnAction ? turn?.wire.generation : prompt?.wire.generation)) {
         return { status: 'stale' }
       }
-      const message = action === 'steer' ? mobileMessage(text, undefined, limit) : undefined
+      const message = action === 'steer' ? mobileMessage(text, undefined) : undefined
       const answer = prompt && mobileAnswer(prompt, action, raw.answers)
       if ((action === 'stop' && raw.confirmed !== true) || (action === 'steer' && !message) ||
           (!turnAction && !answer)) return { status: 'invalid' }
@@ -428,7 +433,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       if (steered) deps.steer?.recorded?.(run.id)
       return active() ? { status } : denied
     }
-    const message = action === 'reply' ? mobileMessage(text, raw.images, limit) : undefined
+    const message = action === 'reply' ? mobileMessage(text, raw.images) : undefined
     if (action === 'reply' && !message) return { status: 'invalid' }
     const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,
       ...(message ? attachmentHashInput(message.images) : [])])).digest('hex')

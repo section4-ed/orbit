@@ -11,6 +11,7 @@ import { replyToSession } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
 import { listEventsForRun, listOpenPendingForRun } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
+import { REPLY_DRAFT_LIMIT } from '../../../src/shared/thread'
 import { msg } from '../helpers'
 
 // Only the separate live test can inject an adapter. Neither GUI can start it.
@@ -87,7 +88,7 @@ export async function pilot(live?: ClaudeAdapter) {
     const history = listEventsForRun(db, run.id, { type: 'message' }).flatMap(e => e.type === 'message' ? [e.text] : [])
     const messages = history.slice(history.length % 2 ? -7 : -8)
     const pending = currentApproval()
-    return { status: 'ok', session: run.id, title: row!.title, messages, ...(pending ? { command, generation } : {}) }
+    return { status: 'ok', session: run.id, title: row!.title, longText: true, messages, ...(pending ? { command, generation } : {}) }
   }
 
   // The gateway serializes requests. Only the authenticated WireGuard peer identifies
@@ -109,7 +110,7 @@ export async function pilot(live?: ClaudeAdapter) {
     const receipt = { input, status: 'unknown' }
     if (action === 'reply') {
       if (live && (text !== instruction || receipts.size)) return { status: 'invalid' }
-      if (typeof text !== 'string' || !text.trim() || text.length > 1000 || /^[!/]/.test(text.trimStart())) return { status: 'invalid' }
+      if (typeof text !== 'string' || !text.trim() || text.length > REPLY_DRAFT_LIMIT || /^[!/]/.test(text.trimStart())) return { status: 'invalid' }
       if (listOpenPendingForRun(db, run.id).length) return { status: 'busy' }
       receipts.set(id, receipt)
       await replyToSession(deps, ref, msg(text))

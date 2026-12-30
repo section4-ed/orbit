@@ -48,9 +48,11 @@ Update both apps, pair with Orbit Home and enable session controls on the Mac. F
 
 If you edit on both devices, choose which version to keep when prompted. Sending or queuing a reply clears the submitted version. Deleting the text clears the saved draft after sync. Unsynced edits on iPhone can be lost if you quit before they reach the Mac.
 
-Shared replies support up to 32,000 UTF-16 units. Some emoji count as two or more. Attachments stay on the device where you added them. Commands, staged reviews and new session drafts stay local. Saving a draft never starts a turn.
+Attachments stay on the device where you added them. Commands, staged reviews and new session drafts stay local. Saving a draft never starts a turn.
 
 ### Edit a long draft
+
+With compatible versions on both devices, messages, shared replies and tasks support up to 100,000 UTF-16 units. Some emoji count as two or more.
 
 The composer grows to half the screen on the fifth line, including wrapped lines. It uses less space when the keyboard or controls need room. Swipe down inside the draft to read earlier text. Tap the down chevron to hide the keyboard and collapse the draft to one line. Tap the draft to expand it again.
 

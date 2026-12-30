@@ -215,6 +215,26 @@ it('answers the visible fields of a Copilot native form through the existing ans
   expect(await h.send({ action: 'read' })).toEqual({ status: 'denied' })
 })
 
+it.each(['queue', 'steer'])('accepts a full-length %s without draft sync and still bounds metadata', async action => {
+  const h = await setup()
+  const send = vi.fn(async () => ({ turnId: 'turn-a' }))
+  h.deps.steer = { current: () => true, send }
+  const text = '界'.repeat(100_000)
+  const request = { action, generation: await h.read(), text, id: 'plain' }
+  expect(await h.send({ ...request, generation: 'x'.repeat(8192) })).toEqual({ status: 'invalid' })
+  expect(await h.send({ ...request, text: text + 'x' })).toEqual({ status: 'invalid' })
+  if (action === 'queue') {
+    expect(await h.send(request)).toEqual({ status: 'queued' })
+    h.emit({ type: 'turn.completed' })
+    await vi.waitFor(() => expect(h.agent.callsOf('send')).toMatchObject([{ text }]))
+  } else {
+    expect(await h.send(request)).toEqual({ status: 'accepted' })
+    expect(send).toHaveBeenCalledExactlyOnceWith(h.run.id, expect.objectContaining({
+      input: [expect.objectContaining({ type: 'text', text })],
+    }), expect.any(Function))
+  }
+})
+
 it.each(['queue', 'steer'])('checks shared text separately from the %s control envelope and clears only once', async action => {
   const h = await setup()
   const changed = vi.fn()
@@ -223,13 +243,13 @@ it.each(['queue', 'steer'])('checks shared text separately from the %s control e
   h.deps.steer = { current: () => true, send: async () => ({ turnId: 'turn-a' }) }
   const generation = await h.read()
   const read = async () => {
-    const result = await h.send({ action: 'read', draftRevision: '' })
+    const result = await h.send({ action: 'read', draftRevision: '', longText: true })
     if (!('replyDraft' in result) || !result.replyDraft) throw Error('Draft not returned')
     return result.replyDraft
   }
-  const text = '界'.repeat(32_000)
+  const text = '界'.repeat(100_000)
   const draftRevision = (await read()).revision
-  expect(await h.send({ action: 'saveDraft', text, draftRevision })).toMatchObject({ status: 'ok' })
+  expect(await h.send({ action: 'saveDraft', text, draftRevision, longText: true })).toMatchObject({ status: 'ok' })
   const request = { action, generation, text, draftRevision: (await read()).revision, id: 'long' }
   expect(await h.send({ ...request, generation: 'x'.repeat(8192) })).toEqual({ status: 'invalid' })
   expect(await h.send({ ...request, text: 'different' })).toEqual({ status: 'stale' })

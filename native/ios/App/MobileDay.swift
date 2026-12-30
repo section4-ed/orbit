@@ -477,7 +477,7 @@ private struct WorkDetail: View {
                     dismiss()
                     Task { await device.submitWork(request) }
                 }.disabled(device.work.meetingTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                           device.work.meetingTask.utf16.count > 1000)
+                           device.work.meetingTask.utf16.count > work.draft.textLimit)
             } message: { Text(verbatim: item.title) }
         Button("Follow up", systemImage: "square.and.pencil") {
             guard device.canPrefillHomeDraft, let draft = device.startDraft else { return }

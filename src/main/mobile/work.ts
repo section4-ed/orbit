@@ -6,6 +6,7 @@ import { parseSchedule, SCHEDULE_KEY, weekBounds } from '../../shared/schedule'
 import library from '../../shared/templates.json'
 import { planTemplates } from '../../shared/workflowTemplates'
 import { getSetting } from '../store/settings'
+import { REPLY_DRAFT_LIMIT } from '../../shared/thread'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
 import type { ManagedState } from '../../shared/managedRuns'
@@ -24,7 +25,6 @@ import { isLinkPreview, mobileDay } from './day'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { selected, targetOf, type MobileDeps } from './run'
 
-const taskLimit = 1000
 const pageSize = 16
 const shiftLimit = 6
 const shiftItemLimit = 4
@@ -37,11 +37,12 @@ function safeText(text: string, limit: number) {
 }
 
 function taskText(value: unknown) {
-  if (typeof value !== 'string' || value.length > taskLimit || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) return
+  if (typeof value !== 'string' || value.length > REPLY_DRAFT_LIMIT || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) return
   return value.replace(/\r\n?/g, '\n').trim() || undefined
 }
 
-function taskDraft(text: string) {
+function taskDraft(text: string, longText: boolean) {
+  if (!longText && text.length > 1000) return
   const draft = taskText(text)
   return draft && !/^[!/]/.test(draft) ? draft : undefined
 }
@@ -100,13 +101,13 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     return digest([revision(), todo.id, todo.lastEvent?.id, todo.state, todo.sent?.runId, todo.source?.runId])
   }
 
-  function taskRow(todo: Todo) {
+  function taskRow(todo: Todo, longText: boolean) {
     const source = eligibleRun(todo.source?.runId)
     const sourceSession = source && source.nativeRef === todo.source?.nativeRef && source.provider === todo.source?.provider
       ? cardId(source) : undefined
     const text = safeText(todo.text, 600)
     return { id: todo.id, text, dueOn: todo.dueOn, generation: taskGeneration(todo),
-      canDraft: !!taskDraft(todo.text), session: session(todo.sent?.runId) ?? sourceSession,
+      canDraft: !!taskDraft(todo.text, longText), session: session(todo.sent?.runId) ?? sourceSession,
       linked: !!(todo.sent || todo.source) }
   }
 
@@ -241,10 +242,11 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
           return deps.extended?.() === false ? status('locked') : day.read(raw, active)
         }
         const start = offset ?? 0
-        if (workSection === 'tasks' && only('workSection', 'offset') &&
+        if (workSection === 'tasks' && only('workSection', 'offset', 'longText') &&
             typeof start === 'number' && Number.isSafeInteger(start) && start >= 0) {
           const rows = openTodoPage(db, pageSize + 1, start)
-          return { status: 'ok', tasks: rows.slice(0, pageSize).map(taskRow), more: rows.length > pageSize }
+          const tasks = rows.slice(0, pageSize).map(row => taskRow(row, raw.longText === true))
+          return { status: 'ok', tasks, more: rows.length > pageSize }
         }
         if (workSection === 'templates' && only('workSection')) {
           const templates = [calendarTemplate, ...library, ...planTemplates].map(({ name, category, summary, scope }) =>
@@ -262,10 +264,10 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
       }
 
       if (action === 'workTaskDraft') {
-        if (!isUuid(workTarget) || !only('workTarget', 'generation')) return status('invalid')
+        if (!isUuid(workTarget) || !only('workTarget', 'generation', 'longText')) return status('invalid')
         const todo = openTodoPage(db, 1, 0, workTarget)[0]
         if (!todo || taskGeneration(todo) !== generation) return status('stale')
-        const draft = taskDraft(todo.text)
+        const draft = taskDraft(todo.text, raw.longText === true)
         return draft ? { status: 'ok', workDraft: draft } : status('unavailable')
       }
       if (!isUuid(id)) return status('invalid')

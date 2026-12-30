@@ -208,6 +208,13 @@ import SwiftUI
         var page = threadResult("done")
         page.completion = SessionCompletion(generation: "done", done: true, family: nil)
         let device = try composerDevice(phone, page: page, draftClock: clock)
+        let long = String(repeating: "📎", count: 50_000)
+        device.session.draft = long
+        precondition(!device.session.composer.canSend, "Older Macs retain the legacy limit")
+        page.longText = true
+        try device.session.apply(page, mode: .home)
+        precondition(device.session.composer.canSend, "Long replies also work without draft sync")
+        device.session.draft = ""
         var saved = ReplyDraft(revision: "empty", text: "")
         phone.handler = { request in
             if request.action == "read" {
@@ -216,17 +223,13 @@ import SwiftUI
                 if request.draftRevision != saved.revision { result.replyDraft = saved }
                 return result
             }
-            precondition(request.action == "saveDraft" && request.session == "done")
+            precondition(request.action == "saveDraft" && request.session == "done" && request.longText == true)
             precondition(request.id == nil && request.draftRevision == saved.revision && request.images == nil)
             saved = ReplyDraft(revision: "r\(phone.requests.count)", text: request.text ?? "")
             return ResultPage(status: "ok", replyDraft: saved)
         }
-        let long = String(repeating: "📎", count: 16_000)
-        device.session.draft = long
-        precondition(device.session.composer.textWarning != nil, "Older Macs retain the legacy limit")
-        device.session.draft = ""
         await device.update()
-        precondition(phone.requests.first?.draftRevision == "" && device.session.composer.supportsSharedReply)
+        precondition(phone.requests.first?.longText == true && phone.requests.first?.draftRevision == "" && device.session.composer.supportsSharedReply)
         for _ in 0..<4 { await device.update() }
         precondition(phone.requests.count == 5 && phone.requests.dropFirst().allSatisfy { $0.draftRevision == "empty" })
         precondition(clock.sleeps.durations.isEmpty, "Unchanged reads start no saves or timers")
@@ -238,8 +241,16 @@ import SwiftUI
         let wire = Request(action: "saveDraft", session: "done", text: long, draftRevision: "empty")
         let bytes = try JSONEncoder().encode(wire).count
         precondition(bytes > 8192 && wire.fitsWire(bytes))
-        precondition(!Request(action: "steer").fitsWire(bytes))
-        precondition(Request(action: "read", session: "done", draftRevision: "").responseLimit > 64 * 1024)
+        let escaped = String(repeating: "\u{0001}", count: 100_000)
+        for action in ["start", "startInterview", "reply", "queue", "steer", "workTaskAdd", "workMeetingTaskAdd"] {
+            let request = Request(action: action, text: escaped)
+            let size = try JSONEncoder().encode(request).count
+            precondition(size > 600_000 && request.fitsWire(size))
+            precondition(!request.fitsWire(700_000))
+        }
+        precondition(!Request(action: "answer").fitsWire(bytes))
+        precondition(Request(action: "workTaskDraft").responseLimit > 600_000)
+        precondition(Request(action: "read", session: "done", draftRevision: "").responseLimit > 600_000)
         precondition(Request(action: "read").responseLimit == 64 * 1024)
 
         await waitFor { clock.sleeps.durations.count == 1 }
@@ -527,8 +538,10 @@ import SwiftUI
 
     @MainActor private static func checkDraftValidation(_ file: MobileAttachment) {
         for isTask in [true, false] {
-            let draft = MobileDraft(text: String(repeating: "📎", count: 490), isTask: isTask)
-            for length in 981...1000 {
+            let draft = MobileDraft(text: String(repeating: "📎", count: 49_990), isTask: isTask)
+            precondition(!draft.canSend)
+            draft.supportsLongText = true
+            for length in 99_981...100_000 {
                 draft.text.append("x")
                 precondition(draft.text.utf16.count == length && draft.textWarning == nil && draft.canSend)
             }

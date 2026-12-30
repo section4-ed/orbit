@@ -1,5 +1,6 @@
 import { Button, HStack, Text } from '@orbit/design-system'
 import { useEffect, useState } from 'react'
+import { REPLY_DRAFT_LIMIT } from '../../shared/thread'
 import { findModel } from '../../shared/models'
 import { ORBIT_COMMANDS } from '../../shared/commands'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -52,7 +53,7 @@ export function ReplyComposer({ mode, draft, ...shell }: ShellProps & { mode: Re
         <HStack gap="gap-sm" align="center" className={styles.line}>
           <Text variant="body-sm" tone="secondary" role="status">
             {status === 'conflict' ? 'The saved reply draft changed.' : status === 'error' || status === 'owner-error'
-              ? 'Could not sync the reply draft.' : 'Drafts over 32,000 characters stay on this Mac.'}
+              ? 'Could not sync the reply draft.' : `Drafts over ${REPLY_DRAFT_LIMIT.toLocaleString('en-US')} characters stay on this Mac.`}
           </Text>
           {status === 'conflict' && <>
             <Button size="xs" onClick={sync.keepMine}>Keep mine</Button>

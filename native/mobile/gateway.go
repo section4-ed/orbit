@@ -21,8 +21,10 @@ import (
 const (
 	smallRequestLimit = 8 * 1024
 	// Base64 expands the desktop's 10 MiB attachment budget. Leave space for JSON and text.
-	pairedRequestLimit  = 14 * 1024 * 1024
-	pairedResponseLimit = 320 * 1024
+	pairedRequestLimit = 14 * 1024 * 1024
+	// Allow six JSON bytes per UTF-16 unit plus metadata, and a transcript on reads.
+	textRequestLimit    = 6*100_000 + smallRequestLimit
+	pairedResponseLimit = 64*1024 + textRequestLimit
 )
 
 type identity struct {
@@ -39,7 +41,6 @@ func main() {
 
 func run() error {
 	scanner := bufio.NewScanner(os.Stdin)
-	// A draft-capable read can carry both a transcript and 32,000 escaped UTF-16 units.
 	scanner.Buffer(nil, pairedResponseLimit)
 	var config struct {
 		Peer     string
@@ -120,7 +121,7 @@ func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Enco
 	return nil
 }
 
-// Larger frames are for uploads and shared replies from an enrolled peer only.
+// Larger frames are for uploads and composer text from an enrolled peer only.
 func readRequest(r io.Reader, paired bool) json.RawMessage {
 	limit := smallRequestLimit
 	if paired {
@@ -141,8 +142,8 @@ func readRequest(r io.Reader, paired bool) json.RawMessage {
 		}
 		switch header.Action {
 		case "reply", "start", "startInterview", "queue":
-		case "saveDraft", "steer":
-			if len(data) > 256*1024 || header.DraftRevision == "" || header.Images != nil {
+		case "saveDraft", "steer", "workTaskAdd", "workMeetingTaskAdd":
+			if len(data) > textRequestLimit || header.Images != nil || (header.Action == "saveDraft" && header.DraftRevision == "") {
 				return nil
 			}
 		default:

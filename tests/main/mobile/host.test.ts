@@ -14,7 +14,7 @@ it('accepts only a confirmed peer and one scoped reply, and rejects stale decisi
     expect(h.confirm(device)).toBe(true)
     expect(await pair(token)).toEqual({ status: 'denied' })
     const reply = { action: 'reply', id: 'a', session: h.snapshot().session, text: 'Investigate' }
-    for (const text of ['  !test', '/new', '', 'a'.repeat(1001)]) {
+    for (const text of ['  !test', '/new', '', 'a'.repeat(100_001)]) {
       expect(await h.handle(device, { ...reply, text })).toEqual({ status: 'invalid' })
     }
     expect(await h.handle(device, { ...reply, session: 'elsewhere' })).toEqual({ status: 'invalid' })

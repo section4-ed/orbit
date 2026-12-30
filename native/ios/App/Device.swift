@@ -135,6 +135,7 @@ struct StartSubmission {
         self.tab = tab
         self.choices = Self.options(choices, for: tab)
         self.message = message
+        message.supportsLongText = choices.longText
         useDefaults()
     }
 
@@ -142,7 +143,7 @@ struct StartSubmission {
         guard tab == .agents else { return choices }
         return .init(projects: choices.projects, models: choices.models.filter { $0.provider != "copilot" },
                      permissions: choices.permissions, revision: choices.revision,
-                     attachments: choices.attachments, interviews: choices.interviews)
+                     attachments: choices.attachments, interviews: choices.interviews, longText: choices.longText)
     }
 
     private var action: String { tab == .agents ? "startInterview" : "start" }
@@ -188,6 +189,7 @@ struct StartSubmission {
         let choices = Self.options(offered, for: tab)
         guard self.choices != choices else { return }
         self.choices = choices
+        message.supportsLongText = choices.longText
         // The board can stay open across changes to the Mac defaults.
         if !customized && !message.hasContent && !message.loading {
             useDefaults()
@@ -985,6 +987,11 @@ struct StartSubmission {
         if request.action == "explore" { return try await readSessionDetails(request, current: current) }
         guard !recovering, let phone = session.phone, permits(phone) else { throw PilotError.inactive }
         var request = request
+        // The task list and its draft action must agree on which tasks fit this phone.
+        if startDraft?.choices.longText == true && (request.action == "workTaskDraft" ||
+            (request.action == "work" && request.workSection == WorkSection.tasks.rawValue)) {
+            request.longText = true
+        }
         // Older Macs validate search fields strictly.
         if request.action == "search", hasCompletionEvidence { request.includeDone = true }
         // A global search may precede Home on this connection. Advertise
@@ -1200,6 +1207,9 @@ struct StartSubmission {
     private func updateStartOptions(_ choices: HomePage.StartOptions) {
         needsStartOffer = false
         guard startDraft?.choices != choices else { return }
+        #if os(iOS)
+        work.draft.supportsLongText = choices.longText
+        #endif
         for tab in HomeTab.allCases {
             if let draft = drafts[tab] { draft.updateChoices(choices) }
             else { drafts[tab] = StartDraft(choices, tab: tab) }
@@ -1333,7 +1343,8 @@ struct StartSubmission {
         }
         guard permitted(self) else { return nil }
         let text = composer.text
-        let request = Request(action: "saveDraft", session: id, text: text, draftRevision: revision)
+        let request = Request(action: "saveDraft", session: id, text: text, draftRevision: revision,
+                              longText: composer.supportsLongText ? true : nil)
         shared.resetTimer()
         let task = Task { [weak self] in
             guard let self else { return }

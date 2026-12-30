@@ -21,8 +21,8 @@ async function setup() {
   const session = board.cards[0]!.session
   const send = (request: object, peer = 'phone') => handle(peer, { session, ...request }) as
     Promise<{ status: string; replyDraft?: ReplyDraft; transcriptDigest?: string }>
-  const read = (draftRevision = '') => send({ action: 'read', draftRevision, trackTranscript: true, includeDone: true })
-  const save = (draftRevision: string, text: string) => send({ action: 'saveDraft', draftRevision, text })
+  const read = (draftRevision = '') => send({ action: 'read', draftRevision, longText: true, trackTranscript: true, includeDone: true })
+  const save = (draftRevision: string, text: string) => send({ action: 'saveDraft', draftRevision, text, longText: true })
   const local = () => readReplyDraft(db, run)
   return { ...h, db, run, changed, send, save, read, local, controls: (value: boolean) => { interactive = value },
     revoke: () => { active = false } }
@@ -97,11 +97,15 @@ it('guards session, peer, controls, completion and pairing on reads and writes',
 it('supports long Unicode replies, rejects stale sends and clears the submitted revision just once', async () => {
   const h = await setup()
   const empty = h.local()
-  const text = '界'.repeat(32_000)
+  const text = '界'.repeat(100_000)
   for (const invalid of [text + 'x', ' /command', '!echo', 'a\0b']) {
     expect(await h.save(empty.revision, invalid)).toEqual({ status: 'invalid' })
   }
   const draft = (await h.save(empty.revision, text)).replyDraft!
+  const legacy = await h.send({ action: 'read', draftRevision: '' })
+  expect(legacy).toMatchObject({ status: 'ok', replyDraftsDisabled: true })
+  expect(legacy).not.toHaveProperty('replyDraft')
+  expect(await h.send({ action: 'saveDraft', draftRevision: empty.revision, text: 'Old edit' })).toEqual({ status: 'conflict' })
   expect((await h.read()).replyDraft).toEqual(draft)
   const request = { action: 'reply', id: 'long', text, draftRevision: draft.revision }
   expect(await h.send({ ...request, draftRevision: empty.revision })).toEqual({ status: 'stale' })

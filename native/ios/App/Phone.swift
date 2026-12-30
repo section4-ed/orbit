@@ -39,25 +39,28 @@ struct Request: Codable, Sendable {
     var receiptID: String?
     var pendingReceipt: Bool?
     var draftRevision: String?
+    var longText: Bool?
 
     var isReplyMessage: Bool { ["reply", "queue", "steer"].contains(action) }
 
-    var carriesSharedReply: Bool {
-        session != nil && draftRevision != nil && (action == "saveDraft" || isReplyMessage)
-    }
+    static let textLimit = 100_000
+    // JSON escapes can use six bytes per UTF-16 unit. Keep room for request metadata.
+    private static let textBytes = 6 * textLimit + 8192
 
     func fitsWire(_ bytes: Int) -> Bool {
         if images?.isEmpty == false {
             return ["start", "startInterview", "reply", "queue"].contains(action) && bytes <= 14 * 1024 * 1024
         }
-        if carriesSharedReply { return bytes <= 256 * 1024 }
+        if isReplyMessage || ["start", "startInterview", "workTaskAdd", "workMeetingTaskAdd"].contains(action) ||
+            (action == "saveDraft" && session != nil && draftRevision != nil) {
+            return bytes <= Self.textBytes
+        }
         return isControl ? bytes < 8192 : bytes <= 8192
     }
 
     var responseLimit: Int {
-        // JSON escapes can take six bytes per UTF-16 unit, in addition to the transcript.
-        draftRevision != nil && session != nil && (action == "read" || action == "saveDraft")
-            ? 64 * 1024 + 256 * 1024 : 64 * 1024
+        let shared = draftRevision != nil && session != nil && (action == "read" || action == "saveDraft")
+        return 64 * 1024 + (shared || action == "workTaskDraft" ? Self.textBytes : 0)
     }
 
     var needsAIConsent: Bool {
@@ -376,6 +379,7 @@ struct HomePage: Equatable {
         let revision: String
         let attachments: Bool
         var interviews = false
+        var longText = false
     }
 
     private(set) var theme: MobileTheme?
@@ -410,7 +414,8 @@ struct HomePage: Equatable {
             self.cards = cards
         }
         self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
-                                         revision: revision, attachments: result.attachments == true, interviews: result.interviews == true)
+                                         revision: revision, attachments: result.attachments == true, interviews: result.interviews == true,
+                                         longText: result.longText == true)
         self.pinFilter = result.pinnedOnly
         self.boardDigest = result.boardDigest
         self.prefixDigest = result.prefixDigest
@@ -578,11 +583,10 @@ struct WorkAgentGroup: Codable, Identifiable, Sendable {
 }
 
 struct ReplyDraft: Codable, Sendable {
-    static let textLimit = 32_000
     let revision: String
     let text: String
 
-    var isValid: Bool { !revision.isEmpty && revision.utf16.count <= 64 && text.utf16.count <= Self.textLimit }
+    var isValid: Bool { !revision.isEmpty && revision.utf16.count <= 64 && text.utf16.count <= Request.textLimit }
 }
 
 struct ResultPage: Codable, Sendable {
@@ -599,6 +603,7 @@ struct ResultPage: Codable, Sendable {
     var roles: [String]?
     var details: [MessageDetail?]?
     var attachments: Bool?
+    var longText: Bool?
     var queueAttachments: Bool?
     var settings: SessionSettings?
     var blocked: String?

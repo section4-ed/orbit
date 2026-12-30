@@ -2,6 +2,7 @@ import { parseForReceipt } from '../attachments'
 import { toUSVString } from 'node:util'
 import { cleanFileName, fileNames, MAX_ATTACHMENTS, MAX_MESSAGE_FILE_BYTES, type Attachment } from '../../shared/attachments'
 import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
+import { validReplyText } from '../../shared/thread'
 import { authoredText } from '../../shared/search'
 import { isRecord } from '../../shared/guards'
 import { markdownTailBoundary, parseMarkdown, type Block } from '../../shared/parseMarkdown'
@@ -13,10 +14,10 @@ export function mobileText(event: Parameters<typeof authoredText>[0], first: unk
   return authoredText(event, typeof first === 'string' ? first : undefined, PLUGIN_CONTEXT)
 }
 
-export const mobileAttachmentSupport = { attachments: true as const }
+export const mobileComposerSupport = { attachments: true, longText: true } as const
 
-export function mobileMessage(text: unknown, raw: unknown, limit = 1000) {
-  if (typeof text !== 'string' || text.length > limit || /^[!/]/.test(text.trimStart()) || text.includes('\0')) return
+export function mobileMessage(text: unknown, raw: unknown) {
+  if (!validReplyText(text)) return
   if (raw !== undefined && (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS || raw.some(file =>
     !isRecord(file) || Object.keys(file).some(key => !['mediaType', 'name', 'data'].includes(key)) ||
     (file.name !== undefined && (typeof file.name !== 'string' || file.name.length > 1024)) ||

@@ -36,9 +36,9 @@ struct Companion: View {
                 #if os(macOS)
                 NSApp.activate()
                 if let dir = ProcessInfo.processInfo.environment["PILOT_CAPTURE"] {
-                    session.draft = String(repeating: "x", count: 9000)
+                    session.draft = String(repeating: "x", count: 100_001)
                     await device.submit("reply", shown: session.page.map(WriteTarget.init))
-                    guard session.pending == nil, session.draft.count == 9000 else { throw PilotError.oversized }
+                    guard session.pending == nil, session.draft.count == 100_001 else { throw PilotError.oversized }
                     session.draft = "Rerun just the two failing checks."
                     await device.submit("reply", shown: session.page.map(WriteTarget.init))
                     guard session.pending != nil else { throw PilotError.missingResponse }

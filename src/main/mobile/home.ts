@@ -24,7 +24,7 @@ import { sessionTicketsRevision } from '../store/tickets'
 import { assertFolder } from '../supervisor'
 import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, mobileSearchScope, type MobileState } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
-import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { mobileTheme } from './theme'
 import { transcriptWindow } from './transcript'
@@ -735,7 +735,7 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
       const offered = projects(deps, open.map(({ run }) => run), saved)
       folderList = { runs: view.runs, saved, projects: offered, items: offered.map(({ id, label }) => ({ id, label })) }
     }
-    const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: folderList.items,
+    const page = { status: 'ok', ...mobileComposerSupport, theme: mobileTheme(deps.db), projects: folderList.items,
       models, revision: choicesRevision, interviews: true, permissions, pinnedOnly, cards: [] as Card[], more: false,
       boardDigest: tracked?.boardDigest, prefixDigest: tracked?.prefixes[0],
       prefixUnchanged: matchedLength === undefined ? undefined : true,

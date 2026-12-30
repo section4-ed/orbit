@@ -13,7 +13,7 @@ import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Pro
 /** A board session: one started outside Orbit (an external_sessions row) or a run Orbit drives. */
 export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
 
-export const REPLY_DRAFT_LIMIT = 32_000
+export const REPLY_DRAFT_LIMIT = 100_000
 export interface ReplyDraft { revision: string; text: string }
 export interface SavedReplyDraft extends ReplyDraft { session: SessionHit }
 

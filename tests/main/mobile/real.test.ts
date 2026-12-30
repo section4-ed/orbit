@@ -37,7 +37,7 @@ it('pins the native session and peer, rejects commands and deduplicates across h
   const h = await fixture()
   expect((await h.handle('other', { action: 'read' })).status).toBe('denied')
   expect((await h.send({ ...h.reply, session: 'other' })).status).toBe('denied')
-  for (const text of [' ', '  /new', ' !run', 'a'.repeat(1001)]) {
+  for (const text of [' ', '  /new', ' !run', 'a'.repeat(100_001)]) {
     expect((await h.send({ ...h.reply, text })).status).toBe('invalid')
   }
   expect(await h.send(h.reply)).toEqual({ status: 'accepted' })

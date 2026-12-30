@@ -70,7 +70,7 @@ struct MobileRoot: View {
                 NavigationStack {
                     ZStack {
                         destination
-                            .disabled(device.searchID != nil || device.threadID != nil)
+                            .disabled(device.searchID != nil || device.threadID != nil || device.cameraDraft != nil)
                             .accessibilityHidden(device.searchID != nil)
                             .ignoresSafeArea(device.searchID == nil ? [] : .keyboard)
                         if let id = device.searchID {
@@ -698,25 +698,32 @@ private struct Board: View {
         }
     }
 
+    private func recentHeading(_ title: String, count: Int) -> some View {
+        Text("\(title) \(count)").font(.subheadline.weight(.semibold)).foregroundStyle(theme.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+    }
+
     private func recentRows(_ stacks: [HomeStack]) -> some View {
         var unread: [HomeStack] = []
         var pins: [HomeStack] = []
         var viewed: [HomeStack] = []
         for stack in stacks {
-            if stack.primary?.unseen == true || stack.children.contains(where: { $0.unseen == true }) {
+            if stack.unread {
                 unread.append(stack)
-            } else if page.pinnedOnly || stack.primary?.pinned == true || stack.children.contains(where: \.pinned) {
+            } else if page.pinnedOnly || stack.pinned {
                 pins.append(stack)
             } else {
                 viewed.append(stack)
             }
         }
         return Group {
+            if !unread.isEmpty && (!pins.isEmpty || !viewed.isEmpty) {
+                recentHeading("Unread", count: unread.count)
+            }
             familyRows(unread)
             if !pins.isEmpty {
                 if !page.pinnedOnly {
-                    Text("Pinned").font(.subheadline.weight(.semibold)).foregroundStyle(theme.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                    recentHeading("Pinned", count: pins.count)
                 }
                 familyRows(pins, compact: true)
             }
@@ -790,7 +797,7 @@ private struct Board: View {
                 Task { await device.setPin(card) }
             }, setCompletion: { card, completion, choice in
                 Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
-            }, compact: compact, swipeToDone: true)
+            }, compactPin: compact && stack.primary?.pinned == true, swipeToDone: true)
         }
     }
 
@@ -1362,7 +1369,7 @@ private struct SwipeToDone: ViewModifier {
         let distance = HomeSwipe.threshold
         let x = offset ?? 0
         content
-            .background(theme.surface)
+            .background(x == 0 ? Color.clear : theme.surface)
             .offset(x: x)
             .background(alignment: x < 0 ? .trailing : .leading) {
                 if x != 0 {
@@ -1390,6 +1397,77 @@ private struct SwipeToDone: ViewModifier {
     }
 }
 
+// The Mac sends activity, never an age. Only the visible label or background
+// advances, without rebuilding the family, reordering Home or polling the Mac.
+struct HomeCardClock {
+    let activity: Date
+
+    private func minutes(_ now: Date) -> Int {
+        max(0, Int(now.timeIntervalSince(activity) / 60))
+    }
+
+    // Match SessionCard.unreadFill. Fade only the surface, never the text.
+    func fill(at now: Date) -> Double {
+        (4 + (20 * pow(2, -Double(minutes(now)) / 15)).rounded()) / 100
+    }
+
+    func label(at now: Date, calendar: Calendar = .current) -> String {
+        let age = minutes(now)
+        if age == 0 { return "Just now" }
+        if age < 60 { return "\(age)m ago" }
+        if calendar.isDate(activity, inSameDayAs: now) { return "\(age / 60)h ago" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(activity, inSameDayAs: yesterday) { return "Yesterday" }
+        return activity.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    enum Part { case band, fill, label }
+
+    func dates(from start: Date, part: Part, visible: Bool) -> some Sequence<Date> {
+        sequence(first: start) { now in
+            guard visible else { return nil }
+            let age = minutes(now)
+            switch part {
+            case .band:
+                return age < 60 ? activity.addingTimeInterval(3600) : nil
+            case .fill:
+                let current = fill(at: now)
+                guard current > 0.04 else { return nil }
+                var next = activity.addingTimeInterval(Double(age + 1) * 60)
+                while fill(at: next) == current { next.addTimeInterval(60) }
+                return next
+            case .label:
+                if age >= 60 {
+                    let calendar = Calendar.current
+                    let today = calendar.startOfDay(for: now)
+                    guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return nil }
+                    if activity >= today {
+                        return min(tomorrow, activity.addingTimeInterval(Double(age / 60 + 1) * 3600))
+                    }
+                    return calendar.dateComponents([.day], from: calendar.startOfDay(for: activity), to: today).day == 1
+                        ? tomorrow : nil
+                }
+            }
+            return activity.addingTimeInterval(Double(age + 1) * 60)
+        }
+    }
+}
+
+private struct CardTime<Content: View>: View {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.scenePhase) private var phase
+    let activity: Date
+    let part: HomeCardClock.Part
+    @ViewBuilder let content: (HomeCardClock, Date) -> Content
+
+    var body: some View {
+        let clock = HomeCardClock(activity: activity)
+        TimelineView(.explicit(clock.dates(from: .now, part: part, visible: enabled && phase == .active))) { tick in
+            content(clock, tick.date)
+        }
+    }
+}
+
 struct HomeFamilyCard: View {
     let stack: HomeStack
     let theme: MobileTheme
@@ -1402,7 +1480,10 @@ struct HomeFamilyCard: View {
     var setPin: ((HomeCard) -> Void)? = nil
     var setCompletion: ((HomeCard, SessionCompletion, SessionCompletionChoice) -> Void)? = nil
     var compact = false
+    var compactPin = false
     var swipeToDone = false
+    @State private var pinExpanded = false
+    private var folded: Bool { compactPin && !pinExpanded }
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 18.0
 
@@ -1416,18 +1497,18 @@ struct HomeFamilyCard: View {
             if let primary = stack.primary {
                 let hasSides = !stack.children.isEmpty && showToggle
                 swipeable(primary) {
-                    if primary.sideSession == true {
+                    if folded || (compact && stack.children.isEmpty && primary.sideSession != true) {
+                        sideSession(primary, parentFolder: nil, showSideSessionLabel: primary.sideSession == true, compact: true)
+                    } else if primary.sideSession == true {
                         sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
                         if hasSides { countsRow.padding(.horizontal, 14) }
-                    } else if compact && stack.children.isEmpty {
-                        sideSession(primary, parentFolder: nil, showSideSessionLabel: false, compact: true)
                     } else {
                         header(primary)
                         footer(primary, hasSides: hasSides)
                     }
                 }
                 if hasSides {
-                    let drafts = stack.childDraftStatuses(draftStatus, excluding: selection)
+                    let drafts = stack.childDraftStatuses(draftStatus, excluding: folded ? nil : selection)
                     if !drafts.isEmpty {
                         Text(verbatim: drafts.map(\.rawValue).joined(separator: " · "))
                             .font(.caption).foregroundStyle(theme.accent)
@@ -1445,7 +1526,7 @@ struct HomeFamilyCard: View {
             } else {
                 missingParentHeader
             }
-            if let selection {
+            if let selection, !folded || !showToggle {
                 ForEach(stack.rows(selection)) { child in
                     separator.padding(.leading, 22).padding(.trailing, 14)
                     swipeable(child) {
@@ -1454,7 +1535,20 @@ struct HomeFamilyCard: View {
                 }
             }
         }
-        .background(theme.surface)
+        .background {
+            if stack.unread {
+                let strength = theme.light == true ? 0.75 : 1.0
+                if let activity = stack.activity {
+                    CardTime(activity: activity, part: .fill) { clock, now in
+                        theme.canvas.overlay(theme.recent.opacity(strength * clock.fill(at: now)))
+                    }
+                } else {
+                    theme.canvas.overlay(theme.recent.opacity(strength * 0.14))
+                }
+            } else {
+                theme.surface
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(theme.border).allowsHitTesting(false))
         // Refresh the rendered family together when its palette or lane changes.
@@ -1584,6 +1678,15 @@ struct HomeFamilyCard: View {
 
     private func sessionActions(_ card: HomeCard) -> some View {
         HStack(spacing: 0) {
+            if compactPin && card.id == stack.primary?.id {
+                Button { pinExpanded.toggle() } label: {
+                    Image(systemName: folded ? "chevron.right" : "chevron.down")
+                        .font(.caption.bold()).foregroundStyle(theme.secondary)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Details for \(card.title)")
+                    .accessibilityValue(folded ? "Collapsed" : "Expanded")
+            }
             pinControl(card)
             completionControl(card)
         }
@@ -1623,7 +1726,7 @@ struct HomeFamilyCard: View {
                 }.padding(.horizontal, 6)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .foregroundStyle(pin.pinned ? theme.accent : theme.secondary)
+                .foregroundStyle(pin.pinned ? theme.primary : theme.secondary)
                 .disabled(openDisabled)
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityIdentifier(pin.pinned ? "home.unpin" : "home.pin")
@@ -1643,8 +1746,10 @@ struct HomeFamilyCard: View {
         return sessionLayout {
             Button { open(card) } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: style.symbol).foregroundStyle(style.tint)
-                        .font(.subheadline).frame(width: iconWidth).accessibilityHidden(true)
+                    if stack.section != "Recent · Idle" {
+                        Image(systemName: style.symbol).foregroundStyle(style.tint)
+                            .font(.subheadline).frame(width: iconWidth).accessibilityHidden(true)
+                    }
                     Text(verbatim: card.title).font(.body.weight(.semibold))
                         .lineLimit(type.isAccessibilitySize ? nil : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1656,7 +1761,17 @@ struct HomeFamilyCard: View {
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(openDisabled)
             sessionActions(card)
-        }.foregroundStyle(theme.primary).background(theme.tinted(style.tint))
+        }.foregroundStyle(theme.cardInk(theme.primary, unread: stack.unread)).background {
+            if stack.section == "Working" || stack.section == "Needs you" {
+                if let activity = stack.activity {
+                    CardTime(activity: activity, part: .band) { _, now in
+                        if now.timeIntervalSince(activity) < 3600 { theme.tinted(style.tint) }
+                    }
+                } else {
+                    theme.tinted(style.tint)
+                }
+            }
+        }
     }
 
     // Keep the project at the leading inset and the ticket at the trailing inset.
@@ -1706,20 +1821,27 @@ struct HomeFamilyCard: View {
                     SessionMark(card: card).frame(width: iconWidth)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    if !card.folder.isEmpty { Text(verbatim: card.folder) }
+                    if let activity = stack.activity, stack.workingSince == nil {
+                        CardTime(activity: activity, part: .label) { clock, now in
+                            let labels = [card.folder, card.unseen == true ? "New output" : "", clock.label(at: now)]
+                            Text(verbatim: labels.filter { !$0.isEmpty }.joined(separator: " · "))
+                        }
+                    } else {
+                        if !card.folder.isEmpty { Text(verbatim: card.folder) }
+                        if card.unseen == true { Text("New output").foregroundStyle(theme.recent) }
+                    }
                     if let group = card.group, !group.isEmpty { Label(group, systemImage: "square.stack") }
                     if let status = draftStatus(card) { Text(verbatim: status.rawValue).foregroundStyle(theme.accent) }
                     if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(theme.needsYou) }
-                    if let since = card.workingSince, card.section == "Working" {
+                    if let since = stack.workingSince {
                         Text("Working \(Date(timeIntervalSince1970: since / 1000), style: .timer)")
                             .monospacedDigit().foregroundStyle(theme.working)
                     } else if card.section != stack.section {
                         Text(verbatim: card.section)
                     }
-                    if card.unseen == true { Text("New output").foregroundStyle(theme.recent) }
                 }
             }
-            .font(.subheadline).foregroundStyle(theme.secondary)
+            .font(.subheadline).foregroundStyle(theme.cardInk(theme.secondary, unread: stack.unread))
             .padding(.vertical, 7).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(openDisabled)
@@ -1882,6 +2004,10 @@ private struct ChildRow: View {
                     }
                     if let since = card.workingSince, card.section == "Working" {
                         Text(Date(timeIntervalSince1970: since / 1000), style: .timer).monospacedDigit()
+                    } else if !compact, let activity = card.activity {
+                        CardTime(activity: activity, part: .label) { clock, now in
+                            Text(verbatim: clock.label(at: now)).foregroundStyle(theme.secondary)
+                        }
                     }
                 }.font(.caption).foregroundStyle(statusColor)
                 if compact, folder != nil, !labels.isEmpty {

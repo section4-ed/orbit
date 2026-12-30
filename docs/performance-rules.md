@@ -198,6 +198,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Smart Notifications check only named Home runs with an active push subscription. Count projection reads
   and sends across changes, repeat events and revocation, and title reads across unchanged summaries in
   `tests/main/mobile/alerts.test.ts`. Count foreground deliveries and replays in `tests/main/mobile/SmartAlertsTests.swift`.
+  iPhone card clocks update only visible labels and fills. `checkHomeCardClock` in
+  `tests/main/mobile/ReceiptTests.swift` counts tint changes, first-hour boundaries and covered ticks.
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,

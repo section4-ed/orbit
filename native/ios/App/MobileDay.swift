@@ -204,7 +204,7 @@ private struct PlanDay: View {
                 } else {
                     schedule(at: .now)
                 }
-                PlanAttention(device: device, revision: scope?.revision)
+                PlanAttention(device: device, revision: scope?.revision).disabled(scope == nil)
                 if case .ready(let day) = agenda.state { sites(day).disabled(!calendarEnabled) }
             }.padding(.horizontal, 18).padding(.bottom, 14)
         }

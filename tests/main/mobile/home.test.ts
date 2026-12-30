@@ -56,6 +56,7 @@ type Board = {
     startedByManagedAgent?: true
     priorityRequest?: boolean
     unseen?: boolean
+    activeAt: number
     workingSince?: number
   }[]
   revision: string
@@ -252,7 +253,8 @@ it('orders Recent by the newest unread result in each family, then viewed pins',
   const read = async (pinnedOnly = false) => (await home('phone', { action: 'read', pinnedOnly, trackBoard: true }) as Board).cards
   const first = await read()
   expect(first.map(card => card.title)).toEqual(['Newest side result', 'Viewed root', 'Earlier unread pin', 'Viewed pin', 'Viewed'])
-  expect(first[0]).toMatchObject({ parent: first[1]!.session, unseen: true })
+  expect(first[0]).toMatchObject({ parent: first[1]!.session, unseen: true, activeAt: now - 2000 })
+  expect(first[1]?.activeAt).toBe(now - 4000)
   expect((await read(true)).map(card => card.title)).toEqual(['Earlier unread pin', 'Viewed pin', 'Viewed root'])
   markOutputSeen(db, side.id)
   projection.changed({ kind: 'sessions', runIds: [side.id] })

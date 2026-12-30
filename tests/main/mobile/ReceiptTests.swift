@@ -14,6 +14,7 @@ import SwiftUI
         checkPromptLayout()
         try checkThemes()
         checkHomeSwipe()
+        checkHomeCardClock()
         try checkHomeCardPalettes()
         try checkTickets()
         let session = Session()
@@ -1975,6 +1976,37 @@ import SwiftUI
         }
     }
 
+    private static func checkHomeCardClock() {
+        let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let clock = HomeCardClock(activity: start)
+        func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+        precondition([-1, 0, 1, 15, 30, 60, 80, 180].map { clock.fill(at: at($0)) }
+                     == [0.24, 0.24, 0.23, 0.14, 0.09, 0.05, 0.04, 0.04])
+        precondition([0, 1, 59, 60, 180, 900].map { clock.label(at: at($0)) }
+                     == ["Just now", "1m ago", "59m ago", "1h ago", "3h ago", "Yesterday"])
+        // The first entry paints immediately. Only visible changes schedule another render.
+        for part in [HomeCardClock.Part.fill, .label, .band] {
+            precondition(Array(clock.dates(from: start, part: part, visible: false)) == [start])
+        }
+        precondition(Array(clock.dates(from: start, part: .band, visible: true)) == [start, at(60)])
+        let fills = clock.dates(from: start, part: .fill, visible: true).map { clock.fill(at: $0) }
+        precondition(fills.count == 21 && Set(fills).count == 21 && fills.last == 0.04)
+        precondition(Array(clock.dates(from: at(80), part: .fill, visible: true)) == [at(80)])
+        precondition(Array(clock.dates(from: at(3000), part: .label, visible: true)) == [at(3000)])
+
+        func row(_ name: String, _ minutes: Double, unread: Bool = false) -> HomeCard {
+            HomeCard(session: name, title: name, folder: "Demo", section: "Recent · Idle", detail: "", pinned: true,
+                     group: nil, parent: nil, parentTitle: nil, sideSession: nil, differentFolder: nil,
+                     unseen: unread, activeAt: at(minutes).timeIntervalSince1970 * 1000)
+        }
+        let parent = row("parent", 30)
+        let side = row("side", 10, unread: true)
+        let family = HomeStack(id: parent.id, primary: parent, children: [side, row("older", 2, unread: true)], section: parent.section)
+        precondition(family.unread && family.activity == at(10) && family.pinned)
+        let read = HomeStack(id: parent.id, primary: parent, children: [row("side", 10)], section: parent.section)
+        precondition(!read.unread && read.activity == at(30) && read.pinned)
+    }
+
     @MainActor private static func checkHomeCardPalettes() throws {
         func family(in section: String, pin: HomePin? = nil) throws -> HomeStack {
             let parent = HomeCard(session: "family", title: "Pinned parent", folder: "Orbit", section: section,
@@ -2038,8 +2070,23 @@ import SwiftUI
         let idleHeader = pixel(moved, 440, 30)
         precondition(workingHeader.blue > workingHeader.green + 10 && workingHeader.red > 210,
                      "Working in the light theme should have a light blue header")
-        precondition(idleHeader.green > idleHeader.red + 10 && idleHeader.green > idleHeader.blue + 7 && idleHeader.red > 210,
-                     "Moving to Idle in the same light theme should give the card a light green header")
+        precondition(idleHeader == (255, 255, 255), "A viewed result clears the title tint")
+        var result = idle.primary!
+        result.unseen = true
+        result.activeAt = Date.now.timeIntervalSince1970 * 1000
+        let unread = HomeStack(id: idle.id, primary: result, children: [], section: idle.section)
+        let fresh = render(unread, light)
+        let green = pixel(fresh, 440, 30)
+        precondition(green.green > green.red + 10 && green.green > green.blue + 7 && green.red > 210 &&
+                     green == pixel(fresh, 440, fresh.pixelsHigh - 40), "Unread tint fills both header and body")
+        result.activeAt! -= 90 * 60_000
+        let faded = render(HomeStack(id: idle.id, primary: result, children: [], section: idle.section), light)
+        let faint = pixel(faded, 440, 30)
+        precondition(faint.red > green.red && faint.green > faint.red, "Old unread cards keep a faint fill")
+        var stale = working.primary!
+        stale.activeAt = result.activeAt
+        let quiet = render(HomeStack(id: working.id, primary: stale, children: [], section: working.section), light)
+        precondition(pixel(quiet, 440, 30) == idleHeader, "Working loses its title tint after the first hour")
         precondition(pixel(lightWorking, 440, lightWorking.pixelsHigh - 40) == (255, 255, 255) &&
                      pixel(moved, 440, moved.pixelsHigh - 40) == (255, 255, 255),
                      "The card surface should stay white across a light-theme lane change")
@@ -2053,6 +2100,11 @@ import SwiftUI
         file.colors?["secondary"] = 0x007040ff
         let editedTheme = MobileTheme.resolve(override: "", mac: file)
         let afterEdit = render(idle, editedTheme)
+        let fileUnread = render(unread, editedTheme)
+        precondition(pixel(fileUnread, 440, 30) == green, "A custom theme uses its own Recent and canvas colors")
+        precondition(dark.cardInk(dark.primary, unread: true).resolve(in: EnvironmentValues()).red >
+                     dark.primary.resolve(in: EnvironmentValues()).red)
+        precondition(light.cardInk(light.primary, unread: true) == light.primary)
         let fileHeader = pixel(afterEdit, 440, 30)
         precondition(beforeEdit.pixelsHigh == afterEdit.pixelsHigh &&
                      pixel(beforeEdit, 440, 30) == (255, 228, 192) &&
@@ -2101,6 +2153,10 @@ import SwiftUI
             }
         }
 
+        let foldedPin = HomeFamilyCard(stack: idle, theme: editedTheme, selection: .constant(.all), showToggle: true,
+                                       openDisabled: false, draftStatus: { _ in nil }, open: { _ in }, compactPin: true)
+        let foldedHeight = ImageRenderer(content: foldedPin.frame(width: 340)).cgImage!.height
+        precondition(foldedHeight * 2 < afterEdit.pixelsHigh, "A read pin folds even an expanded family")
         let expanded = render(idle, editedTheme, expanded: true)
         precondition(expanded.pixelsHigh > afterEdit.pixelsHigh, "Showing side sessions grows the card")
         let backToDark = render(idle, .resolve(override: dark.id, mac: file), expanded: true)

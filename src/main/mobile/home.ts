@@ -378,6 +378,8 @@ function cardWire(
     section: sections[placement.column], pinned, pin, completion,
     provider: row.route ?? row.provider, startedByManagedAgent: row.startedByManagedAgent, priorityRequest,
     unseen: placement.column === 'recent' && placement.unseen ? true : undefined,
+    // Send a stable timestamp. Age labels and fading must not invalidate cached pages each minute.
+    activeAt: Date.parse(activityAt(row)),
     workingSince: Number.isFinite(startedAt) ? startedAt : undefined,
     title: boardLabel(rowTitle(row), 140),
     folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
@@ -509,10 +511,16 @@ function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFo
               pinned: pinTarget,
               ...(key === card.key && group !== undefined ? { group } : {}),
             }
-            cached = { inputs, wire: cardWire(row, run, placement, {
+            const wire = cardWire(row, run, placement, {
               session, rootId: isRoot ? undefined : rootId, parentTitle, parentRef, differentFolder: run.folder !== root.folder,
               label, pinned, pin, completion, priorityRequest,
-            }) }
+            })
+            // Tool events inside one displayed minute must not invalidate pagination.
+            // Always ship the exact result time when the turn ends.
+            const prior = cached?.wire
+            if (prior && isLive(placement) && prior.section === wire.section && prior.workingSince === wire.workingSince &&
+                wire.activeAt >= prior.activeAt && wire.activeAt - prior.activeAt < 60_000) wire.activeAt = prior.activeAt
+            cached = { inputs, wire }
           }
           if (order) formatted.set(session, cached)
           const { wire } = cached

@@ -34,7 +34,7 @@ struct MobileTheme: Codable, Sendable, Identifiable, Hashable {
         return Color(.sRGB, red: channel(24), green: channel(16), blue: channel(8), opacity: forFooter ? 1 : alpha)
     }
 
-    // File themes keep their original surfaces. Only generated palettes have a contrast-tested tint.
+    // Only generated palettes have a contrast-tested tint for header bands and messages.
     func tinted(_ color: Color) -> Color { color.opacity(tint ?? 0) }
     var scheme: ColorScheme { light == true ? .light : .dark }
     var canvas: Color { color("canvas") }
@@ -61,6 +61,15 @@ struct MobileTheme: Codable, Sendable, Identifiable, Hashable {
         let bg = luminance(ground), fg = luminance(painted.resolve(in: environment))
         guard (max(bg, fg) + 0.05) / (min(bg, fg) + 0.05) < 4.5 else { return label }
         return bg > 0.18 ? .black : .white
+    }
+
+    // Match the desktop's 27% white mix in dark themes, including translucent ink.
+    func cardInk(_ color: Color, unread: Bool) -> Color {
+        guard unread, light == false else { return color }
+        let ink = color.resolve(in: EnvironmentValues())
+        let alpha = Double(ink.opacity) * 0.73
+        func mix(_ channel: Float) -> Double { (Double(channel) * alpha + 0.27) / (alpha + 0.27) }
+        return Color(.sRGB, red: mix(ink.red), green: mix(ink.green), blue: mix(ink.blue), opacity: alpha + 0.27)
     }
 
     var surface: Color { color("surface") }

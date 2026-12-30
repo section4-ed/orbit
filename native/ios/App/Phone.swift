@@ -216,8 +216,11 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     var startedByManagedAgent: Bool?
     var priorityRequest: Bool?
     var unseen: Bool?
+    var activeAt: Double?
     var workingSince: Double?
     var tickets: MobileTickets?
+
+    var activity: Date? { activeAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     var hostName: String? {
         switch provider {
@@ -278,6 +281,41 @@ struct HomeStack: Identifiable {
     let primary: HomeCard?
     let children: [HomeCard]
     let section: String
+
+    let unread: Bool
+    let pinned: Bool
+    let activity: Date?
+    let workingSince: Double?
+
+    init(id: Data, primary: HomeCard?, children: [HomeCard], section: String) {
+        self.id = id
+        self.primary = primary
+        self.children = children
+        self.section = section
+
+        // Use only loaded, visible members, including in the pinned filter. A
+        // newer viewed sibling must not brighten an older unread result.
+        var newest: Double?
+        var newestUnread: Double?
+        var hasUnread = false
+        var hasPin = false
+        var live: Double?
+        func include(_ card: HomeCard) {
+            if live == nil && card.section == "Working" { live = card.workingSince }
+            hasPin = hasPin || card.pinned
+            if let at = card.activeAt { newest = max(newest ?? at, at) }
+            if card.unseen == true {
+                hasUnread = true
+                if let at = card.activeAt { newestUnread = max(newestUnread ?? at, at) }
+            }
+        }
+        if let primary { include(primary) }
+        children.forEach(include)
+        unread = section == "Recent · Idle" && hasUnread
+        pinned = hasPin
+        workingSince = section == "Working" ? live : nil
+        activity = (unread ? newestUnread : newest).map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
 
     // A lazy stack can reuse the old lane's card when it moves to Previous work.
     // Keep expansion keyed by family, but identify a rendered card by its lane too.

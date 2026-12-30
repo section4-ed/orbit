@@ -28,6 +28,10 @@ Before the first send to an agent, Orbit explains what the configured AI service
 
 ### Pinned sessions
 
+In **Recent · Idle**, unread results appear newest first, including unread pins. The green background fades as the result ages and clears once the Mac marks it viewed. An unread side session keeps its family in Unread. Read pins shrink to compact rows. Tap the chevron beside a pin to show or hide its details and side session controls. Tap **Viewed** to fold the remaining cards.
+
+Update both apps for activity times and fading. **Working** and **Needs you** highlight the title for the first hour after activity.
+
 On **Home**, touch and hold the **Home** tab and choose **Show pinned sessions** to find pinned sessions, including side sessions, across all pages. Tap **Pinned** in the bottom bar to return to all sessions. Update Orbit on your Mac if the filter is missing.
 
 To change pins on iPhone, enable controls on the Mac as described below. Tap the pin beside a card to pin or unpin it on both devices. A group pin applies to its desktop group. Expand a card to pin an individual side session. Changes from the Mac appear on refresh. Pull down to check immediately.

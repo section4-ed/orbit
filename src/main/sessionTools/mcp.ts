@@ -555,7 +555,7 @@ const TOOLS = [
   sessionTool('managed', {
     name: MANAGED_TOOLS.request,
     title: 'Request a managed agent action',
-    description: 'When asked or investigating a failed run, propose one change. Read each agent first for bindingVersion and the current plan. For a revision, preview the changed sections and expected results before requesting review. Plan revisions, interviews and investigations require composer review. Retries of withdrawn requests and connection changes need the review button. Otherwise a direct user request can apply at once or the user can review or reply yes or no. Keep the turn open until this call returns. Ending early cancels review. For cancelled or expired requests, direct the user to Request again in the original conversation. Configure approves settings, paused unless enable is true. Moves and investigations inherit existing timing and enabled state on omission. Approve reuses settings. Revise and rename keep existing approval and schedule. Archive deletes the schedule and keeps revisions and conversations. Detach after a completed check pauses scheduling and leaves the conversation open.',
+    description: 'When asked or investigating a failed run, propose one change. Read each agent first for bindingVersion and the current plan. For a revision, preview the changed sections and expected results before requesting review. Plan revisions, interviews and investigations require composer review. Retries of withdrawn requests and connection changes need the review button. Otherwise a direct user request can apply at once or the user can review or reply yes or no. Keep the turn open until this call returns. Ending early cancels review. For cancelled or expired requests, direct the user to Request again in the original conversation. Configure approves settings. A new agent with a schedule defaults to enabled. Manual runs and ordinary reconfiguration default to paused. Moves and investigations inherit existing timing and enabled state on omission. Approve reuses settings. Revise and rename keep existing approval and schedule. Archive deletes the schedule and keeps revisions and conversations. Detach after a completed check pauses scheduling and leaves the conversation open.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -570,7 +570,7 @@ const TOOLS = [
           description: 'Revise only. Include only the sections to change. Each supplied section replaces that section in full. Omitted sections and instructions are preserved. A legacy plan becomes structured while keeping its existing instructions unless you supply a replacement.',
         },
         name: { type: 'string', maxLength: 100, description: 'Rename only. New agent name.' },
-        enable: { type: 'boolean', description: 'Configure only. Also enable this schedule.' },
+        enable: { type: 'boolean', description: 'Configure only. Omit to propose an enabled first schedule for review or for manual runs. Set false to keep a schedule paused.' },
         replace: {
           type: 'object', description: 'With enable or configure and enable=true, also pause this active agent in the destination project.',
           properties: { ...managedRef, bindingVersion: { type: 'string' } },

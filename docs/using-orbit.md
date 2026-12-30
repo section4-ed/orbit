@@ -183,7 +183,7 @@ See [the plugin guide](plugins.md) for packaging and approval details.
 
 ## Manage an agent in another project
 
-From a started Mac session with managed-agent tools, ask to create, update or move an agent for another project. This works with housekeeping off. Name the project or give its folder path if the name is ambiguous. For a proposal, check the full path and settings in **Review request** before confirming. An explicit request can authorize the change directly. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The requesting session keeps its original folder permissions and can see run history only in its own project. See [managed agent actions](managed-session-actions.md) for review rules.
+From a started Mac session with managed-agent tools, ask to create, update or move an agent for another project. This works with housekeeping off. Name the project or give its folder path if the name is ambiguous. For a proposal, check the full path and settings in **Review request** before confirming. An explicit request can authorize the change directly. Approving a new agent with a schedule turns it on by default. Ask to keep it paused or leave the time blank for manual runs. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The requesting session keeps its original folder permissions and can see run history only in its own project. See [managed agent actions](managed-session-actions.md) for review rules.
 
 If a managed agent request expires or the turn ends before you answer, open the conversation
 that made the request and choose **Request again** above the composer. Review the details

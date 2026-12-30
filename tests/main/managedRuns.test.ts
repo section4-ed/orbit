@@ -902,7 +902,7 @@ it('discovers scoped plans and applies configure, enable, pause and run only thr
   expect(JSON.parse(chat.call(caller, 'read', ref))).toMatchObject({ binding: null, instructions: PLAN.instructions })
   const { folder, ...settings } = config
   expect(() => request('configure', { ...settings, folder })).toThrow('Unexpected managed agent argument')
-  const configure = request('configure', { ...settings, cadence: 'weekdays' })
+  const configure = request('configure', { ...settings, cadence: 'weekdays', enable: false })
   expect(verify()).toMatchObject({ binding: null, lastAttempt: null })
   expect(() => request('configure', settings)).toThrow(/already has a request/)
   await expect(chat.answer(peer, configure, true)).rejects.toThrow(/expired or was already answered/)
@@ -990,7 +990,7 @@ it('reviews and reads back requested effort, preserving it on approval and rejec
   const retime = propose('configure', { ...settings, time: '10:00' })
   expect(retime.config!.effort).toBe('high')
   await chat.answer(caller, retime.id, true)
-  expect(read().binding).toMatchObject({ effort: 'high', time: '10:00' })
+  expect(read().binding).toMatchObject({ effort: 'high', time: '10:00', enabled: false })
   await chat.answer(caller, propose('configure', { ...settings, effort: null }).id, true)
   expect(read().binding.effort).toBeNull()
 })
@@ -1736,6 +1736,24 @@ it('does not credit a later autonomous turn when the dispatched turn has no reco
   expect(managed.state(draft).history[0]?.outcome).toBe('handed_off')
 })
 
+it.each([
+  { timing: { time: '09:15' }, nextAt: local(18, 9, 15) },
+  { timing: { cadence: 'cron', cron: '0 9 * * *' }, nextAt: local(18, 9) },
+  { timing: { time: null }, nextAt: null },
+])('defaults new scheduled agents to enabled on approval with $timing', async ({ timing, nextAt }) => {
+  const { caller, propose, view, answer } = proposals()
+  const draft = agents.save(PLAN, undefined, false, caller)
+  const request = propose(draft, 'configure', { provider: config.provider, model: config.model, ...timing })
+  expect(view()?.enable).toBe(nextAt !== null)
+  expect(managed.state(draft).binding).toBeNull()
+  await answer()
+  await expect(request).resolves.toContain('applied')
+  expect(managed.state(draft)).toMatchObject({
+    binding: { approved: true, enabled: nextAt !== null }, nextAt, runId: null,
+  })
+  expect(provider.calls).toEqual([])
+})
+
 it('validates custom days and proposes schedule changes through native MCP approval', async () => {
   const caller = managedChat()
   const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
@@ -1751,7 +1769,7 @@ it('validates custom days and proposes schedule changes through native MCP appro
   expect(() => request({ cadence: 'weekdays', days: [1] })).toThrow(/Specific days/)
   expect(() => request({ days: [0], time: '24:00' })).toThrow(/valid local schedule time/)
   expect(() => managed.configure(draft, null, { ...config, cadence: 'custom', days: [] })).toThrow(/distinct days/)
-  request({ days: [6, 0, 2] })
+  request({ days: [6, 0, 2], enable: false })
   const proposal = chat.conversation(caller).request!
   expect(proposal.config).toMatchObject({ ...config, cadence: 'custom', days: [0, 2, 6] })
   expect(managed.state(draft).binding).toBeNull()
@@ -2162,6 +2180,7 @@ it('configures and enables with one native decision and rolls back a replacement
   managed.configure(other, null, { ...config, folder: elsewhere })
   managed.schedule(other, token(other), true)
   expect(() => propose(next, 'configure', { ...change, replace: ref(other) })).toThrow(/scope/)
+  expect(() => propose(next, 'configure', { ...settings, replace: ref(old) })).toThrow(/Replacement/)
   expect(() => propose(next, 'configure', { ...change, enable: false })).toThrow(/Replacement/)
   expect(() => propose(next, 'configure', { ...change, time: null })).toThrow(/schedule time/)
   expect(() => propose(old, 'enable', { replace: ref(old) })).toThrow(/different active/)
@@ -2360,25 +2379,27 @@ it('allows an interview at home to propose a safe project while refusing home as
   expect(managed.state({ id, revision }).binding?.folder).toBe(config.folder)
 })
 
-it('requires explicit composer approval for managed setup requested in an interview follow-up', async () => {
+it.each([
+  { agentInterview: true, enable: true, text: 'Configure it for weekdays at 9:15' },
+  { agentInterview: false, enable: undefined, text: 'Configure it for weekdays at 9:15 but keep it paused' },
+])('reviews activation before saving a new schedule for “$text”', async ({ agentInterview, enable, text }) => {
   const { id } = await startSession(sessions(), {
     provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
-    text: 'Draft a morning brief', agentInterview: true,
+    text: 'Draft a morning brief', agentInterview,
   })
   const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
   const draft = agents.save(MORNING_BRIEF, undefined, false, id)
   provider.emit(id, { type: 'turn.completed' })
-  const text = 'Configure it for weekdays at 9:15'
   await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
   const followUp = listEventsForRun(db, id).findLast(event => event.type === 'message' && event.role === 'user')
   expect(followUp).toMatchObject({ text, composerRequest: text })
   provider.emit(id, { type: 'turn.started' })
 
-  const propose = (enable: boolean) => chat.call(id, 'request', {
+  const propose = (enable?: boolean) => chat.call(id, 'request', {
     id: draft.id, revision: draft.revision, bindingVersion: null, action: 'configure',
     provider: 'claude', model: MODEL, time: '09:15', cadence: 'weekdays', enable,
   })
-  const forActivation = propose(true)
+  const forActivation = propose(enable)
   expect(managed.state(draft).binding).toBeNull()
   const activationReview = chat.conversation(id).request!
   expect(activationReview.enable).toBe(true)
@@ -2386,8 +2407,12 @@ it('requires explicit composer approval for managed setup requested in an interv
   await expect(forActivation).resolves.toContain('dismissed')
 
   const settingsOnly = propose(false)
-  expect(managed.state(draft).binding).toBeNull()
-  await chat.answer(id, chat.conversation(id).request!.id, true)
+  if (agentInterview) {
+    expect(managed.state(draft).binding).toBeNull()
+    await chat.answer(id, chat.conversation(id).request!.id, true)
+  } else {
+    expect(chat.conversation(id).request).toBeNull()
+  }
   await expect(settingsOnly).resolves.toContain('applied')
   expect(managed.state(draft)).toMatchObject({
     binding: { time: '09:15', cadence: 'weekdays', approved: true, enabled: false },

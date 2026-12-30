@@ -328,8 +328,9 @@ it('frames the first answer as an interview and keeps the session title free of 
   expect(first).toContain('Saving the draft grants no approval to run it. Leave the external job and its schedule alone.')
   expect(first).toContain('request_managed_agent_action is listed')
   expect(first).toContain('in the composer for explicit approval')
-  expect(first).toContain('Propose configuration with enable: false')
-  expect(first).toContain('Never enable the schedule or run the job during the interview.')
+  expect(first).toContain('propose enabling the requested schedule on approval')
+  expect(first).toContain('set enable: false if I ask to keep it paused')
+  expect(first).toContain('Never enable a schedule separately or run the job during the interview.')
 })
 
 it('hides current and earlier interview instructions when a failed start has only its local log', async () => {

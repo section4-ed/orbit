@@ -366,8 +366,11 @@ export class ManagedAgentConversation {
         ...args,
       } : args
       view.config = this.requestConfig(settings, destination, binding, models)
-      view.enable = args.enable === undefined ? !!inherit && binding.enabled : args.enable
-      if (view.enable && !hasManagedSchedule(view.config)) throw new Error('Set a schedule time before enabling the schedule.')
+      const scheduled = hasManagedSchedule(view.config)
+      // A new schedule defaults on, but replacing another agent still needs explicit enablement.
+      const defaultEnable = binding ? !!inherit && binding.enabled : scheduled && args.replace === undefined
+      view.enable = args.enable ?? defaultEnable
+      if (view.enable && !scheduled) throw new Error('Set a schedule time before enabling the schedule.')
     } else {
       only(args, action === 'enable' ? [...fields, 'replace'] : fields)
       if (!binding && action !== 'archive') throw new Error('Configure this agent in Orbit first.')
@@ -399,10 +402,13 @@ export class ManagedAgentConversation {
 
     // Scheduling alone does not grant a new Slack source or remove an existing filter.
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
+    // A default can select “Approve and enable” in review, but cannot authorize runs by itself.
+    const defaultStart = action === 'configure' && !binding && view.enable && args.enable === undefined
     const planEdit = action === 'revise'
     return {
       proposal: { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt },
-      provider: run.provider, allowIntent: !investigation && !checkChanged && !planEdit && !view.disconnected?.length,
+      provider: run.provider,
+      allowIntent: !investigation && !checkChanged && !planEdit && !defaultStart && !view.disconnected?.length,
     }
   }
 

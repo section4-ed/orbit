@@ -64,8 +64,13 @@ and action type, without keeping a second copy of their contents.
 - Archive by moving the private revision folder out of discovery and retiring
   the binding. Keep files, attempt history and conversations. No permanent
   deletion, restore UI or cancellation of work already delivered.
-- Configure stays paused by default. An explicit enable can also replace
-  another active schedule in the same project. Review both targets and commit
+- Approving a new agent with a time or cron schedule enables it by default.
+  If the session omits `enable`, Orbit shows **Approve and enable** for
+  that first schedule. Set `enable: false` to keep it paused. Manual runs
+  have no schedule.
+  Reconfiguring an existing agent defaults to paused except on moves and
+  investigations, which inherit the saved state. An explicit enable can
+  also replace another active schedule in the same project. Review both targets and commit
   both settings together. No general batch or arbitrary action ordering.
 - History already tracks the handoff turn. The session can remain busy on
   later turns. Allow reviewed detachment after the handoff ends, pausing

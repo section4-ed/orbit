@@ -43,3 +43,21 @@ export interface SessionProjects {
   urls: string[]
   more: boolean
 }
+
+export interface ProjectTicket {
+  uuid: string
+  id: string
+  url: string
+  title: string
+  status: string
+  parent: string | null
+  sessions: string[]
+}
+
+export interface ProjectTicketStart {
+  member: string
+  activeSession: string
+  projectUrl: string
+  linearUrl: string
+  ticket: Pick<ProjectTicket, 'uuid' | 'id' | 'url'>
+}

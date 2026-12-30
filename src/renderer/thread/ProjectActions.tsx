@@ -60,6 +60,14 @@ export function ProjectActions({ bridge, project, target, edit, trigger, close }
     close()
   }, 'Could not save project changes.')
 
+  const lookup = bridge.links?.ticketProject
+  const ticket = project.ticket
+  const suggestion = lookup && ticket ? { ticket, find: (apply: (name: string, url: string) => void) =>
+    void run(async () => {
+      const result = await lookup(target.url, ticket)
+      apply(result.name, result.url)
+    }, 'Could not find a linked project.') } : undefined
+
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) close() }}>
       <DialogPortal>
@@ -102,11 +110,11 @@ export function ProjectActions({ bridge, project, target, edit, trigger, close }
               </VStack>}
               <Dialog.Close asChild><Button hierarchy="ghost" disabled={busy}>Close</Button></Dialog.Close>
             </>}
-            {mode === 'create' && <ProjectDetails mode="create" busy={busy} back={() => changeMode('actions')}
+            {mode === 'create' && <ProjectDetails suggestion={suggestion} mode="create" busy={busy} back={() => changeMode('actions')}
               submit={(name, linearUrl) => save(target.url, { action: 'create', name, ...(linearUrl ? { linearUrl } : {}) })} />}
             {mode === 'join' && <JoinProject list={bridge.links?.projectList} busy={busy} back={() => changeMode('actions')}
               submit={projectUrl => save(target.url, { action: 'join', projectUrl })} />}
-            {binding && <ProjectDetails mode="bind" busy={busy} back={() => changeMode('actions')}
+            {binding && <ProjectDetails suggestion={binding.url === target.url ? suggestion : undefined} mode="bind" busy={busy} back={() => changeMode('actions')}
               submit={(_, linearUrl) => save(binding.url, { action: 'bind', projectUrl: binding.project.url, linearUrl })} />}
             {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
             {copied === 'failed' && <Text variant="body-sm" tone="system-destructive" role="alert">Could not copy the Orbit project link.</Text>}
@@ -125,7 +133,8 @@ function FormActions({ back, busy, ready, label }: { back(): void; busy: boolean
   </HStack>
 }
 
-function ProjectDetails({ mode, busy, back, submit }: {
+function ProjectDetails({ mode, busy, back, submit, suggestion }: {
+  suggestion?: { ticket: string; find(apply: (name: string, url: string) => void): void }
   mode: 'create' | 'bind'; busy: boolean; back(): void; submit(name: string, linearUrl: string): void
 }) {
   const [name, setName] = useState('')
@@ -144,7 +153,10 @@ function ProjectDetails({ mode, busy, back, submit }: {
       <Input autoFocus={!creating} type="url" required={!creating} placeholder="https://linear.app/…"
         value={linear} onChange={event => setLinear(event.target.value)} disabled={busy} />
     </Field>
-    <Text variant="body-xs" tone="secondary">Orbit saves this link on this Mac.</Text>
+    {suggestion && !linear && <Button type="button" hierarchy="ghost" disabled={busy} onClick={() =>
+      suggestion.find((title, url) => { if (!name.trim()) setName(title); setLinear(url) })
+    }>Use project from {suggestion.ticket}</Button>}
+    <Text variant="body-xs" tone="secondary">Orbit saves the link on this Mac and reads tickets through this session’s Linear connection.</Text>
     <FormActions back={back} busy={busy} ready={ready} label={creating ? 'Create project' : 'Link Linear project'} />
   </VStack>
 }

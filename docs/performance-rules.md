@@ -53,6 +53,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count indexed relationship lookups, session ID replacements and on-demand reads in
   `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
+  “Reads linked tickets only while visible” in `tests/renderer/ProjectPanel.test.tsx` counts connector loads across
+  disclosure, navigation and visibility changes. `tests/main/tickets/projectReader.test.ts` counts page reads
+  and verifies that a mismatched project stops before the first issue page.
   The native project store seeks membership through Related work edges. Count page reads in
   `tests/main/store/nativeProjects.test.ts`, project searches, changed family lookups and the 100-member dialog update in
   `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/ProjectPanel.test.tsx`, and writes across repeated

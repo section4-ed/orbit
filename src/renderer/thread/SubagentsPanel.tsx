@@ -128,7 +128,7 @@ export interface SessionSubagentsProps {
    * The session on screen's own view, given a way to open a background job's subagent here (TaskList's rows). It stays
    * mounted while a subagent is open, so its composer keeps what was typed and it keeps its place.
    */
-  children(openJob: JobOpener | undefined): ReactNode
+  children(openJob: JobOpener | undefined, ticketStart: import('./ProjectTickets').TicketStartRef): ReactNode
 }
 
 /** What the panel is called, by what it lists: "Subagents", "Side sessions", or both. */
@@ -205,6 +205,7 @@ export function SessionSubagents({
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
   const sideSession = activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined
   const current = activeSideId === null ? topSession?.row : sideSession
+  const ticketStart = useRef<import('./ProjectTickets').TicketStartRef['current']>(null)
   const project = useSessionProjects(bridge, projectBoard, topSession?.row, sideSession, current, sidebarOpen !== false)
   const editProject = bridge.links?.editProject
   const projectTarget = editProject && project.target
@@ -268,14 +269,14 @@ export function SessionSubagents({
   // A subagent open goes one level further: the session it opened over closes it.
   const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { ...breadcrumb.levels.at(-1)!, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
-    <div className={styles.layout} data-panel={shown ? 'open' : any || projectAction ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
+    <div className={styles.layout} data-linked={!!project.selected?.native?.linearUrl || undefined} data-panel={shown ? 'open' : any || projectAction ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
       {/* A keyboard visit can change sessions while a shared parent's ticket menu still has focus. */}
       {breadcrumb?.into && crumbs && createPortal(<Breadcrumb levels={crumbs} />, breadcrumb.into, sessionKey(session))}
       <div className={styles.conversation}>
         {/* Hidden, not unmounted, while a subagent is open: it keeps its scroll and draft, and does not count as seen. */}
         <div ref={sessionRef} className={styles.session} hidden={open !== undefined} {...inertWhen(open !== undefined)}>
           <Covered.Provider value={covered || open !== undefined}>
-            <SessionSiteMessages.Provider value={outputs.publish}>{children(hasAgents ? openJob : undefined)}</SessionSiteMessages.Provider>
+            <SessionSiteMessages.Provider value={outputs.publish}>{children(hasAgents ? openJob : undefined, ticketStart)}</SessionSiteMessages.Provider>
           </Covered.Provider>
         </div>
         {open && provider && (
@@ -285,7 +286,7 @@ export function SessionSubagents({
         )}
       </div>
       {shown && hasContext && topSession && onProjectSession ? (
-        <ProjectPanel project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
+        <ProjectPanel ticketStart={ticketStart} project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
           onSession={onProjectSession} openExternal={bridge.openExternal} projectAction={projectAction} close={close} />
       ) : shown ? (
         <SubagentsList

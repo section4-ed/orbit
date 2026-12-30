@@ -620,6 +620,11 @@ export function openDeliveryMessage(
   return open && { ...open, message: lastUserEvent(db, runId, open.event.messageSeq ?? open.seq) }
 }
 
+const ticketStarts = new WeakMap<DatabaseSync, (runId: string, url: string) => void>()
+export function onTicketAddress(db: DatabaseSync, link: (runId: string, url: string) => void) {
+  ticketStarts.set(db, link)
+}
+
 const workerListeners = new WeakMap<DatabaseSync, (url: string) => void>()
 export function onWorkerAddress(db: DatabaseSync, notify: (url: string) => void) {
   workerListeners.set(db, notify)
@@ -665,6 +670,7 @@ export function bindNativeRef(db: DatabaseSync, runId: string, nativeRef: string
     const cardKeys = priorPin && priorPin !== standalonePin(db, to) ? [to] : undefined
     const change = { provider: run.provider, prior: run.native_ref, nativeRef, coveredOutsideId, cardKeys }
     if (run.native_ref === nativeRef) return coveredOutsideId ? change : undefined
+    if (!run.native_ref) ticketStarts.get(db)?.(runId, sessionLink(run.provider, nativeRef))
     const from = sessionCardKey(run.provider, run.native_ref, runId)
     // Follow a replacement only if the old conversation no longer opens.
     if (run.native_ref && stmt(db, `SELECT 1

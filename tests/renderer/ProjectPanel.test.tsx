@@ -419,3 +419,33 @@ it('keeps the Linear form tied to the project it was opened for when membership 
   expect(await dialog().findByRole('alert')).toHaveTextContent('Join this Orbit project before changing its link.')
   expect(editProject).toHaveBeenCalledExactlyOnceWith(link('origin'), { action: 'bind', projectUrl: winter.url, linearUrl })
 })
+
+it('reads linked tickets only while visible, expands exact sessions and leaves unstarted work available', async () => {
+  const saved = { ...winter, linearUrl }
+  const { View, bridge, visit, notify } = setup(async (_, id) => id ? page([]) : page([entry(saved)]))
+  const ticket = { uuid: 'one', id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
+    status: 'In Progress', title: 'Verify totals', parent: null, sessions: [link('second')] }
+  const read = vi.fn().mockResolvedValue([ticket, { ...ticket, id: 'WIN-2', uuid: 'two', title: 'Publish totals',
+    status: 'Backlog', sessions: [], parent: 'one' }])
+  bridge.links!.projectTickets = read
+  const { rerender } = render(<View hidden />)
+  expect(read).not.toHaveBeenCalled()
+  rerender(<View />)
+  const first = await screen.findByText('WIN-1')
+  expect(read).toHaveBeenCalledTimes(1)
+  fireEvent.click(first)
+  fireEvent.click(screen.getByText('Session second'))
+  expect(visit).toHaveBeenCalledWith({ type: 'outside', id: 'second' })
+  fireEvent.click(screen.getByText('WIN-2'))
+  expect(screen.getByText('Unlinked')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Start session' })).toBeVisible()
+  expect(screen.getByText('Subticket of WIN-1')).toBeVisible()
+  notify({ kind: 'sessionProjects', ticketUuid: 'two', url: link('third'), projectIds: [winter.id] })
+  expect(await screen.findByText('Session third')).toBeVisible()
+  expect(screen.queryByText('Unlinked')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Start session' })).toBeNull()
+  expect(read).toHaveBeenCalledTimes(1)
+  rerender(<View hidden />)
+  rerender(<View />)
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+})

@@ -71,7 +71,7 @@ export type ChangeEvent =
    * Card keys name pins whose parent changed. listOnly updates the lists without invalidating a transcript. */
   | { kind: 'outside'; outsideIds?: string[]; cardKeys?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
   | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
-  | { kind: 'sessionProjects'; url: string; projectIds: string[]; metadataChanged?: boolean
+  | { kind: 'sessionProjects'; url: string; projectIds: string[]; metadataChanged?: boolean; ticketUuid?: string
       members?: { url: string; role: 'member' | 'worker' | 'removed'; source?: 'agent' }[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }

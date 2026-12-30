@@ -37,7 +37,7 @@ export type ComposerMode =
       /** Retain model, effort and folder choices when another Tasks input is visible. */
       active?: boolean
       pluginDraft?: boolean
-      handoff?: { defaults: ChildDefaults; onCancel(): void }
+      handoff?: { ticketId?: string; defaults: ChildDefaults; onCancel(): void }
       /**
        * Resolves once started; a rejection keeps the text and shows the error. `voice` when it was started by voice: its
        * thread opens whatever Settings say, and its voice carries on there.

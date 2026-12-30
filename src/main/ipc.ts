@@ -6,6 +6,7 @@ import { briefingTasks } from './store/todos'
 import { DOT_MODEL } from '../shared/models'
 import type { OutsideRow } from '../shared/types'
 import type { McpProgress } from './providers/mcpProgress'
+import { projectTicketPanel } from './tickets/projectPanel'
 import { editableTrackerPolicy, parseTrackerScope, saveEditedPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
@@ -349,6 +350,7 @@ export interface RemoteControlService {
 }
 
 export interface IpcOptions {
+  projectReaders?: import('./tickets/projectReader').ProjectReaders
   ensurePlanDay?: () => Promise<import('../shared/planStorage').PlanDayRecord>
   mcpProgress?: McpProgress
   /** Agent detection: the launch one, and Check again. */
@@ -468,6 +470,7 @@ export function registerIpc(
     mcpProgress,
     env = Promise.resolve(),
     ready: launch,
+    projectReaders,
     ensurePlanDay,
     scanOutside,
     sessions,
@@ -547,6 +550,10 @@ export function registerIpc(
   handle('orbit:links:topics', (_e, url: string, path: string[], offset: number) =>
     workTopics(db, url, path, offset, () => siteRelations(db, url, sites())))
   onProjectChange(db, broadcast)
+  const ticketPanel = projectTicketPanel(db, projectReaders)
+  handle('orbit:links:ticketProject', (_e, member, id) => ticketPanel.find(member, id))
+  handle('orbit:links:projectTickets', (e, member, activeSession, project, linear, token) => ticketPanel.list(e.sender, member, activeSession, project, linear, token))
+  handle('orbit:links:stopProjectTickets', (e, token) => ticketPanel.stop(e.sender, token))
   handle('orbit:links:project', (_e, url: string) => nativeProject(db, url))
   handle('orbit:links:projectList', (_e, query: string) => projectList(db, query))
   handle('orbit:links:editProject', (_e, url: string, edit: ProjectEdit) => editProject(db, url, edit))
@@ -1276,6 +1283,11 @@ export function registerIpc(
     ...rowOptions(), only: 'runs', runIds: ids === undefined ? undefined : parseIds(ids, 'run ids'),
   }), outsideChanged)
   handle('orbit:sessions:start', (event, input: unknown) => oneDiscoveryPerAction(async () => {
+    if (isRecord(input) && Object.hasOwn(input, 'projectTicket')) {
+      if (input.parent || input.agentInterview || input.planUpgradeId || input.command || input.provider === 'dot' ||
+          input.pluginDraftId) throw new Error('Start ticket work in a new local session.')
+      return startSession(sessions, input, typed, ticketPanel.start(event.sender, input.projectTicket))
+    }
     if (!isRecord(input) || !Object.hasOwn(input, 'pluginDraftId')) return startSession(sessions, input, typed)
     if (input.parent || input.agentInterview || input.planUpgradeId || input.command || input.provider === 'dot' ||
         typeof input.text !== 'string' || !input.text.trim()) throw new Error('Enter instructions for a new local session.')

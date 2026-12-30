@@ -85,6 +85,7 @@ export { nearEnd } from './useThreadScroll'
 type ThreadSearchMessage = NonNullable<SessionHit['message']>
 
 export interface ThreadViewProps {
+  ticketStart?: import('./ProjectTickets').TicketStartRef
   bridge: OrbitBridge
   visit?: Visit
   sessionRef: SessionRef
@@ -162,7 +163,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts ? draftFor(drafts, key) : newDraft(), [drafts, key])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
@@ -315,7 +316,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   const liveStep = useMemo(() => data?.step && unshownStep(data.step, data.thread?.items ?? []), [data?.step, data?.thread]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
-  const [child, setChild] = useState<{ defaults: ChildDefaults; title: string | null; handoff?: Draft } | null>(null)
+  const [child, setChild] = useState<{ defaults: ChildDefaults; title: string | null; handoff?: Draft; ticket?: import('../../shared/linkedWork').ProjectTicketStart } | null>(null)
   const newSession = useAction()
   // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
   const [, redraw] = useReducer((n: number) => n + 1, 0)
@@ -424,7 +425,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             kind: 'start',
             ...(child.handoff ? {
               investigation: true,
-              handoff: { defaults: child.defaults, onCancel: () => setChild(null) },
+              handoff: { ticketId: child.ticket?.ticket.id, defaults: child.defaults, onCancel: () => setChild(null) },
             } : { child: {
               defaults: child.defaults,
               // A parent that aged off the board still supplies this draft's fork context.
@@ -433,7 +434,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             } }),
             onStart: async (input, voice) => {
               const open = await opensStarted(voice)
-              const run = await bridge.sessions.start(input)
+              const run = await bridge.sessions.start(child.ticket ? { ...input, projectTicket: child.ticket } : input)
               // Run in background: back to replying here; the new session joins the card's panel once the board lists it.
               if (!open) return setChild(null)
               const ref: SessionRef = { type: 'run', id: run.id }
@@ -553,10 +554,17 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     box.focus()
     placeQuote(box, next, next.length)
   }
-  const handoff = (text: string) => void newSession.run(async () => {
+  const handoff = (text: string, ticket?: import('../../shared/linkedWork').ProjectTicketStart) => void newSession.run(async () => {
     if (!data) return
     const defaults = await bridge.sessions.childDefaults(data.ref, 'handoff')
-    setChild({ defaults, title: null, handoff: { ...newDraft(), text } })
+    setChild({ defaults, title: null, handoff: { ...newDraft(), text }, ticket })
+  })
+  useLayoutEffect(() => {
+    if (!ticketStart || covered || !data || data.planUpgrade || data.provider === 'dot' || child || newSession.busy) return
+    ticketStart.current = start => {
+      handoff(`Work on ${start.ticket.id} (${start.ticket.url}). Read the ticket and its acceptance criteria first. Use this existing ticket to track the work.`, start)
+    }
+    return () => { ticketStart.current = null }
   })
   const hasDraft = useHasDraft(key)
   // Once a shared prompt's draft opens, clearing it to retype must not unmount the editor.

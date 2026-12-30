@@ -152,7 +152,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           {(child || mode.handoff) && (
             <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
               <Text variant="body-sm" tone="secondary" as="span">
-                {!child ? 'New session from response' : child.originalParent ? `New child session under ${child.originalParent}` : 'New child session in this card'}
+                {mode.handoff?.ticketId ? 'New session for ' + mode.handoff.ticketId : !child ? 'New session from response' : child.originalParent ? `New child session under ${child.originalParent}` : 'New child session in this card'}
               </Text>
               <Button hierarchy="ghost" size="xs" onClick={child?.onCancel ?? mode.handoff?.onCancel} disabled={sending}>
                 Cancel

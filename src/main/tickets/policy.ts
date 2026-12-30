@@ -199,10 +199,14 @@ function trackerAncestry(db: DatabaseSync, key: string, runId?: string) {
   const session = card?.kind === 'session' ? card : null
   return stmt(db, `SELECT (SELECT CASE WHEN typeof(operation) = 'text' THEN operation ELSE '' END
     FROM tracker_provider_refusals WHERE session_key = ?) AS refusal,
-    coalesce((SELECT source_key FROM parent_session_starts WHERE run_id = ?),
+    coalesce((SELECT source_key FROM project_ticket_starts WHERE run_id = ?),
+      (SELECT s.source_key FROM runs r JOIN project_ticket_starts s ON s.run_id = r.id
+       WHERE r.provider = ? AND r.native_ref = ? LIMIT 1),
+      (SELECT source_key FROM parent_session_starts WHERE run_id = ?),
       (SELECT s.source_key FROM runs r JOIN parent_session_starts s ON s.run_id = r.id
        WHERE r.provider = ? AND r.native_ref = ? LIMIT 1)) AS source`)
-    .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refusal: string | null; source: string | null }
+    .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null,
+      runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refusal: string | null; source: string | null }
 }
 
 /** Connector hints only need the inherited refusal, never the project's rules or account. */
@@ -212,8 +216,9 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
   const initialKey = key
   if (!key && runId) {
     // A child's MCP server can ask for tools before the provider assigns its session ID.
-    const launch = stmt(db, 'SELECT coalesce((SELECT source_key FROM parent_session_starts WHERE run_id = ?), ' +
-      '(SELECT parent_ref FROM runs WHERE id = ?)) AS source').get(runId, runId)
+    const launch = stmt(db, 'SELECT coalesce((SELECT source_key FROM project_ticket_starts WHERE run_id = ?), ' +
+      '(SELECT source_key FROM parent_session_starts WHERE run_id = ?), ' +
+      '(SELECT parent_ref FROM runs WHERE id = ?)) AS source').get(runId, runId, runId)
     if (typeof launch?.source === 'string') key = launch.source
   }
   const refusedOperations = new Set<TrackerWrite>()

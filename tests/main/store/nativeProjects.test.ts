@@ -1,4 +1,10 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
+import { projectTicketPanel, ticketSessions } from '../../../src/main/tickets/projectPanel'
+import { projectRead } from '../../../src/main/tickets/projectReader'
+import { connectorRestriction, recordTrackerRefusal } from '../../../src/main/tickets/policy'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +19,8 @@ import { setNativeRef } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
 import { transaction } from '../../../src/main/store/sqlite'
 import { delegationRelations } from '../../../src/main/store/workTopics'
+
+vi.mock(import('../../../src/main/tickets/projectReader'), async original => ({ ...await original(), projectRead: vi.fn() }))
 
 let db: DatabaseSync
 let root: string
@@ -150,4 +158,71 @@ it('seeks one member page without reading history, even with unrelated sessions 
   expect(panelProjects(db, peer, p.id).urls).toEqual([])
   setSetting(db, HIDDEN_KEY, '["claude"]')
   expect(panelProjects(db, lead, p.id).urls).toEqual([])
+})
+
+it('joins a ticket start at first provider identity and respects a removed project binding', () => {
+  const project = editProject(db, lead, create)
+  onProjectChange(db, vi.fn())
+  for (const id of ['first', 'second']) {
+    db.prepare("INSERT INTO runs(id,provider,instruction,status) VALUES (?,'claude','sample','starting')").run(id)
+    db.prepare("INSERT INTO project_ticket_starts VALUES (?,?,'example/ab1234567890','sample','codex:lead')").run(id, project.id)
+    if (id === 'second') editProject(db, lead, { action: 'bind', projectUrl: project.url, linearUrl: null })
+    setNativeRef(db, id, id)
+    expect(projectForSession(db, sessionLink('claude', id), project.url)).toEqual(id === 'first' ? project : null)
+  }
+})
+
+it('checks the active session and starts once, carrying restrictions through first binding', async () => {
+  const project = editProject(db, lead, create)
+  const owner = new EventEmitter() as unknown as WebContents
+  const panel = projectTicketPanel(db, { codex: vi.fn(), claude: vi.fn() })
+  const list = (active = lead) => panel.list(owner, lead, active, project.url, linearUrl, 'test')
+  const ticket = { uuid: 'sample', id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
+    title: 'Verify', sessions: [], parent: null, status: 'Todo' }
+  const read = vi.mocked(projectRead).mockReset().mockResolvedValue([ticket])
+  recordTrackerRefusal(db, 'claude', 'peer')
+  await expect(list(peer)).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  recordTrackerRefusal(db, 'codex', 'lead', 'ticket creation')
+  await expect(list()).resolves.toEqual([ticket])
+  const notify = vi.fn()
+  onProjectChange(db, notify)
+  const input = { projectUrl: project.url, member: lead, activeSession: lead, linearUrl, ticket }
+  db.exec("INSERT INTO runs(id,provider,instruction,status) VALUES ('fresh','claude','sample','starting')")
+  expect(() => panel.start(owner, { ...input, ticket: { ...ticket, id: 'WIN-2' } })({ id: 'fresh' })).toThrow(/refresh/)
+  const start = panel.start(owner, input)
+  start({ id: 'fresh' })
+  expect(() => start({ id: 'repeat' })).toThrow(/already started/)
+  expect(connectorRestriction(db, null, 'fresh')?.blocks('linear', 'createissue')).toBe(true)
+  setNativeRef(db, 'fresh', 'worker')
+  expect(() => start({ id: 'repeat' })).toThrow(/already started/)
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ ticketUuid: ticket.uuid, url: worker }))
+  expect(connectorRestriction(db, { provider: 'claude', nativeRef: 'worker' }, '')?.blocks('linear', 'createissue')).toBe(true)
+  ticketSessions(db, project.id, linearUrl, [ticket])
+  expect(ticket.sessions).toEqual([worker])
+  read.mockRejectedValueOnce(new Error('denied'))
+  await expect(list()).rejects.toThrow(/declined/)
+  await expect(list()).rejects.toThrow(/declined/)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('does not repeat a declined project read from a different session after restart', async () => {
+  const project = editProject(db, lead, create)
+  session('other', 'codex')
+  const other = sessionLink('codex', 'other')
+  editProject(db, other, { action: 'join', projectUrl: project.url })
+  const owner = new EventEmitter() as unknown as WebContents
+  const user = { id: randomUUID(), organization: { id: randomUUID(), slug: 'example', url: 'https://linear.app/example' } }
+  const read = vi.fn(async (name: string) => {
+    if (name === 'GetCurrentUser') return { user }
+    throw new Error('denied')
+  })
+  vi.mocked(projectRead).mockReset().mockImplementation(async (_bins, _provider, run) => run(read))
+  const list = (member: string) => projectTicketPanel(db, { codex: vi.fn(), claude: vi.fn() })
+    .list(owner, member, member, project.url, linearUrl, 'test')
+  await expect(list(lead)).rejects.toThrow(/declined/)
+  db.close()
+  db = openDb(join(root, 'orbit.db'))
+  await expect(list(other)).rejects.toThrow(/declined/)
+  expect(read.mock.calls.map(([name]) => name)).toEqual(['GetCurrentUser', 'RetrieveEntities', 'GetCurrentUser'])
 })

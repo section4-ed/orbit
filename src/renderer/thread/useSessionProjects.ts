@@ -69,7 +69,7 @@ const noop = () => () => {}
 
 // Resolve just this page's board keys. A worker is never another independent project session.
 // An unrelated board publication returns the very same snapshot, so the panel need not render.
-function usePeers(board: ProjectBoard | undefined, urls: string[], currentId?: string) {
+export function usePeers(board: ProjectBoard | undefined, urls: string[], currentId?: string) {
   const snapshot = useMemo(() => {
     const keys = new Set<string>()
     for (const url of urls) {
@@ -132,7 +132,9 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
     const key = id + ':' + row
     setFolds(last => new Map(last).set(key, !(last.get(key) ?? (row === root))))
   }, [id, root])
-  return { isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
+  const ticket = current && (current.provider === 'codex' || current.provider === 'claude')
+    ? current.tickets?.find(t => t.url)?.id : undefined
+  return { active, board, bridge, ticket, isOpen, toggle, projects, selected, choose, target, membership, peers, more: page?.more, failed: page?.failed }
 }
 
 export type PanelProject = ReturnType<typeof useSessionProjects>

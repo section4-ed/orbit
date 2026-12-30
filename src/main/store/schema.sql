@@ -1210,6 +1210,20 @@ CREATE TABLE IF NOT EXISTS native_projects (
   linear_key TEXT UNIQUE
 );
 
+-- One-way fingerprints of the verified account, read operation and Linear destination.
+CREATE TABLE IF NOT EXISTS project_read_refusals (
+  scope TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS project_ticket_starts (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES native_projects(id),
+  linear_key TEXT NOT NULL,
+  issue_uuid TEXT NOT NULL,
+  source_key TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS project_ticket_issue ON project_ticket_starts(project_id, linear_key, issue_uuid);
+
 -- A deliberate unlink must survive the next connector result, even after a rename.
 CREATE TABLE IF NOT EXISTS dismissed_project_links (
   linear_key TEXT PRIMARY KEY

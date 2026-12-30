@@ -18,12 +18,21 @@ can add only its own eligible session. Projects live on this Mac.
 They have stable addresses, so two projects can have the same title.
 
 To associate an existing Linear project, paste its HTTPS project link at creation or
-select **Link Linear project**. When the session creates or selects a project for the work
+select **Link Linear project**. If this session created a verified ticket, **Use project from** looks up its project and fills the form for review. When the session creates or selects a project for the work
 and verifies it through the Linear connector, it can save the association automatically.
 Orbit reuses a matching workspace and project key, even if the title changed. There is
 no extra Orbit confirmation. Leaving or unlinking prevents automatic restoration of that
-relationship. Use the sidebar to restore it. Orbit validates the address format locally. It does not check the remote record or grant access. One Linear project
-can be linked to one Orbit project at a time. Unlinking removes only the shortcut.
+relationship. Use the sidebar to restore it. One Linear project can be linked to one Orbit project at a time.
+
+While **Tickets** is open, Orbit uses the current session’s Codex or Claude Linear connection to verify
+the workspace and project and read its issues, including completed work. This requires the current
+read-only connector tools. Use **Refresh tickets** for changes in Linear. If access is unavailable,
+the project link and local sessions still work. A denied project read stops there. Orbit remembers a refusal for the verified account and project across restarts.
+
+Expand a ticket to see the session that created it and any sessions started here. A mention alone
+doesn't count. **Unlinked** means no matching session is visible on this Mac. Choose **Start session**
+to edit a new draft. Send it to associate the new session and join this Orbit project when its
+provider assigns a session address. Cancel to return to your reply without starting work.
 Creating a Linear project, moving issues and changing tracker permissions are separate actions.
 
 The sidebar groups a member with its session family. Related work also shows direct

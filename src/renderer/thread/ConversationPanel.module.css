@@ -318,3 +318,39 @@ button.heading:disabled {
 .jump:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
 }
+
+.ticket {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 56px;
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  padding-block: var(--padding-xs);
+}
+
+.ticket summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--gap-xs) var(--gap-md);
+  border-radius: var(--border-radius-sm);
+  padding: var(--padding-sm);
+  cursor: pointer;
+}
+
+.ticket summary:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.ticket[open] summary > svg {
+  transform: rotate(90deg);
+}
+
+.ticketTitle {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+
+.ticket:not([open]) .ticketTitle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

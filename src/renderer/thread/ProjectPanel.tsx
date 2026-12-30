@@ -8,6 +8,7 @@ import { SearchButton } from '../search/SearchButton'
 import { useNow } from '../state/useNow'
 import { Group, Row, type PanelGroup, type PanelRow } from './ConversationPanel'
 import { sideLook } from './sessionLook'
+import { ProjectTickets, type TicketStartRef } from './ProjectTickets'
 import type { PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 
@@ -112,7 +113,8 @@ const Peer = memo(function Peer({ family, open, toggle, now, onSession }: {
   )
 })
 
-export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, close }: {
+export function ProjectPanel({ ticketStart, project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, close }: {
+  ticketStart: TicketStartRef
   project: PanelProject
   outputs: ReactNode
   top: Pick<SessionFamily, 'row' | 'ownPlacement'>
@@ -177,6 +179,12 @@ export function ProjectPanel({ project, outputs, top, groups, selected, onOpen, 
         {open && rows.length > 0 && <div className={styles.groups}>
           {visible.map(group => <Group key={group.label} group={group} openId={selected} now={now} onOpen={onOpen} />)}
         </div>}
+        {project.target && project.selected?.native?.linearUrl && <ProjectTickets
+          key={project.target.url + project.selected.url + project.selected.native.linearUrl}
+          active={project.active} bridge={project.bridge} board={project.board} projectId={project.selected.id}
+          member={project.selected.url} activeSession={project.target.url}
+          projectUrl={project.selected.native.url} linearUrl={project.selected.native.linearUrl}
+          start={ticketStart} onSession={onSession} />}
         {(peers.length > 0 || project.more) && <section className={styles.others}>
           <button type="button" className={styles.heading} aria-expanded={!folded} onClick={() => setFolded(!folded)}>
             <Text variant="body-emphasis-sm" as="span" tone="inherit">Other project sessions</Text>

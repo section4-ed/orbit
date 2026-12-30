@@ -1473,6 +1473,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   onPlanDayChanged(db, () => broadcast({ kind: 'settings', key: PLAN_DAY_CHANGE }))
   managed.runs.prepareCalendar = planDay.prepare
   registerIpc(db, supervisor, jobs, {
+    projectReaders: { codex: codexBinary, claude: resolveClaude },
     ensurePlanDay: planDay.read,
     briefingRows: board.read,
     readBoardLayout: board.layout,

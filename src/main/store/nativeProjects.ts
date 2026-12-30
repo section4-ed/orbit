@@ -9,13 +9,20 @@ import { isDismissedSessionLink, resolveLink } from '../deepLink'
 import { linkWork, objectUrl, unlinkWork } from './linkedWork'
 import { getSetting } from './settings'
 import { afterCommit, stmt, transaction } from './sqlite'
-import { onWorkerAddress } from './runs'
+import { onTicketAddress, onWorkerAddress } from './runs'
 import { delegationRelations } from './workTopics'
 
 type Change = Extract<ChangeEvent, { kind: 'sessionProjects' }>
 const listeners = new WeakMap<DatabaseSync, (change: Change) => void>()
 export function onProjectChange(db: DatabaseSync, notify: (change: Change) => void) {
   listeners.set(db, notify)
+  onTicketAddress(db, (runId, url) => {
+    const row = stmt(db, `SELECT p.*, s.issue_uuid FROM project_ticket_starts s JOIN native_projects p ON p.id=s.project_id
+      WHERE s.run_id=? AND s.linear_key=p.linear_key`).get(runId) as (Stored & { issue_uuid: string }) | undefined
+    if (!row || !parseOrbitUrl(url)) return
+    const target = project(row)
+    if (linkWork(db, url, target.url, 'agent')) membershipChanged(db, url, target, true, 'agent', row.issue_uuid)
+  })
   onWorkerAddress(db, url => {
     const projectIds = delegatedProjectLinks(db, url, delegationRelations(db, url)).map(p => p.url.slice(PREFIX.length))
     if (projectIds.length) notify({ kind: 'sessionProjects', url, projectIds, members: [{ url, role: 'worker' }] })
@@ -24,7 +31,7 @@ export function onProjectChange(db: DatabaseSync, notify: (change: Change) => vo
 
 // Notify only the edited session and direct workers whose inherited context changed.
 // An explicit edge or dismissal always supersedes a parent's membership.
-function membershipChanged(db: DatabaseSync, url: string, target: NativeProject, joined: boolean, source: LinkedWorkSource = 'manual') {
+function membershipChanged(db: DatabaseSync, url: string, target: NativeProject, joined: boolean, source: LinkedWorkSource = 'manual', ticketUuid?: string) {
   afterCommit(db, () => {
     const notify = listeners.get(db)
     if (!notify) return
@@ -37,7 +44,7 @@ function membershipChanged(db: DatabaseSync, url: string, target: NativeProject,
       if (!joined && delegatedProjectLinks(db, child.url, delegationRelations(db, child.url)).some(p => p.url === target.url)) continue
       members.push({ url: child.url, role: joined ? 'worker' : 'removed' })
     }
-    notify({ kind: 'sessionProjects', url, projectIds: [target.id], members })
+    notify({ kind: 'sessionProjects', url, projectIds: [target.id], members, ...(ticketUuid && { ticketUuid }) })
   })
 }
 
@@ -65,7 +72,7 @@ export function projectList(db: DatabaseSync, query: string): NativeProject[] {
     ORDER BY rowid DESC LIMIT 40`).all(term) as Stored[]).map(project)
 }
 
-function available(db: DatabaseSync, url: string, hidden = parseHidden(getSetting(db, HIDDEN_KEY))) {
+export function availableProjectSession(db: DatabaseSync, url: string, hidden = parseHidden(getSetting(db, HIDDEN_KEY))) {
   const session = typeof url === 'string' && parseOrbitUrl(url)
   return !!session && sessionLink(session.provider, session.ref) === url && !isHiddenProvider(hidden, session.provider) &&
     !isDismissedSessionLink(db, url) && !!resolveLink(db, session)
@@ -78,7 +85,7 @@ function member(db: DatabaseSync, url: string, projectUrl: string) {
 }
 export function projectForSession(db: DatabaseSync, url: string, projectUrl: string): NativeProject | null {
   const match = nativeProject(db, projectUrl)
-  return match && available(db, url) && member(db, url, projectUrl) ? match : null
+  return match && availableProjectSession(db, url) && member(db, url, projectUrl) ? match : null
 }
 
 const PREFIX = 'orbit://project/'
@@ -137,7 +144,7 @@ function create(db: DatabaseSync, url: string, source: LinkedWorkSource, name: s
 
 export function editProject(db: DatabaseSync, url: string, input: ProjectEdit, source: LinkedWorkSource = 'manual'): NativeProject {
   return transaction(db, () => {
-    if (!available(db, url)) throw new Error('Session no longer available')
+    if (!availableProjectSession(db, url)) throw new Error('Session no longer available')
     const edit = source === 'agent' ? sessionEdit(db, input) : input
     if (!edit || !['create', 'join', 'leave', 'bind'].includes(edit.action)) throw new Error('Invalid project action')
     const target = edit.action === 'create' ? create(db, url, source, edit.name, edit.linearUrl) : nativeProject(db, edit.projectUrl)
@@ -176,7 +183,7 @@ export function changeProjectLink(db: DatabaseSync, from: string, to: string, ac
     const match = nativeProject(db, url)
     if (!match && action === 'link') throw new Error('Orbit project not found on this Mac.')
     if (match && typeof other === 'string' && parseOrbitUrl(other)) {
-      if (action === 'link' && !available(db, other)) throw new Error('Session no longer available')
+      if (action === 'link' && !availableProjectSession(db, other)) throw new Error('Session no longer available')
       const changed = action === 'link' ? linkWork(db, url, other, 'manual') : unlinkWork(db, url, other)
       if (changed) membershipChanged(db, other, match, action === 'link')
       return changed
@@ -203,7 +210,7 @@ export function panelProjects(db: DatabaseSync, url: string, id?: string, offset
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid project offset')
   // Topic evidence belongs in Related work. Only saved memberships have a project page.
   if (id === undefined) {
-    const saved = available(db, url) ? memberships(db, url) : []
+    const saved = availableProjectSession(db, url) ? memberships(db, url) : []
     return { projects: saved.map(native => ({ id: native.id, name: native.name, context: [], native })), urls: [], more: false }
   }
   if (typeof id !== 'string' || !id.startsWith('local_')) return { projects: [], urls: [], more: false }

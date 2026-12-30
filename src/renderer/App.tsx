@@ -840,8 +840,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               if (row) void viewSession({ type: row.kind, id: row.id })
             }}
           >
-            {(openJob) => (
+            {(openJob, ticketStart) => (
               <ThreadView
+                ticketStart={ticketStart}
                 key={viewKey(view)}
                 onOpenJob={openJob}
                 bridge={bridge}

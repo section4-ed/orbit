@@ -88,11 +88,11 @@ export const isTerminal = (s: RunStatus): boolean => (TERMINAL_STATUSES as reado
 export const waitsOnYou = (r: { status: RunStatus; waitsOnYou: boolean }): boolean =>
   r.waitsOnYou && !isActive(r.status) && r.status !== 'failed'
 
-/** NeedsYouReason from most to least explicit: an approval, then a question card, then a follow-up in text. */
-const NEEDS_YOU_REASONS = ['approval', 'question', 'failed', 'text'] as const satisfies readonly NeedsYouReason[]
+/** NeedsYouReason from most to least explicit: an approval, then a question card, a blocker, a failed check or a follow-up in text. */
+const NEEDS_YOU_REASONS = ['approval', 'question', 'blocker', 'failed', 'text'] as const satisfies readonly NeedsYouReason[]
 
 /** Why a session in Needs you waits, in words: the board's reason chip and the menu bar's list say it alike. */
-export const NEEDS_YOU_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Follow-up', failed: 'Run failed' }
+export const NEEDS_YOU_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', blocker: 'Blocked', text: 'Follow-up', failed: 'Run failed' }
 
 /** The one precedence rule: of the reasons that apply (falsy entries are none), the most explicit; undefined when none does. */
 export const needsYouReason = (...reasons: (NeedsYouReason | false | null | undefined)[]): NeedsYouReason | undefined =>
@@ -101,12 +101,12 @@ export const needsYouReason = (...reasons: (NeedsYouReason | false | null | unde
 export type PendingKind = 'approval' | 'question'
 
 /**
- * The one rule for whether, and why, a run needs Chad: the kinds of its open requests (approval, question), or a
+ * The one rule for whether, and why, a run needs Chad: the kinds of its open requests (approval, question), a blocker or a
  * follow-up in text (waitsOnYou); undefined when it does not. The board's runs and a side session's standing
  * (list_side_sessions) both go through it.
  */
-export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, openKinds: readonly PendingKind[]): NeedsYouReason | undefined =>
-  needsYouReason(...openKinds, waitsOnYou(r) && 'text')
+export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean; hasBlockers?: true }, openKinds: readonly PendingKind[]): NeedsYouReason | undefined =>
+  needsYouReason(...openKinds, r.hasBlockers && 'blocker', waitsOnYou(r) && 'text')
 
 /**
  * The kinds of request a run waits on: its `pending` open ones, and an approval when the permission hook holds `held`

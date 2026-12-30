@@ -11,6 +11,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/rowChanges.test.ts`.
   “Binds and replaces the first provider ID” in `tests/main/rowChanges.test.ts` counts layout reads with 20,000 unrelated pins.
   Count renderer requests in `tests/renderer/useOrbit.test.tsx` and compare the shared projection in `tests/main/boardProjection.test.ts`.
+  “Patches only the flagged session” in `tests/main/sessionTools/attention.test.ts` counts named updates
+  across retries and independent blockers. The board reads presence by run ID. Only the thread loads request text.
+  “Reevaluates an observed run’s quiet period” in `tests/renderer/ThreadView.test.tsx` counts reads on unrelated
+  blocker changes. “Pushes new blockers once” in `tests/main/mobile/alerts.test.ts` counts pushes across turns.
   A real move sends the window one layout snapshot. A no-op sends none.
 - **Nothing in the main process rebuilds the board on a change event.** The menu bar, the dot, the iPhone and
   anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).

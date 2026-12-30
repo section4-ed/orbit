@@ -1,6 +1,7 @@
 import { Button, Input, InputControlItem, RadioGroup, Stack, Text } from '@orbit/design-system'
 import { useMemo, useState } from 'react'
 import { describePending } from '../../shared/pendingPrompt'
+import type { SessionBlocker } from '../../shared/thread'
 import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { ApprovalControls, ApprovalHeading } from './ApprovalControls'
@@ -10,6 +11,28 @@ import { LocalImageRow } from './LocalImages'
 import { useAnswerOnce } from '../state/useAnswerOnce'
 import styles from './PendingCard.module.css'
 import shared from '../shared.module.css'
+
+export function BlockerCard({ request, onClear }: { request: SessionBlocker; onClear(): Promise<void> }) {
+  const clear = useAnswerOnce<void>(() => ({ settled: 'Cleared' }))
+  return (
+    <Stack gap="gap-sm" role="group" aria-label={request.blocker} className={styles.box}>
+      <Stack direction="row" align="center" gap="gap-md">
+        <StatusLabel status="needs_you" />
+        {request.ticket && <Text variant="body-sm" tone="secondary" className={styles.verbatim}>{request.ticket}</Text>}
+      </Stack>
+      <Text variant="body-emphasis-md" className={styles.verbatim}>{request.blocker}</Text>
+      <Text variant="body-md" className={styles.verbatim}>{request.action}</Text>
+      <Stack direction="row" align="center" gap="gap-md">
+        <Button hierarchy="secondary" size="sm" disabled={clear.locked} onClick={() => clear.send(onClear)}>
+          Clear blocker
+        </Button>
+        <Text variant="body-sm" tone={clear.isError ? 'system-destructive' : 'secondary'} role="status">
+          {clear.status ?? 'Dismisses this request without sending a reply.'}
+        </Text>
+      </Stack>
+    </Stack>
+  )
+}
 
 export interface PendingCardProps {
   pending: PendingRequest

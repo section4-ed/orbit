@@ -106,6 +106,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     list(target: CommandTarget, extraFolders?: string[]): Promise<FileListing>
   }
   pending: {
+    clearBlocker(runId: string, id: string): Promise<void>
     /** Delivers the answer once; a second answer to the same request resolves {ok:false, reason:'already_answered'}. */
     answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult>
   }

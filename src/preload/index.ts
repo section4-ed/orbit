@@ -60,6 +60,7 @@ const orbit: OrbitBridge = {
     list: (target, extraFolders) => ipcRenderer.invoke('orbit:files:list', target, extraFolders),
   },
   pending: {
+    clearBlocker: (runId, id) => ipcRenderer.invoke('orbit:pending:clearBlocker', runId, id),
     answer: (pendingId, answer) => ipcRenderer.invoke('orbit:pending:answer', pendingId, answer),
   },
   runs: {

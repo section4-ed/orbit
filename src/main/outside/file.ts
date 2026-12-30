@@ -309,6 +309,7 @@ export function runRows(
       resumeCommand: resume,
       ...waitingFields(run.nativeRef ? approvalFor?.(run.provider, run.nativeRef) : undefined, managedReview ? 'approval' : waitingReason),
       ...(managedReview ? { managedReview: true as const } : {}),
+      ...(run.hasBlockers && { hasBlockers: run.hasBlockers }),
       ...(approvalId ? { approval: { source: 'pending' as const, id: approvalId } } : {}),
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,

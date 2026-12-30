@@ -105,6 +105,16 @@ CREATE INDEX IF NOT EXISTS idx_events_turn_work_start ON events(
   run_id, coalesce(CAST(unixepoch(json_extract(payload, '$.startedAt'), 'subsec') * 1000 AS INTEGER), at)
 ) WHERE type = 'turn.started';
 
+-- Human follow-ups outlive provider turns and are independent of approval requests.
+CREATE TABLE IF NOT EXISTS session_blockers (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  blocker TEXT NOT NULL,
+  action TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  UNIQUE(run_id, blocker, action, ticket)
+);
+
 CREATE TABLE IF NOT EXISTS pending_requests (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES runs(id),

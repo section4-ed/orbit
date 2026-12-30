@@ -11,6 +11,7 @@ import { mobileDisplay, mobileSummary } from '../../../src/main/mobile/home'
 import { Reminders } from '../../../src/main/reminders'
 import { transaction } from '../../../src/main/store/db'
 import { appendEvent, createRun, getRun, setGeneratedTitle, setRunStatus } from '../../../src/main/store/runs'
+import { addBlocker, clearBlocker, sessionBlockers } from '../../../src/main/store/sessionBlockers'
 import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { pilot } from './host'
 
@@ -635,6 +636,40 @@ it('checks only named Home candidates and lets one path deliver each new request
   expect(sendPush.mock.calls[0]![1].aborted).toBe(true)
   change()
   expect(named).not.toHaveBeenCalled()
+})
+
+it('pushes new blockers once across turns and subset clears, and still announces a provider question', async () => {
+  const h = await setup()
+  const db = h.deps.db
+  const board = boardProjection(db, () => ({}))
+  const sendPush = vi.fn(async () => 200)
+  const alerts = mobileAlerts({ ...h.deps, displayBoard: board, interactive: () => true, sendPush }, 'peer')
+  onTestFinished(alerts.stopUpdates)
+  alerts.foreground(registration)
+  const change = () => {
+    board.changed({ kind: 'sessions', runIds: [h.runId] })
+    alerts.changed([h.runId])
+  }
+  const request = { blocker: 'Private blocker', action: 'Choose edition', ticket: '' }
+  addBlocker(db, h.runId, request)
+  change()
+  h.agent.emit(h.runId, { type: 'turn.started' })
+  change()
+  h.agent.emit(h.runId, { type: 'turn.completed' })
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(1)
+  addBlocker(db, h.runId, { ...request, action: 'Choose author' })
+  change()
+  clearBlocker(db, h.runId, sessionBlockers(db, h.runId)[0]!.id)
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(2)
+  h.agent.emit(h.runId, { type: 'request.opened', kind: 'question', prompt: {}, providerRequestId: 'question' })
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(3)
+  h.agent.emit(h.runId, { type: 'request.closed', providerRequestId: 'question' })
+  change()
+  expect(sendPush).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(sendPush.mock.calls)).not.toContain(request.blocker)
 })
 
 it('expires push separately from Live Activity and drops outstanding sends on replacement', async () => {

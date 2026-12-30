@@ -1,3 +1,4 @@
+import { sessionBlockers } from './store/sessionBlockers'
 import { setSetting } from './store/settings'
 import { delegationRunKey, isDelegationStrategy } from '../shared/delegation'
 import { randomBytes } from 'node:crypto'
@@ -1304,6 +1305,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     queued,
     run,
     pending,
+    ...(run.hasBlockers && { blockers: sessionBlockers(db, run.id) }),
     approvals,
     sessionLink: runLink(run),
     opensIn: ways.url ? run.provider : null,

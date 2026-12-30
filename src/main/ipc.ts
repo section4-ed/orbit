@@ -1,3 +1,4 @@
+import { clearBlocker } from './store/sessionBlockers'
 import { savePlanDay } from './store/planDay'
 import { dotBriefing } from './dot/briefing'
 import { cleanupStatus, dismissCleanup, finishCleanup, keepTasks, reviewCleanup } from './store/taskCleanup'
@@ -630,6 +631,10 @@ export function registerIpc(
       answerManaged: (id, request, accept) => managedConversation.answer(id, request, accept),
       answerPending: (pendingId, answer) => supervisor.answer(pendingId, answer),
     }, runId, message.text)
+
+  handle('orbit:pending:clearBlocker', (_e, runId: string, id: string) => {
+    if (clearBlocker(db, runId, id)) broadcast({ kind: 'sessions', runIds: [runId], blockersOnly: true })
+  })
 
   // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
   handle('orbit:pending:answer', (_e, pendingId: string, answer: RequestAnswer) => {

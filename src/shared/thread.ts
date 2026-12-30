@@ -377,6 +377,7 @@ export interface SessionThread {
   run: Run | null
   /** Open approvals and questions of that run. */
   pending: PendingRequest[]
+  blockers?: SessionBlocker[]
   /**
    * Tool approvals the session waits on where it runs (its own app or CLI, or the Codex app), forwarded to Orbit by
    * its PermissionRequest hook and answered here; empty when none.
@@ -484,4 +485,11 @@ export interface ChildDefaults {
   forkBlocked: Record<Provider, string | null>
   /** A turn is running in it now: a fork across providers carries its context as of its last finished turn. */
   live: boolean
+}
+
+export interface SessionBlocker {
+  id: string
+  blocker: string
+  action: string
+  ticket: string
 }

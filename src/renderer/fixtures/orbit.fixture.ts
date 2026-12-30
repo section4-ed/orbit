@@ -223,6 +223,7 @@ export interface FixtureSeed {
   runs?: Run[]
   events?: RunEvent[]
   pending?: PendingRequest[]
+  blockers?: Record<string, NonNullable<SessionThread['blockers']>>
   settings?: Record<string, string>
   /** Outside sessions awaiting filing. */
   outside?: OutsideRow[]
@@ -353,6 +354,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const runs = clone(seed.runs ?? [])
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
+  const blockers = clone(seed.blockers ?? {})
+  for (const r of runs) if (blockers[r.id]?.length) r.hasBlockers = true
   const proposals = new Map(Object.entries(clone(seed.proposals ?? {})))
   const settings = new Map(Object.entries(seed.settings ?? {}))
   const trackerPolicies = new Map<string, TrackerPolicy>()
@@ -806,6 +809,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       opensIn: r.provider === 'gemini' || r.provider === 'copilot' ? null : r.provider,
       resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
       needsYou: waitingReason !== undefined,
+      ...(r.hasBlockers && { hasBlockers: r.hasBlockers }),
       ...(waitingReason ? { waitingReason } : {}),
       ...(pendingApproval && view?.kind === 'approval' && !view.acceptBlocked
         ? { approval: { source: 'pending', id: pendingApproval.id } }
@@ -940,6 +944,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         ...undelivered(r.id),
         run: clone(r),
         pending: clone(open),
+        ...(r.hasBlockers && { blockers: clone(blockers[r.id]!) }),
         approvals,
         sessionLink: runLink(r),
         opensIn: row.opensIn,
@@ -1535,6 +1540,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     pending: {
+      clearBlocker: async (runId, id) => {
+        const r = run(runId)
+        blockers[runId] = (blockers[runId] ?? []).filter(b => b.id !== id)
+        if (!blockers[runId].length) delete r.hasBlockers
+        runChanged(r)
+      },
       answer: async (pendingId) => {
         const p = pending.find((x) => x.id === pendingId)
         if (!p) return { ok: false, reason: 'not_found' }

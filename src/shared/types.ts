@@ -21,7 +21,7 @@ export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' |
  * Why a card in Needs you waits on Chad: a tool approval, a question card, or a follow-up in text that housekeeping
  * identified in its latest answer. When several apply the most explicit wins (needsYouReason).
  */
-export type NeedsYouReason = 'approval' | 'question' | 'text' | 'failed'
+export type NeedsYouReason = 'approval' | 'question' | 'blocker' | 'text' | 'failed'
 
 /** An open request the board can approve once, addressed to the same handler as its thread card. */
 export interface BoardApproval {
@@ -77,7 +77,7 @@ export type ChangeEvent =
   | { kind: 'todos' }
   | { kind: 'foryou' }
   /** Without runIds, refresh every run. Heartbeats only change activity time. Card keys name moved layout entries. */
-  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[]; settledAgentIds?: string[]; cardKeys?: string[] }
+  | { kind: 'sessions'; runIds?: string[]; blockersOnly?: true; heartbeatIds?: string[]; settledAgentIds?: string[]; cardKeys?: string[] }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and
@@ -449,6 +449,8 @@ export interface OutsideRow {
   needsYou: boolean
   /** Why it waits, while needsYou and the reason is known; absent otherwise (Claude desktop's own flag names none). */
   waitingReason?: NeedsYouReason
+  /** Explicit requests stay visible across turns and even while an approval takes priority. */
+  hasBlockers?: true
   /** A managed agent proposal awaiting review in the native composer. */
   managedReview?: true
   /** The approval this card can answer directly, when one is available. */
@@ -599,6 +601,7 @@ export interface Run {
    * did not fail (waitsOnYou in status.ts).
    */
   waitsOnYou: boolean
+  hasBlockers?: true
   managedResult?: 'done' | 'failed'
   /**
    * The run's session as its own record shows it: a filed outside session (origin 'external'), or a Claude session

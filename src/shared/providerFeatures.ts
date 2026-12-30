@@ -71,6 +71,7 @@ export function providerFeatures(
     { name: 'Child sessions (fresh or fork)', support: byProvider((p) => p === 'copilot' ? 'Fresh only' : yesNo(!PROVIDER_TRAITS[p].oneConversation)) },
     { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, copilot: 'When session tools are enabled', gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
     { name: 'Review preference changes from a session', support: byProvider(() => 'Mac composer with session tools') },
+    { name: 'Flag blockers in Needs you', support: byProvider(() => 'With session tools') },
     { name: 'Read-only Orbit capability discovery', support: byProvider(() => 'Yes, when session tools are connected') },
     { name: 'Computer use', support: { ...both, copilot: 'No', gemini: 'No' } },
     { name: 'MCP servers and plugins from your own setup', support: { ...both, copilot: 'Through Copilot CLI', gemini: 'No' } },

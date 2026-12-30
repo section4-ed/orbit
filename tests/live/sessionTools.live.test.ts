@@ -28,7 +28,9 @@ import { SessionToolsServer } from '../../src/main/sessionTools/server'
 import { sessionToolHandlers } from '../../src/main/sessionTools/tools'
 import { TurnWaits } from '../../src/main/sessionTools/waits'
 import { openDb } from '../../src/main/store/db'
-import { getRun } from '../../src/main/store/runs'
+import { createRun, getRun } from '../../src/main/store/runs'
+import { requestAttention } from '../../src/main/sessionTools/attention'
+import { sessionBlockers } from '../../src/main/store/sessionBlockers'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { discoveryAnswer } from '../../src/main/sessionTools/capabilities'
@@ -282,6 +284,27 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
         const results = await testReviewer(hk, { ...drafts[0].definition, examples: REVIEWER.examples })
         expect(results.map(r => r.actual)).toEqual(['flag', 'no_finding'])
       } finally { await hk.dispose?.() }
+    })
+
+    it('codex flags a blocker through the relay and finishes independent work', { timeout: 240_000 }, async () => {
+      using db = openDb(':memory:')
+      const folder = temp()
+      const { id: runId } = createRun(db, {
+        provider: 'codex', folder, model, permissionProfile: 'auto', effort: null,
+        instruction: 'Prepare a sample', nativeRef: 'example', status: 'running',
+      })
+      const changed = vi.fn()
+      server.bind({ ...recording, attention: async (id, args) => requestAttention(db, id, args, changed) })
+      const seen = record(codex, /^(?:orbit\.|mcp__orbit__)request_attention$/, runId)
+      const text = 'Call Orbit request_attention once with blocker "Missing credits", action "Confirm author" and ticket "DEMO-42". Then reply with just the sum of 23 and 19. Do nothing else.'
+      const { nativeRef } = await codex.start({ runId, folder, model, permissionProfile: 'auto', sessionTools: true }, { text, images: [] })
+      threads.push(nativeRef)
+      await vi.waitFor(() => expect(seen.ended(runId)).toBe(true), { timeout: 200_000, interval: 500 })
+      expect(seen.failures(runId)).toEqual([])
+      expect(seen.unexpected).toEqual([])
+      expect(changed).toHaveBeenCalledExactlyOnceWith(runId)
+      expect(sessionBlockers(db, runId)).toMatchObject([{ blocker: 'Missing credits', action: 'Confirm author', ticket: 'DEMO-42' }])
+      expect(seen.answer(runId)).toContain('42')
     })
 
     it('codex calls start_side_session for its own run, from inside its sandbox', { timeout: 240_000 }, async () => {

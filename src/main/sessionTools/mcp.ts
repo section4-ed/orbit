@@ -11,7 +11,7 @@ import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
 import { isRecord, SERVICE_LABEL } from '../../shared/guards'
 import {
-  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
+  ATTENTION_LIMITS, ATTENTION_TOOL, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
   NATIVE_PROJECT_TOOL, NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
@@ -50,6 +50,7 @@ export interface SessionToolHandlers {
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS | EventTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   reminder?(runId: string, args: Record<string, unknown>): Promise<string>
+  attention?(runId: string, args: Record<string, unknown>): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
   update?(runId: string, tool: OrbitUpdateTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   capabilities?(runId: string, args: Record<string, unknown>, exposed: readonly string[], signal?: AbortSignal): Promise<string>
@@ -135,8 +136,8 @@ export const INSTRUCTIONS =
   'Use only native orbit:// session links returned by Orbit. Link confirmed task sources. Otherwise give the task title as plain text. Show each file as a Markdown link to its absolute path: Orbit shows linked images in the thread. ' +
   `Before each ticket write, check ${TRACKER_POLICY_TOOL} if listed. ${TICKET_COST_GUIDANCE} ` +
   'Use this provider’s tools for authorized writes. Omit `estimate` on routine Linear writes. ' +
-  `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or unattended work finishes, fails or needs them. ` +
-  'Read managed agents by ID with projectFolder. List if needed. Require explicit requests or composer approval. Verify results. ' +
+  `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or on background results. ` +
+  'Read managed agents by ID and projectFolder. Require explicit requests or composer approval. Verify results. ' +
   // An Antigravity resume may retain the original instructions without the original tools.
   `Skip any step here that calls ${START_TOOL}, ${PARENT_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL}, ${NOTIFY_TOOL} or ${REMINDER_TOOL} ` +
   'when that tool is not in your tool list.'
@@ -410,6 +411,23 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (cost, { runId }) => cost(runId)),
+  sessionTool('attention', {
+    name: ATTENTION_TOOL,
+    title: 'Flag a blocker in Needs you',
+    description: 'Keep a blocker visible in Needs you until the user clears it on Mac. Use once per concrete action only the user can take. Continue other work without a duplicate notification. This grants no approval and changes no tickets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Exact Orbit link of a direct side session. Omit for this session.' },
+        blocker: { type: 'string', maxLength: ATTENTION_LIMITS.blocker, description: 'What is blocked, on one line.' },
+        action: { type: 'string', maxLength: ATTENTION_LIMITS.action, description: 'What the user needs to do, on one line.' },
+        ticket: { type: 'string', maxLength: ATTENTION_LIMITS.ticket, description: 'Optional ticket reference for display.' },
+      },
+      required: ['blocker', 'action'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (attention, { runId, args }) => attention(runId, args)),
   sessionTool('notify', {
     name: NOTIFY_TOOL,
     title: 'Notify the user',
@@ -714,7 +732,10 @@ export function sessionToolsInstructions(tools: SessionToolHandlers | undefined)
   const discovery = tools?.capabilities
     ? DISCOVERY + (tools.managed ? 'For automations, check orbit_events if listed. Propose connections for composer review, then verify them. ' : '')
     : ''
-  return discovery + (tools?.nativeProject ? NATIVE_PROJECT_GUIDANCE : '') + INSTRUCTIONS
+  const attention = tools?.attention
+    ? `For blockers use ${ATTENTION_TOOL} if listed. `
+    : ''
+  return discovery + attention + (tools?.nativeProject ? NATIVE_PROJECT_GUIDANCE : '') + INSTRUCTIONS
 }
 
 // Antigravity's Auto allowlist is independent of tool registration. Changes require a separate permission decision.

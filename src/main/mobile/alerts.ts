@@ -15,6 +15,7 @@ const active = (state: MobileState) => state === 'working' || state === 'needsYo
 const reminderWindow = 60 * 60 * 1000
 const subscriptionLease = 24 * 60 * 60 * 1000
 const summaryLimit = 64 * 1024
+type Entry = ReturnType<typeof summaryCards>[number]['entry']
 type SummaryReply = { status: string; explore: string; session?: string; address?: string }
 
 function reviews(deps: MobileDeps, runId: string) {
@@ -27,7 +28,12 @@ function reviews(deps: MobileDeps, runId: string) {
 
 // A provider start or a new send begins a turn. Taking the first end in
 // that turn keeps duplicate end events from changing its identity or time.
-function summaryEvent({ db }: MobileDeps, runId: string, state: MobileState, reviewIds: string[]) {
+function summaryEvent({ db }: MobileDeps, entry: Entry, state: MobileState, reviewIds: string[]) {
+  const { id: runId, hasBlockers } = entry.run
+  // Keep blocker IDs in the open set even when a question takes priority. Closing it must not re-alert.
+  const blockers = hasBlockers ? stmt(db, 'SELECT id FROM session_blockers WHERE run_id = ? ORDER BY rowid').all(runId)
+    .map(row => 'blocker:' + row.id) : []
+  if (entry.waitingReason === 'blocker' && !reviewIds.length) return { identity: blockers, open: blockers }
   // A working snapshot establishes visibility only. It never generates an alert.
   if (state === 'working') return { identity: null }
   const turn = stmt(db, `SELECT coalesce((
@@ -43,7 +49,7 @@ function summaryEvent({ db }: MobileDeps, runId: string, state: MobileState, rev
     return {
       identity: reviewIds.length ? [turn, open[0], reviewIds] : [turn, open[0]],
       open: open.map(row => JSON.stringify([turn, row.id, row.created_at]))
-        .concat(reviewIds.map(id => JSON.stringify([turn, id]))),
+        .concat(reviewIds.map(id => JSON.stringify([turn, id])), blockers),
     }
   }
 
@@ -67,7 +73,6 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
   const push = deps.sendPush && deps.displayBoard ? attentionPush(deps.db, deps.sendPush) : undefined
   // Keep links from older phones valid and give both endpoints the same keys.
   const link = (session: string) => digest([peer, session])
-  type Entry = ReturnType<typeof summaryCards>[number]['entry']
   type Item = { key: string; state: MobileState; event: string; at?: number; agent?: true; title?: string }
   type Label = { title: string; bytes: number }
   type Identity = { entry: Entry; item: Item; open?: Set<string>; label?: Label | null }
@@ -139,7 +144,7 @@ export function mobileAlerts(deps: MobileDeps, peer: string, display = mobileDis
     // The phone uses working items only to remember visible keys for later untimed failures.
     // Keep that history for idle side sessions without announcing completion or changing Live Activity counts.
     if (entry.parentRef && state === 'idle') state = 'working'
-    const { identity, at, open } = summaryEvent(deps, entry.run.id, state, reviewIds)
+    const { identity, at, open } = summaryEvent(deps, entry, state, reviewIds)
     // Closing a subset of requests keeps the event the phone already saw.
     const observed = before?.open
     const event = observed && open?.length && open.every(id => observed.has(id))

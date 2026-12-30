@@ -16,7 +16,7 @@ import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
-  findRelatedWork: unexpected,
+  findRelatedWork: unexpected, attention: unexpected,
   trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected, nativeProject: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
@@ -334,6 +334,8 @@ describe('capability registry', () => {
     expect(evidence.mock.calls).toEqual(Array.from({ length: 10 }, () => ['notify']))
     expect(discoveryAnswer({ id: 'notify' }, { ...scope, exposed: [] }).matches[0]).toMatchObject({ exposure: 'absent', access: 'setup' })
     expect(evidence).toHaveBeenCalledTimes(10)
+    expect(discoveryAnswer({ topic: 'needs you' }, scope).matches[0]).toMatchObject({ id: 'request_attention', access: 'available' })
+    expect(discoveryAnswer({ id: 'request_attention' }, { provider, exposed: [] }).matches[0]?.exposure).toBe('absent')
     expect(discoveryAnswer({ id: 'session-approvals' }, scope).matches[0]?.supported).toBe(provider === 'claude' || provider === 'codex')
     expect(discoveryAnswer({ id: 'chrome' }, scope).matches[0]?.supported).toBe(provider === 'claude' || provider === 'codex')
     expect(discoveryAnswer({ id: 'browser' }, scope).matches[0]?.access).toBe('unverified')

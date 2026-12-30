@@ -84,6 +84,17 @@ describe('NeedsYouNotices', () => {
     expect(kept).toHaveLength(6)
   })
 
+  it('alerts for a child question while a persistent blocker keeps its family in Needs you', () => {
+    const { notices, shown } = needsYou()
+    const blocker = card('run:lead', { reason: 'blocker' })
+    const question = card('run:child', { card: blocker.card, reason: 'question' })
+    const next = card('run:other', { card: blocker.card, reason: 'question' })
+    const approval = card('run:approve', { card: blocker.card, reason: 'approval', alsoBlocked: blocker })
+    for (const item of [blocker, blocker, question, question, blocker, next, approval, approval, blocker, approval])
+      notices.seen([item])
+    expect(shown.map(n => n.link)).toEqual([blocker.link, question.link, next.link, approval.link, approval.link])
+  })
+
   it('alerts for a new approval in an already waiting group even when questions are muted', () => {
     const { notices, kept, shown, bounce, settings, enabled } = needsYou()
     settings.set('notices.blocked', 'off')

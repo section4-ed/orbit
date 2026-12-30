@@ -257,6 +257,10 @@ For a standalone site, document or analysis, the agent can start a **Scratch** s
 
 Home and Plan show one card for a parent and its side sessions. If any of them needs a reply, the card moves to **Needs You**. Otherwise, it stays in **Working** while any of them is running. In Plan, **Pinned** also lets you open a side session you pinned directly.
 
+Ask an agent to “flag anything that needs me and keep working on the rest.” With session tools connected, it can flag its own session or a direct side session. **Blocked** in **Needs you** opens the conversation with the reason, the action you need to take and an optional ticket reference. Approvals and questions take priority. A blocker stays until you clear it, even across replies and restarts.
+
+On Mac, choose **Clear blocker** to dismiss one request once it is resolved or no longer needed. Reply separately if the agent needs an answer. Clearing a blocker leaves other requests, permissions and ticket statuses unchanged.
+
 On the parent card, click the stack count to see all side sessions. Click the spinning count to see working sessions or the green dot count to see recent sessions with new output. **Review** opens the side session that needs you. When several side sessions need you, the warning count opens their list.
 
 Side sessions stay under their parent card and have their own done checks. Use the parent's check and choose **Mark all done** to finish the parent and its side sessions together. If the parent is already done, click its check again to finish any remaining side sessions. Marking a session done leaves a running turn working.

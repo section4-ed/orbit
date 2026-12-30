@@ -121,5 +121,8 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
  * (`openKinds`, its open requests' kinds with any held approval), unless Chad's Stop is under way; otherwise its
  * runState, which places a question written as text after work still going on in the background.
  */
-export const runHeader = (run: Run, openKinds: readonly PendingKind[], now: number): ReturnType<typeof runState> =>
-  openKinds.length > 0 && !run.stopping ? WAITING_FOR_YOU : runState(run, now)
+export function runHeader(run: Run, openKinds: readonly PendingKind[], now: number): ReturnType<typeof runState> {
+  // A blocker can remain open while the provider continues other work. Keep its live step visible.
+  const blocked = run.hasBlockers && run.status === 'idle' && !runTurnLive(run, now)
+  return (openKinds.length > 0 || blocked) && !run.stopping ? WAITING_FOR_YOU : runState(run, now)
+}

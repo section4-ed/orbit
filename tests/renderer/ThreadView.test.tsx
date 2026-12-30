@@ -98,7 +98,7 @@ function fakeBridge(first: SessionThread) {
       retryHeld: vi.fn(async (_ref: SessionRef) => {}),
       rename: vi.fn(async (_ref: SessionRef, _title: string): Promise<RenameReach> => ({ orbitOnly: false })),
     },
-    pending: { answer: vi.fn(async () => ({ ok: true as const })) },
+    pending: { clearBlocker: vi.fn(async () => {}), answer: vi.fn(async () => ({ ok: true as const })) },
     approvals: {
       answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
       full: vi.fn(async (): Promise<string | null> => null),
@@ -130,6 +130,24 @@ function fakeBridge(first: SessionThread) {
     set: (next: SessionThread) => (current = next),
   }
 }
+
+it('clears one blocker without answering a pending approval or sending a reply', async () => {
+  const first = { id: 'one', blocker: 'Access pending', action: 'Sign in on the Mac', ticket: 'DEMO-42' }
+  const second = { id: 'two', blocker: 'Review needed', action: 'Check the draft', ticket: '' }
+  const t = thread({ blockers: [first, second], pending: [approval('p1', 'git push')] })
+  const f = show(t)
+  const card = await screen.findByRole('group', { name: first.blocker })
+  expect(within(card).getByText(first.action)).toBeVisible()
+  expect(within(card).getByText(first.ticket)).toBeVisible()
+  fireEvent.click(within(card).getByRole('button', { name: 'Clear blocker' }))
+  expect(f.fake.pending.clearBlocker).toHaveBeenCalledExactlyOnceWith(t.ref.id, first.id)
+  f.set({ ...t, blockers: [second] })
+  act(() => f.emit({ kind: 'sessions', runIds: [t.ref.id] }))
+  await waitFor(() => expect(screen.queryByText(first.blocker)).toBeNull())
+  expect(screen.getByText(second.action)).toBeVisible()
+  expect(f.fake.pending.answer).not.toHaveBeenCalled()
+  expect(f.fake.sessions.reply).not.toHaveBeenCalled()
+})
 
 /** Shows the thread on a bridge that can also list, choose and save a session's extra folders. */
 const showFolders = (t: SessionThread, ref: SessionRef = t.ref) => {
@@ -3055,6 +3073,8 @@ describe('ThreadView: live refresh', () => {
     render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     await screen.findByText(message)
     f.set(thread({ run: observed }))
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another'], blockersOnly: true }))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
     await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
     expect(screen.queryByText(message)).toBeNull()
     expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)

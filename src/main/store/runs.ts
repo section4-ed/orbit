@@ -43,6 +43,7 @@ interface RunRow {
   generated_title: string | null
   /** RUN_WAITS_ON_YOU_SQL: its own turn's judgment, or, observed, its session's. */
   waits_on_you: number
+  has_blockers: number
   managed_result: 'done' | 'failed' | null
   /** Joined from the run's session row (external_sessions); null when it has none. */
   outside_started_in: string | null
@@ -116,6 +117,7 @@ function toRun(r: RunRow): Run {
     ...(r.stopping_at !== null ? { stopping: true as const } : {}),
     ...(r.stop_shortfall !== null ? { stopUnfinished: true as const } : {}),
     waitsOnYou: r.waits_on_you === 1,
+    ...(r.has_blockers && { hasBlockers: true as const }),
     ...((r.managed_result === 'done' || r.managed_result === 'failed') && { managedResult: r.managed_result }),
     // The run's session row: a filed outside session, or a Claude session Orbit started (driven until continued
     // elsewhere). Its jobs and step count while its record is read (recordRead): observed, or driven with no turn in Orbit.
@@ -196,6 +198,7 @@ export const RUN_WAITS_ON_YOU_SQL = `NOT ${REPORTS_TO_AGENT} AND COALESCE(CASE W
  * provider and native ref), so every read of a run names it the same way.
  */
 const RUN_COLUMNS = `r.*, ${RUN_WAITS_ON_YOU_SQL} AS waits_on_you,
+    EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id = r.id) AS has_blockers,
     es.id AS outside_id, es.started_in AS outside_started_in, es.last_turn AS outside_last_turn,
     es.record_activity_at AS outside_record_activity_at, es.driven_at AS outside_driven_at,
     es.session_started_at AS outside_session_started_at, es.background_job_list AS outside_job_list, es.desktop_running AS outside_desktop_running,
@@ -1112,7 +1115,7 @@ export interface BoardRun extends TurnStep {
   doneAt: string | null
   /** Invalidates a pending phone confirmation after a mark, reopen or turn transition. */
   doneRevision: number
-  /** Why it needs Chad (runWaitingReason): an open approval or question, or a question written as text; absent when it does not. */
+  /** Why it needs Chad (runWaitingReason): an open request, explicit blocker or follow-up in text; absent when it does not. */
   waitingReason?: NeedsYouReason
   /** The oldest open approval's id when it accepts a one-time approval in Orbit. */
   approvalId?: string

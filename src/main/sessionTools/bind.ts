@@ -10,6 +10,7 @@ import type { RunSupervisor } from '../supervisor'
 import { projectApproval } from '../tickets/projectApproval'
 import { sessionCapabilities, type DiscoverySources } from './capabilities'
 import { discoverConnectors } from './connectorDiscovery'
+import { requestAttention } from './attention'
 import { NOT_LIVE } from './mcp'
 import { nativeProjectRequest } from './nativeProjects'
 import { preferenceRequest, type PreferenceReview } from './preferences'
@@ -29,6 +30,7 @@ export interface SessionToolOptions extends DiscoverySources {
   saveAgent: ManagedRuntime['saveAgent']
   conversation: Pick<ManagedRuntime['conversation'], 'call'>
   preferences?: PreferenceReview
+  attentionChanged?(runId: string): void
   projectApproved?(folder: string): void
   confirmProjectApproval(detail: string, signal?: AbortSignal): Promise<boolean>
 }
@@ -46,6 +48,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const { ready, supervisor, saveAgent, conversation, linear, updater, commands, sites } = options
   const tools = sessionToolHandlers(sessions, options.readUsage, options.waits, options.showNotice, options.reminders)
   const update = options.updates && orbitUpdateHandler(db, options.updates)
+  const { attentionChanged } = options
   const reminder = tools.reminder
   const findRelatedWork = tools.findRelatedWork
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
@@ -83,6 +86,10 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     }),
     managed: (runId, tool, args, signal) => ready.then(() => conversation.call(runId, tool, args, signal)),
     reminder: reminder && ((runId, args) => ready.then(() => reminder(runId, args))),
+    attention: attentionChanged && ((runId, args) => ready.then(() => {
+      if (!supervisor.agentLive(runId)) throw new Error(NOT_LIVE)
+      return requestAttention(db, runId, args, attentionChanged)
+    })),
     notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     update: update && ((runId, tool, args, signal) => ready.then(() => update(runId, tool, args, signal))),
     live: (runId) => ready.then(() => supervisor.agentLive(runId)),

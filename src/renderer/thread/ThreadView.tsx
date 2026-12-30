@@ -37,7 +37,7 @@ import type { SessionComposerProps } from '../composer/SessionComposer'
 import { LOCAL } from '../composer/ComposerShell'
 import { useOpensStarted, PROVIDER_LABEL, StartedNavigation } from '../composer/send'
 import { DeliveryActions } from './DeliveryActions'
-import { PendingCard } from './PendingCard'
+import { BlockerCard, PendingCard } from './PendingCard'
 import { SessionCopyActions } from './SessionCopyActions'
 import { useAttended } from '../state/attended'
 import { useAction } from '../state/useAction'
@@ -815,6 +815,13 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {runError}
             </Text>
+          )}
+          {!!data?.blockers?.length && (
+            <section ref={open.length ? undefined : pendingRef} aria-label="Session blockers" className={styles.pending}>
+              {data.blockers.map(request => (
+                <BlockerCard key={request.id} request={request} onClear={() => bridge.pending.clearBlocker(data.ref.id, request.id)} />
+              ))}
+            </section>
           )}
           {open.length > 0 && (
             <section ref={pendingRef} data-approval-list="" aria-label="Approvals" className={styles.pending}>

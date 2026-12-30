@@ -158,7 +158,7 @@ export function useThreadSnapshot({ bridge, sessionRef, opened, covered, onScree
       // A filed outside ref follows its resolved run. Observed runs also recheck their quiet period.
       if (sessionRef.type === 'outside' && e.runIds && resolvedRun !== undefined &&
           (resolvedRun === null || !e.runIds.includes(resolvedRun))) return
-      if (e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
+      if (e.runIds && (driven || e.blockersOnly) && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
       reads.request(refresh)
     })
     void refresh()

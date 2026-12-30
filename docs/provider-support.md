@@ -25,6 +25,7 @@ In Settings → Providers, choose **Compare supported features** to see the comp
 |Child sessions (fresh or fork)|Yes|Yes|Yes|Fresh only|
 |Agent handoffs (send to, wait on and read sessions)|Yes|Yes|Yes; a long wait answers that it is still working, and the agent waits again|When session tools are enabled|
 |Review preference changes from a session|Mac composer with session tools|Mac composer with session tools|Mac composer with session tools|Mac composer with session tools|
+|Flag blockers in Needs you|With session tools|With session tools|With session tools|With session tools|
 |Read-only Orbit capability discovery|Yes, when session tools are connected|Yes, when session tools are connected|Yes, when session tools are connected|Yes, when session tools are connected|
 |Computer use|Yes|Yes|No|No|
 |MCP servers and plugins from your own setup|Yes|Yes|No|Through Copilot CLI|

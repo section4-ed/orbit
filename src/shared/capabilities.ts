@@ -1,5 +1,5 @@
 import {
-  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
+  ATTENTION_TOOL, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, FIND_RELATED_WORK_TOOL, LIST_TOOL, MANAGED_TOOLS,
   NATIVE_PROJECT_TOOL, NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
@@ -46,6 +46,9 @@ export const CAPABILITIES = [
   feature(REMINDER_TOOL, tool, 'Set a one-time reminder', 'remind me later tomorrow reschedule task alert follow up reminders', 'tasks',
     'List pending reminders and reuse a related task before setting a local reminder.', running,
     'Confirm the saved local time and zone. For recurring work use an agent.', 'scope', ['managed-schedule', NOTIFY_TOOL]),
+  feature(ATTENTION_TOOL, tool, 'Flag a blocker in Needs you', 'escalate blocked session request attention needs you human action decision unblock', 'general',
+    'Keep a blocker and required action visible in Needs you while other work continues.', 'Use this session or a direct side session by exact Orbit link.',
+    'The user clears each request on Mac. No approval is granted and no ticket changes.', 'scope', [NOTIFY_TOOL, LIST_TOOL]),
   feature(NOTIFY_TOOL, tool, 'Send a notification', 'notify ping alert desktop tell me when done notifications', 'general',
     'Notify the user when requested or when background work finishes or needs attention.', 'Allow notifications for Orbit on this Mac.',
     'Delivery depends on system settings. This does not send an external message.', 'scope', [REMINDER_TOOL]),

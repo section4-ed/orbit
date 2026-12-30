@@ -60,9 +60,11 @@ function viewing(deps: NeedsYouNoticeDeps, item: NeedsYouItem): boolean {
 }
 
 // Keep a card's alert history separate from the category each session can carry to a different card.
+// Blockers share the desktop preference with questions, but must not consume a later question's alert.
+type NoticeCategory = WorkNoticeKey | 'blocker'
 const waitingSnapshot = () => ({
-  cards: new Map<string, Set<WorkNoticeKey>>(),
-  members: new Map<string, WorkNoticeKey>(),
+  cards: new Map<string, Set<NoticeCategory>>(),
+  members: new Map<string, NoticeCategory>(),
 })
 
 /**
@@ -83,6 +85,12 @@ export class NeedsYouNotices {
     for (const item of items) {
       this.observe(item, before)
       if (item.alsoBlocked) this.observe(item.alsoBlocked, before)
+      // When only the persistent follow-up remains, the next provider request is a new alert.
+      if (item.reason === 'blocker' || item.alsoBlocked?.reason === 'blocker') {
+        const seen = this.waiting.cards.get(item.card)
+        seen?.delete('notices.blocked')
+        if (item.reason === 'blocker') seen?.delete('notices.approval')
+      }
     }
   }
 
@@ -92,12 +100,13 @@ export class NeedsYouNotices {
     const card = this.waiting.cards.get(item.card) ?? before.cards.get(item.card)
     const member = before.members.get(item.opens)
     const key = item.reason === 'approval' ? 'notices.approval' : 'notices.blocked'
-    const seen = card ?? new Set<WorkNoticeKey>()
+    const category = item.reason === 'blocker' ? 'blocker' : key
+    const seen = card ?? new Set<NoticeCategory>()
     this.waiting.cards.set(item.card, seen)
-    this.waiting.members.set(item.opens, key)
-    if (seen.has(key)) return
-    seen.add(key)
-    if (member === key || item.since < this.deps.startedAt) return
+    this.waiting.members.set(item.opens, category)
+    if (seen.has(category)) return
+    seen.add(category)
+    if (member === category || item.since < this.deps.startedAt) return
     const notice = needsYouNotice(item, item.link)
     const entered = !card && !member
     if (entered) {

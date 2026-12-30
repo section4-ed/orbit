@@ -224,6 +224,10 @@ it('keeps discovery at the front with no extra startup text or reads as inventor
     instructions.add(init.result.instructions)
     expect(init.result.instructions.slice(0, 100)).toContain('orbit_capabilities')
     expect(init.result.instructions.length).toBeLessThanOrEqual(2048)
+    const flagged = await answerMcp(parent, { method: 'initialize', id: 2, params: {} },
+      { ...handlers, attention: noop }, 'test') as { result: { instructions: string } }
+    expect(flagged.result.instructions).toContain('request_attention')
+    expect(flagged.result.instructions.length).toBeLessThanOrEqual(2048)
     await call('tools/list')
     expect(source).not.toHaveBeenCalled()
     await call('tools/call', { name: 'orbit_capabilities', arguments: { service: 'Demo 1' } })

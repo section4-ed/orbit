@@ -208,6 +208,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/mobile/alerts.test.ts`. Count foreground deliveries and replays in `tests/main/mobile/SmartAlertsTests.swift`.
   iPhone card clocks update only visible labels and fills. `checkHomeCardClock` in
   `tests/main/mobile/ReceiptTests.swift` counts tint changes, first-hour boundaries and covered ticks.
+  “Compiles a phone plan review once” in `tests/main/managedRuns.test.ts` counts plan compilations and full copies across Home,
+  permission changes and repeated thread reads, and counts decisions on receipt replay.
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
   Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,

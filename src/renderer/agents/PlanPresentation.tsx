@@ -1,20 +1,10 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { Text, ToggleGroup } from '@orbit/design-system'
-import { asStructured, compilePlan, type PlanSections } from '../../shared/agentPlan'
+import { asStructured, compilePlan, planLabels, type PlanSections } from '../../shared/agentPlan'
 import type { AgentPlan } from '../../shared/portableAgents'
 import styles from './Plan.module.css'
 
-export const planLabels = {
-  objective: 'Objective',
-  sources: 'Sources',
-  steps: 'Steps',
-  rules: 'Rules',
-  examples: 'Examples',
-  output: 'Output',
-  boundaries: 'Boundaries',
-  successCriteria: 'Success criteria',
-  instructions: 'Additional instructions',
-} as const
+export { planLabels } from '../../shared/agentPlan'
 
 export function CompiledPrompt({ prompt, id }: { prompt: string; id?: string }) {
   return (

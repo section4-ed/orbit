@@ -58,6 +58,17 @@ it('offers Today and Copilot to a paired phone with earlier Work access', async 
   expect(act).toHaveBeenCalledWith('enableControls', 4)
 })
 
+it('offers plan reviews to existing pairings with draft access', async () => {
+  const bridge = createFixtureBridge({ mobile: 'home' })
+  vi.spyOn(bridge.mobile, 'status').mockResolvedValue({
+    state: 'home', revision: 6, interactive: true, workEnabled: true, extended: true, replyDrafts: true, planReviews: false,
+  })
+  const act = vi.spyOn(bridge.mobile, 'act').mockResolvedValue(undefined)
+  render(<MobileSettings bridge={bridge} />)
+  fireEvent.click(await button('Enable plan reviews'))
+  expect(act).toHaveBeenCalledWith('enableControls', 6)
+})
+
 it('offers draft access to an existing pairing without requiring a new code', async () => {
   const bridge = createFixtureBridge({ mobile: 'home' })
   vi.spyOn(bridge.mobile, 'status').mockResolvedValue({

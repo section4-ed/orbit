@@ -16,7 +16,7 @@ import { stmt } from '../store/db'
 import { hasUncertainDelivery, listOpenPendingForRun, USER_EVENTS, USER_MESSAGE } from '../store/runs'
 import type { MobileDeps } from './run'
 
-export const controlActions: ReadonlySet<unknown> = new Set(['sessionSetting', 'queue', 'steer', 'stop', 'allowOnce', 'denyRequest', 'answer'])
+export const controlActions: ReadonlySet<unknown> = new Set(['sessionSetting', 'queue', 'steer', 'stop', 'savePlan', 'dismissPlan', 'allowOnce', 'denyRequest', 'answer'])
 const questionKey = (key: string) => !['__proto__', 'constructor', 'prototype'].includes(key)
 const displayText = (value: string) => toUSVString(value) === value && !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)
 const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')

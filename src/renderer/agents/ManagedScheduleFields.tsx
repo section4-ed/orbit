@@ -2,9 +2,10 @@ import { Button, DropdownSelect, Input, Text, Textarea } from '@orbit/design-sys
 import { hasManagedSchedule, normalizeManagedCron, sameManagedTiming, type ManagedBinding, type ManagedBridge, type ManagedProject, validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
 import { effortLabel } from '../../shared/models'
 import { nextCronFire, scheduleInWords } from '../../shared/standing'
-import { DAY_SHORT } from '../../shared/schedule'
 import styles from './ManagedAgents.module.css'
 import { DayToggles } from '../settings/DayToggles'
+
+export { managedDaysLabel, cronLabel, scheduleLabel } from '../../shared/managedRuns'
 
 type Repeat = ManagedCadence | 'half-hour'
 const HALF_HOUR = '*/30 * * * *'
@@ -13,11 +14,6 @@ const CADENCES = [
   { value: 'daily', label: 'Every day' }, { value: 'weekdays', label: 'Weekdays' }, { value: 'custom', label: 'Specific days' },
   { value: 'cron', label: 'Cron' },
 ]
-
-export function managedDaysLabel({ cadence, days }: Pick<ManagedTiming, 'cadence' | 'days'>) {
-  if (cadence === 'custom') return days?.length ? days.map((day) => DAY_SHORT[day]).join(', ') : 'Choose days'
-  return cadence === 'weekdays' ? 'Weekdays' : 'Every day'
-}
 
 export function managedDate(at: number, timeZone: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(at)
@@ -57,11 +53,6 @@ export function ManagedDays({ days, disabled, onChange }: {
     <DayToggles label="Schedule days" days={days} disabled={disabled} onChange={onChange} />
     {!days.length && <Text variant="body-sm" tone="secondary">Choose one or more days.</Text>}
   </>
-}
-
-export function cronLabel(cron: string) {
-  const words = scheduleInWords(cron)
-  return words === cron ? cron : words + ' · ' + cron
 }
 
 type Settings = ManagedTiming & { slackCheck?: SlackCheck }
@@ -151,14 +142,4 @@ export function SlackFields({ value, disabled, onChange }: {
     </Text>
     <div><Button hierarchy="ghost" disabled={disabled} onClick={() => onChange()}>Remove Slack check</Button></div>
   </>
-}
-
-export function scheduleLabel(config: ManagedTiming) {
-  if (config.cron) return cronLabel(config.cron)
-  const { time } = config
-  if (!time) return 'Manual runs only'
-  const clock = new Date(`2000-01-01T${time}:00Z`).toLocaleTimeString(undefined, {
-    hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
-  })
-  return `${managedDaysLabel(config)} at ${clock}`
 }

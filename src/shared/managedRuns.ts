@@ -1,7 +1,7 @@
 import type { EventIntent, EventReview } from './automation'
 import { isRecord } from './guards'
-import { matchesCronDay, parseCron } from './standing'
-import { isDays, isTime } from './schedule'
+import { matchesCronDay, parseCron, scheduleInWords } from './standing'
+import { DAY_SHORT, isDays, isTime } from './schedule'
 import type { AgentPlan, Revision } from './portableAgents'
 import type { CliProvider } from './types'
 
@@ -18,6 +18,26 @@ export interface ManagedTiming {
   days?: number[]
   /** Five local cron fields, mutually exclusive with time and days. */
   cron?: string
+}
+
+export function managedDaysLabel({ cadence, days }: Pick<ManagedTiming, 'cadence' | 'days'>) {
+  if (cadence === 'custom') return days?.length ? days.map((day) => DAY_SHORT[day]).join(', ') : 'Choose days'
+  return cadence === 'weekdays' ? 'Weekdays' : 'Every day'
+}
+
+export function cronLabel(cron: string) {
+  const words = scheduleInWords(cron)
+  return words === cron ? cron : words + ' · ' + cron
+}
+
+export function scheduleLabel(config: ManagedTiming) {
+  if (config.cron) return cronLabel(config.cron)
+  const { time } = config
+  if (!time) return 'Manual runs only'
+  const clock = new Date(`2000-01-01T${time}:00Z`).toLocaleTimeString(undefined, {
+    hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+  })
+  return `${managedDaysLabel(config)} at ${clock}`
 }
 
 export const hasManagedSchedule = (timing: ManagedTiming) => !!(timing.time || timing.cron)

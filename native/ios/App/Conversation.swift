@@ -49,7 +49,7 @@ struct PendingWrite {
     let target: WriteTarget
     var draftVersion: MobileDraft.Version? = nil
 
-    var isDecision: Bool { ["allow", "deny", "allowOnce", "denyRequest", "answer"].contains(request.action) }
+    var isDecision: Bool { request.isPromptDecision || ["allow", "deny"].contains(request.action) }
 
     var retryLabel: String {
         switch request.action {
@@ -76,6 +76,9 @@ struct PendingWrite {
             case "allowOnce": return page.prompt?.allow == true
             case "denyRequest": return page.prompt?.deny == true
             case "answer": return page.prompt?.kind == "question"
+            case "savePlan", "dismissPlan":
+                return page.prompt?.kind == "plan" && page.prompt?.plan != nil &&
+                    request.generation?.isEmpty == false && request.generation == page.prompt?.generation
             default: return false
             }
         }
@@ -286,9 +289,11 @@ final class TranscriptRow: Identifiable, Equatable {
 
     func readRequest(mode: SessionMode, session: String? = nil, includeDone: Bool? = nil) -> Request {
         let tracks = mode.isLive
+        let plan = page?.session == session && page?.prompt?.plan != nil ? page?.prompt?.generation : nil
         return Request(action: "read", session: session, trackTranscript: tracks ? true : nil,
                        transcriptDigest: tracks ? transcriptDigest : nil, includeDone: includeDone,
-                       draftRevision: mode == .home && session != nil ? "" : nil, longText: true)
+                       draftRevision: mode == .home && session != nil ? "" : nil, longText: true,
+                       planGeneration: mode == .home && session != nil ? plan ?? "" : nil)
     }
     var thread = ThreadState()
     var draft: String {
@@ -390,7 +395,11 @@ final class TranscriptRow: Identifiable, Equatable {
             notice = "The Mac couldn’t change this setting."
         case "answered":
             decided = write.target
-            notice = ""
+            notice = switch write.request.action {
+            case "savePlan": "Plan saved."
+            case "dismissPlan": "Proposal dismissed."
+            default: ""
+            }
         case "stopRequested":
             notice = "Stop requested."
         case "queued" where write.request.action == "queue", "sending" where write.request.action == "queue":
@@ -436,6 +445,11 @@ final class TranscriptRow: Identifiable, Equatable {
                 throw PilotError.missingResponse
             }
             if let requestedSession, !id.utf8.elementsEqual(requestedSession.utf8) { throw PilotError.missingResponse }
+        }
+        if result.prompt?.kind == "plan", result.prompt?.plan == nil {
+            guard mode == .home, sameThread, let previous = page?.prompt, previous.kind == "plan",
+                  previous.plan != nil, previous.generation == result.prompt?.generation else { throw PilotError.missingResponse }
+            result.prompt = previous
         }
         if result.transcriptUnchanged == true {
             guard mode.isLive, sameThread, let previous = page, let sentDigest, let transcriptDigest,
@@ -1103,7 +1117,10 @@ struct Conversation: View {
         VStack(alignment: .leading, spacing: 3) {
             Label("Review on Mac", systemImage: "macbook")
                 .font(.subheadline.weight(.semibold))
-            if page.blocked == "Review this proposal on your Mac." {
+            if page.blocked == "Enable plan reviews on your Mac." {
+                Text("To review eligible plans here, enable plan reviews in Settings → Mobile on your Mac.")
+                    .font(.footnote)
+            } else if page.blocked == "Review this proposal on your Mac." {
                 Text("Open the conversation on your Mac to review the proposal.")
                     .font(.footnote)
             }
@@ -1137,7 +1154,10 @@ struct Conversation: View {
             approval(command, page: page, target: target)
         } else if let prompt = page.prompt {
             let available = !controlsDisabled && !session.refreshNeeded && session.pending == nil && session.decided != target
-            if prompt.kind == "approval" {
+            if prompt.kind == "plan", let plan = prompt.plan {
+                planReview(plan, target: target, available: available)
+                    .id(Data(prompt.generation.utf8))
+            } else if prompt.kind == "approval" {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(prompt.title ?? "Current approval", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(theme.warning).accessibilityAddTraits(.isHeader)
@@ -1154,6 +1174,42 @@ struct Conversation: View {
                 }.id(Data(prompt.generation.utf8))
             }
         }
+    }
+
+    private func planReview(_ plan: MobilePrompt.Plan, target: WriteTarget, available: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Review plan", systemImage: "doc.text")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            exactText(plan.name).font(.title3.bold())
+            exactText(plan.folder).font(.footnote).foregroundStyle(theme.secondary)
+            exactText(plan.settings).font(.subheadline)
+            if !plan.removed.isEmpty {
+                Text("Saving removes these connections").font(.headline).foregroundStyle(theme.warning)
+                ForEach(plan.removed.indices, id: \.self) { exactText(plan.removed[$0]) }
+            }
+            Divider()
+            if !plan.changes.isEmpty {
+                Text("Changed sections").font(.subheadline.bold())
+                exactText(plan.changes).font(.subheadline)
+            }
+            DisclosureGroup("Current plan · Revision \(plan.revision - 1)") {
+                exactText(plan.previous).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text("Proposed plan · Revision \(plan.revision)").font(.headline).accessibilityAddTraits(.isHeader)
+            exactText(plan.proposed)
+            Divider()
+            Text("Future runs will use the saved plan.").font(.footnote).foregroundStyle(theme.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack { planButtons(target) }
+                VStack(alignment: .leading) { planButtons(target) }
+            }.disabled(!available)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func planButtons(_ target: WriteTarget) -> some View {
+        Button("Dismiss") { submit("dismissPlan", target) }.buttonStyle(.bordered).controlSize(.large)
+        Button("Save plan") { submit("savePlan", target) }.buttonStyle(.borderedProminent)
+            .controlSize(.large).tint(theme.accent).foregroundStyle(theme.canvas)
     }
 
     @ViewBuilder private func requestButtons(_ prompt: MobilePrompt, target: WriteTarget) -> some View {

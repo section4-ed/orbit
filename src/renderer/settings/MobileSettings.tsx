@@ -52,8 +52,11 @@ export function MobileSettings({ bridge }: { bridge: Pick<OrbitBridge, 'mobile' 
         <div className={styles.card}>
           <div className={styles.status}>
             <Text as="h3" variant="body-emphasis-md">Session controls</Text>
-            <Text variant="body-sm" tone="secondary">Sync unsent reply text with this Mac. See Today, linked work and pinned sites. Manage tasks, review shifts and run agents. Use GitHub Copilot. Pin cards, search conversations, preview changes, get status updates, change model and effort, queue messages with attachments, steer or stop work and answer requests.</Text>
+            <Text variant="body-sm" tone="secondary">Sync unsent reply text with this Mac. See Today, linked work and pinned sites. Manage tasks, review shifts and run agents. Review and save proposed changes to agent plans. Use GitHub Copilot. Pin cards, search conversations, preview changes, get status updates, change model and effort, queue messages with attachments, steer or stop work and answer requests.</Text>
           </div>
+          {status.replyDrafts && status.planReviews === false && (
+            <Button hierarchy="primary" disabled={busy} onClick={act('enableControls')}>Enable plan reviews</Button>
+          )}
           {status.extended && status.replyDrafts === false && (
             <Button hierarchy="primary" disabled={busy} onClick={act('enableControls')}>Enable reply drafts</Button>
           )}

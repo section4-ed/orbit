@@ -4,6 +4,18 @@ export const PLAN_TEST_ACTUAL_MAX = 4000
 export const MAX_PLAN_INPUT = 3000
 export const MAX_PLAN_EXAMPLES = 8
 
+export const planLabels = {
+  objective: 'Objective',
+  sources: 'Sources',
+  steps: 'Steps',
+  rules: 'Rules',
+  examples: 'Examples',
+  output: 'Output',
+  boundaries: 'Boundaries',
+  successCriteria: 'Success criteria',
+  instructions: 'Additional instructions',
+} as const
+
 export interface PlanSections {
   objective: string
   sources: string[]

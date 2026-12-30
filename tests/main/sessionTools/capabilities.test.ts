@@ -86,7 +86,7 @@ describe('capability registry', () => {
     ['live MCP progress', 'live-mcp-progress'], ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
     ['send a response to a new session', 'response-actions'], ['copy markdown', 'response-actions'], ['find bookmarks', 'saved-replies'], ['previous prompt', 'thread-navigation'],
     ['sync reply drafts', 'reply-drafts'],
-    ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'],
+    ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'], ['iPhone agent plan reviews', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['Find related work', FIND_RELATED_WORK_TOOL],

@@ -2186,7 +2186,7 @@ struct StartSubmission {
                 case let .effort(level): request.effort = level
                 }
             } else if request.isControl {
-                request.generation = ["allowOnce", "denyRequest", "answer"].contains(action)
+                request.generation = request.isPromptDecision
                     ? page.prompt?.generation : page.controls?.generation
                 request.answers = action == "answer" ? shown?.answers : nil
                 request.confirmed = action == "stop" ? true : nil
@@ -2251,6 +2251,8 @@ struct StartSubmission {
             let reason = switch write.request.action {
             case "allow", "allowOnce": "Confirm Allow once for this request."
             case "answer": "Confirm these answers."
+            case "savePlan": "Save this plan for future agent runs."
+            case "dismissPlan": "Dismiss this proposed plan."
             case "stop": "Confirm Stop for this turn."
             default: "Confirm Deny for this request."
             }

@@ -9,7 +9,7 @@ import { discardAttachments, isRecorded, saveAttachments, sendOrDiscard } from '
 import type { BoardProjection } from '../boardProjection'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import type { ManagedRuns } from '../managedRuns'
-import { hasManagedReview } from '../managedRequests'
+import { hasManagedReview, managedRequests } from '../managedRequests'
 import { userInput } from '../providers/codex/adapter'
 import type { TurnSteerParams } from '../providers/codex/protocol/v2/TurnSteerParams'
 import type { TurnSteerResponse } from '../providers/codex/protocol/v2/TurnSteerResponse'
@@ -26,6 +26,7 @@ import type { RunSupervisor } from '../supervisor'
 import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileToolProgress, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
+import { mobilePlanReview, type PlanPrompt } from './planReview'
 import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
 
@@ -59,6 +60,8 @@ export interface MobileDeps extends SessionsDeps {
   mcpProgress?: Pick<McpProgress, 'current'>
   extended?: () => boolean
   reminderRevision?: () => number
+  planReviews?: () => boolean
+  answerManaged?: (runId: string, requestId: string, accept: boolean) => Promise<void>
   replyDrafts?: () => boolean
   replyDraftChanged?: (runId: string, revision: string) => void
   mobileOutputSeen?: (id: string) => void
@@ -147,15 +150,15 @@ export interface SessionCompletion {
 
 function snapshot(read: ReturnType<typeof transcriptWindow>['read'], raw: Record<string, unknown>, deps: MobileDeps,
   run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
-  turn?: ReturnType<typeof mobileTurn>, prompt?: MobilePrompt, completion?: SessionCompletion,
-  settings?: ReturnType<typeof sessionSettings>, fastQueue = false, proposal = false) {
+  turn?: ReturnType<typeof mobileTurn>, prompt?: MobilePrompt | PlanPrompt, completion?: SessionCompletion,
+  settings?: ReturnType<typeof sessionSettings>, fastQueue = false, proposal?: string) {
   const { db } = deps
   const receiptID = fastQueue && raw.session === session && typeof raw.receiptID === 'string' &&
     raw.receiptID.length === 36 && operationUUID.test(raw.receiptID)
     ? raw.receiptID : undefined
   const controls = turn?.wire
   const toolProgress = raw.trackResultSeen === true && deps.extended?.() === true && !completion?.done &&
-    !proposal && ask === null ? mobileToolProgress(deps, run, turn?.start) : undefined
+    !proposal && !prompt && ask === null ? mobileToolProgress(deps, run, turn?.start) : undefined
   const page = {
     status: 'ok' as const, session, title: mobileTitle(run), ...mobileComposerSupport, theme: mobileTheme(db),
     folder: run.folder,
@@ -166,10 +169,10 @@ function snapshot(read: ReturnType<typeof transcriptWindow>['read'], raw: Record
     ...(receiptID ? { receiptID, receiptStatus: operationStatus(db, run.id, session + ':' + receiptID) } : {}),
     ...(completion ? { completion } : {}),
     ...(prompt ? { prompt } : {}),
-    ...(proposal ? { reviewOnMac: true, blocked: 'Review this proposal on your Mac.' }
+    ...(proposal ? { reviewOnMac: true, blocked: proposal }
       : ask ? { command: ask.command, generation: ask.generation }
       : ask === undefined ? { reviewOnMac: true, blocked: 'Review this request on your Mac.' }
-      : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
+      : busy && !prompt ? { blocked: 'Waiting for the Mac to finish.' } : {}),
   }
   return read(db, run, deps.controlRevision?.(), page, raw)
 }
@@ -276,9 +279,19 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         : approval(deps, run)
       const turn = enabled ? mobileTurn(deps, run, undefined, proposal || ask !== null) : undefined
       if (turn && completion?.done) turn.wire.stop = false
-      const page = snapshot(transcript.read, raw, deps, run, session, ask, busy(), turn,
-        controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
-        completion, controls ? sessionSettings(deps, run) : undefined, enabled && !!supervisor.heldFor, proposal)
+      let prompt: MobilePrompt | PlanPrompt | undefined
+      let macReview: string | undefined
+      if (proposal) {
+        const { planGeneration } = raw
+        const supported = !!card && !completion?.done && typeof planGeneration === 'string'
+        if (supported && controls) prompt = mobilePlanReview(deps, run, turn?.start, planGeneration)?.wire
+        if (!prompt) {
+          macReview = supported && !deps.planReviews?.() && managedRequests(db).get(run.id)?.view?.action === 'revise'
+            ? 'Enable plan reviews on your Mac.' : 'Review this proposal on your Mac.'
+        }
+      } else if (controls && ask === undefined) prompt = mobilePrompt(deps, run)?.wire
+      const page = snapshot(transcript.read, raw, deps, run, session, ask, busy(), turn, prompt,
+        completion, controls ? sessionSettings(deps, run) : undefined, enabled && !!supervisor.heldFor, macReview)
       // Only an opted-in phone allows a larger response. Keep draft bytes
       // independent of the transcript window and its unchanged digest.
       const replyDraft = drafts && page.status === 'ok' && readReplyDraft(db, run, draftRevision)
@@ -365,6 +378,18 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         // The gateway handles one request at a time. Leave it free for Stop during a slow provider update.
         const settled = await waitAtMost(apply(), 250)
         return active() ? { status: settled ? status : 'updating' } : denied
+      }
+      if (action === 'savePlan' || action === 'dismissPlan') {
+        if (!deps.planReviews?.() || !deps.answerManaged) return denied
+        const review = mobilePlanReview(deps, run, mobileTurn(deps, run, undefined, true)?.start)
+        if (!review || generation !== review.wire.generation) return { status: 'stale' }
+        reserve(hash, 'unknown')
+        // The same handler as the Mac composer consumes the live request and
+        // validates the project, revision, schedule and affected connections.
+        const status = await deps.answerManaged(run.id, review.id, action === 'savePlan')
+          .then(() => 'answered', () => 'stale')
+        stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+        return active() ? { status } : denied
       }
       const turnAction = action === 'queue' || action === 'steer' || action === 'stop' ? action : undefined
       const turn = turnAction ? mobileTurn(deps, run, turnAction) : undefined

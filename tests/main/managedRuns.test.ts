@@ -11,6 +11,8 @@ import { jobsText, setOwnRecord, upsertExternalSession } from '../../src/main/st
 import * as runsStore from '../../src/main/store/runs'
 import type { ChangeEvent } from '../../src/shared/types'
 import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
+import { mobileHome } from '../../src/main/mobile/home'
+import * as planText from '../../src/shared/agentPlan'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { answerTyped } from '../../src/main/typedAnswers'
 import { slackPage, slackScreen } from '../../src/main/managedSlack'
@@ -1936,6 +1938,90 @@ function proposals() {
   const answer = (accept = true) => chat.answer(caller, view()!.id, accept)
   return { caller, chat, ref, propose, view, answer }
 }
+
+it('compiles a phone plan review once and answers only the live revision without enabling a paused schedule', async () => {
+  config = { ...config, time: null, cadence: 'cron', cron: '0 * * * *' }
+  const draft = approve()
+  const { id } = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: 'Discuss the release watcher.',
+  })
+  provider.emit(id, { type: 'turn.started' })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  let allowed = false
+  let revision = 1
+  const answerManaged = vi.fn(chat.answer.bind(chat))
+  const home = mobileHome({ ...sessions(), claude: { currentRequest: () => undefined }, answerManaged,
+    interactive: () => true, planReviews: () => allowed, controlRevision: () => revision }, 'phone', () => true)
+  const propose = () => chat.call(id, 'request', { id: draft.id, revision: draft.revision, bindingVersion: token(draft),
+    action: 'revise', plan: { objective: 'Find release notes.', steps: ['Read the changelog.'] } })
+  const first = propose()
+  const board = async () => {
+    const page = await home('phone', { action: 'read' })
+    if (!('cards' in page) || !Array.isArray(page.cards) || page.cards.length !== 1) throw new Error('Expected one session')
+    return page.cards[0]
+  }
+  const { session } = await board()
+  const send = (args: object) => home('phone', { session, ...args })
+  const read = (planGeneration = '') => send({ action: 'read', planGeneration }) as Promise<{ prompt?: { generation: string } }>
+  const compile = vi.spyOn(planText, 'compilePlan')
+  try {
+    expect(await read()).toMatchObject({ reviewOnMac: true, blocked: 'Enable plan reviews on your Mac.' })
+    expect(await read()).not.toHaveProperty('prompt')
+    allowed = true
+    revision++
+    expect(await board()).toMatchObject({ detail: 'Plan revision' })
+    expect(await send({ action: 'read' })).not.toHaveProperty('prompt')
+    expect(compile).not.toHaveBeenCalled()
+    const page = await read()
+    expect(page).not.toHaveProperty('reviewOnMac')
+    expect(page).toMatchObject({ controls: { queue: false, steer: false }, prompt: { kind: 'plan', plan: {
+      name: PLAN.name, revision: 2, folder: config.folder, settings: expect.stringContaining('Stays paused'),
+      changes: 'Objective, Steps', previous: PLAN.instructions, proposed: expect.stringContaining('Read the changelog.'),
+    } } })
+    expect(JSON.stringify(page)).not.toContain(token(draft))
+    const polls = [page, await read(page.prompt!.generation), await read(page.prompt!.generation)]
+    expect(polls.filter(poll => poll.prompt && 'plan' in poll.prompt)).toHaveLength(1)
+    expect(polls[1]?.prompt).toEqual({ kind: 'plan', generation: page.prompt!.generation })
+    expect((await read('unknown')).prompt).toEqual(page.prompt)
+    expect(compile).toHaveBeenCalledTimes(2)
+    const dismiss = { action: 'dismissPlan', id: 'dismiss', generation: page.prompt!.generation }
+    allowed = false
+    expect(await send(dismiss)).toEqual({ status: 'denied' })
+    allowed = true
+    revision++
+    expect(await send(dismiss)).toEqual({ status: 'stale' })
+    dismiss.generation = (await read()).prompt!.generation
+    expect(await send(dismiss)).toEqual({ status: 'answered' })
+    await expect(first).resolves.toContain('dismissed')
+    expect(agents.get(draft.id)).toEqual(draft)
+
+    const second = propose()
+    const save = { ...dismiss, action: 'savePlan', id: 'save' }
+    expect(await send(save)).toEqual({ status: 'stale' })
+    save.generation = (await read()).prompt!.generation
+    expect(await send({ ...save, text: 'substitute' })).toEqual({ status: 'invalid' })
+    expect(await send(save)).toEqual({ status: 'answered' })
+    expect(await send(save)).toEqual({ status: 'answered' })
+    expect(await send({ ...save, action: 'dismissPlan' })).toEqual({ status: 'conflict' })
+    expect(await send({ action: 'receipt', id: save.id })).toEqual({ status: 'answered' })
+    expect(answerManaged).toHaveBeenCalledTimes(2)
+    await expect(second).resolves.toContain('Saved revision 2')
+    const saved = agents.get(draft.id)
+    expect(saved.definition).toMatchObject({ plan: { objective: 'Find release notes.' } })
+    expect(managed.state(saved).binding).toMatchObject({ ...config, approved: true, enabled: false, revision: 2 })
+    expect(await read()).not.toHaveProperty('prompt')
+    const changed = chat.call(id, 'request', { id: saved.id, revision: saved.revision, bindingVersion: token(saved),
+      action: 'revise', instructions: 'Limit results to today.' })
+    const reviewed = (await read()).prompt!.generation
+    managed.schedule(saved, token(saved), true)
+    expect(await send({ ...save, generation: reviewed, id: 'stale' })).toEqual({ status: 'stale' })
+    await expect(changed).resolves.toContain('failed')
+    expect(agents.get(draft.id)).toEqual(saved)
+  } finally {
+    compile.mockRestore()
+  }
+})
 
 it('reviews an instructions-only change to a scheduled structured agent even on a direct request', async () => {
   const draft = approve(true, { schemaVersion: 3, name: PLAN.name, instructions: '', plan: { ...emptySections(), objective: 'Read releases.' } })

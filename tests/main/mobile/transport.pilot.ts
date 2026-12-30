@@ -1,6 +1,7 @@
 import { waitUntil } from '../../processes'
 import { readFile } from 'node:fs/promises'
-import { mobileRun, targetOf } from '../../../src/main/mobile/run'
+import { managedRequests, type Pending } from '../../../src/main/managedRequests'
+import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { getRun } from '../../../src/main/store/runs'
 import { helpers } from './helpers'
 import { expect, it, onTestFinished } from 'vitest'
@@ -73,7 +74,7 @@ for (const relay of [false, true]) {
   })
 }
 
-async function pairedTransport(card?: string) {
+async function pairedTransport(card?: string, answerManaged?: MobileDeps['answerManaged']) {
   const host = await pilot()
   const children = helpers()
   onTestFinished(() => host.dispose())
@@ -83,7 +84,8 @@ async function pairedTransport(card?: string) {
   const gateway = children.start('gateway', { peer: key })
   phone.write((await gateway.read()).address)
   const target = targetOf(getRun(host.deps.db, host.runId)!)!
-  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined }, interactive: () => !!card, replyDrafts: () => !!card },
+  const handle = mobileRun({ ...host.deps, answerManaged, planReviews: () => !!answerManaged,
+    claude: { currentRequest: () => undefined }, interactive: () => !!card, replyDrafts: () => !!card },
     target, key, () => true, card)
   async function send(request: object, drop = false) {
     phone.write(JSON.stringify({ session: card ?? target.id, ...request }))
@@ -100,6 +102,27 @@ async function pairedTransport(card?: string) {
   }
   return { host, send, exited: Promise.race([phone.done, gateway.done]) }
 }
+
+it('round-trips a plan and its one-shot decision through the paired Swift client', async () => {
+  const answers: unknown[] = []
+  const { host, send } = await pairedTransport('fixture', async (...args) => { answers.push(args) })
+  host.agent.emit(host.runId, { type: 'turn.started', turnId: 'review' })
+  const draft = { id: 'digest', revision: 1, definition: { schemaVersion: 2, name: 'Digest', instructions: 'Read the notes.' } }
+  const instructions = 'Summarize the notes.'
+  managedRequests(host.deps.db).set(host.runId, {
+    expiresAt: Date.now() + 30_000, project: { folder: host.deps.home },
+    view: { id: 'review', action: 'revise', draft, config: null,
+      proposed: { ...draft, revision: 2, definition: { ...draft.definition, instructions } } },
+  } as Pending)
+  const { prompt } = await send({ action: 'read', planGeneration: '' })
+  expect(prompt).toMatchObject({ kind: 'plan', plan: { previous: draft.definition.instructions, proposed: instructions } })
+  const refresh = await send({ action: 'read', planGeneration: prompt.generation })
+  expect(refresh.prompt).toEqual({ kind: 'plan', generation: prompt.generation })
+  const save = { action: 'savePlan', id: 'save', generation: prompt.generation }
+  expect((await send(save)).status).toBe('answered')
+  expect((await send(save)).status).toBe('answered')
+  expect(answers).toEqual([[host.runId, 'review', true]])
+})
 
 it('delivers a full-length reply without draft sync over the paired Swift connection', async () => {
   const { host, send } = await pairedTransport()

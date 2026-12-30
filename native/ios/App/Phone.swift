@@ -40,6 +40,7 @@ struct Request: Codable, Sendable {
     var pendingReceipt: Bool?
     var draftRevision: String?
     var longText: Bool?
+    var planGeneration: String?
 
     var isReplyMessage: Bool { ["reply", "queue", "steer"].contains(action) }
 
@@ -64,10 +65,11 @@ struct Request: Codable, Sendable {
     }
 
     var needsAIConsent: Bool {
-        ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
+        ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "savePlan", "workAgentRun"].contains(action)
     }
 
-    var isControl: Bool { ["sessionSetting", "queue", "steer", "stop", "allowOnce", "denyRequest", "answer"].contains(action) }
+    var isPromptDecision: Bool { ["allowOnce", "denyRequest", "answer", "savePlan", "dismissPlan"].contains(action) }
+    var isControl: Bool { isPromptDecision || ["sessionSetting", "queue", "steer", "stop"].contains(action) }
 }
 
 struct MobileChoice: Codable, Sendable {
@@ -120,6 +122,13 @@ struct MobilePrompt: Codable, Sendable {
     var allow: Bool?
     var deny: Bool?
     var questions: [Question]?
+    struct Plan: Codable, Sendable {
+        let name: String
+        let revision: Int
+        let folder, settings, changes, previous, proposed: String
+        let removed: [String]
+    }
+    var plan: Plan?
 }
 
 struct MobileAttachment: Codable, Sendable {
@@ -335,7 +344,7 @@ struct HomeStack: Identifiable {
         if waiting.contains(where: { $0.priorityRequest != nil }) {
             return waiting.first { $0.priorityRequest == true }
         }
-        return waiting.first { $0.detail == "Approval" || $0.detail == "Review on Mac" }
+        return waiting.first { $0.detail == "Approval" || $0.detail == "Plan revision" || $0.detail == "Review on Mac" }
             ?? waiting.first { $0.detail == "Question" } ?? waiting.first
     }
 

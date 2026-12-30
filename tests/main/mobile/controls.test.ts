@@ -144,6 +144,48 @@ it('keeps managed-agent and start proposals on the Mac and blocks stale queue an
   expect(await h.send({ action: 'read' })).toMatchObject({ controls: { queue: true, steer: true, stop: true } })
 })
 
+it('keeps conflicting, incomplete and expired plan reviews off the phone and rejects a stale decision', async () => {
+  const h = await setup()
+  const answer = vi.fn()
+  h.deps.planReviews = () => true
+  h.deps.answerManaged = answer
+  const pending = managedRequests(h.deps.db)
+  const draft = { id: randomUUID(), revision: 1, definition: { schemaVersion: 2 as const, name: 'Digest', instructions: 'Read notes.' } }
+  const request = (instructions: string) => ({
+    expiresAt: Date.now() + 30_000, project: { folder: h.root },
+    view: { action: 'revise', id: randomUUID(), draft, config: null,
+      proposed: { ...draft, revision: 2, definition: { ...draft.definition, instructions } } },
+  } as Pending)
+  const read = () => h.send({ action: 'read', planGeneration: '' })
+  for (const text of ['Hide\u202ethis', '界'.repeat(18_000)]) {
+    pending.set(h.run.id, request(text))
+    expect(await read()).toMatchObject({ reviewOnMac: true })
+    expect(await read()).not.toHaveProperty('prompt')
+  }
+  const live = request('Summarize the notes.')
+  pending.set(h.run.id, live)
+  const page = await read()
+  if (!('prompt' in page) || !page.prompt) throw new Error('Expected a plan')
+  const save = { action: 'savePlan', id: 'plan', generation: page.prompt.generation }
+  const controller = new AbortController()
+  const concurrent = proposeStart(h.deps.db, h.run.id, { topLevel: true, provider: 'codex', model: 'fixture',
+    folder: h.root, task: 'Separate proposal' }, 30_000, controller.signal)
+  expect(await read()).not.toHaveProperty('prompt')
+  expect(await h.send(save)).toEqual({ status: 'stale' })
+  controller.abort()
+  await concurrent
+  h.deps.approvals = { forSession: (provider, sessionId) => [{
+    id: 'external', provider, sessionId, tool: 'Read', details: [], reason: null, cwd: null, always: null,
+    cut: null, expandable: false, at: '', expiresAt: '',
+  }] }
+  expect(await read()).not.toHaveProperty('prompt')
+  expect(await h.send(save)).toEqual({ status: 'stale' })
+  delete h.deps.approvals
+  live.expiresAt = Date.now() - 1
+  expect(await h.send(save)).toEqual({ status: 'stale' })
+  expect(answer).not.toHaveBeenCalled()
+})
+
 it('allows Copilot only through an opted-in Home target and stops only its exact native turn', async () => {
   const h = await setup('copilot')
   expect(targetOf(h.run)).toBeUndefined()

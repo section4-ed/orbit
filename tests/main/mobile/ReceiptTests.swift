@@ -3,10 +3,10 @@ import SwiftUI
 
 @main struct ReceiptTests {
     @MainActor static func main() async throws {
-        for action in ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"] {
+        for action in ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "savePlan", "workAgentRun"] {
             precondition(Request(action: action).needsAIConsent)
         }
-        for action in ["read", "receipt", "saveDraft", "stop", "deny", "denyRequest", "work", "workReceipt", "workTaskAdd"] {
+        for action in ["read", "receipt", "saveDraft", "stop", "deny", "denyRequest", "dismissPlan", "work", "workReceipt", "workTaskAdd"] {
             precondition(!Request(action: action).needsAIConsent)
         }
 
@@ -80,6 +80,7 @@ import SwiftUI
         try await checkFastQueue()
         try await checkPendingDelivery()
         try await checkStopWriteBoundaries()
+        try await checkPlanDecisions()
         try await checkSharedDraftCadence()
         try await checkDraftAccessChange()
         try await checkSharedDraftConflicts(file)
@@ -834,6 +835,37 @@ import SwiftUI
                     precondition(draft.hasContent)
                 }
             }
+        }
+    }
+
+    @MainActor private static func checkPlanDecisions() async throws {
+        for action in ["savePlan", "dismissPlan", "replaced"] {
+            let phone = FakePhone()
+            var page = workingPage()
+            let plan = MobilePrompt.Plan(name: "Weekly notes", revision: 2, folder: "/tmp/notes",
+                                         settings: "Stays paused", changes: "Steps", previous: "Old", proposed: "New", removed: [])
+            page.prompt = MobilePrompt(generation: "original", kind: "plan", plan: plan)
+            let device = try composerDevice(phone, page: page)
+            device.session.draft = "Keep this draft"
+            var answered = false
+            phone.handler = { request in
+                if request.action == "read" {
+                    precondition(request.planGeneration == "original")
+                    if answered { return workingPage() }
+                    if action == "replaced" {
+                        page.prompt = MobilePrompt(generation: "replacement", kind: "plan", plan: plan)
+                    } else {
+                        page.prompt = MobilePrompt(generation: "original", kind: "plan")
+                    }
+                    return page
+                }
+                precondition(request.action == action && request.generation == "original" && request.text == nil)
+                answered = true
+                return ResultPage(status: "answered")
+            }
+            await device.submit(action == "replaced" ? "savePlan" : action, shown: WriteTarget(page))
+            precondition(phone.requests.map(\.action) == (action == "replaced" ? ["read"] : ["read", action, "read"]))
+            precondition(device.session.pending == nil && device.session.draft == "Keep this draft")
         }
     }
 

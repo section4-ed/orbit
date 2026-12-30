@@ -25,7 +25,8 @@ and action type, without keeping a second copy of their contents.
 - **Plan revisions.** Read the saved definition before revising it. Supply only changed fields in
   `plan`. Each supplied list replaces that whole list. Omitted fields survive, including
   `instructions`, which holds the additional freeform text. Orbit shows all instruction revisions
-  in the composer for review, even for a direct request. Interviews and investigations
+  for review, even for a direct request. With [plan reviews enabled](mobile-controls.md), you can
+  also compare and save or dismiss an eligible revision in its iPhone conversation. Interviews and investigations
   also require review. Saving a new draft does not authorize runs.
 - **The user's words are the approval.** When the user's own composer
   message in this turn asks for the action ("pause the old check", "turn it

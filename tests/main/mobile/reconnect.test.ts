@@ -123,6 +123,19 @@ it('retains earlier Work access without implicitly expanding the saved grant', a
   expect(t.host.copilotGrant).not.toBe(original)
 })
 
+it('preserves existing draft access without granting plan changes until the Mac approves', async () => {
+  const grant = JSON.stringify({ peer: 'phone', identity: {}, target: 'home', interactive: true, work: true, extended: true, replyDrafts: true })
+  const t = await saved({ grant })
+  t.host.start()
+  await t.connect()
+  expect(t.host.replyDrafts).toBe(true)
+  expect(t.host.planReviews).toBe(false)
+  await t.host.setControls(true)
+  expect(t.host.planReviews).toBe(true)
+  await t.host.setControls(false)
+  expect(t.host.planReviews).toBe(false)
+})
+
 it('keeps unsent replies private on an older extended grant until approved', async () => {
   const grant = JSON.stringify({ peer: 'phone', identity: {}, target: 'home', interactive: true, work: true, extended: true })
   const t = await saved({ grant })

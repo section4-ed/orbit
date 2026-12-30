@@ -26,6 +26,7 @@ import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, mobileSearc
 import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
+import { proposalLabel } from './planReview'
 import { mobileTheme } from './theme'
 import { transcriptWindow } from './transcript'
 import { type CompletedThread, homeComposerFields, type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
@@ -366,7 +367,7 @@ type CompletionFor = (run: Run, mark: Pick<BoardRun, 'doneAt' | 'doneRevision'>)
 type PinVersion = readonly [string, number | undefined]
 
 function cardWire(
-  row: OutsideRow, run: Run, placement: ReturnType<typeof familyMembers>[number]['placement'],
+  deps: MobileDeps, row: OutsideRow, run: Run, placement: ReturnType<typeof familyMembers>[number]['placement'],
   { session, rootId, parentTitle, parentRef, differentFolder, label, pinned, priorityRequest, completion, pin }:
   { session: string; rootId?: string; parentTitle?: string; parentRef: string | null; differentFolder: boolean; label?: string;
     pinned: boolean; priorityRequest?: boolean; completion?: SessionCompletion; pin?: { generation: string; pinned: boolean; group?: string } },
@@ -384,7 +385,7 @@ function cardWire(
     title: boardLabel(rowTitle(row), 140),
     folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
     group: label === undefined ? undefined : boardLabel(label, 80),
-    detail: row.managedReview ? 'Review on Mac' : placement.reason ? NEEDS_YOU_LABEL[placement.reason] : '',
+    detail: row.managedReview ? proposalLabel(deps, run.id) : placement.reason ? NEEDS_YOU_LABEL[placement.reason] : '',
   }
 }
 
@@ -511,7 +512,7 @@ function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFo
               pinned: pinTarget,
               ...(key === card.key && group !== undefined ? { group } : {}),
             }
-            const wire = cardWire(row, run, placement, {
+            const wire = cardWire(deps, row, run, placement, {
               session, rootId: isRoot ? undefined : rootId, parentTitle, parentRef, differentFolder: run.folder !== root.folder,
               label, pinned, pin, completion, priorityRequest,
             })

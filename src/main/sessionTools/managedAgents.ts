@@ -67,7 +67,7 @@ function revisePlan(definition: ManagedDraft['definition'], args: Record<string,
   return { ...structured, instructions, plan: { ...structured.plan, ...plan } }
 }
 
-/** The session tool can only stage a proposal. Only the native composer has access to answer(). */
+/** The session tool can only stage a proposal. Only the user can answer through the composer or an authorized phone review. */
 export class ManagedAgentConversation {
   private readonly pending: Map<string, Pending>
   // A cancelled tool call never becomes live again. Keep only the most recent

@@ -1569,9 +1569,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       () => {
         if (!quitGuard.quitting) {
           mobile = mobileMenu({ db, displayBoard: board, supervisor, startingChoice: () => defaultAgentChoice(db, agents.current()), claude: claudeAdapter, home: homedir(), sources, folderChecks,
-            held: heldReplies, providerShown: isProviderShown, ...replies,
+            held: heldReplies, providerShown: isProviderShown, approvals, ...replies,
             boardChanged: () => broadcast({ kind: 'board' }),
             saveSessionDone: completion.save,
+            answerManaged: (id, request, accept) => managed.conversation.answer(id, request, accept),
             work: {
               managed: managed.runs, todosChanged: notifyTodos, agentGroups: snapshots.agentGroups, ensureGroups: snapshots.ensureGroups,
               assumptions: snapshots.assumptions,

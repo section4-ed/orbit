@@ -1,13 +1,16 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import type { SessionThread } from '../../src/shared/thread'
 import { createBoardProjection } from '../../src/renderer/board/boardProjection'
 import { Covered } from '../../src/renderer/state/covered'
 import { SessionSubagents } from '../../src/renderer/thread/SubagentsPanel'
 import type { NativeProject, ProjectEdit, SessionProjects } from '../../src/shared/linkedWork'
 import { sessionLink } from '../../src/shared/orbitLinks'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
-import { mockClipboard, outsideRow } from './helpers'
+import { mockClipboard, outsideRow, run } from './helpers'
 
 const link = (id: string) => sessionLink('claude', id)
 const page = (projects: SessionProjects['projects'], urls: string[] = [], more = false): SessionProjects => ({ projects, urls, more })
@@ -506,4 +509,94 @@ it('keeps drawer navigation local, loads only the requested sources and resets o
   expect(screen.getByText('No Linear project linked.')).toBeVisible()
   expect(read).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('textbox')).toHaveValue('Keep this draft')
+})
+
+it('counts each family member once across pages and opens the exact request without treating unread output as review', async () => {
+  const { View, rows, board, visit } = setup(async (_, id, offset) => id
+    ? offset ? page([], [link('second'), link('third'), link('missing')]) : page([], [link('second'), link('one')], true)
+    : page([entry(winter)]))
+  const changed = rows.map(row => {
+    if (row.id === 'one') return { ...row, managedReview: true as const }
+    if (row.id === 'two') return { ...row, lastTurn: 'failed' as const }
+    return row
+  })
+  board.updateRows('outside', changed, new Set(['one', 'two']), Date.now())
+  render(<View />)
+  const activity = within(await screen.findByRole('region', { name: 'Activity in visible project families' }))
+  expect(await activity.findByText('4 sessions · More available · Shown families')).toBeVisible()
+  fireEvent.click(activity.getByText('1 requiring attention'))
+  fireEvent.click(activity.getByRole('button', { name: /Session one Review plan/ }))
+  expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'one' })
+  fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+  expect(await activity.findByText('6 sessions · Partial · Shown families')).toBeVisible()
+  expect(activity.getByText('2 requiring attention')).toBeVisible()
+  expect(activity.getByRole('button', { name: /Session two Run failed/ })).toBeVisible()
+  expect(activity.getAllByRole('button')).toHaveLength(2)
+})
+
+async function previewThread(id: string, provider: SessionThread['provider'] = 'claude'): Promise<SessionThread> {
+  const fixture = createFixtureBridge({ runs: [run({ id, provider })] })
+  const data = await fixture.sessions.thread({ type: 'run', id })
+  return { ...data, provider, ref: { type: 'outside', id }, run: null, title: 'Preview ' + id,
+    sessionLink: sessionLink(provider, id),
+    thread: { items: [{ id: 'answer', kind: 'assistant', text: 'Evidence from ' + id, at: null }] } }
+}
+
+it.each(['claude', 'codex', 'copilot', 'gemini'] as const)('inspects a %s peer without replacing the draft or acknowledging messages', async provider => {
+  const peer = sessionLink(provider, 'second')
+  const { View, board, rows, bridge, notify, visit } = setup(async (_, id) => id ? page([], [peer]) : page([entry(winter)]))
+  const changed = rows.map(row => row.id === 'second' ? { ...row, provider, cardKey: provider + ':second' } : row)
+  board.updateRows('outside', changed, new Set(['second']), Date.now())
+  const read = vi.fn().mockResolvedValue(await previewThread('second', provider))
+  bridge.sessions.thread = read
+  const unwatch = vi.fn(async () => {})
+  bridge.sessions.unwatch = unwatch
+  const mark = vi.fn()
+  bridge.outside = { markSeen: mark } as unknown as OrbitBridge['outside']
+  render(<View />)
+  const draft = screen.getByRole('textbox', { name: 'Draft' })
+  fireEvent.change(draft, { target: { value: 'Still here' } })
+  const inspect = await screen.findByRole('button', { name: 'Inspect Session second' })
+  expect(read).not.toHaveBeenCalled()
+  fireEvent.click(inspect)
+  expect(await screen.findByText('Evidence from second')).toBeVisible()
+  const back = screen.getByRole('button', { name: 'Back' })
+  expect(back).toHaveFocus()
+  expect(visit).not.toHaveBeenCalled()
+  expect(mark).not.toHaveBeenCalled()
+  notify({ kind: 'outside', outsideIds: ['elsewhere'] })
+  notify({ kind: 'thread', key: 'outside:elsewhere' })
+  expect(read).toHaveBeenCalledTimes(1)
+  notify({ kind: 'thread', key: 'outside:second' })
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  fireEvent.click(back)
+  expect(unwatch).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'second' }, 'preview')
+  expect(inspect).toHaveFocus()
+  expect(draft).toHaveValue('Still here')
+  notify({ kind: 'thread', key: 'outside:second' })
+  expect(read).toHaveBeenCalledTimes(2)
+  fireEvent.click(inspect)
+  fireEvent.click(await screen.findByRole('button', { name: 'Open in conversation' }))
+  expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'second' })
+})
+
+it('retires an outstanding preview when the user returns or a thread moves', async () => {
+  const { View, bridge, notify } = setup(async (_, id) => id ? page([], [link('second'), link('third')]) : page([entry(winter)]))
+  const late = deferred<SessionThread>()
+  const first = await previewThread('second')
+  const second = await previewThread('third')
+  const read = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce(second)
+  bridge.sessions.thread = read
+  render(<View />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect Session second' }))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect Session third' }))
+  await screen.findByText('Evidence from third')
+  await act(async () => late.resolve(first))
+  expect(screen.queryByText('Evidence from second')).toBeNull()
+  notify({ kind: 'thread', key: 'outside:third', movedTo: { type: 'run', id: 'new' } })
+  expect(screen.queryByText('Evidence from third')).toBeNull()
+  expect(screen.getByText(/no longer available/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Open in conversation' })).toBeNull()
 })

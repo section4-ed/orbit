@@ -49,6 +49,7 @@ const SIDE = 'side:'
 /** A side session as a panel row: its status, name, age and, while its turn runs, its latest step; marked as a side session. */
 const sideRow = ({ row, placement }: SessionFamily['children'][number]): PanelRow => ({
   ...sessionRow(row, placement),
+  look: sideLook(placement),
   id: SIDE + row.id,
   mark: SIDE_MARK,
 })

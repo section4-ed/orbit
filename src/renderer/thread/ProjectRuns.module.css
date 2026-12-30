@@ -1,0 +1,42 @@
+.runs {
+  display: grid;
+  gap: var(--gap-sm);
+  padding: var(--padding-md);
+  border-block-start: var(--border-width-thin) solid var(--border-primary);
+  overflow-wrap: anywhere;
+}
+
+.header,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-xs);
+}
+
+.header {
+  justify-content: space-between;
+}
+
+.agent {
+  display: grid;
+  justify-items: start;
+  gap: var(--gap-xs);
+  border-block-start: var(--border-width-thin) solid var(--border-primary);
+  padding-block-start: var(--padding-xs);
+}
+
+.attempts,
+.requests {
+  display: grid;
+  gap: var(--gap-sm);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.requests {
+  padding-inline-start: var(--padding-sm);
+  border-inline-start: var(--border-width-thin) solid var(--border-primary);
+}

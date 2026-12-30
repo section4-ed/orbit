@@ -728,6 +728,10 @@ describe('registerIpc before the launch check finishes', () => {
     try {
       const applied = watched(archive())
       await vi.waitFor(async () => expect(await request()).not.toBeNull())
+      await call('orbit:sessions:reply', { type: 'run', id: run.id }, 'Yes', [], undefined, false, undefined, undefined, 'preview')
+      expect(userSaid('Yes')).toBe(true)
+      expect(applied.state).toBe('pending')
+      await expect(request()).resolves.not.toBeNull()
       await call('orbit:sessions:reply', { type: 'run', id: run.id }, 'yes, but keep it for now')
       expect(applied.state).toBe('pending')
       await expect(request()).resolves.not.toBeNull()
@@ -2945,7 +2949,7 @@ describe('session channels', () => {
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, watches })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
-    return { call, claude, codex, watches }
+    return { call, claude, codex, watches, sup }
   }
 
   it('rejects a pending link to either end of a retired session ID at write time', async () => {
@@ -3058,6 +3062,43 @@ describe('session channels', () => {
     expect(await call('orbit:sessions:reply', { type: 'run', id: run.id }, 'More')).toEqual({ type: 'run', id: run.id })
     await expect(call('orbit:sessions:reply', { type: 'run', id: run.id }, 7)).rejects.toThrow(EMPTY_MESSAGE)
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
+  })
+
+  it('keeps preview deltas separate and stops only the exact inspected turn', async () => {
+    const { call, watches, sup } = setup()
+    const { setNativeRef } = await import('../../src/main/store/runs')
+    const main = (await call('orbit:sessions:start', VALID(root))) as { id: string }
+    const other = (await call('orbit:sessions:start', VALID(root))) as { id: string }
+    setNativeRef(db, other.id, 'example-native')
+    const ref = { type: 'run', id: main.id }
+    const target = { type: 'run', id: other.id }
+    const ordinary = vi.spyOn(sup, 'interrupt')
+    const active = vi.spyOn(sup, 'currentStopTurn').mockReturnValue('turn-1')
+    const guarded = vi.spyOn(sup, 'interruptCurrentTurn').mockResolvedValue(true)
+    const read = (preview: boolean, base: number | null) =>
+      call('orbit:sessions:thread', preview ? target : ref, { preview }, base) as Promise<ThreadUpdate>
+    const first = await read(false, null)
+    const inspected = await read(true, null)
+    expect(inspected.data.previewStopTurn).toBe('turn-1')
+    expect(first.data.previewStopTurn).toBeUndefined()
+    const next = await read(false, first.revision)
+    expect(next).toHaveProperty('base', first.revision)
+    const nextPreview = await read(true, inspected.revision)
+    expect(nextPreview).toHaveProperty('base', inspected.revision)
+    await call('orbit:sessions:unwatch', target, 'preview')
+    expect(watches.unwatch).not.toHaveBeenCalled()
+    expect(await read(false, next.revision)).toHaveProperty('base', next.revision)
+    expect(await read(true, nextPreview.revision)).not.toHaveProperty('base')
+    const stop = () => call('orbit:runs:interrupt', other.id, { nativeRef: 'example-native', turnId: 'turn-1' })
+    active.mockReturnValue('turn-2')
+    await expect(stop()).rejects.toThrow('The turn changed')
+    expect(guarded).not.toHaveBeenCalled()
+    active.mockReturnValue('turn-1')
+    await stop()
+    expect(guarded).toHaveBeenCalledExactlyOnceWith(other.id, 'turn-1', expect.any(Function))
+    active.mockReturnValue('turn-3')
+    expect(guarded.mock.calls[0]![2]()).toBe(false)
+    expect(ordinary).not.toHaveBeenCalled()
   })
 
   it('keeps live thread revisions per window, resets on unwatch and leaves standalone reads intact', async () => {

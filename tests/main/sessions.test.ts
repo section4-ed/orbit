@@ -964,9 +964,12 @@ describe('sessionThread', () => {
   it('names the folders macOS kept a run Orbit drives from, and none for a session Orbit only observes', async () => {
     const blockedRecord = (ref: string) =>
       writeFileSync(recordOf(ref), [...THREAD.items, { outputs: ['ls: ~/Documents: Operation not permitted'] }].map((i) => JSON.stringify(i)).join('\n') + '\n')
-    deps.folderChecks = answering(async () => true)
+    const check = vi.fn(async () => true)
+    deps.folderChecks = answering(check)
     const run = await startSession(deps, valid())
     blockedRecord(run.nativeRef!)
+    expect((await sessionThread(deps, { type: 'run', id: run.id }, { preview: true })).blockedFolders).toEqual(['~/Documents'])
+    expect(check).not.toHaveBeenCalled()
     expect((await sessionThread(deps, { type: 'run', id: run.id })).blockedFolders).toEqual(['~/Documents'])
     // Its own app ran it: that app was blocked, not Orbit.
     const ref = '00000000-0000-4000-8000-0000000000b7'
@@ -996,6 +999,19 @@ describe('sessionThread', () => {
     }
     // Orbit lists ~/Documents itself: it holds the grant, so the refusal was the sandbox's.
     expect(await thread(true)).not.toHaveProperty('blockedFolders')
+    const documents = join(root, 'Documents')
+    const preview = () => sessionThread(deps, { type: 'run', id: run.id }, { preview: true })
+    const probe = vi.fn(async () => { throw Object.assign(new Error('Denied'), { code: 'EPERM' }) })
+    deps.folderChecks = macOSBlocks(probe)
+    setBackgroundAccess(path => path !== documents)
+    expect((await preview()).blockedFolders).toEqual(['~/Documents'])
+    setBackgroundAccess(() => true)
+    expect(await preview()).not.toHaveProperty('blockedFolders')
+    expect(probe).not.toHaveBeenCalled()
+    // A new macOS refusal takes precedence over a grant saved before restart.
+    await deps.folderChecks.blocks(documents)
+    expect((await preview()).blockedFolders).toEqual(['~/Documents'])
+    expect(probe).toHaveBeenCalledTimes(1)
     // macOS keeps Orbit out: that one Chad can allow.
     expect((await thread(false)).blockedFolders).toEqual(['~/Documents'])
     // The check is of the guarded root, under the sessions' home.

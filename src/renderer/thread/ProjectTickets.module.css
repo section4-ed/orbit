@@ -1,0 +1,32 @@
+.filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-sm);
+}
+
+.filters select {
+  min-width: 0;
+  height: var(--size-height-standard-sm);
+  padding-inline: var(--padding-sm);
+  border: var(--border-width-thin) solid var(--border-input-controls-primary-enabled);
+  border-radius: var(--border-radius-xs);
+  color: var(--fg-primary);
+  background: var(--bg-base);
+  font: inherit;
+  font-size: var(--type-body-xs-size);
+  cursor: pointer;
+}
+
+.filters select:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+}
+
+.counts {
+  display: grid;
+  gap: var(--gap-xs);
+}
+
+.coverage {
+  max-inline-size: 12ch;
+  text-align: end;
+}

@@ -1,7 +1,7 @@
-import { HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
-import { ChevronRight, MessageSquare } from 'lucide-react'
+import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
+import { ChevronRight, Eye, MessageSquare } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import type { StatusKind } from '../../shared/types'
+import type { OutsideRow, StatusKind } from '../../shared/types'
 import { formatAgo } from '../../shared/status'
 import { StatusIcon } from '../board/status'
 import sideStyles from '../board/sideSessions.module.css'
@@ -21,6 +21,8 @@ export interface PanelRow {
   /** Show only a status icon in a project, keeping the kind available to assistive technology. */
   kindLabel?: string
   sourceLabel?: string
+  session?: OutsideRow
+  attention?: string
 }
 
 /** A group of rows under a heading; a folded one shows only its heading until opened. */
@@ -91,7 +93,10 @@ export function Group({
   openId,
   now,
   onOpen,
-}: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & { group: PanelGroup }) {
+  onInspect,
+}: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & {
+  group: PanelGroup; onInspect?(row: OutsideRow, trigger: HTMLButtonElement): void
+}) {
   // Reveal a newly selected search result, while allowing a deliberate collapse
   // even when the current session is in this group.
   const [fold, setFold] = useState({ expanded: !group.folded, collapsedFor: null as string | null })
@@ -116,7 +121,8 @@ export function Group({
       {open && (
         <ul className={styles.rows}>
           {group.rows.map((r) => (
-            <Row key={r.id} row={r} open={r.id === openId} now={now} onOpen={onOpen} />
+            <Row key={r.id} row={r} open={r.id === openId} now={now} onOpen={onOpen}
+              onInspect={r.session && onInspect ? trigger => onInspect(r.session!, trigger) : undefined} />
           ))}
         </ul>
       )}
@@ -124,10 +130,12 @@ export function Group({
   )
 }
 
-export function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
+export function Row({ row, open, now, onOpen, onInspect }: {
+  row: PanelRow; open: boolean; onInspect?(trigger: HTMLButtonElement): void
+} & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
   const subtitle = row.mark || !row.sourceLabel ? row.latestLine : [row.sourceLabel, row.latestLine].filter(Boolean).join(' · ')
   return (
-    <li className={styles.thread}>
+    <li className={styles.thread} data-inspectable={onInspect ? true : undefined}>
       <button type="button" className={styles.row} title={row.kindLabel ? row.title + " · " + row.kindLabel : row.title} aria-current={open || undefined} onClick={() => onOpen(row.id)}>
         <span className={styles.rowIcon}>
           <StatusIcon status={row.look} />
@@ -152,6 +160,9 @@ export function Row({ row, open, now, onOpen }: { row: PanelRow; open: boolean }
           )}
         </span>
       </button>
+      {onInspect && <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Eye />}
+        title="Inspect session" aria-label={'Inspect ' + row.title} data-inspect-id={row.id}
+        onClick={event => onInspect(event.currentTarget)} />}
     </li>
   )
 }

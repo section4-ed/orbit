@@ -35,13 +35,32 @@ together and shows the provider and current step when available. Context shows t
 session’s folder and the family’s sites and artifacts. Drag the drawer’s left edge or focus it
 and use the arrow keys to resize. Double-click the edge or press Enter to reset the saved width.
 
+**Sessions** counts each session once in the families shown, including folded rows. **More available**
+means another page can load. **Partial** means some links couldn't be resolved. Expand the attention
+count to jump to a session with a request, plan review or failure. Unread output alone never requests review.
+
+Use **Inspect** beside a session in Sessions or Tickets to read it alongside your draft. **Back** returns
+to the list. **Open in conversation** switches to the full session. Where supported, the preview lets
+you reply or answer an open request. Check the recipient first. Each preview has its own draft.
+Stop requires confirmation and a provider that can identify the exact running turn. For Claude,
+use the full conversation to stop. Use the main conversation for its own controls, managed proposals
+and any access checks. Typing a reply in a preview never approves a managed proposal.
+
+In **Context**, saved project links and their sources are separate from the current family's outputs.
+Linked agents can show instructions and schedules. A visible link says nothing about an agent's
+access to a file. Expand **Managed workflows** to check recorded attempts for linked sessions,
+including retries. Use **Needs You** to check outstanding requests and **Saved dependencies**
+to see the current configuration. A saved trigger doesn't establish which event started an attempt.
+A completed turn alone doesn't establish a workflow result or a human decision.
+
 Claude, Codex, Gemini and Copilot sessions can all browse **Tickets** through that connection. The
 heading shows which provider reads Linear. Each session retains its own restrictions, model and
 permissions. The project link and local sessions still work if the connection is unavailable.
 Use **Refresh tickets** for changes in Linear. Unlinking clears the saved reader. A refusal remains
 in effect for the verified account and project across restarts.
 
-Expand a ticket to see the session that created it and any sessions started here. A mention alone
+Filter tickets by state or session coverage. The counts refer to loaded tickets. An unavailable
+linked session still counts as linked. Expand a ticket to see the session that created it and any sessions started here. A mention alone
 doesn't count. **Unlinked** means no matching session is visible on this Mac. Choose **Start session**
 to edit a new draft. Send it to associate the new session and join this Orbit project when its
 provider assigns a session address. Cancel to return to your reply without starting work.

@@ -206,10 +206,10 @@ export const tailSeen = (place: LeftOff | null, tail: ThreadItem | null | undefi
 
 /** The refresh loop serializes reads, but React may not have committed the previous one yet. Advance the
  * revision together with its rows here, independently of rendering and the separate live shell updates. */
-function threadReader(sessions: OrbitBridge['sessions'], ref: SessionRef) {
+export function threadReader(sessions: OrbitBridge['sessions'], ref: SessionRef) {
   let base: number | null = null
   let previous: ThreadItem[] | undefined
-  return async (options?: { opened?: boolean }): Promise<SessionThread> => {
+  return async (options?: { opened?: boolean; preview?: boolean }): Promise<SessionThread> => {
     const update = await sessions.threadUpdate?.(ref, base, options)
     if (update && 'base' in update && update.base === base && previous) {
       previous = applyThreadChanges(previous, update.changes)
@@ -218,7 +218,7 @@ function threadReader(sessions: OrbitBridge['sessions'], ref: SessionRef) {
     }
     // A reset or a full-only bridge still reuses unchanged objects. Never repeat a guarded folder check.
     const full = update && !('base' in update) ? update : null
-    const data = full ? full.data : await sessions.thread(ref, update ? undefined : options)
+    const data = full ? full.data : await sessions.thread(ref, update && !options?.preview ? undefined : options)
     base = full?.revision ?? null
     if (!previous || !data.thread) {
       previous = data.thread?.items

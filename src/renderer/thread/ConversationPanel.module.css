@@ -374,15 +374,48 @@ button.heading:hover {
   flex: 1;
 }
 
-.source {
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-sm);
-  padding: var(--padding-lg);
-  overflow-wrap: anywhere;
-  border-bottom: var(--border-width-thin) solid var(--border-primary);
-}
-
 .ticketList {
   composes: scroll others;
+}
+
+.thread[data-inspectable] {
+  flex-direction: row;
+  align-items: center;
+}
+
+.thread[data-inspectable] > .row {
+  min-width: 0;
+  flex: 1;
+}
+
+.activity {
+  position: relative;
+  padding: var(--padding-sm) var(--padding-lg);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  overflow-y: auto;
+  max-height: 30%;
+  flex: none;
+}
+
+.activity summary {
+  cursor: pointer;
+  color: var(--status-needs-you);
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  padding-block: var(--padding-xs);
+}
+
+.activity details[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.activity button:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.history > summary {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  padding: var(--padding-md);
+  cursor: pointer;
 }

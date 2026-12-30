@@ -13,7 +13,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
 import { RUN_TITLE_LENGTH, appendEvent, createRun, getRun, lastEventSeq, listBoardRuns, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
-import { sessionProjects } from '../../src/main/store/workTopics'
+import { workTopics } from '../../src/main/store/workTopics'
 import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { sessionLink } from '../../src/shared/orbitLinks'
@@ -109,8 +109,9 @@ describe('HousekeeperJobs', () => {
     const url = sessionLink('claude', current.nativeRef!)
     finishTurn(run.id, 'Updated the Trail Map Editor for Winter Audit.')
     await jobs.idle()
-    const [project] = sessionProjects(db, url).projects
-    expect(project).toMatchObject({ name: 'Winter Audit', context: ['Trail Map', 'Editor'] })
+    const project = workTopics(db, url, [], 0).topics.find(topic => topic.kind === 'project')
+    expect(project).toMatchObject({ name: 'Winter Audit' })
+    expect(workTopics(db, url, [project!.id], 0).topics.map(topic => topic.name).sort()).toEqual(['Editor', 'Trail Map'])
     expect(projectsChanged).toHaveBeenCalledExactlyOnceWith({ kind: 'sessionProjects', url, projectIds: [project!.id] })
     expect(jobBroadcasts()).toBe(0)
     expect(hk.calls.map(call => call.task)).toEqual(['waiting'])

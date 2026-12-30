@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { HIDDEN_KEY, parseHidden } from '../../shared/agents'
-import { topicKinds, type SessionProjects, type TopicKind, type WorkRelation, type WorkTopics } from '../../shared/linkedWork'
+import { topicKinds, type TopicKind, type WorkRelation, type WorkTopics } from '../../shared/linkedWork'
 import { orbitUrl, parseOrbitTarget, parseOrbitUrl, sessionLink } from '../../shared/orbitLinks'
-import { PROVIDERS, type ChangeEvent } from '../../shared/types'
+import type { ChangeEvent } from '../../shared/types'
 import { folderIdentity } from '../automation/sources'
 import { normalizeTopic, type Contribution } from '../housekeeping/contributions'
 import type { Continuity } from '../housekeeping/continuity'
@@ -164,54 +164,6 @@ const PAGE_SIZE = 20
 const sessionProjectEvidence = `FROM runs r CROSS JOIN work_evidence e ON e.run_id = r.id
   ${scopedTopic}
   WHERE r.provider = ? AND r.native_ref = ? AND ${visible} AND t.kind = 'project'`
-
-// Use the same contribution for both labels, even if the session discussed
-// other areas or projects in its other turns.
-const projectContext = (kind: 'product' | 'area') => `(
-  SELECT t.name FROM work_evidence a JOIN work_topics t ON t.id = a.topic AND t.directory = p.directory
-  WHERE a.run_id = p.run_id AND a.seq = p.seq AND a.part = p.part AND t.kind = '${kind}'
-    AND ${allowed('a.topic')}
-)`
-
-export function sessionProjects(db: DatabaseSync, url: string, projectId?: string, offset = 0): SessionProjects {
-  const session = typeof url === 'string' && parseOrbitUrl(url)
-  if (!session || sessionLink(session.provider, session.ref) !== url ||
-      (projectId !== undefined && (typeof projectId !== 'string' || projectId.length !== 36)) ||
-      !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid session projects request')
-  const { provider, ref } = session
-  const hidden = parseHidden(getSetting(db, HIDDEN_KEY))
-  const empty: SessionProjects = { projects: [], urls: [], more: false }
-  if (hidden.some(p => p === provider)) return empty
-  if (projectId === undefined) {
-    const rows = stmt(db, `WITH projects AS (
-        SELECT t.id, t.name, t.directory, e.run_id, e.seq, e.part, e.id AS evidence,
-          row_number() OVER (PARTITION BY t.id ORDER BY e.id DESC) AS occurrence
-        ${sessionProjectEvidence} AND ${allowed('e.topic')}
-      )
-      SELECT p.id, p.name, ${projectContext('product')} AS product, ${projectContext('area')} AS area
-      FROM projects p CROSS JOIN runs r ON r.id = p.run_id WHERE p.occurrence = 1
-      ORDER BY p.evidence DESC`).all(provider, ref) as { id: string; name: string; product: string | null; area: string | null }[]
-    return { ...empty, projects: rows.map(({ id, name, product, area }) => ({
-      id, name, context: [product, area].filter(label => label !== null),
-    })) }
-  }
-  if (!stmt(db, `SELECT 1 ${sessionProjectEvidence} AND ${allowed('e.topic')} AND e.topic = ? LIMIT 1`)
-    .get(provider, ref, projectId)) return empty
-
-  // Page indexed project postings directly. The topic ID already includes the
-  // scoped directory and product, and peers need no facet expansion.
-  const shown = PROVIDERS.filter(p => !hidden.some(hiddenProvider => hiddenProvider === p))
-  const peers = stmt(db, `SELECT DISTINCT ${address} AS url
-    FROM work_evidence e INDEXED BY idx_work_topic
-    CROSS JOIN runs r ON r.id = e.run_id
-    ${scopedTopic}
-    WHERE ${topicMatch} AND ${address} <> ? AND r.provider IN (${shown.map(() => '?').join(',')})
-      AND length(r.native_ref) BETWEEN 1 AND 128 AND r.native_ref NOT GLOB '*[^A-Za-z0-9_-]*'
-      AND instr(r.native_ref, char(0)) = 0
-    ORDER BY e.id DESC LIMIT ? OFFSET ?`)
-    .all(projectId, url, ...shown, PAGE_SIZE + 1, offset) as { url: string }[]
-  return { ...empty, urls: peers.slice(0, PAGE_SIZE).map(peer => peer.url), more: peers.length > PAGE_SIZE }
-}
 
 export function workTopics(db: DatabaseSync, url: string, path: string[], offset: number,
   sites: () => WorkRelation[] = () => []): WorkTopics {

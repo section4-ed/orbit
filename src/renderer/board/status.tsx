@@ -1,7 +1,7 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
 import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
-import type { MouseEventHandler, ReactNode, Ref } from 'react'
+import type { HTMLAttributes, MouseEventHandler, ReactNode, Ref } from 'react'
 import { rowTitle, type BoardColumn, type Placement } from '../../shared/outside'
 import type { OutsideApprovalResult } from '../../shared/outsideApproval'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
@@ -242,6 +242,7 @@ export function ColumnHead({
   note,
   expanded,
   onToggle,
+  dragHandle,
   action,
   className,
 }: {
@@ -252,6 +253,7 @@ export function ColumnHead({
   note?: string
   expanded?: boolean
   onToggle?(): void
+  dragHandle?: HTMLAttributes<HTMLElement> | undefined
   action?: ReactNode
   className?: string
 }) {
@@ -278,7 +280,7 @@ export function ColumnHead({
       {body}
     </button>
   ) : (
-    <div className={cls}>
+    <div {...dragHandle} className={cls}>
       {body}
       {action && <span className={styles.headAction}>{action}</span>}
     </div>

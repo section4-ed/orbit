@@ -5,6 +5,8 @@ import { deferred } from '../deferred'
 import { dt, outsideRow } from './helpers'
 import type { RunningJob } from '../../src/renderer/agents/running'
 import { Scorecard } from '../../src/renderer/agents/Scorecard'
+import * as agentGroups from '../../src/renderer/agents/AgentGroups'
+import { storageKey } from '../../src/renderer/agents/groupStorage'
 import { Agents } from '../../src/renderer/agents/Agents'
 import * as weekly from '../../src/renderer/agents/weekly'
 import { summarize } from '../../src/renderer/agents/weekly'
@@ -665,6 +667,48 @@ it.each(['loading', 'unavailable'])('keeps a named group as the drop target whil
   standing.problems = []
   await emit({ kind: 'portable' })
   expect(within(region('Reports')).getAllByRole('listitem')).toHaveLength(3)
+})
+
+it('Saves team order once per move without rereading providers', async () => {
+  const product = { id: 'p', label: 'Product', keepEmpty: true, members: ['a'] }
+  const hidden = { id: 'h', label: 'Hidden', members: ['missing', 'archived'] }
+  const ops = { id: 'o', label: 'Operations', keepEmpty: true, members: [external.key] }
+  const design = { id: 'd', label: 'Design', keepEmpty: true, members: [] }
+  const renders = vi.spyOn(agentGroups, 'AgentItem')
+  localStorage.setItem(storageKey, JSON.stringify([product, hidden, ops, design]))
+  const { list } = mount()
+  await screen.findByText('Reviewer')
+  const header = (name: string) => within(region(name)).getByRole('heading').closest('[draggable="true"]') as HTMLElement
+  const labels = () => screen.getAllByRole('region').map(node => node.getAttribute('aria-label'))
+  renders.mockClear()
+  const save = vi.spyOn(localStorage, 'setItem')
+  try {
+    expect(header('Product')).toHaveAttribute('draggable', 'true')
+    await drag(header('Product'), region('Product'))
+    const dataTransfer = dt()
+    fireEvent.dragStart(header('Product'), { dataTransfer })
+    fireEvent.dragOver(region('Design'), { dataTransfer })
+    fireEvent.dragEnd(header('Product'), { dataTransfer })
+    expect(save).not.toHaveBeenCalled()
+    await drag(header('Product'), region('Design'))
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenLastCalledWith(storageKey, JSON.stringify([ops, hidden, design, product]))
+    expect(renders).not.toHaveBeenCalled()
+    expect(labels()).toEqual(['Operations', 'Design', 'Product'])
+    fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+    expect(labels()).toEqual(['Operations', 'Design', 'Product'])
+    expect(renders).toHaveBeenCalled()
+    await drag(header('Product'), card('Brief'))
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith(storageKey, JSON.stringify([product, hidden, ops, design]))
+    expect(region('Product')).toContainElement(card('Reviewer'))
+    expect(region('Operations')).toContainElement(card('Brief'))
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally {
+    renders.mockRestore()
+    save.mockRestore()
+  }
 })
 
 it('Creates and reorganizes teams without rereading providers', async () => {

@@ -8,6 +8,7 @@ import { ColumnHead, ColumnIcon } from '../board/status'
 import board from '../board/Board.module.css'
 import { GroupSection } from '../grouping/GroupSection'
 import { defaultGroupLabel, onCard, useGroupDrag } from '../grouping/useGroupDrag'
+import { useDragDrop } from '../state/useDragDrop'
 import { useAction } from '../state/useAction'
 import { sectionOrder, groups, type Group } from './overview'
 import type { Summary } from './weekly'
@@ -20,39 +21,45 @@ import styles from './Agents.module.css'
 const agentKey = (row: Summary) => row.id
 
 function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading: boolean) {
+  // Moving a branch changes display order only. Keep the roster and row actions
+  // stable, and apply later edits to the latest saved order.
   const [layout, setLayout] = useState(loadAgentGroups)
+  const [roster, setRoster] = useState(layout)
+  const latest = useRef(layout)
   const [naming, setNaming] = useState<string | null>(null)
   const { run, error } = useAction()
   const actions = useMemo(() => {
     const membership = new Map<string, string>()
     // Only a complete local draft list can establish an archive. Standing keys
     // (source:id) can disappear even on a successful read while the cloud list loads.
-    if (layout.length) {
+    if (roster.length) {
       const incomplete = loading || (problems.length > 0 && !unreadableIds)
       const local = new Set(drafts.map(d => d.id))
       for (const id of unreadableIds ?? []) local.add(id)
-      for (const group of layout) {
+      for (const group of roster) {
         const members = group.members.filter(id => incomplete || id.includes(':') || local.has(id))
         if (group.keepEmpty === true || members.length >= 2) for (const id of members) membership.set(id, group.id)
       }
     }
-    function save(next: AgentGroup[]) {
+    function save(next: AgentGroup[], orderOnly = false) {
       const json = JSON.stringify(next)
       try { localStorage.setItem(storageKey, json) }
       catch { throw new Error('Could not save agent groups on this device.') }
       void window.orbit?.mobile?.updateWork?.('groups', json)
+      latest.current = next
       setLayout(next)
+      if (!orderOnly) setRoster(next)
     }
     function without(ids: string[]) {
       const removed = new Set(ids)
-      return layout.map(g => ({ ...g, members: g.members.filter(m => !removed.has(m)) }))
+      return latest.current.map(g => ({ ...g, members: g.members.filter(m => !removed.has(m)) }))
         .filter(g => g.keepEmpty === true || g.members.length >= 2)
     }
     async function move(row: Summary, to: string | null) {
       save(without([row.id]).map(g => g.id === to ? { ...g, members: [...g.members, row.id] } : g))
     }
     return {
-      membership, move,
+      membership, move, reorder: (next: AgentGroup[]) => save(next, true),
       // Explicit teams can be prepared before the first agent joins. Quick drag pairs
       // retain their existing lifetime, including cleanup after an archive.
       add: async (team: AgentGroup | undefined, label: string, members: string[]) => {
@@ -67,11 +74,11 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
         setNaming(id)
       },
       onNamed: () => setNaming(null),
-      onRename: async (id: string, label: string) => save(layout.map(g => g.id === id ? { ...g, label: checkGroupLabel(label) } : g)),
-      onDissolve: async (id: string) => save(layout.filter(g => g.id !== id)),
+      onRename: async (id: string, label: string) => save(latest.current.map(g => g.id === id ? { ...g, label: checkGroupLabel(label) } : g)),
+      onDissolve: async (id: string) => save(latest.current.filter(g => g.id !== id)),
       leave: (row: Summary) => void run(() => move(row, null)),
     }
-  }, [layout, run, drafts, unreadableIds, problems, loading])
+  }, [roster, run, drafts, unreadableIds, problems, loading])
   const drag = useGroupDrag<Summary>({
     type: 'application/x-orbit-agent', key: agentKey, run,
     groupOf: row => actions.membership.get(row.id) ?? null, refusesSection: onCard,
@@ -81,7 +88,7 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
   const source = drag.source
   const target = drag.dragging ? drag.item : undefined
   const items = useMemo(() => ({ source, target, membership: actions.membership, leave: actions.leave }), [source, target, actions])
-  return { layout, drag, naming, error, items, ...actions }
+  return { layout, roster, drag, run, naming, error, items, ...actions }
 }
 
 const Grouping = createContext<ReturnType<typeof useAgentGroups>['items'] | null>(null)
@@ -139,7 +146,7 @@ export function AgentSections({ cards, list, loading, focus }: {
   cards: OverviewCards; list: DraftList; loading: boolean; focus?: LandOn | null
 }) {
   const grouping = useAgentGroups(list, loading)
-  const { layout, membership, drag, naming, onNamed, onRename, onDissolve, error } = grouping
+  const { layout, roster, membership, drag, naming, onNamed, onRename, onDissolve, error } = grouping
   const [editing, edit] = useState<AgentGroup | 'new' | null>(null)
   const opener = useRef<HTMLButtonElement>(null)
   const addButton = useRef<HTMLButtonElement | null>(null)
@@ -159,13 +166,29 @@ export function AgentSections({ cards, list, loading, focus }: {
     if (reveal) expand(reveal)
   }, [focus, reveal])
   const { teams, sections, agents, available } = useMemo(
-    () => partition(cards, layout, membership, filter), [cards, layout, membership, filter])
-  const visible = layout.filter(team => team.keepEmpty === true || teams.get(team.id)!.total)
+    () => partition(cards, roster, membership, filter), [cards, roster, membership, filter])
+  const isVisible = (team: AgentGroup) => team.keepEmpty === true || teams.get(team.id)!.total
+  const visible = layout.filter(isVisible)
+  const order = useDragDrop<AgentGroup, AgentGroup>({
+    type: 'application/x-orbit-agent-team', targetId: team => team.id, run: grouping.run,
+    actionFor: (from, to) => from === to ? null : async () => {
+      const start = visible.indexOf(from)
+      if (start < 0) return
+      const next = visible.slice()
+      next.splice(start, 1)
+      next.splice(visible.indexOf(to), 0, from)
+      // Leave hidden quick groups in their saved slots.
+      let index = 0
+      grouping.reorder(layout.map(team => isVisible(team) ? next[index++]! : team))
+    },
+  })
   const branches = visible.map(team => {
     const { items, total, waiting } = teams.get(team.id)!
     const closed = reveal !== team.id && folded.has(team.id)
     return <GroupSection key={team.id} group={team} linkKey={`agent:${team.id}`} count={items.length}
-      className={chart.branch} headingClassName={chart.head} drop={drag.group(team)}
+      className={chart.branch} headingClassName={chart.head}
+      dragHandle={visible.length > 1 ? order.source(team, team.id) : undefined}
+      drop={order.dragging ? order.target(team) : drag.group(team)}
       naming={naming === team.id} onNamed={onNamed} onRename={onRename} onDissolve={onDissolve}
       actions={<>
         {closed && waiting > 0 && <span className={chart.waiting} title={`${waiting} need attention`}><ColumnIcon column="needs_you" />{waiting}</span>}

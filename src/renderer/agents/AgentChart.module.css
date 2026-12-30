@@ -93,6 +93,7 @@
   border-radius: var(--border-radius-sm);
   gap: var(--gap-md);
 }
+.head[draggable=true] { cursor: grab; }
 .head h2 { min-width: 0; }
 .head h2 button { overflow-wrap: anywhere; }
 .head h2 > div { max-width: 100%; }

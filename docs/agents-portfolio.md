@@ -10,6 +10,9 @@ unassigned agents to include. You can start with an empty team. Click a team nam
 Use **Add agents** or drag an agent to a team. Collapse a team with its chevron. Select **Needs you**
 or **Running** to filter across teams, then select the same filter again to clear it.
 
+Drag a team header onto another team to take its place. Teams in between shift by one spot.
+Orbit remembers the order on this Mac and fills each row from left to right as the window changes size.
+
 **Needs you** shows drafts and revisions to review, failed or interrupted attempts, and sessions
 waiting for a response. **Running** includes active work and background jobs. Personal assistants
 such as the ChatGPT dot stay in **Personal Assistants**. **Ran this week** and **Idle** show recent

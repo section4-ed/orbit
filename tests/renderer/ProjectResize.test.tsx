@@ -19,7 +19,7 @@ function fixture(open = true) {
   return (
     <div data-panel="open" data-testid="outer-layout">
       <div data-panel={open ? 'open' : 'closed'} data-testid="session-layout" style={{ '--composer-measure': '800px' } as CSSProperties}>
-        {open ? <aside aria-label="Project sessions"><ProjectResize /></aside> : <button>Show project</button>}
+        {open ? <aside id="drawer" aria-label="Project sessions"><ProjectResize drawerId="drawer" /></aside> : <button>Show project</button>}
       </div>
     </div>
   )

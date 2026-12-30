@@ -39,13 +39,15 @@ interface Followed {
  * own resolved cwd, named as it names project folders, claudeTranscriptFile; it moves a session's transcript into the
  * project folder of a worktree it entered), else wherever claudeTranscriptPath finds it.
  */
-export async function transcriptOf(session: FollowedSession, projectsDir: string): Promise<string | null> {
+export async function transcriptOf(session: FollowedSession, projectsDir: string, signal?: AbortSignal): Promise<string | null> {
   if (!SESSION_ID_RE.test(session.nativeRef)) return null
   for (const folder of new Set([session.workFolder ?? session.folder, session.folder])) {
+    signal?.throwIfAborted()
     const path = claudeTranscriptFile(projectsDir, folder, session.nativeRef)
     if (await exists(path)) return path
   }
-  return claudeTranscriptPath(session.nativeRef)
+  signal?.throwIfAborted()
+  return claudeTranscriptPath(session.nativeRef, process.env, signal)
 }
 
 /**
@@ -54,10 +56,12 @@ export async function transcriptOf(session: FollowedSession, projectsDir: string
  * is no longer followed (GIT_ACTIVE_MS), missing while background work may not read Claude's projects folder, and stale
  * for one that moved meanwhile. Null when its transcript is not found or names no folder.
  */
-export async function readWorkFolder(nativeRef: string, folder: string, workFolder: string | null): Promise<string | null> {
-  const path = await transcriptOf({ nativeRef, folder, workFolder, activity: 0 }, claudeProjectsDir())
+export async function readWorkFolder(nativeRef: string, folder: string, workFolder: string | null, signal?: AbortSignal): Promise<string | null> {
+  const path = await transcriptOf({ nativeRef, folder, workFolder, activity: 0 }, claudeProjectsDir(), signal)
+  signal?.throwIfAborted()
   if (!path) return null
   const size = await sizeOf(path)
+  signal?.throwIfAborted()
   return size === null ? null : readClaudeCwd(path, size)
 }
 

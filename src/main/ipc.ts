@@ -1,3 +1,4 @@
+import { projectActivity } from './store/projectActivity'
 import { respondToBlocker } from './blockerResponse'
 import { clearBlocker } from './store/sessionBlockers'
 import { savePlanDay } from './store/planDay'
@@ -69,10 +70,10 @@ import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
 import { panelSites } from './panelSites'
 import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
-import { changeProjectLink, delegatedProjectLinks, editProject, nativeProject, onProjectChange, panelProjects, projectList } from './store/nativeProjects'
+import { changeProjectLink, delegatedProjectLinks, editProject, nativeProject, onProjectChange, panelProjects, projectForSession, projectList } from './store/nativeProjects'
 import { delegationRelations, dismissTopic, workTopics } from './store/workTopics'
 import { workRelations } from './store/workRelations'
-import { objectUrl, objectKey, linkedWork } from './store/linkedWork'
+import { objectUrl, objectKey, linkedWork, projectSources } from './store/linkedWork'
 import type { NonSessionKind, ProjectEdit } from '../shared/linkedWork'
 import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
@@ -84,7 +85,7 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import type { Notifications } from './notifications'
-import { parseOrbitUrl } from '../shared/orbitLinks'
+import { parseOrbitUrl, runLink } from '../shared/orbitLinks'
 import { isDismissedSessionLink, resolveLink } from './deepLink'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
@@ -93,12 +94,13 @@ import { MAX_QUERY, savedReplyDrafts, searchPaletteSessions } from './outside/se
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { forgetGitPointersIn } from './git/pointer'
+import { isMissing } from './fsErrors'
 import { readWorkFolder } from './git/workFolders'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { composerFolders } from './recentFolders'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, projectRequests, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { answerTyped } from './typedAnswers'
@@ -441,6 +443,20 @@ export interface IpcOptions {
   onClaudeVersion?: (version: string | null) => void
 }
 
+async function currentCheckout(nativeRef: string, start: string, stored: string | null, signal: AbortSignal) {
+  const read = await readWorkFolder(nativeRef, start, stored, signal)
+  signal.throwIfAborted()
+  const path = read || stored || start
+  if (path === start) return start
+  try {
+    return (await stat(path)).isDirectory() ? path : start
+  } catch (error) {
+    if (isMissing(error)) return start
+    throw error
+  }
+}
+
+const projectScans = stoppableByKey<Electron.WebContents>()
 const paletteSearches = stoppableByKey<Electron.WebContents>()
 const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
 // Each window has at most one visible inspection beside the primary transcript.
@@ -449,6 +465,7 @@ const managedEditorWatches = new WeakMap<Electron.WebContents, Map<string, () =>
 
 /** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
 export function forgetThreadUpdates(contents: Electron.WebContents) {
+  projectScans.stop(contents)
   paletteSearches.stop(contents)
   threadUpdates.get(contents)?.clear()
   threadUpdates.delete(contents)
@@ -562,6 +579,42 @@ export function registerIpc(
   handle('orbit:links:project', (_e, url: string) => nativeProject(db, url))
   handle('orbit:links:projectList', (_e, query: string) => projectList(db, query))
   handle('orbit:links:editProject', (_e, url: string, edit: ProjectEdit) => editProject(db, url, edit))
+  handle('orbit:links:projectSources', (_e, project: string) => projectSources(db, project))
+  handle('orbit:links:projectActivity', (_e, member: string, project: string, offset: number) => projectActivity(db, member, project, offset))
+  // Only one project drawer per window. Its scan never cancels a composer's @ listing.
+  handle('orbit:links:projectFiles', async ({ sender }, project: string | null, member: string, session: unknown) => {
+    projectScans.stop(sender)
+    if (project === null) return
+    const ref = parseSessionRef(session)
+    return projectScans.run(sender, async signal => {
+      const current = () => {
+        signal.throwIfAborted()
+        const resolved = resolveSession(db, ref)
+        const row = 'run' in resolved ? resolved.run : resolved.outside
+        if (!isCliProvider(row.provider) || !row.folder || !row.nativeRef || runLink(row) !== member || !projectForSession(db, member, project))
+          throw new Error('Project session changed.')
+        return { start: row.folder, at: workFolderOf(db, row.provider, row.nativeRef, row.folder),
+          extras: 'run' in resolved ? resolved.run.extraFolders : [], provider: row.provider, nativeRef: row.nativeRef }
+      }
+      const { at, ...source } = current()
+      let folder = source.start
+      const check = () => {
+        // The background follower may catch up to the checkout we just found.
+        const { at: latest, ...now } = current()
+        if ((latest !== at && latest !== folder) || JSON.stringify(source) !== JSON.stringify(now))
+          throw new Error('Session folders changed.')
+      }
+      if (source.provider === 'claude') {
+        folder = await currentCheckout(source.nativeRef, source.start, at, signal)
+        check()
+      }
+      const listing = await listSessionFiles(folder, source.extras, undefined, { signal })
+      check()
+      return { ...listing, folder: homeRelative(folder, homedir()) }
+    })
+  })
+  handle('orbit:links:projectRequests', (_e, project: string, url: string, runId: string, blockersOnly: unknown) =>
+    projectRequests(sessions, project, url, id(runId, 'session'), blockersOnly === true))
   handle('orbit:links:projects', (_e, url: string, projectId?: string, offset?: number) => panelProjects(db, url, projectId, offset))
   handle('orbit:links:dismissTopic', (_e, url: string, id: string) => {
     const event = dismissTopic(db, url, id)

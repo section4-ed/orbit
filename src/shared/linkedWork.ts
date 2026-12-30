@@ -64,3 +64,17 @@ export interface ProjectTicketStart {
   linearUrl: string
   ticket: Pick<ProjectTicket, 'uuid' | 'id' | 'url'>
 }
+
+/** Only confirmed members on this page may supply evidence for a handoff. */
+export interface ProjectActivityPage {
+  owners: { agent: string; session: string }[]
+  deliveries: { source: string; receiver: string; report: string; attempt: string }[]
+  next: number | null
+}
+
+export type ProjectRequests = Pick<import('./thread').SessionThread, 'pending' | 'blockers' | 'approvals' | 'sessionLink'> & {
+  runId: string
+  needsYou: boolean
+  ask?: import('./thread').Thread['ask']
+  recent: { id: string; blocker: string; outcome: 'answered' | 'resolved' | 'dismissed'; at: number }[]
+}

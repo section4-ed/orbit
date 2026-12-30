@@ -1,4 +1,6 @@
-import { sessionBlockers } from './store/sessionBlockers'
+import type { ProjectRequests } from '../shared/linkedWork'
+import { projectForSession } from './store/nativeProjects'
+import { blockerHistory, sessionBlockers } from './store/sessionBlockers'
 import { setSetting } from './store/settings'
 import { delegationRunKey, isDelegationStrategy } from '../shared/delegation'
 import { randomBytes } from 'node:crypto'
@@ -1229,6 +1231,34 @@ function earlyThread({ supervisor }: SessionsDeps, run: Run, thread?: Thread): T
   }
   items.push({ kind: 'assistant', id: 'early-' + early.answer, text: reply.text, at: iso(early.received) })
   return { ...thread, items }
+}
+
+// Only the Claude record parser produces a follow-up. Blocker changes need no provider read.
+export async function projectRequests(deps: SessionsDeps, project: string, url: string, runId: string, blockersOnly = false): Promise<ProjectRequests> {
+  const { db } = deps
+  const current = () => {
+    const run = requireRun(db, runId)
+    if (!run.nativeRef || runLink(run) !== url || !projectForSession(db, url, project))
+      throw new Error('Project session changed.')
+    return run
+  }
+  let run = current()
+  let ask: ProjectRequests['ask']
+  if (!blockersOnly && run.provider === 'claude') {
+    ask = (await threadOf(deps, run.provider, run.nativeRef!))?.ask
+    run = current()
+  }
+  const approvals = deps.approvals?.forSession(run.provider, run.nativeRef!) ?? []
+  const pending = listOpenPendingForRun(db, run.id)
+  const kinds = openKinds(pending.map(p => p.kind), approvals.length + Number(hasManagedReview(db, runId)))
+  const recent: ProjectRequests['recent'] = []
+  for (const record of blockerHistory(db, runId, runId)) {
+    const { outcome } = record
+    if (outcome === 'resolved' || outcome === 'dismissed' || outcome === 'answered')
+      recent.push({ id: String(record.id), blocker: String(record.blocker), outcome, at: Number(record.updated_at) })
+  }
+  return { runId, sessionLink: url, approvals, pending, ask, recent, blockers: sessionBlockers(db, runId),
+    needsYou: runHeader(run, kinds, (deps.now ?? Date.now)()) === WAITING_FOR_YOU && !!runWaitingReason(run, kinds) }
 }
 
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean, preview: boolean): Promise<SessionThread> {

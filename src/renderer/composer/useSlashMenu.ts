@@ -121,12 +121,12 @@ interface IndexedFile {
   base: string
 }
 
-function indexFile(path: string): IndexedFile {
+export function indexFile(path: string): IndexedFile {
   const lower = path.toLowerCase()
   return { path, lower, base: basename(lower) }
 }
 
-function rankFiles(query: string, files: readonly (string | IndexedFile)[]): string[] {
+export function rankFiles(query: string, files: readonly (string | IndexedFile)[]): string[] {
   const q = query.toLowerCase()
   if (!q) return files.slice(0, FILE_ROWS).map((file) => typeof file === 'string' ? file : file.path)
   const ranked: string[][] = [[], [], []]

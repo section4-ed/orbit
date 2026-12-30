@@ -43,6 +43,7 @@ export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, opts:
 /** The home folder (tests pass a temp one; absent: the account's). */
 interface ListOptions {
   home?: string
+  signal?: AbortSignal
 }
 
 /**
@@ -61,7 +62,7 @@ async function folderRoot(folder: string): Promise<string | null | false> {
 }
 
 /** listFolderFiles of a folder already resolved (folderRoot). */
-async function listRoot(root: string, max: number, { home }: ListOptions): Promise<FileListing> {
+async function listRoot(root: string, max: number, { home, signal }: ListOptions): Promise<FileListing> {
   const realHomeFolder = home === undefined ? await realHome() : await realpath(home).catch(() => home)
   const holdsHome = realHomeFolder === root || realHomeFolder.startsWith(root === '/' ? '/' : `${root}/`)
   const at: Listing = { root, skipped: homeSkips(realHomeFolder), folders: new Map() }
@@ -69,8 +70,10 @@ async function listRoot(root: string, max: number, { home }: ListOptions): Promi
     const kept = await Promise.all(paths.map((path) => isFileAt(at, path)))
     return paths.filter((_, i) => kept[i])
   }
-  const listed = holdsHome ? null : await gitFiles(root, max, accept)
-  const found = listed && (listed.files.length > 0 || !(await gitIgnores(root))) ? listed : await walk(at, max)
+  signal?.throwIfAborted()
+  const listed = holdsHome ? null : await gitFiles(root, max, accept, signal)
+  signal?.throwIfAborted()
+  const found = listed && (listed.files.length > 0 || !(await gitIgnores(root, signal))) ? listed : await walk(at, max, signal)
   return { files: found.files.sort(), truncated: found.truncated }
 }
 
@@ -87,6 +90,7 @@ async function listRoot(root: string, max: number, { home }: ListOptions): Promi
  */
 export async function listSessionFiles(main: string | null, extras: readonly string[], max = FILE_LIST_MAX, opts: ListOptions = {}): Promise<FileListing> {
   const first = main === null ? { files: [], truncated: false } : await listFolderFiles(main, max, opts)
+  opts.signal?.throwIfAborted()
   const files = first.files
   let truncated = first.truncated
   const gone: string[] = []
@@ -97,6 +101,7 @@ export async function listSessionFiles(main: string | null, extras: readonly str
   const early = extras.map((extra) => listExtra(extra, left, opts))
   for (const [i, extra] of extras.entries()) {
     const listed = await early[i]!
+    opts.signal?.throwIfAborted()
     if (listed === 'gone') gone.push(extra)
     else if (listed === 'unreadable') unreadable.push(extra)
     else {
@@ -123,6 +128,7 @@ async function listExtra(extra: string, max: number, opts: ListOptions): Promise
     const root = await folderRoot(extra)
     return root ? await listRoot(root, max, opts) : 'gone'
   } catch (err) {
+    if (opts.signal?.aborted) return 'unreadable'
     console.warn(`[orbit] listing the extra folder ${extra} failed: ${errorMessage(err)}`)
     return 'unreadable'
   }
@@ -141,8 +147,8 @@ const LISTING = { env: { LC_ALL: 'C' }, timeout: 0 }
 const NO_LOCKS = '--no-optional-locks'
 
 /** Whether the repository ignores the folder itself (an ignored build or temp folder): git lists nothing in it. */
-function gitIgnores(root: string): Promise<boolean> {
-  return git(root, [NO_LOCKS, 'check-ignore', '-q', '.'], LISTING).then(
+function gitIgnores(root: string, signal?: AbortSignal): Promise<boolean> {
+  return git(root, [NO_LOCKS, 'check-ignore', '-q', '.'], { ...LISTING, signal }).then(
     () => true,
     () => false,
   )
@@ -239,10 +245,16 @@ async function isFileAt(at: Listing, rel: string): Promise<boolean> {
  * (WALK_INSTEAD) or is not installed. Waits on the process, with no clock: ls-files reads the index and the folder, and
  * asks nothing of a network or a terminal.
  */
-function gitFiles(folder: string, max: number, accept: (paths: string[]) => Promise<string[]>): Promise<FileListing | null> {
+function gitFiles(folder: string, max: number, accept: (paths: string[]) => Promise<string[]>, signal?: AbortSignal): Promise<FileListing | null> {
   return new Promise((resolve, reject) => {
     // --deduplicate: an unmerged file once, not once per stage.
     const child = startGit(folder, [NO_LOCKS, 'ls-files', '-co', '--exclude-standard', '--deduplicate', '-z'], LISTING)
+    const stop = () => {
+      child.stdout.destroy()
+      child.kill()
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+    child.once('close', () => signal?.removeEventListener('abort', stop))
     const files: string[] = []
     let truncated = false
     let rest = ''
@@ -256,12 +268,11 @@ function gitFiles(folder: string, max: number, accept: (paths: string[]) => Prom
       const batch = parts.filter((path) => !path.endsWith('/'))
       child.stdout.pause()
       judged = judged.then(async () => {
-        if (truncated) return
+        if (truncated || signal?.aborted) return
         for (const path of await accept(batch)) {
           if (files.length === max) {
             truncated = true
-            child.stdout.destroy()
-            child.kill()
+            stop()
             return
           }
           files.push(path)
@@ -272,6 +283,7 @@ function gitFiles(folder: string, max: number, accept: (paths: string[]) => Prom
     child.on('error', (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? resolve(null) : reject(err)))
     child.on('close', (code) =>
       void judged.then(() => {
+        if (signal?.aborted) return reject(signal.reason)
         if (truncated || code === 0) return resolve({ files, truncated })
         if (WALK_INSTEAD.test(stderr.join('\n'))) return resolve(null)
         reject(new Error(withStderr(`git ls-files failed in ${folder} (exit ${code})`, stderr)))
@@ -286,11 +298,12 @@ function gitFiles(folder: string, max: number, accept: (paths: string[]) => Prom
  * that cannot be read (macOS privacy, permissions) is passed over, and a `skipped` one never entered; the folder itself
  * failing throws.
  */
-async function walk(at: Listing, max: number): Promise<FileListing> {
+async function walk(at: Listing, max: number, signal?: AbortSignal): Promise<FileListing> {
   const { root, skipped } = at
   const files: string[] = []
   /** Lists `rel`'s files into `files`; false once a file past `max` is met. */
   const visit = async (rel: string): Promise<boolean> => {
+    signal?.throwIfAborted()
     let entries: Dirent[]
     try {
       entries = await readdir(join(root, rel), { withFileTypes: true })
@@ -298,8 +311,10 @@ async function walk(at: Listing, max: number): Promise<FileListing> {
       if (rel !== '' && (isUnreadable(err) || isMissing(err))) return true
       throw err
     }
+    signal?.throwIfAborted()
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
+      signal?.throwIfAborted()
       const path = rel === '' ? entry.name : `${rel}/${entry.name}`
       if (entry.isDirectory()) {
         if (entry.name.startsWith('.') || entry.name === 'node_modules' || skipped.has(join(root, path))) continue

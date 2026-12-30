@@ -70,6 +70,16 @@ const READ_LINKS = `
   SELECT first_url AS url, source FROM linked_work WHERE second_url = ? AND dismissed = 0
   ORDER BY url`
 
+// Use the two indexed ranges on either side of the session namespace, even for large projects.
+export function projectSources(db: DatabaseSync, url: string): LinkedWork[] {
+  if (typeof url !== 'string' || !url.startsWith('orbit://project/') || canonicalUrl(url) !== url) return []
+  return stmt(db, `SELECT first_url AS url, source FROM linked_work WHERE second_url = ?1 AND dismissed = 0
+    UNION ALL SELECT second_url, source FROM linked_work
+      WHERE first_url = ?1 AND second_url < 'orbit://session/' AND dismissed = 0
+    UNION ALL SELECT second_url, source FROM linked_work
+      WHERE first_url = ?1 AND second_url >= 'orbit://session0' AND dismissed = 0 ORDER BY url`).all(url) as unknown as LinkedWork[]
+}
+
 function linksAt(db: DatabaseSync, address: string, limit?: number): LinkedWork[] {
   if (limit !== undefined) return stmt(db, READ_LINKS + ' LIMIT ?').all(address, address, limit) as unknown as LinkedWork[]
   return stmt(db, READ_LINKS).all(address, address) as unknown as LinkedWork[]

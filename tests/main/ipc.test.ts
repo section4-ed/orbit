@@ -3064,6 +3064,83 @@ describe('session channels', () => {
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
   })
 
+  it('lists the current project worktree and cancels a hidden scan before returning paths', async () => {
+    const { call } = setup()
+    const { createRun } = await import('../../src/main/store/runs')
+    const { editProject } = await import('../../src/main/store/nativeProjects')
+    const { claudeTranscriptFile } = await import('../../src/main/providers/claude/history')
+    const nativeRef = randomUUID()
+    const run = createRun(db, { instruction: 'Fixture', provider: 'claude', nativeRef, model: 'fixture',
+      effort: null, permissionProfile: 'auto', folder: root })
+    const member = 'orbit://session/claude/' + nativeRef
+    const project = editProject(db, member, { action: 'create', name: 'Review' })
+    const folder = join(root, 'checkout')
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'current.md'), '')
+    const path = claudeTranscriptFile(process.env['CLAUDE_PROJECTS_DIR']!, root, nativeRef)
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, JSON.stringify({ type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [] }, cwd: folder }) + '\n')
+    const list = () => call('orbit:links:projectFiles', project.url, member, { type: 'run', id: run.id })
+    const pending = list()
+    await call('orbit:links:projectFiles', null)
+    await expect(pending).rejects.toThrow(/abort/i)
+    const beforeReload = list()
+    await Promise.resolve()
+    forgetThreadUpdates(renderer.sender as unknown as Electron.WebContents)
+    await expect(beforeReload).rejects.toThrow(/abort/i)
+    expect(await list()).toMatchObject({ files: ['current.md'], folder: expect.stringContaining('checkout') })
+    editProject(db, member, { action: 'leave', projectUrl: project.url })
+    await expect(list()).rejects.toThrow('Project session changed')
+  })
+
+  it('limits project sources and claimed report handoffs to visible owners and returns only request evidence', async () => {
+    const { call } = setup()
+    const { createRun } = await import('../../src/main/store/runs')
+    const { addBlocker, clearBlocker, sessionBlockers } = await import('../../src/main/store/sessionBlockers')
+    const { editProject } = await import('../../src/main/store/nativeProjects')
+    const { linkWork } = await import('../../src/main/store/linkedWork')
+    const run = (nativeRef: string) => createRun(db, { instruction: 'Fixture', provider: 'codex', nativeRef, model: 'fixture',
+      effort: null, permissionProfile: 'auto', folder: root })
+    const first = run('scout')
+    const last = run('review')
+    const member = 'orbit://session/codex/scout'
+    const peer = 'orbit://session/codex/review'
+    const project = editProject(db, member, { action: 'create', name: 'Discovery' })
+    editProject(db, peer, { action: 'join', projectUrl: project.url })
+    linkWork(db, project.url, 'orbit://agent/scout', 'manual')
+    linkWork(db, project.url, 'orbit://task/verify', 'agent')
+    expect(await call('orbit:links:projectSources', project.url)).toEqual([
+      { url: 'orbit://agent/scout', source: 'manual' }, { url: 'orbit://task/verify', source: 'agent' },
+    ])
+    addBlocker(db, last.id, { blocker: 'Trial decision', action: 'Choose a branch', ticket: '' })
+    const requests = () => call('orbit:links:projectRequests', project.url, peer, last.id)
+    const open = await requests()
+    expect(open).toMatchObject({ runId: last.id, blockers: [{ blocker: 'Trial decision' }], recent: [] })
+    expect(open).not.toHaveProperty('thread')
+    clearBlocker(db, last.id, sessionBlockers(db, last.id)[0]!.id)
+    expect(await requests()).toMatchObject({ blockers: [], recent: [{ blocker: 'Trial decision', outcome: 'dismissed' }] })
+    for (const [agent, session, trigger] of [['scout', first.id, 'manual'], ['review', last.id, 'event']] as const) {
+      db.prepare('INSERT INTO managed_runs VALUES (?, ?)').run(agent, JSON.stringify({ runId: session }))
+      db.prepare(`INSERT INTO managed_attempts (id,agent_id,folder,folder_id,at,trigger,outcome,run_id,after_seq)
+        VALUES (?,?,?,'scope',1,?,'completed',?,1)`).run(agent + '-attempt', agent, root, trigger, session)
+    }
+    db.exec(`INSERT INTO local_events (id,scope,source,topic,resultRef)
+      VALUES ('scout-attempt','scope','scout','agent.output.ready','private');
+      INSERT INTO local_event_deliveries(event,sub,target,state,attempt,due)
+      VALUES ('scout-attempt','sub','review','claimed','review-attempt',0)`)
+    const read = async () => call('orbit:links:projectActivity', member, project.id, 0)
+    expect(await read()).toEqual({ owners: [{ agent: 'review', session: peer }, { agent: 'scout', session: member }],
+      deliveries: [{ source: 'scout', receiver: 'review', report: 'scout-attempt', attempt: 'review-attempt' }], next: null })
+    db.exec("UPDATE local_event_deliveries SET state = 'failed'")
+    expect(await read()).toMatchObject({ deliveries: [] })
+    db.exec("UPDATE local_event_deliveries SET state = 'claimed'")
+    editProject(db, peer, { action: 'leave', projectUrl: project.url })
+    expect(await read()).toEqual({ owners: [{ agent: 'scout', session: member }], deliveries: [], next: null })
+    await expect(requests()).rejects.toThrow('Project session changed')
+    editProject(db, member, { action: 'leave', projectUrl: project.url })
+    await expect(read()).rejects.toThrow('Project membership changed')
+  })
+
   it('keeps preview deltas separate and stops only the exact inspected turn', async () => {
     const { call, watches, sup } = setup()
     const { setNativeRef } = await import('../../src/main/store/runs')

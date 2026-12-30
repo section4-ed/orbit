@@ -3129,6 +3129,17 @@ it('replaces the briefing clock with one cross-provider report and saves one bel
     expect.objectContaining({ delivery: 'claimed', noticeSaved: true }),
   ]))
   expect(JSON.stringify(results)).not.toMatch(/Research data|Private summary/)
+  const { editProject } = await import('../../src/main/store/nativeProjects')
+  const { projectActivity } = await import('../../src/main/store/projectActivity')
+  const report = managed.state(research).history[0]!
+  const receiving = managed.state(briefing).history[0]!
+  const drawer = editProject(db, report.sessionLink!, { action: 'create', name: 'Briefing' })
+  editProject(db, receiving.sessionLink!, { action: 'join', projectUrl: drawer.url })
+  const activity = projectActivity(db, report.sessionLink!, drawer.id, 0)
+  expect(activity.deliveries).toEqual([{
+    source: research.id, receiver: briefing.id, report: report.id, attempt: receiving.id,
+  }])
+  expect(JSON.stringify(activity)).not.toMatch(/Research data|Private summary/)
   const reportLink = links.find(link => link.source === research.id)!
   db.prepare("UPDATE managed_attempts SET outcome = 'starting' WHERE agent_id IN (?, ?)").run(research.id, briefing.id)
   expect(managed.explain(project, reportLink.id)).toMatchObject({

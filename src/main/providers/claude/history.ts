@@ -63,7 +63,7 @@ export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string 
  * The CLI's own transcript for a session: `<projects>/<encoded cwd>/<sessionId>.jsonl`. Every project folder is
  * checked rather than re-deriving the CLI's cwd encoding; if several hold the id, the newest wins.
  */
-export async function findTranscript(projectsDir: string, sessionId: string): Promise<string | null> {
+export async function findTranscript(projectsDir: string, sessionId: string, signal?: AbortSignal): Promise<string | null> {
   let dirs: string[]
   try {
     dirs = await readdir(projectsDir)
@@ -71,8 +71,12 @@ export async function findTranscript(projectsDir: string, sessionId: string): Pr
     if (isMissing(err)) return null
     throw err
   }
-  const found = await Promise.all(
-    dirs.map(async (dir) => {
+  // Cancellable reads bound outstanding metadata work when the drawer closes.
+  const batch = signal ? 16 : dirs.length
+  let best: { path: string; mtimeMs: number } | null = null
+  for (let i = 0; i < dirs.length; i += batch) {
+    signal?.throwIfAborted()
+    const found = await Promise.all(dirs.slice(i, i + batch).map(async (dir) => {
       const path = join(projectsDir, dir, `${sessionId}.jsonl`)
       try {
         return { path, mtimeMs: (await stat(path)).mtimeMs }
@@ -80,10 +84,10 @@ export async function findTranscript(projectsDir: string, sessionId: string): Pr
         if (isMissing(err)) return null
         throw err
       }
-    }),
-  )
-  let best: { path: string; mtimeMs: number } | null = null
-  for (const f of found) if (f && (!best || f.mtimeMs > best.mtimeMs)) best = f
+    }))
+    for (const f of found) if (f && (!best || f.mtimeMs > best.mtimeMs)) best = f
+  }
+  signal?.throwIfAborted()
   return best?.path ?? null
 }
 

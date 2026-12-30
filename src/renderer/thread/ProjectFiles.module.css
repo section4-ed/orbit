@@ -1,0 +1,29 @@
+.files,
+.results {
+  display: grid;
+  gap: var(--gap-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.results[hidden] {
+  display: none;
+}
+
+.action {
+  justify-self: start;
+}
+
+.paths {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.paths li {
+  padding-block: var(--padding-xs);
+}
+
+.paths li + li {
+  border-top: 1px solid var(--border-primary);
+}

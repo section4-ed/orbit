@@ -1,13 +1,15 @@
 import { SearchContext } from '../../src/renderer/search/SearchButton'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { Subagent } from '../../src/shared/subagents'
+import { SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent } from '../../src/shared/subagents'
+import type { NativeProject, SessionProjects } from '../../src/shared/linkedWork'
 import type { SessionRef, ThreadItem } from '../../src/shared/thread'
 import type { BackgroundJob, OrbitBridge } from '../../src/shared/types'
 import { SessionSubagents as ControlledSessionSubagents, type SessionSubagentsProps } from '../../src/renderer/thread/SubagentsPanel'
+import { createBoardProjection } from '../../src/renderer/board/boardProjection'
 import type { Crumb } from '../../src/renderer/tabs/Breadcrumb'
-import type { JobOpener } from '../../src/renderer/thread/TaskList'
+import { TaskList, type JobOpener } from '../../src/renderer/thread/TaskList'
 import { useCovered } from '../../src/renderer/state/covered'
 import type { Placement } from '../../src/shared/outside'
 import { outsideRow } from './helpers'
@@ -286,6 +288,57 @@ describe('SessionSubagents', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open job' }))
     expect(await screen.findByText('Answer of a1')).toBeInTheDocument()
     expect(page).toHaveBeenCalledWith(SESSION, 'a1', null)
+  })
+
+  it('keeps polling for visible jobs and an open subagent when project views hide the session rows', async () => {
+    const id = 'local_aaaaaaaa-0000-4000-8000-000000000001'
+    const native: NativeProject = { id, name: 'Sample project', url: 'orbit://project/' + id }
+    const board = createBoardProjection(Date.now(), true)
+    board.updateRows('outside', [outsideRow({ id: SESSION.id })], undefined, Date.now())
+    const topSession = board.familyOf(SESSION.id)!
+    let agents: Subagent[] = []
+    const { bridge } = bridgeWith(() => agents)
+    bridge.onChange = () => () => {}
+    bridge.links = { projects: async (): Promise<SessionProjects> => ({
+      projects: [{ id, name: native.name, native, context: [] }], urls: [], more: false,
+    }) } as unknown as OrbitBridge['links']
+    const read = bridge.sessions.subagents
+    const view = (jobs: BackgroundJob[]) => (
+      <SessionSubagents bridge={bridge} session={SESSION} provider="claude" topSession={topSession}
+        projectBoard={board} onProjectSession={vi.fn()}>
+        {onOpenJob => <TaskList tasks={{ steps: [], turnOpen: true, jobs }} onOpenJob={onOpenJob} />}
+      </SessionSubagents>
+    )
+    const choose = (tab: string) => fireEvent.click(screen.getByRole('tab', { name: tab }))
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(view([]))
+      await act(async () => {})
+      expect(read).toHaveBeenCalledTimes(1)
+      choose('Tickets')
+      // The conversation can receive a job before the separately loaded board row reports it.
+      rerender(view([JOB]))
+      expect(screen.getByRole('list', { name: '1 job running in background' })).toHaveTextContent('Survey')
+      expect(screen.queryByRole('button', { name: /^Open Survey/ })).toBeNull()
+      expect(read).toHaveBeenCalledTimes(1)
+
+      agents = [agent('a1', 'Survey', 'working')]
+      await act(() => vi.advanceTimersByTimeAsync(SUBAGENTS_IDLE_POLL_MS))
+      expect(read).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByRole('button', { name: /^Open Survey/ }))
+      await act(async () => {})
+      expect(screen.getByText('Answer of a1')).toBeVisible()
+
+      choose('Context')
+      await act(() => vi.advanceTimersByTimeAsync(SUBAGENTS_POLL_MS))
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(screen.getByRole('region', { name: 'Subagent Survey' })).toBeVisible()
+      choose('Sessions')
+      expect(screen.getByRole('button', { name: /^Survey/ })).toHaveAttribute('aria-current', 'true')
+      expect(read).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('moves a subagent to Finished when a later read says it ended, without reopening the view', async () => {

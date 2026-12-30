@@ -8,11 +8,17 @@ import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { GIT_RECENT_MS } from '../../../src/main/git/progress'
 import { transcriptOf, WorkFolderFollower } from '../../../src/main/git/workFolders'
 import { dbPath } from '../../../src/main/paths'
-import { CLAUDE_TAIL_BYTES, readClaudeCwd } from '../../../src/main/providers/claude/history'
+import { CLAUDE_TAIL_BYTES, findTranscript, readClaudeCwd } from '../../../src/main/providers/claude/history'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { gitProbeFolders } from '../../../src/main/store/gitProgress'
 import { type FollowedSession, followedSessions, pruneWorkFolders, setWorkFolder, workFolderOf } from '../../../src/main/store/workFolders'
+
+const onStat = vi.hoisted(() => vi.fn())
+vi.mock('node:fs/promises', async actual => {
+  const fs = await actual<typeof import('node:fs/promises')>()
+  return { ...fs, stat: (...args: Parameters<typeof fs.stat>) => { onStat(args[0]); return fs.stat(...args) } }
+})
 
 const REPO = '/Users/placeholder/fixture/repo'
 const WORKTREE = `${REPO}/.claude/worktrees/feat`
@@ -29,6 +35,19 @@ beforeEach(() => {
 afterEach(() => {
   setBackgroundAccess(() => true)
   rmSync(dir, { recursive: true, force: true })
+})
+
+it('stops a drawer transcript search between bounded batches', async () => {
+  for (let i = 0; i < 40; i++) mkdirSync(join(dir, 'project-' + i))
+  const controller = new AbortController()
+  const { signal } = controller
+  onStat.mockClear().mockImplementationOnce(() => controller.abort())
+  await expect(findTranscript(dir, REF, signal)).rejects.toThrow(/abort/i)
+  expect(onStat).toHaveBeenCalledTimes(16)
+  onStat.mockClear()
+  writeFileSync(join(dir, 'project-39', REF + '.jsonl'), '')
+  expect(await findTranscript(dir, REF, new AbortController().signal)).toBe(join(dir, 'project-39', REF + '.jsonl'))
+  expect(onStat).toHaveBeenCalledTimes(40)
 })
 
 describe('readClaudeCwd', () => {

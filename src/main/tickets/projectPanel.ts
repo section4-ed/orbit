@@ -57,6 +57,7 @@ function source(db: DatabaseSync, member: string, activeSession: string, project
 // Match a confirmed creator or an explicit ticket start. Looking up a ticket or
 // mentioning its key never assigns it to the session that happened to read it.
 export function ticketSessions(db: DatabaseSync, projectId: string, linear: string, tickets: ProjectTicket[]) {
+  if (!tickets.length) return
   const key = linearKey(linear)
   const workspace = key.split('/')[0]
   const byUuid = new Map(tickets.map(t => [t.uuid, t]))
@@ -64,10 +65,11 @@ export function ticketSessions(db: DatabaseSync, projectId: string, linear: stri
     SELECT value->>'uuid' AS uuid, value->>'id' AS id FROM json_each(?)
   )
   SELECT q.uuid, s.provider, s.native_ref, t.url, t.uuid AS saved FROM requested q
-    JOIN session_tickets s ON s.ticket_id=q.id JOIN linear_tickets t ON t.id=q.id
+    CROSS JOIN session_tickets s ON s.ticket_id=q.id CROSS JOIN linear_tickets t ON t.id=q.id
   UNION ALL
-  SELECT s.issue_uuid, r.provider, r.native_ref, NULL, s.issue_uuid FROM project_ticket_starts s
-    JOIN runs r ON r.id=s.run_id WHERE s.project_id=? AND s.linear_key=? AND r.native_ref IS NOT NULL`)
+  SELECT q.uuid, r.provider, r.native_ref, NULL, s.issue_uuid FROM requested q
+    CROSS JOIN project_ticket_starts s ON s.project_id=? AND s.linear_key=? AND s.issue_uuid=q.uuid
+    CROSS JOIN runs r ON r.id=s.run_id WHERE r.native_ref IS NOT NULL`)
     .all(JSON.stringify(tickets.map(({ id, uuid }) => ({ id, uuid }))), projectId, key)
   for (const row of rows) {
     const ticket = byUuid.get(String(row.uuid))
@@ -126,20 +128,22 @@ export function projectTicketPanel(db: DatabaseSync, readers?: ProjectReaders) {
   const active = new WeakMap<WebContents, { token: string; controller: AbortController }>()
   // Before identity is known, stop retrying in this process. After verification,
   // remember a refusal across restarts without storing connector credentials.
-  async function permitted<T>(provider: string, destination: string, signal: AbortSignal,
+  async function permitted<T>(provider: ProjectReader, destination: string, signal: AbortSignal,
     run: (verified: (account: string) => void) => Promise<T>) {
-    const scope = JSON.stringify([provider, destination])
     if (denied.has(destination)) throw new Declined()
     const operation = createHash('sha256').update(destination).digest('hex')
+    const refusal = stmt(db, 'SELECT 1 FROM project_read_refusals WHERE scope=?')
+    if (refusal.get(operation)) throw new Declined()
     let verified = false
     try {
       return await run(account => {
         verified = true
+        if (refusal.get(operation)) throw new Declined()
         // Continue honoring the original account-specific refusal records.
+        const scope = JSON.stringify([provider, destination])
         const fingerprint = createHash('sha256').update(JSON.stringify([scope, account])).digest('hex')
         const other = JSON.stringify([provider === 'claude' ? 'codex' : 'claude', destination])
         const alternate = createHash('sha256').update(JSON.stringify([other, account])).digest('hex')
-        if (stmt(db, 'SELECT 1 FROM project_read_refusals WHERE scope=?').get(operation)) throw new Declined()
         if (stmt(db, 'SELECT 1 FROM project_read_refusals WHERE scope IN (?,?)').get(fingerprint, alternate)) {
           stmt(db, 'INSERT OR IGNORE INTO project_read_refusals(scope) VALUES(?)').run(operation)
           throw new Declined()
@@ -309,14 +313,17 @@ export function projectTicketPanel(db: DatabaseSync, readers?: ProjectReaders) {
         const reader = binding(db, id)
         if (reader?.generation !== page.generation || !reader.provider || !readerEnabled(db, reader.provider))
           throw new Error('Refresh the project connection before starting.')
-        const starts = stmt(db, `SELECT r.native_ref, r.provider FROM project_ticket_starts s JOIN runs r ON r.id=s.run_id
-          WHERE s.project_id=? AND s.linear_key=? AND s.issue_uuid=?
-          AND (r.native_ref IS NOT NULL OR r.status IN ('starting','running'))`)
-          .all(id, linearKey(page.linear), prior.uuid)
-        if (starts.some(row => !isProvider(row.provider) || typeof row.native_ref !== 'string' ||
-            !prior.sessions.includes(sessionLink(row.provider, row.native_ref)))) throw new Error('A session already started for this ticket. Refresh the project.')
+        // A creator can be recorded while the draft is open.
+        const current: ProjectTicket = { ...prior, sessions: [] }
+        ticketSessions(db, id, page.linear, [current])
+        const target = linearKey(page.linear)
+        // Refreshing Tickets can replace the cached page while an earlier draft is open.
+        if (prior.sessions.length || current.sessions.length || stmt(db, `SELECT 1 FROM project_ticket_starts s
+          JOIN runs r ON r.id=s.run_id WHERE s.project_id=? AND s.linear_key=? AND s.issue_uuid=?
+          AND (r.native_ref IS NOT NULL OR r.status IN ('starting','running')) LIMIT 1`).get(id, target, prior.uuid))
+          throw new Error('A session already started for this ticket. Refresh the project.')
         stmt(db, 'INSERT INTO project_ticket_starts(run_id, project_id, linear_key, issue_uuid, source_key) VALUES(?,?,?,?,?)')
-          .run(run.id, id, linearKey(page.linear), prior.uuid, key)
+          .run(run.id, id, target, prior.uuid, key)
       }
     },
   }

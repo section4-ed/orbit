@@ -33,14 +33,15 @@ const IMAGE_NOTE_RE = /^\[Image(?: #\d+)?(?::[^\]\n]*)?\]\s*$/gm
 const transcripts = new Map<string, string>()
 
 /** Read only: the CLI's transcript for a Claude session, found by its session id; null when none exists. */
-export async function claudeTranscriptPath(nativeRef: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function claudeTranscriptPath(nativeRef: string, env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): Promise<string | null> {
   if (!SESSION_ID_RE.test(nativeRef)) return null
   const dir = claudeProjectsDir(env)
   const key = `${dir}\0${nativeRef}`
   const known = transcripts.get(key)
   if (known && (await exists(known))) return known
   transcripts.delete(key)
-  const path = await findTranscript(dir, nativeRef)
+  signal?.throwIfAborted()
+  const path = await findTranscript(dir, nativeRef, signal)
   if (path) transcripts.set(key, path)
   return path
 }

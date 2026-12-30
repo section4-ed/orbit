@@ -197,8 +197,8 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
   }), [peers])
 
   return (
-    <aside ref={panel} className={`${styles.panel} ${styles.project}`} aria-label={project.selected ? 'Project sessions' : 'Session details'}>
-      {project.selected && <ProjectResize />}
+    <aside ref={panel} id={prefix} className={`${styles.panel} ${styles.project}`} aria-label={project.selected ? 'Project sessions' : 'Session details'}>
+      {project.selected && <ProjectResize drawerId={prefix} />}
       <ProjectHeader project={project} action={projectAction} openExternal={openExternal}>
         {tab === 'Sessions' && !inspecting && <SearchButton scope={{
           project: project.selected?.name,

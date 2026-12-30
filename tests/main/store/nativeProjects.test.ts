@@ -174,6 +174,64 @@ it('joins a ticket start at first provider identity and respects a removed proje
   }
 })
 
+it('skips empty ticket pages and seeks only the requested starts in the project', () => {
+  const project = editProject(db, lead, create)
+  const ticket = { uuid: randomUUID(), id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
+    title: 'Verify', sessions: [], parent: null, status: 'Todo' }
+  const start = db.prepare("INSERT INTO project_ticket_starts VALUES (?,?,'example/ab1234567890',?,'codex:lead')")
+  for (let i = 0; i < 100; i++) {
+    const ref = 'unrelated-' + i
+    session(ref)
+    start.run(ref, project.id, randomUUID())
+  }
+  session('worker')
+  start.run('worker', project.id, ticket.uuid)
+  const prepare = vi.spyOn(db, 'prepare')
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  ticketSessions(db, project.id, linearUrl, [])
+  expect(prepare).not.toHaveBeenCalled()
+  expect(all).not.toHaveBeenCalled()
+  ticketSessions(db, project.id, linearUrl, [ticket])
+  expect(ticket.sessions).toEqual([worker])
+  expect(all).toHaveBeenCalledOnce()
+  expect(all.mock.results[0]!.value).toHaveLength(1)
+  const sql = (all.mock.contexts[0] as StatementSync).sourceSQL
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...all.mock.calls[0]!).map(row => String(row.detail))
+  expect(plan).toContainEqual(expect.stringMatching(/SEARCH .* USING (?:COVERING )?INDEX project_ticket_issue \(project_id=\? AND linear_key=\? AND issue_uuid=\?\)/))
+})
+
+it.each([
+  { otherWorkspace: false, uuid: 'matching', blocks: true },
+  { otherWorkspace: false, uuid: 'legacy', blocks: true },
+  { otherWorkspace: false, uuid: 'different', blocks: false },
+  { otherWorkspace: true, uuid: 'matching', blocks: false },
+] as const)('rechecks a creator recorded after listing ($uuid, other workspace: $otherWorkspace)', async ({ otherWorkspace, uuid, blocks }) => {
+  const project = editProject(db, lead, create)
+  const ticket = { uuid: randomUUID(), id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1',
+    title: 'Verify', status: 'Todo' }
+  const { read } = connections(ticket)
+  const { panel, owner, list } = drawer(project.url)
+  const page = await list(lead)
+  expect(page.tickets[0]?.sessions).toEqual([])
+  const input = { projectUrl: project.url, member: lead, activeSession: lead, linearUrl, ticket }
+  const start = panel.start(owner, input)
+  const savedUuid = uuid === 'legacy' ? null : uuid === 'matching' ? ticket.uuid : randomUUID()
+  db.prepare('INSERT INTO linear_tickets(id,uuid,title,url) VALUES (?,?,?,?)')
+    .run(ticket.id, savedUuid, ticket.title, otherWorkspace ? 'https://linear.app/other/issue/WIN-1' : ticket.url)
+  db.prepare("INSERT INTO session_tickets VALUES (?,'claude','peer',1)").run(ticket.id)
+  db.exec("INSERT INTO runs(id,provider,instruction,status) VALUES ('fresh','claude','sample','starting')")
+  if (blocks) expect(() => start({ id: 'fresh' })).toThrow(/already started/)
+  else start({ id: 'fresh' })
+  expect(db.prepare('SELECT run_id FROM project_ticket_starts').all()).toEqual(blocks ? [] : [{ run_id: 'fresh' }])
+  expect(page.tickets[0]?.sessions).toEqual([])
+  expect(read).toHaveBeenCalledOnce()
+  if (blocks) {
+    expect((await list(lead)).tickets[0]?.sessions).toEqual([peer])
+    expect(() => start({ id: 'fresh' })).toThrow(/already started/)
+    expect(db.prepare('SELECT run_id FROM project_ticket_starts').all()).toEqual([])
+  }
+})
+
 it('checks the active session and starts once, carrying restrictions through first binding', async () => {
   const project = editProject(db, lead, create)
   const owner = new EventEmitter() as unknown as WebContents
@@ -229,7 +287,22 @@ it('does not repeat a declined project read from a different session after resta
   db = openDb(join(root, 'orbit.db'))
   user.id = randomUUID()
   await expect(list(other)).rejects.toThrow(/declined/)
-  expect(read.mock.calls.map(([name]) => name)).toEqual(['GetCurrentUser', 'RetrieveEntities', 'GetCurrentUser'])
+  expect(projectRead).toHaveBeenCalledOnce()
+  expect(read.mock.calls.map(([name]) => name)).toEqual(['GetCurrentUser', 'RetrieveEntities'])
+})
+
+it('checks the destination refusal again when the connector verifies identity', async () => {
+  const project = editProject(db, lead, create)
+  const user = { id: randomUUID(), organization: { id: randomUUID(), slug: 'example', url: 'https://linear.app/example' } }
+  const operation = createHash('sha256').update('issues/example/ab1234567890').digest('hex')
+  const read = vi.fn(async (_name: string) => {
+    db.prepare('INSERT INTO project_read_refusals VALUES (?)').run(operation)
+    return { user }
+  })
+  vi.mocked(projectRead).mockReset().mockImplementation(async (_bins, _provider, run) => run(read))
+  await expect(drawer(project.url).list(lead)).rejects.toThrow(/declined/)
+  expect(projectRead).toHaveBeenCalledOnce()
+  expect(read.mock.calls.map(([name]) => name)).toEqual(['GetCurrentUser'])
 })
 
 function connections(ticket?: { id: string; title: string; uuid: string; url: string; status: string }) {
@@ -365,13 +438,13 @@ it('verifies nested session ancestry and restrictions before starting any connec
   expect(read).toHaveBeenCalledTimes(1)
 })
 
-it('recognizes a legacy refusal from a different connected account before any project request', async () => {
+it.each(['codex', 'claude'])('recognizes a legacy %s refusal before any project request', async provider => {
   const project = editProject(db, lead, create)
   editProject(db, peer, { action: 'join', projectUrl: project.url })
   db.exec('DELETE FROM project_linear_readers')
   const { users, calls } = connections()
   users.claude = { ...users.codex, id: randomUUID() }
-  const scope = JSON.stringify(['codex', 'issues/example/ab1234567890'])
+  const scope = JSON.stringify([provider, 'issues/example/ab1234567890'])
   const previous = users.codex.organization.id + '/' + users.codex.id
   const legacy = createHash('sha256').update(JSON.stringify([scope, previous])).digest('hex')
   db.prepare('INSERT INTO project_read_refusals VALUES (?)').run(legacy)
@@ -379,5 +452,6 @@ it('recognizes a legacy refusal from a different connected account before any pr
   expect(calls).toEqual(['codex/GetCurrentUser'])
   users.codex = users.claude
   await expect(drawer(project.url).list(peer)).rejects.toThrow(/declined/)
-  expect(calls).toEqual(['codex/GetCurrentUser', 'codex/GetCurrentUser'])
+  expect(projectRead).toHaveBeenCalledOnce()
+  expect(calls).toEqual(['codex/GetCurrentUser'])
 })

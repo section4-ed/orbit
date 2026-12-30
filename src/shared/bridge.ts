@@ -75,6 +75,11 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     ticketProject?(member: string, id: string): Promise<{ name: string; url: string }>
     projectTickets?(member: string, activeSession: string, project: string, linear: string, token: string): Promise<import('./linkedWork').ProjectTicketPage>
     stopProjectTickets?(token: string): Promise<void>
+    projectActivity?(member: string, id: string, offset: number): Promise<import('./linkedWork').ProjectActivityPage>
+    projectFiles?(project: string, member: string, session: SessionRef): Promise<FileListing & { folder: string }>
+    cancelProjectFiles?(): Promise<void>
+    projectRequests?(project: string, session: string, runId: string, blockersOnly?: boolean): Promise<import('./linkedWork').ProjectRequests>
+    projectSources?(project: string): Promise<import('./linkedWork').LinkedWork[]>
     projects?(url: string, projectId?: string, offset?: number): Promise<import('./linkedWork').SessionProjects>
     topics?(url: string, path: string[], offset: number): Promise<import('./linkedWork').WorkTopics>
     dismissTopic?(url: string, id: string): Promise<void>

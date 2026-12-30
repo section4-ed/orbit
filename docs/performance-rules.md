@@ -62,6 +62,15 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   in `tests/renderer/ProjectTickets.test.tsx` counts connector reads. “Reads only the visible project” in
   `tests/renderer/ProjectContext.test.tsx` and “Drops invalidated managed evidence” and “Reads only while visible”
   in `tests/renderer/ProjectRuns.test.tsx` count project, link and history reads across navigation and removal.
+  “Follows confirmed customer discovery attempts” and “Refreshes only the expanded request” count managed
+  page and request reads, paired invalidations, one trailing refresh and zero generic relationship, key or transcript bridge calls.
+  “Lists only the exact saved member” in `tests/renderer/ProjectFiles.test.tsx` counts explicit file reads.
+  “Retires an in-flight listing” there and “Lists the current project worktree” in `tests/main/ipc.test.ts`
+  verify that leaving the view cancels the scan. “Stops a drawer transcript search” in
+  `tests/main/git/workFolders.test.ts` checks cancellation during a fallback folder lookup.
+  “Keeps polling for visible jobs” in `tests/renderer/SubagentsPanel.test.tsx` covers the shared job list.
+  “Skips empty ticket pages” and “Does not repeat a declined project read” in
+  `tests/main/store/nativeProjects.test.ts` check keyed ticket starts and connector counts.
   `tests/renderer/ProjectResize.test.tsx` checks saved width changes. `tests/main/tickets/projectReader.test.ts` counts page reads
   and verifies that a mismatched project stops before the first issue page.
   “Inherits the linking session’s reader” and “Compares only identities” in

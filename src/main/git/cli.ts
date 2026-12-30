@@ -140,6 +140,7 @@ export const filtersOff = (names: readonly string[]): [string, string][] =>
 
 /** How a git command runs: `env` adds to the environment (GIT_ENV always applies). */
 export interface GitOptions {
+  signal?: AbortSignal
   timeout?: number
   env?: Record<string, string>
   /** stdout as git printed it, not trimmed (a change compared byte for byte keeps a last line's trailing spaces). */
@@ -166,10 +167,10 @@ const GIT_MAX_BUFFER = 16 * 1024 * 1024
 export const WHOLE_OUTPUT = { raw: true, maxBuffer: Infinity, timeout: 0 } as const satisfies GitOptions
 
 /** git's stdout, trimmed; a failure rejects with git's own message, and git's exit code as `code`. */
-export async function git(cwd: string, args: string[], { timeout = GIT_TIMEOUT_MS, env, raw = false, maxBuffer = GIT_MAX_BUFFER }: GitOptions = {}): Promise<string> {
+export async function git(cwd: string, args: string[], { timeout = GIT_TIMEOUT_MS, env, signal, raw = false, maxBuffer = GIT_MAX_BUFFER }: GitOptions = {}): Promise<string> {
   try {
     const [bin, argv, fullEnv] = ownStart(args, env)
-    const { stdout } = await execFileAsync(bin, argv, { cwd, env: fullEnv, encoding: 'utf8', timeout, maxBuffer })
+    const { stdout } = await execFileAsync(bin, argv, { cwd, env: fullEnv, encoding: 'utf8', timeout, maxBuffer, signal })
     return raw ? stdout : stdout.trim()
   } catch (err) {
     const e = err as { stderr?: unknown; message: string }

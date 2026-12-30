@@ -216,15 +216,18 @@ const members = `WITH edges AS (
   )`
 
 export function panelProjects(db: DatabaseSync, url: string, id?: string, offset = 0): SessionProjects {
+  if (id !== undefined) return panelMembers(db, url, id, offset) ?? { projects: [], urls: [], more: false }
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid project offset')
   // Topic evidence belongs in Related work. Only saved memberships have a project page.
-  if (id === undefined) {
-    const saved = availableProjectSession(db, url) ? memberships(db, url) : []
-    return { projects: saved.map(native => ({ id: native.id, name: native.name, context: [], native })), urls: [], more: false }
-  }
-  if (typeof id !== 'string' || !id.startsWith('local_')) return { projects: [], urls: [], more: false }
+  const saved = availableProjectSession(db, url) ? memberships(db, url) : []
+  return { projects: saved.map(native => ({ id: native.id, name: native.name, context: [], native })), urls: [], more: false }
+}
+
+export function panelMembers(db: DatabaseSync, url: string, id: string, offset: number): SessionProjects | null {
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid project offset')
+  if (typeof id !== 'string' || !id.startsWith('local_')) return null
   const target = projectForSession(db, url, PREFIX + id)
-  if (!target) return { projects: [], urls: [], more: false }
+  if (!target) return null
   const hidden = parseHidden(getSetting(db, HIDDEN_KEY))
   const rows = stmt(db, `${members}
     SELECT url FROM visible v WHERE url <> ?3 AND (

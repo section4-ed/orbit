@@ -1,5 +1,6 @@
 import { Button, Text } from '@orbit/design-system'
 import { memo, useEffect, useState, type ReactNode } from 'react'
+import { rowUrl } from '../../shared/board'
 import { compilePlan } from '../../shared/agentPlan'
 import type { LinkedWork, NativeProject, WorkNeighbor } from '../../shared/linkedWork'
 import { hasManagedSchedule, scheduleLabel } from '../../shared/managedRuns'
@@ -11,6 +12,7 @@ import { LINKS_CHANGED, type LinkUpdate } from '../links/changeLink'
 import { requestOpenLink } from '../links/LinkActions'
 import { sameData } from '../state/shareRows'
 import type { PanelProject } from './useSessionProjects'
+import { ProjectFiles } from './ProjectFiles'
 import styles from './ProjectContext.module.css'
 
 const owners = { site: 'Sites', task: 'Tasks', project: 'Projects', agent: 'Agents', reminder: 'Reminders', shift: 'Shifts' } as const
@@ -111,7 +113,7 @@ function useSources(bridge: OrbitBridge, address: string, projectId: string, mem
         for (const url of affected) rows.delete(url)
         publish()
       }
-      void api.list(address).then(neighbors => {
+      void (api.projectSources ?? api.list)(address).then(neighbors => {
         if (!live || document.hidden || listing !== version) return
         const next = references(neighbors)
         const kept = new Set(next.map(row => row.link.url))
@@ -233,13 +235,15 @@ export function ProjectContext({ project, top, outputs }: {
   const { row } = top
   const selected = project.selected
   const native = selected?.native
+  const parentOwnsFiles = !!native && !!project.board && selected?.url === rowUrl(row)
   return (
     <div className={styles.context}>
-      <section aria-label="Parent session" className={styles.section}>
+      {!parentOwnsFiles && <section aria-label="Parent session" className={styles.section}>
         <Text as="h3" variant="body-emphasis-sm">Parent session</Text>
         <Text variant="body-sm">{rowTitle(row)} · {PROVIDER_NAME[row.provider]}</Text>
         {row.folder && <Text variant="body-xs" tone="secondary">{row.folder}</Text>}
-      </section>
+      </section>}
+      <ProjectFiles project={project} parent={parentOwnsFiles} />
       <section aria-label="Session family outputs" className={styles.section}>
         {outputs ?? <Text variant="body-sm" tone="secondary">No sites or artifacts to show for this session family.</Text>}
       </section>

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import styles from './ProjectResize.module.css'
 
 const STORE = 'orbit.projectDrawer.width'
@@ -29,22 +29,16 @@ function savedWidth(): number | null {
 }
 
 /** The leading edge of the native project drawer, sharing its width with the session thread. */
-export function ProjectResize() {
+export function ProjectResize({ drawerId }: { drawerId: string }) {
   const handle = useRef<HTMLDivElement>(null)
   const resize = useRef<Resize | null>(null)
   const drag = useRef<Drag | null>(null)
   const [size, setSize] = useState<Size | null>(null)
-  const id = useId()
-  const [drawerId, setDrawerId] = useState<string>()
 
   useLayoutEffect(() => {
     const drawer = handle.current?.parentElement
     const layout = handle.current?.closest<HTMLElement>('[data-panel]')
     if (!drawer || !layout) return
-
-    const assignedId = !drawer.id
-    if (assignedId) drawer.id = id
-    setDrawerId(drawer.id)
 
     let saved = savedWidth()
     let room = 0
@@ -115,9 +109,8 @@ export function ProjectResize() {
       resize.current = null
       if (applied !== null) layout.style.removeProperty(PANEL_WIDTH)
       layout.removeAttribute(OVER_DOCK)
-      if (assignedId) drawer.removeAttribute('id')
     }
-  }, [id])
+  }, [])
 
   const start = (event: PointerEvent<HTMLDivElement>) => {
     const width = resize.current?.size?.width

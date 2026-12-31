@@ -47,6 +47,7 @@ import { createManagedRuntime } from './agents/runtime'
 import { createSessionDeps } from './sessionRuntime'
 import { sessionCompletion } from './sessionCompletion'
 import { bindSessionTools } from './sessionTools/bind'
+import { recordClaudeParentLaunchDenial } from './sessionTools/receipts'
 import { createUpdateAccess, type UpdateAccess } from './updateAccess'
 import { SessionToolsServer } from './sessionTools/server'
 import { ShiftRunner } from './shifts/runner'
@@ -692,6 +693,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
     new ClaudeAdapter({
       mcpProgress,
+      parentLaunchDenied: (runId, nativeRef) => recordClaudeParentLaunchDenial(db, runId, nativeRef),
       trackerRefused: (runId, operation) => {
         const ref = getRun(db, runId)?.nativeRef
         if (ref) recordTrackerRefusal(db, 'claude', ref, operation)

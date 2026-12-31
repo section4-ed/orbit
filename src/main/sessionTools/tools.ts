@@ -41,16 +41,16 @@ import { costOfSession, rowCost, runCost } from '../store/costs'
 import { findWork } from '../store/workTopics'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
-import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, REPLY_CHARS, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
+import { taskNumbers, LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, REPLY_CHARS, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
 import { folderHolds, mayRead, parseReadArgs, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
 import { assertNotWorker, automaticChoice, authorizeWorker, isDelegatedWorker } from './delegation'
 import { namedHandoff, requestedSession } from './handoff'
-import { batchWords, batchTasks, bindSelections, interpretScope } from './launchScope'
-import { claimRetry, digest, failedLaunch, launchBinding, launchItems, lookupLaunch, observeLaunch, ownedRequest, priorLaunch, receipt, reserveLaunch, settleSend, type LaunchItem } from './receipts'
-import { launchEffort, parentRequest, workerDestination, currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type ProjectGrant, type UserWords, userWords } from './directedChild'
+import { batchWords, batchTasks, bindSelections, hasLaunchCheck, interpretScope, nativeTasks } from './launchScope'
+import { PARENT_DENIED_ACTION, claimRetry, digest, failedLaunch, launchBinding, launchItems, lookupLaunch, observeLaunch, ownedRequest, priorLaunch, receipt, reserveLaunch, settleSend, type LaunchItem } from './receipts'
+import { launchEffort, parentRequest, previousParentRequest, workerDestination, currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type ProjectGrant, type UserWords, userWords } from './directedChild'
 import { waitBudgetMs } from './launch'
 import type { Reminders } from '../reminders'
 import { noticeText, type ShowNotice } from '../notices'
@@ -398,7 +398,7 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
 /** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
 async function startParentSession(
   deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>,
-  failed: (project: ProjectGrant) => void, signal?: AbortSignal, item?: LaunchItem, resolved?: Map<string, string>,
+  failed: (project: ProjectGrant) => void, signal?: AbortSignal, item?: LaunchItem, resolved?: Map<string, string>, tools?: 'none',
 ): Promise<string> {
   const { db } = deps
   if (!item && stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
@@ -448,7 +448,7 @@ async function startParentSession(
     const slot = item ?? launchItems(db, request)[0]!
     if (!item) stmt(db, 'UPDATE launch_items SET identity=? WHERE id=?').run(directed.project.identity, slot.id)
     observeLaunch(db, slot.id, child, directed.guard)
-  }, signal, directed.guard)).catch((error: unknown) => {
+  }, signal, directed.guard, undefined, undefined, tools)).catch((error: unknown) => {
     const released = directed.releaseBeforeCreate()
     if (released && request && !item) stmt(db, 'DELETE FROM launch_requests WHERE id=?').run(request)
     else if (released && item) stmt(db, 'UPDATE launch_items SET target=NULL WHERE id=?').run(item.id)
@@ -463,6 +463,12 @@ async function startParentSession(
   }
   if (item) return ''
   return receipt(db, caller, request!, `Started parent session "${runDisplayTitle(run)}" on ${run.provider} (${run.model}) in ${run.folder}. It has its own card in Orbit. Link: ${link}`)
+}
+
+function parentRoute(count: number) {
+  if (!count) return 'Could not verify the requested independent sessions.'
+  const taskIds = Array.from({length: count}, (_, i) => i + 1)
+  return 'Independent sessions require start_parent_session with ' + JSON.stringify({taskIds})
 }
 
 async function launchBatch(deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string },
@@ -498,13 +504,15 @@ async function launchBatch(deps: SessionsDeps, waits: TurnWaits, caller: Run & {
     tasks = slots.filter(item => ids.includes(item.id) && claimRetry(db, item.id))
     if (tasks.length) stmt(db, 'UPDATE launch_requests SET revision=revision+1 WHERE id=?').run(request)
   } else {
-    const proposed = batchTasks(deps, caller.id, words, raw.tasks)
-    const hash = digest(proposed.slice().sort((a,b) => a.source.localeCompare(b.source)))
+    if ('taskIds' in raw && Object.keys(raw).length !== 1) throw new Error('Use taskIds alone.')
+    const ids = 'taskIds' in raw ? taskNumbers(raw.taskIds) : undefined
+    const legacy = ids ? undefined : batchTasks(deps, caller.id, words, raw.tasks)
+    const hash = digest(ids ?? legacy!.slice().sort((a,b) => a.source.localeCompare(b.source)))
     if (prior) return receipt(db, caller, prior.id, prior.digest === hash ? undefined : 'payload_conflict')
     if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id=? AND request_seq=?').get(caller.id, words.seq))
       throw new Error('This request already started a parent session.')
-    const local = proposed.length === 1 && !words.amendments?.length && parentRequest(words.texts[0]!, proposed[0]!.prompt)
-    const scope = local ? {action: 'parent' as const, projects: [{source: null, project: local.project ?? null,
+    const local = legacy?.length === 1 && !deps.handoffJobs && !words.amendments?.length && parentRequest(words.texts[0]!, legacy[0]!.prompt)
+    const scope = local ? {action: 'parent' as const, projects: [{limit: 'standard' as const, work: 'task' as const, source: null, project: local.project ?? null,
       model: local.model ?? null, effort: local.effort ?? null}]} : await interpretScope(deps, waits, caller, words, signal).catch(error => {
       // A steer suspends an unfinished interpretation. Check the entire amended request before
       // reserving anything. Never carry a grant into a different turn.
@@ -514,31 +522,39 @@ async function launchBatch(deps: SessionsDeps, waits: TurnWaits, caller: Run & {
       words = updated
       return interpretScope(deps, waits, caller, updated, signal)
     })
-    if (scope.action !== 'parent' || scope.projects.length !== proposed.length)
+    if (scope.action === 'parent' && scope.projects.length && scope.projects.length !== (ids ?? legacy!).length)
+      throw new Error('Wrong task number. ' + parentRoute(scope.projects.length))
+    if (scope.action !== 'parent' || !scope.projects.length)
       throw new Error('The requested number or kind of sessions could not be verified.')
-    const selections = bindSelections(proposed, scope)
+    const proposed = legacy ?? nativeTasks(scope)
+    const selections = legacy ? bindSelections(legacy, scope) : scope.projects
     const plan = proposed.map(({prompt, folder, model, provider, effort}, i) => {
       const selection = selections[i]!
       const { project } = selection
       const selected = selection.model ? resolveModelName(selection.model, undefined, caller.provider) : undefined
-      if ((provider && provider !== selected?.provider) || (model && (!selected ||
-          resolveModelName(model, selected.provider, caller.provider).id !== selected.id)) ||
-          (effort && effort !== launchEffort(selection.effort))) throw new Error('launch_settings_conflict')
+      const target = { provider: selected?.provider ?? caller.provider, model: selected?.id ?? caller.model }
+      const effectiveEffort = launchEffort(selection.effort) ?? choiceForModel(target.model, caller.fast, caller, target.provider).effort
+      if ((provider && provider !== target.provider) || (model &&
+          resolveModelName(model, target.provider, caller.provider).id !== target.model) ||
+          (effort && launchEffort(effort) !== effectiveEffort)) throw new Error('launch_settings_conflict')
+      if (selection.limit === 'no_tools' && legacy && prompt !== selection.source)
+        throw new Error('Restricted handoff. ' + parentRoute(scope.projects.length))
       if (folder !== undefined && (!project || (folder !== project &&
         resolveOnce(folder) !== resolveOnce(project))))
         throw new Error('destination_conflict')
       if (selected && deps.providerShown?.(selected.provider) === false) throw new Error('Provider unavailable.')
-      const task = selection.source && selections.some(other => other.project !== project)
+      const task = legacy && selection.source && selections.some(other => other.project !== project)
         ? [selection.source, prompt].join('\n\n') : prompt
-      return { prompt: task, folder: project ?? undefined, provider: selected?.provider ?? caller.provider,
-        model: selected?.id ?? caller.model, effort: launchEffort(selection.effort) ?? undefined }
+      return { ...target, prompt: task, folder: project ?? undefined, effort: launchEffort(selection.effort) ?? undefined,
+        tools: selection.limit === 'no_tools' ? 'none' : undefined }
     })
     request = reserveLaunch(db, caller, words.seq, 'parent', hash, 'parent', plan, digest(scope.projects))
     tasks = launchItems(db, request)
   }
   await Promise.all(tasks.map(async item => {
     try {
-      await startParentSession(deps, waits, caller, words, JSON.parse(item.payload!), () => {}, signal, item, resolved)
+      const { tools, ...payload } = JSON.parse(item.payload!)
+      await startParentSession(deps, waits, caller, words, payload, () => {}, signal, item, resolved, tools)
     } catch {
       const current = currentComposerRequest(db, getRun(db, caller.id) ?? caller, 'batch')
       const cancelled = current?.turnSeq !== words.turnSeq
@@ -579,22 +595,29 @@ async function startSideSession(
   const choice = childChoice(deps.db, parent, auto ?? args, words)
   if (choice.provider === 'copilot') throw new Error('Start Copilot interactively in the Mac composer.')
   let userNamed = !auto && !!words && userNamedModel(words, choice)
-  const current = !shift && raw.role ? currentComposerRequest(deps.db, parent, 'worker') : undefined
-  let named = current && workerDestination(current.text, choice)
+  const current = !shift ? currentComposerRequest(deps.db, parent, 'worker') : undefined
+  const launchRequest = !shift && deps.handoffJobs ? batchWords(deps, parent) : undefined
+  const source = launchRequest ?? current
+  if (source && parent.provider === 'claude' && priorLaunch(deps.db, parent, source.seq, PARENT_DENIED_ACTION))
+    throw new Error('Claude denied this launch. Check session_launches.')
+  let named = raw.role && current ? workerDestination(current.text, choice) : undefined
   let interpreted: string | undefined
-  const inferProject = auto && current && !args.folder && current.text.length <= 4000
-  if (current && !args.scratch && !named && deps.handoffJobs?.housekeeper() && (inferProject || args.folder || userNamed)) {
-    const request = batchWords(deps, parent)
-    if (!request) throw new Error('The worker request changed.')
-    const scope = await interpretScope(deps, waits, parent, request, signal)
-    const selected = scope.action === 'worker' && scope.projects.length === 1 ? scope.projects[0] : undefined
+  if (launchRequest && !deps.handoffJobs?.housekeeper()) {
+    // Without an interpreter an amendment cannot be cleared as reporting-only.
+    if (launchRequest.amendments?.length || parentRequest(launchRequest.texts[0]!, args.prompt))
+      throw new Error('Cannot verify launch scope with current housekeeping settings.')
+  } else if (launchRequest) {
+    const scope = await interpretScope(deps, waits, parent, launchRequest, signal)
+    if (scope.action === 'changed') throw new Error('The user changed the launch request.')
+    if (scope.action === 'parent') throw new Error(parentRoute(scope.projects.length))
+    if (scope.projects.some(item => item.limit === 'no_tools')) throw new Error('This request does not permit a tool-enabled worker.')
+    const selected = current && !args.scratch && raw.role && !named && scope.action === 'worker' && scope.projects.length === 1 ? scope.projects[0] : undefined
     if (selected?.model) {
       const explicit = resolveModelName(selected.model, undefined, parent.provider)
       if (explicit.provider !== choice.provider || explicit.id !== choice.model) throw new Error('launch_settings_conflict')
     }
-    userNamed = !!(userNamed && selected?.model)
+    if (raw.role && !named) userNamed = !!(userNamed && selected?.model)
     if (selected?.project) named = interpreted = selected.project
-    if (scope.action === 'parent') throw new Error('Independent sessions require start_parent_session.')
   }
   const destination = args.folder ?? named
   const requested = destination === undefined ? undefined : resolveChildProject(deps.db, destination, deps.home)
@@ -1288,11 +1311,13 @@ export function sessionToolHandlers(
         try { return await result } finally { assignments.delete(key) }
       }
       const caller = callingRun(deps.db, runId)
-      const batch = 'tasks' in args || 'requestId' in args
+      const batch = 'taskIds' in args || 'tasks' in args || 'requestId' in args
       const original = typeof args.requestId === 'string' ? ownedRequest(deps.db, caller, args.requestId) : undefined
       const words = batch ? batchWords(deps, caller, original?.seq) : userWords(deps.db, caller, 'parent', failedParents.get(runId))
       if (!words) throw new Error('A new parent session requires a direct request this turn in the Orbit composer.')
       const key = runId + ':' + words.seq
+      const denied = caller.provider === 'claude' && priorLaunch(deps.db, caller, words.seq, PARENT_DENIED_ACTION)
+      if (denied) return receipt(deps.db, caller, denied.id)
       if (!batch && priorLaunch(deps.db, caller, words.seq, 'parent')) throw new Error('This request already started a parent session. Use session_launches.')
       const running = batches.get(key)
       if (batch && running) {
@@ -1307,6 +1332,21 @@ export function sessionToolHandlers(
           const result = launchBatch(deps, waits, caller, words, args, signal)
           batches.set(key, result)
           return await result
+        }
+        // A fallback to the single-launch contract cannot shed a batch's scope or tool limits.
+        const local = typeof args.prompt === 'string' && parentRequest(words.texts[0]!, args.prompt)
+        // A short request may refer to the preceding task. A completed handoff already owns its scope.
+        const context = local && deps.handoffJobs && !local.task && !words.retrySeq &&
+          previousParentRequest(deps.db, caller.id, words.seq)
+        const checkTask = local && deps.handoffJobs && (local.task ||
+          (context && !priorLaunch(deps.db, caller, context.seq, 'parent')))
+        if (checkTask || hasLaunchCheck(waits, caller, words)) {
+          const request = batchWords(deps, caller, words.seq)
+          if (!request) throw new Error('The request changed before launch.')
+          const scope = await interpretScope(deps, waits, caller, request, signal)
+          if (scope.action !== 'parent') throw new Error('The requested session could not be verified.')
+          if (scope.projects.length !== 1 || scope.projects[0]?.limit !== 'standard')
+            throw new Error(parentRoute(scope.projects.length))
         }
         if (!words.retryProject) failedParents.delete(runId)
         const failed = (project: ProjectGrant) => {

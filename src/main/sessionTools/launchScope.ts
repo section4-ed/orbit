@@ -4,13 +4,17 @@ import type { SessionsDeps } from '../sessions'
 import { stmt } from '../store/db'
 import { getRun } from '../store/runs'
 import { unlessAborted } from '../timeout'
-import { currentComposerRequest, ownWords, type UserWords } from './directedChild'
+import { currentComposerRequest, ownWords, previousParentRequest, type UserWords } from './directedChild'
 import type { TurnWaits } from './waits'
 
-interface Selection { source: string | null; project: string | null; model: string | null; effort: string | null }
-type Interpretation = { action: 'parent' | 'worker' | 'reject'; projects: Selection[] }
-type Judgment = { intents: string[]; projects: Selection[] }
+interface Selection { limit: 'no_tools' | 'standard' | 'unsupported'; work: 'explain' | 'implement' | 'task'; source: string | null; project: string | null; model: string | null; effort: string | null }
+type Interpretation = { action: 'parent' | 'worker' | 'reject' | 'changed'; projects: Selection[] }
+type Judgment = { originalIntent: string; followUps: string[]; projects: Selection[] }
 const scopes = new WeakMap<AbortSignal, { input: string; hk: object; result: Promise<Judgment> }>()
+
+export function hasLaunchCheck(waits: TurnWaits, caller: Run, words: UserWords) {
+  return scopes.has(waits.parentCheck(caller.id, words.turnSeq))
+}
 
 export function batchWords(deps: SessionsDeps, caller: Run, retrySeq?: number): UserWords | undefined {
   const current = currentComposerRequest(deps.db, caller, 'batch')
@@ -57,8 +61,11 @@ export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, calle
   const text = ownWords(words.texts[0]!).trim()
   const amendments = (words.amendments ?? []).map(value => ownWords(value).trim())
   const messages = [text, ...amendments]
-  const input = JSON.stringify(messages)
-  if (!jobs || !hk || input.length > 4096 || messages.some(value => !value ||
+  // Prior composer words can supply the subject and narrow execution, never grant a launch.
+  const prior = previousParentRequest(deps.db, caller.id, words.seq)
+  const context = prior ? ownWords(prior.text).trim() : undefined
+  const input = JSON.stringify({ previousTurn: context, originalRequest: text, followUps: amendments })
+  if (!jobs || !hk || input.length > 8192 || [...messages, ...(context === undefined ? [] : [context])].some(value => !value ||
     maskCredentials(value) !== value || /-----BEGIN .*PRIVATE KEY-----/u.test(value)))
     throw new Error('Cannot verify launch scope with current housekeeping settings.')
   const turn = waits.parentCheck(caller.id, words.turnSeq)
@@ -77,7 +84,7 @@ export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, calle
     const result = unlessAborted(jobs.limited(async () => {
       const { value } = await hk.run<Judgment>('launch_scope', check(), check, stop)
       // An incomplete answer is a failed check, not a cancellation of saved retries.
-      if (value.intents.length !== messages.length) throw new Error('Launch message count could not be verified.')
+      if (value.followUps.length !== amendments.length) throw new Error('Launch message count could not be verified.')
       return value
     }), stop)
     pending = { input, hk, result }
@@ -87,14 +94,16 @@ export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, calle
   const value = await (signal ? unlessAborted(pending.result, signal) : pending.result)
   check()
   // A later status request cannot undo an earlier cancellation or expand the original grant.
-  const [action, ...effects] = value.intents
-  if ((action !== 'parent' && action !== 'worker') ||
-      !effects.every(effect => effect === 'report_only' || effect === 'retry_same' || effect === 'comment_only'))
-    return { action: 'reject', projects: [] }
+  const { originalIntent: action, followUps: effects } = value
+  if (!effects.every(effect => effect === 'report_only' || effect === 'retry_same' || effect === 'comment_only'))
+    return { action: 'changed', projects: [] }
+  if (action !== 'parent' && action !== 'worker') return { action: 'reject', projects: [] }
   if (!Array.isArray(value.projects) || value.projects.some(selection => !selection ||
-    [selection.source, selection.project, selection.model, selection.effort].some(span => span !== null &&
+    (selection.source !== null && (!selection.source.trim() || (!text.includes(selection.source) && !context?.includes(selection.source)))) ||
+    [selection.project, selection.model, selection.effort].some(span => span !== null &&
       (typeof span !== 'string' || !span.trim() || !text.includes(span))))) throw new Error('Unverified launch destination.')
   if (value.projects.some(({project}) => project && !completeDestination(text, project))) throw new Error('Incomplete launch destination.')
+  if (value.projects.some(p => p.limit === 'unsupported')) throw new Error('The requested execution limits cannot be enforced.')
   return { action, projects: value.projects }
 }
 
@@ -126,12 +135,25 @@ export function batchTasks(deps: SessionsDeps, source: string, words: UserWords,
 // The caller may reorder a batch. A task-specific choice needs a source span from the
 // composer. Interchangeable choices need no mapping, even for references like “both”.
 export function bindSelections(tasks: BatchTask[], scope: Interpretation) {
-  const options = new Set(scope.projects.map(({project, model, effort}) => JSON.stringify([project, model, effort])))
-  if (options.size === 1) return tasks.map(() => scope.projects[0]!)
+  const options = new Set(scope.projects.map(({project, model, effort, limit}) => JSON.stringify([project, model, effort, limit])))
+  if (options.size === 1 && scope.projects[0]?.limit !== 'no_tools') return tasks.map(() => scope.projects[0]!)
   const bySource = new Map(scope.projects.map(selection => [normalize(selection.source ?? ''), selection]))
   return tasks.map(task => {
     const selected = bySource.get(task.source)
     if (!selected || bySource.size !== tasks.length) throw new Error('Use the distinct composer excerpt for each task with different launch settings.')
     return selected
+  })
+}
+
+export function nativeTasks(scope: Interpretation): BatchTask[] {
+  const seen = new Set<string>()
+  return scope.projects.map(({source, work, limit}) => {
+    if (!source || normalize(source).length < 3 || seen.has(normalize(source)))
+      throw new Error('Each numbered task needs a distinct composer source.')
+    seen.add(normalize(source))
+    const prompt = limit === 'no_tools' ? 'Explain without tools: ' + source
+      : work === 'explain' ? 'Explain: ' + source
+      : work === 'implement' ? 'Implement the requested change: ' + source : source
+    return { source, prompt }
   })
 }

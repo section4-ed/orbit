@@ -91,11 +91,10 @@ export interface RunConfig {
   /**
    * Folders the run works in beside `folder` (absolute, validated in main). Present, even empty, once Orbit has decided
    * the run's folders (Run.extraFoldersSet: every run Orbit started), so the provider takes away any it held before;
-   * absent when Orbit never named any (a session taken over from outside). Always absent for a tool-less run: the one
-   * config that sets `tools: 'none'` (the Tasks session's, ForYouRunner) names none, so adapters do not check again.
+   * absent when Orbit never named any (a session taken over from outside). Always absent for a tool-free run.
    */
   extraFolders?: string[]
-  /** 'none' runs with no tools at all (the Tasks session); absent means the provider's normal tools. */
+  /** 'none' runs with no tools at all (Tasks or a restricted handoff); absent means the provider's normal tools. */
   tools?: 'none'
   /**
    * The run gets Orbit's session tools (start and list side sessions) as the `orbit` MCP server (sessionTools/launch.ts

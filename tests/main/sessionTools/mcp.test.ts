@@ -120,6 +120,16 @@ describe('the orbit MCP server', () => {
     expect(launches).not.toHaveBeenCalled()
   })
 
+  it('returns confirmed batch evidence without dispatching again', async () => {
+    const receipt = (status: string) => JSON.stringify({ requestId: 'batch', revision: 1, items: [{status}] })
+    const start = vi.fn(async () => receipt('dispatched'))
+    const launches = vi.fn(async () => receipt('verified'))
+    const result = await ask(callTool(PARENT_TOOL, {taskIds: [1]}), handlers({start, launches}))
+    expect(result).toMatchObject({result: {structuredContent: {items: [{status: 'verified'}]}}})
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(launches).toHaveBeenCalledExactlyOnceWith('run-1', {requestId: 'batch', waitMs: 15_000}, undefined)
+  })
+
   it('emits receipt objects for starts and sends and keeps ordinary strings as text', async () => {
     const receipt = { requestId: 'example', revision: 1, items: [{ itemId: 'one', status: 'started' }] }
     const json = JSON.stringify(receipt)
@@ -430,12 +440,12 @@ describe('the orbit MCP server', () => {
         properties: { tasks: {
           minItems: 1, maxItems: 16, items: { type: 'object', required: ['source', 'prompt'], additionalProperties: false },
         } },
-        oneOf: [{ required: ['prompt'] }, { required: ['tasks'] }, { required: ['requestId', 'retryItems'] }],
+        oneOf: [{ required: ['taskIds'], maxProperties: 1 }, { required: ['prompt'] }, { required: ['tasks'] }, { required: ['requestId', 'retryItems'] }],
       },
     })
     const task = { source: 'Own the release', prompt: 'Own the release', model: 'astra', effort: 'xhigh', folder: '/fixture', provider: 'codex' }
     const { source: _source, ...legacy } = task
-    for (const args of [legacy, { tasks: [task] }, { tasks: Array.from({ length: 16 }, () => task) },
+    for (const args of [legacy, { taskIds: [1, 2] }, { tasks: [task] }, { tasks: Array.from({ length: 16 }, () => task) },
       { requestId: 'example', retryItems: ['one', 'two'] }]) {
       const { signal } = new AbortController()
       await answerMcp('run-1', callTool(PARENT_TOOL, args), tools, '1.2.3', signal)
@@ -449,6 +459,8 @@ describe('the orbit MCP server', () => {
     const task = { source: 'Own the release', prompt: 'Check readiness' }
     for (const args of [
       undefined, null, {}, [], { prompt: ' ' }, { prompt: 'Release', wait: true },
+      { taskIds: [] }, { taskIds: [2] }, { taskIds: [1, 1] }, { taskIds: [1.1] }, { taskIds: ['1'] },
+      { taskIds: [1], prompt: 'override' }, { taskIds: [1], tasks: [task] }, { taskIds: [1], provider: 'codex' },
       { tasks: [] }, { tasks: Array.from({ length: 17 }, () => task) }, { tasks: [null] },
       { tasks: [{ prompt: 'Release' }] }, { tasks: [{ ...task, prompt: '' }] }, { tasks: [{ ...task, source: ' ' }] },
       { tasks: [{ ...task, provider: 'unknown' }] }, { tasks: [{ ...task, folder: 4 }] }, { tasks: [{ ...task, effort: null }] },

@@ -21,12 +21,14 @@ it('keeps parent request classification tool-free, strict and private on failure
 
 it('limits launch interpretation to tool-free typed selections', () => {
   expect(usesConnectors('launch_scope')).toBe(false)
-  const one = {source: null, project: 'Field Notes', model: null, effort: null}
-  const scope = {intents: ['parent'], projects: [one]}
+  const one = {limit: 'standard', work: 'task', source: null, project: 'Field Notes', model: null, effort: null}
+  const scope = {originalIntent: 'parent', followUps: [], projects: [one]}
   expect(validate('launch_scope', scope)).toBe(true)
-  expect(validate('launch_scope', {...scope, intents: ['worker', 'defer_launch', 'cancel_launch', 'report_only']})).toBe(true)
-  for (const intents of ['parent', [], ['approve'], Array(33).fill('report_only')])
-    expect(validate('launch_scope', {...scope, intents})).toBe(false)
+  expect(validate('launch_scope', {...scope, originalIntent: 'worker', followUps: ['defer_launch', 'cancel_launch', 'report_only']})).toBe(true)
+  expect(validate('launch_scope', {...scope, originalIntent: 'report_only'})).toBe(false)
+  for (const followUps of ['parent', ['parent'], ['approve'], Array(32).fill('report_only')])
+    expect(validate('launch_scope', {...scope, followUps})).toBe(false)
+  expect(validate('launch_scope', {...scope, projects: [{...one, work: 'unlimited'}]})).toBe(false)
   expect(validate('launch_scope', {...scope, projects: [{...one, approved: true}]})).toBe(false)
   expect(validate('launch_scope', {...scope, projects: Array(17).fill(one)})).toBe(false)
   expect(() => parseOutput('launch_scope', 'private input')).toThrow(/omitted/)

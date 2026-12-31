@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS runs (
   fast INTEGER NOT NULL DEFAULT 0,
   fast_known INTEGER NOT NULL DEFAULT 0,
   permission_profile TEXT,
+  tools TEXT,
   folder TEXT,
   native_ref TEXT,
   origin TEXT NOT NULL DEFAULT 'orbit',

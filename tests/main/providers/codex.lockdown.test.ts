@@ -17,6 +17,7 @@ const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   folder: '/tmp/orbit-test-folder',
   model: 'gpt-6.1-terra',
   permissionProfile: 'auto',
+  endsWithOrbit: true, // Legacy Tasks runner
   ...over,
 })
 

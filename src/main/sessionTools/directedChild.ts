@@ -45,9 +45,11 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
 const PARENT_COMMENT = /^(?:and )?(?:you (?:should(?:n['’]t| not)|don['’]t) need (?:my )?(?:approval|permission)(?: (?:if|when|since|because) i (?:already )?(?:told|asked) you to(?: do (?:it|that))?)?|(?:please )?(?:send|show|return) (?:me )?(?:the|its) (?:session )?link)[.!]?$/iu
 
 /** Only a composer message that began the current turn can authorize a start. */
-export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' | 'worker' | 'batch' = 'mac') {
+export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' | 'worker' | 'batch' | 'evidence' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
-  if (scope !== 'mac' && stmt(db, "SELECT 1 FROM outbox WHERE kind='run' AND key=? AND error IS NULL LIMIT 1").get(run.id)) return
+  if (scope !== 'mac' && scope !== 'evidence' && stmt(db, "SELECT 1 FROM outbox WHERE kind='run' AND key=? AND error IS NULL LIMIT 1").get(run.id)) return
+  // Receipt attribution has no authority to start work. Queued messages cannot erase evidence.
+  if (scope === 'evidence') scope = 'batch'
   const query = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
       CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
       json_extract(payload, '$.homeCopilotGrant') AS homeCopilotGrant,
@@ -138,7 +140,7 @@ export const ownWords = (text: string) => CARRIED.reduce((left, pattern) => left
 // Only an explicit retry can carry a parent start. A short question or cancellation cannot.
 const PARENT_RETRY = /^(?:(?:this|it|that) (?:should be|is) fixed[.,!]?\s+)?(?:please )?(?:now try(?: again)?|try now|(?:try again|retry)(?: now)?)[.!]?$/iu
 
-function previousParentRequest(db: DatabaseSync, runId: string, before: number) {
+export function previousParentRequest(db: DatabaseSync, runId: string, before: number) {
   const last = stmt(db, `SELECT seq, json_extract(payload, '$.composerRequest') AS request,
       json_extract(payload, '$.homeComposer') AS home, json_extract(payload, '$.steer') AS steer,
       json_extract(payload, '$.historical') AS historical,
@@ -282,6 +284,7 @@ const NEW_SESSION = /^(?:(?:start|create|launch|spin up) (?:an? )?(?:new |anothe
 const WITHDRAWN_OR_DEFERRED = /\b(?:not|never|don['’]t|unless|if|cancel|ignore|disregard|hold off|scratch that|never mind|nevermind|after|when|once|until|later|tomorrow|wait|tonight|scheduled?)\b/iu
 
 interface ParentRequest {
+  task?: string
   model?: string
   effort?: string
   project?: string
@@ -300,10 +303,12 @@ export function parentRequest(text: string, prompt: string): ParentRequest | und
   if (!first) return
   const destination = CONTEXT_HANDOFF.exec(first)?.[1]
   if (!destination && !NEW_SESSION.test(first)) return
+  let quotedTask: string | undefined
   for (const line of sentences) {
     if (/^(?:return its (?:Orbit )?link|do nothing else)$/iu.test(line)) continue
     const task = /^give it the prompt "([^"]+)"$/iu.exec(line)
     if (!task || task[1] !== prompt.trim() || modelMentions(line).length) return
+    quotedTask = task[1]
   }
   // An unquoted project consumes the whole suffix. "Road to Launch" cannot authorize work in "Road".
   const settings = /^(?: (?:on|using) ([\w.-]+(?: \d+(?:\.\d+)?)?))?(?: (?:with )?((?:very|extra)[ -]high|xhigh|low|medium|high|max|ultra)(?: reasoning| effort)?)?(?: in ("[^"]+"|“[^”]+”|'[^']+'|‘[^’]+’|`[^`]+`|[^"“'‘`].*))?(?: to (.+))?$/iu
@@ -314,7 +319,7 @@ export function parentRequest(text: string, prompt: string): ParentRequest | und
       DEFERRED_START.test(task) || modelMentions(task).length)) return
   const effort = launchEffort(level)
   const directory = project && WORKING_DIRECTORY.exec(project)?.[1]
-  return { model, effort, project: (directory || project)?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
+  return { model, effort, task: task ?? quotedTask, project: (directory || project)?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
 }
 
 export const launchEffort = (level?: string | null) => level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')

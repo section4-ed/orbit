@@ -62,6 +62,7 @@ import { observeAppTitle } from './store/sessionTitles'
 import { workFolderOf } from './store/workFolders'
 import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
+import { assertToollessProvider } from './sessionTools/launch'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { assertFolder, GeminiReplySavedError, isFolder, QUITTING, type RunSupervisor } from './supervisor'
@@ -352,8 +353,16 @@ export async function startSession(
   pluginContext?: string,
   /** Validated requirements supplied by the side-session tool, outside the composer input. */
   connectorRequirements?: readonly string[],
+  /** Main-only policy for an independent handoff. Composer and tool inputs cannot set it. */
+  tools?: 'none',
 ): Promise<SessionStartResult> {
   const s = parseNewSession(input)
+  if (tools === 'none') {
+    assertToollessProvider(s.provider)
+    if (s.parent || s.command || s.extraFolders?.length || s.agentInterview || s.planUpgradeId || connectorRequirements?.length) {
+      throw new Error('Start a tool-free session independently, without extra folders, commands or required tools.')
+    }
+  }
   let upgrade: string | undefined
   if (s.planUpgradeId) {
     const source = getRun(deps.db, s.planUpgradeId)
@@ -376,9 +385,12 @@ export async function startSession(
     // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
     // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
     // folder's, so they are checked before its folder is made.
-    const first = s.agentInterview || upgrade || fork?.kind === 'context'
-      ? mentioned(message)
-      : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    let first = message
+    if (tools !== 'none') {
+      first = s.agentInterview || upgrade || fork?.kind === 'context'
+        ? mentioned(message)
+        : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    }
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
     let created = false
     try {
@@ -388,6 +400,7 @@ export async function startSession(
         fast: s.fast,
         folder: scratch ?? s.folder,
         permissionProfile: s.permissionProfile,
+        ...(tools === 'none' && { tools }),
         extraFolders: s.extraFolders,
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
@@ -402,7 +415,7 @@ export async function startSession(
         workerSignal,
         ...(beforeFirstWrite && { beforeFirstWrite }),
         onCreated: (run) => {
-          if (s.delegation && !parent) setSetting(deps.db, delegationRunKey(run.id), s.delegation)
+          if (tools !== 'none' && s.delegation && !parent) setSetting(deps.db, delegationRunKey(run.id), s.delegation)
           onCreated?.(run)
           created = true
         },
@@ -654,6 +667,7 @@ const FOLDERS_TOOLLESS = 'The Tasks session works without folders'
 function folderChangeRefusal(deps: SessionsDeps, run: Run): string | null {
   if (run.provider === 'copilot') return 'Copilot sessions use one folder'
   if (!PROVIDER_TRAITS[run.provider].local) return FOLDERS_NOT_LOCAL
+  if (run.tools === 'none') return 'Tool-free sessions cannot use extra folders.'
   if (run.folder === forYouHome()) return FOLDERS_TOOLLESS
   const busy = deps.supervisor.folderChangeBusy?.(run.id)
   if (busy) return busy === 'sending' ? FOLDERS_SENDING : FOLDERS_RECONNECTING
@@ -843,11 +857,12 @@ export const CLAUDE_HANDOFF_TERMINAL = `This session is open in ${OUTSIDE_PLACE.
  * working or just written (continueBlock), however the registry read. Not a Claude run: null (its link is its app's own).
  */
 export function claudeHandoffRefusal(
-  run: Pick<Run, 'provider' | 'status' | 'outside'>,
+  run: Pick<Run, 'provider' | 'status' | 'outside' | 'tools'>,
   filed: Pick<ExternalSession, 'provider' | 'processRunning' | 'desktopSessionId'> | null,
   now = Date.now(),
 ): string | null {
   if (run.provider !== 'claude') return null
+  if (run.tools === 'none') return 'Tool-free sessions must stay in Orbit.'
   if (isActive(run.status) && !isObserved(run)) return CLAUDE_HANDOFF_BUSY
   if (filed?.desktopSessionId) return null
   return (filed && heldLive(filed)) || continueBlock(run, now) ? CLAUDE_HANDOFF_TERMINAL : null
@@ -943,16 +958,8 @@ export function heldOnBoard(deps: SessionsDeps, run: Run, own: ExternalSession |
 /** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */
 const goesElsewhere = (route: ReplyRoute): boolean => route.to === 'live' || route.to === 'codexApp'
 
-/**
- * Sends `message` into run `run` as a turn of Orbit's own and nowhere else: an agent's send_to_session,
- * whose folder and permission checks hold only for Orbit's turns, and whose wait sees only those end. Rejects with
- * HeldElsewhereError, before anything is posted, where replyToSession would hand the message on (heldElsewhere, or a
- * live outside process found by probing now, as deliveredLive probes); and with the reason where the run takes no
- * reply. The Codex app's hold found only by the send's refusal rejects with it too, after the run recorded the message
- * (not queued in the app, and marked not sent). Orbit's own process takes a session Orbit started whose liveness is
- * unknown, as replyToSession's would.
- */
-export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMessage, beforeDelivery?: DeliveryGuard): Promise<void> {
+/** Refuses replies that cannot keep the run in a process Orbit drives. */
+async function assertOrbitWriter(deps: SessionsDeps, run: Run): Promise<void> {
   const filed = filedLive(deps.db, run)
   if (heldElsewhere(deps, run, filed)) throw new HeldElsewhereError()
   if (run.provider === 'codex' && run.nativeRef && isObserved(run) && await deps.codexTerminal?.state(run.nativeRef)) throw new HeldElsewhereError()
@@ -963,6 +970,19 @@ export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMes
     if (holder) throw new HeldElsewhereError()
     if (holder === null && !(run.origin === 'orbit' && !isObserved(run))) throw new Error(LIVENESS_UNKNOWN)
   }
+}
+
+/**
+ * Sends `message` into run `run` as a turn of Orbit's own and nowhere else: an agent's send_to_session,
+ * whose folder and permission checks hold only for Orbit's turns, and whose wait sees only those end. Rejects with
+ * HeldElsewhereError, before anything is posted, where replyToSession would hand the message on (heldElsewhere, or a
+ * live outside process found by probing now, as deliveredLive probes); and with the reason where the run takes no
+ * reply. The Codex app's hold found only by the send's refusal rejects with it too, after the run recorded the message
+ * (not queued in the app, and marked not sent). Orbit's own process takes a session Orbit started whose liveness is
+ * unknown, as replyToSession's would.
+ */
+export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMessage, beforeDelivery?: DeliveryGuard): Promise<void> {
+  await assertOrbitWriter(deps, run)
   try {
     await deps.supervisor.continueRun(run.id, message, beforeDelivery)
   } catch (err) {
@@ -1345,7 +1365,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     approvals,
     sessionLink: runLink(run),
     opensIn: ways.url ? run.provider : null,
-    ...threadReply(deps, working ? null : filed, ways.resume, runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)), key, thread),
+    ...threadReply(deps, working || run.tools === 'none' ? null : filed, ways.resume, runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)), key, thread),
     // Replies held for the session it was filed from go first (sent from there, in order), then what waits in Orbit's run.
     held: [...(own ? (deps.held?.list(own.id) ?? []) : []), ...(deps.waitingFor?.(run.id) ?? [])],
     shells,
@@ -1453,7 +1473,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
 
 /** Only a verified, loaded thread bypasses the quiet period. The working server remains the sole writer. */
 async function withCodexTerminal(deps: SessionsDeps, view: SessionThread, id: string | null): Promise<SessionThread> {
-  if (view.provider !== 'codex' || !id) return view
+  if (view.provider !== 'codex' || !id || view.run?.tools === 'none') return view
   if (view.run && !isObserved(view.run)) {
     const command = await deps.codexResume?.(id)
     if (command) return { ...view, codexTerminal: 'orbit', resumeCommand: command }
@@ -1535,9 +1555,9 @@ async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMe
     // text, so it goes no further (the supervisor recorded that it was not sent).
     if (message.command) throw new RecordedReplyError(commandRefusal({ to: 'codexApp' }))
     try {
-      const nativeRef = requireRun(deps.db, runId, expectedNativeRef).nativeRef
-      if (!nativeRef) throw new Error(CODEX_WRITER_HELD)
-      await deliverToLiveCodexThread(deps, nativeRef, message)
+      const run = requireRun(deps.db, runId, expectedNativeRef)
+      if (!run.nativeRef || run.tools === 'none') throw new Error(CODEX_WRITER_HELD)
+      await deliverToLiveCodexThread(deps, run.nativeRef, message)
     } catch (queued) {
       throw new RecordedReplyError(errorMessage(queued))
     }
@@ -1641,6 +1661,12 @@ export async function replyToSession(
       images: reply.images, ...withCommand(reply),
       ...(reply.composerRequest && { composerRequest: reply.composerRequest }),
     }
+  if ('run' in resolved && resolved.run.tools === 'none') {
+    if (liveCodex) throw new HeldElsewhereError()
+    await assertOrbitWriter(deps, resolved.run)
+    checkPreparing?.()
+    return continueAndMap(deps, resolved.run.id, message, expectedNativeRef, draftRevision)
+  }
   // Only human replies enter the terminal. Agent sends continue through sendInOrbit. A detached live
   // composer must never silently start a replacement session, or retry an uncertain post via another route.
   const target = 'run' in resolved ? resolved.run : resolved.outside

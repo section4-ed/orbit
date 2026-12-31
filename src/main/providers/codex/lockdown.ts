@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isRecord } from '../../../shared/guards'
 import { allPages } from './pages'
 import type { ListMcpServerStatusResponse } from './protocol/v2/ListMcpServerStatusResponse'
 import type { McpServerStatus } from './protocol/v2/McpServerStatus'
@@ -34,6 +35,8 @@ export const DISABLED_FEATURES = [
   'goals',
   'hooks',
 ] as const
+
+const disabledFeatures = Object.fromEntries(DISABLED_FEATURES.map((feature) => [feature, false]))
 
 /** The one request method userMcpServers needs: the caller picks the deadline policy (the adapter's timed path). */
 export type RequestFn = (method: string, params: unknown) => Promise<unknown>
@@ -112,8 +115,51 @@ export function codexLockdown(userServers: readonly string[]): Pick<ThreadStartP
       // config.toml's `notify` program (Chad's computer-use client) runs after every turn unless replaced (probed).
       notify: [],
       web_search: 'disabled',
-      features: Object.fromEntries(DISABLED_FEATURES.map((f) => [f, false])),
+      features: { ...disabledFeatures },
       mcp_servers: Object.fromEntries(userServers.map((name) => [name, { enabled: false }])),
+    },
+  }
+}
+
+/** The app-server identifies its own build in the first token, before the client and platform details. */
+export function supportsPersistentLockdown(userAgent: string | undefined): boolean {
+  const version = /^\S+\/(\d+)\.(\d+)\.(\d+)([^\s]*)/.exec(userAgent ?? '')
+  if (!version) return false
+  const [, major, minor, patch, tag] = version
+  // 0.172.0 is the first release for which we have upstream confirmation of the native collaboration opt-out.
+  return Number(major) > 0 || Number(minor) > 172 || (Number(minor) === 172 && (Number(patch) > 0 || !tag))
+}
+
+/** Read effective configuration without starting an MCP server to inventory its tools. */
+export function configuredMcpServerNames(response: unknown): string[] {
+  const config = isRecord(response) && response.config
+  if (isRecord(config)) {
+    const servers = config.mcp_servers
+    if (servers === null) return []
+    if (isRecord(servers)) return Object.keys(servers)
+  }
+  throw new Error('Codex did not report its effective MCP configuration. The tool-free session was withheld.')
+}
+
+/** A durable thread needs native collaboration disabled even when the model selects a multi-agent runtime. */
+export function persistentCodexLockdown(servers: readonly string[]): ReturnType<typeof codexLockdown> {
+  const base = codexLockdown(servers)
+  return {
+    ...base,
+    config: {
+      ...base.config,
+      agents: { enabled: false },
+      features: {
+        ...disabledFeatures,
+        code_mode: false,
+        code_mode_only: false,
+        // The root consumes the only slot if a managed setting requires the V2 runtime.
+        multi_agent_v2: { enabled: false, max_concurrent_threads_per_session: 1 },
+      },
+      tools: {
+        experimental_request_user_input: { enabled: false },
+        update_plan: { enabled: false },
+      },
     },
   }
 }

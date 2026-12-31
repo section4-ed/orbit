@@ -41,14 +41,14 @@ export type StreamMessage =
    * apart from the session's own.
    */
   | { type: 'assistant'; message: { content: ContentBlock[] }; error?: string; parent_tool_use_id?: string | null }
-  | { type: 'user'; message: unknown }
+  | { type: 'user'; message: unknown; session_id?: string; parent_tool_use_id?: string | null }
   | { type: 'control_request'; request_id: string; request: { subtype: string; [key: string]: unknown } }
   | {
       type: 'control_response'
       response: { subtype: 'success' | 'error'; request_id: string; response?: unknown; error?: string }
     }
   | { type: 'control_cancel_request'; request_id: string }
-  | { type: 'result'; subtype: string; is_error: boolean; permission_denials?: unknown; result?: string; errors?: string[] }
+  | { type: 'result'; subtype: string; is_error: boolean; session_id?: string; permission_denials?: unknown; result?: string; errors?: string[] }
   | { type: 'rate_limit_event' | 'stream_event' | string; [key: string]: unknown }
 
 /** A permission rule: `Tool` alone, or `Tool(ruleContent)`. */

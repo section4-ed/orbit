@@ -255,3 +255,33 @@ it('rejects late creation and dispatch callbacks and ignores stale evidence afte
   db = openDb(file)
   expect(await lookupLaunch(db, caller, { requestId })).toBe(verified)
 })
+
+it.each([false, true])('wakes the batch when every surviving provider reports acceptance and directory (removed sibling %s)', async removed => {
+  const caller = session('source')
+  const requestId = reserveLaunch(db, caller, 7, 'parent', 'hash', 'parent', [{folder: root}, {folder: root}])
+  const guards = launchItems(db, requestId).map((item, index) => {
+    const child = session('child-' + index)
+    const guard = newGuard()
+    observeLaunch(db, item.id, child, guard)
+    guard.onDispatch!(child.id, 1)
+    return guard
+  })
+  const ready = vi.fn()
+  const batch = lookupLaunch(db, caller, {requestId, waitMs: 15_000}).then(ready)
+  if (removed) {
+    stmt(db, 'DELETE FROM runs WHERE id=?').run(launchItems(db, requestId)[0]!.target)
+  } else {
+    guards[0]!.onLaunchEvidence!({actualCwd: root})
+    guards[0]!.onLaunchEvidence!({accepted: true})
+  }
+  const recovered = vi.fn()
+  const resumed = lookupLaunch(db, caller, {waitMs: 10_000}).then(recovered)
+  guards[1]!.onLaunchEvidence!({accepted: true})
+  await new Promise(resolve => setImmediate(resolve))
+  expect(ready).not.toHaveBeenCalled()
+  expect(recovered).not.toHaveBeenCalled()
+  guards[1]!.onLaunchEvidence!({actualCwd: root})
+  await Promise.all([batch, resumed])
+  expect(recovered).toHaveBeenCalledExactlyOnceWith(ready.mock.calls[0]![0])
+  expect(JSON.parse(ready.mock.calls[0]![0]).items.map((item: {status: string}) => item.status)).toEqual([removed ? 'removed' : 'verified', 'verified'])
+})

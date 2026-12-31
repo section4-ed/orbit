@@ -16,10 +16,17 @@ import relay from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { isRunId } from '../keeper/protocol'
 import { sessionToolsSocketPath } from '../paths'
 import type { RunConfig } from '../providers/types'
-import type { CliProvider } from '../../shared/types'
+import type { CliProvider, Provider } from '../../shared/types'
 
 /** The MCP server's name in every provider: its tools show as `orbit`'s (Claude: mcp__orbit__start_side_session). */
 export const SESSION_TOOLS_SERVER = 'orbit'
+
+/** Providers with a tool-free configuration for both new and persisted sessions. */
+export function assertToollessProvider(provider: Provider): void {
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
+    throw new Error(`Tool-free sessions are unavailable on ${provider}.`)
+  }
+}
 
 /**
  * The longest one call to Orbit's tools may take in each provider's CLI, read from each CLI's own docs and binary

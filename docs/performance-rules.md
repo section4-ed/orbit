@@ -210,7 +210,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Share one tool-free interpretation across a launch request revision. Bound task sources to 32 messages and
   retry checks to 16 composer messages. “Claims two independent launches once” in
   `tests/main/sessionTools/handoffs.test.ts` counts interpretations and provider starts across concurrent calls,
-  replay and lookup. Receipt waits wake on evidence without polling. Only an unmarked opening message needs
+  replay and lookup. “Binds numbered tasks” counts the same check through alternative launch routes.
+  “Wakes the batch” in `tests/main/sessionTools/receipts.test.ts` checks event-driven waits for all siblings.
+  “Checks MCP authority” in `tests/main/restrictedSessionExecution.test.ts` counts one indexed read per live caller. Only an unmarked opening message needs
   a phone receipt lookup.
   Only an explicit permission check reads a prior Codex bulk decision. Count one record open across concurrent
   checks and none during startup guidance in `tests/main/providers/ticketDecision.test.ts`.

@@ -28,6 +28,7 @@ import { dbPath } from '../../src/main/paths'
 import { type SessionsDeps, startSession } from '../../src/main/sessions'
 import { SessionToolsServer } from '../../src/main/sessionTools/server'
 import { sessionToolHandlers } from '../../src/main/sessionTools/tools'
+import { recordClaudeParentLaunchDenial } from '../../src/main/sessionTools/receipts'
 import { TurnWaits } from '../../src/main/sessionTools/waits'
 import { openDb } from '../../src/main/store/db'
 import { getRun } from '../../src/main/store/runs'
@@ -55,7 +56,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
   })
 
   /** Orbit wired as app.ts wires it, with `parent` real and every other provider a stand-in the test drives. */
-  function orbit(parentProvider: CliProvider, real: ProviderAdapter) {
+  function orbit(parentProvider: CliProvider, real: ProviderAdapter, approveOrbit = true) {
     const db = openDb(dbPath())
     const fakes = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
     const adapters = { ...fakes, [parentProvider]: real } as Record<Provider, ProviderAdapter>
@@ -63,7 +64,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     const supervisor = new RunSupervisor(db, adapters, () => waits.changed(), { onTurnEnded: (run) => waits.turnEnded(run) }, { sessionTools: () => true, heldChanged: () => waits.changed() })
     const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
     server.bind(sessionToolHandlers(deps, async () => {}, waits))
-    const seen = record(real)
+    const seen = record(real, approveOrbit)
     /** The side session started under the parent, once there is one. */
     const child = (parentId: string) => db.prepare('SELECT id FROM runs WHERE id != ? ORDER BY rowid DESC LIMIT 1').get(parentId) as { id: string } | undefined
     /** The stand-in side session ends its turn with `reply`. */
@@ -79,7 +80,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     return { db, waits, deps, fakes, seen, child, finish, blocked, close: () => (waits.close(), db.close()) }
   }
 
-  function record(adapter: ProviderAdapter) {
+  function record(adapter: ProviderAdapter, approveOrbit: boolean) {
     const events = new Map<string, NormalizedEvent[]>()
     const unexpected: string[] = []
     adapter.onEvent((runId, e) => {
@@ -89,7 +90,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       if (e.type !== 'request.opened') return
       const p = (e.prompt ?? {}) as Record<string, unknown>
       const call = ((p['params'] as Record<string, unknown> | undefined)?.['toolCall'] ?? p['toolCall'] ?? {}) as Record<string, unknown>
-      const ours = e.kind === 'approval' && [p['tool_name'], p['toolName'], p['tool'], call['name']].some((n) => typeof n === 'string' && ORBIT_TOOL.test(n))
+      const ours = approveOrbit && e.kind === 'approval' && [p['tool_name'], p['toolName'], p['tool'], call['name']].some((n) => typeof n === 'string' && ORBIT_TOOL.test(n))
       console.log(`live handoffs: ${runId} asked (${ours ? 'allowed' : 'declined'}): ${JSON.stringify(e.prompt).slice(0, 300)}`)
       if (!ours) unexpected.push(`${e.kind}: ${JSON.stringify(e.prompt).slice(0, 300)}`)
       const answer: RequestAnswer = e.kind === 'approval' ? { kind: 'approval', decision: ours ? 'accept' : 'decline' } : { kind: 'question', answers: {} }
@@ -297,6 +298,59 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       await codex.dispose()
       await stopCodexWatcher()
       await stopCodexServer()
+      o.close()
+    }
+  })
+
+  it.each(['explain', 'implement'] as const)('claude auto launches two independent sessions to %s', { timeout: 360_000 }, async work => {
+    const claude = new ClaudeAdapter({ injectSkills: noSkills,
+      parentLaunchDenied: (id, ref) => recordClaudeParentLaunchDenial(o.db, id, ref) })
+    const o = orbit('claude', claude, false)
+    const hk = createHousekeeper('claude')!
+    o.deps.handoffJobs = { housekeeper: () => hk, limited: fn => fn() }
+    const name = work === 'explain' ? 'Almanac' : 'Weather'
+    const destination = join(temp(), name)
+    mkdirSync(destination)
+    const base = { permissionProfile: 'auto' as const, fast: false, images: [] }
+    try {
+      await startSession(o.deps, { ...base, provider: 'codex', model: DEFAULT_MODEL.codex.model,
+        folder: destination, text: 'Seed the sample project' })
+      const context = work === 'explain'
+        ? 'The two issues are stale forecasts and incorrect wind units. Explanations only. Do not use files or shell.'
+        : 'Two independent tasks are create sun.txt containing sunny and create rain.txt containing rainy.'
+      const caller = await startSession(o.deps, { ...base, provider: 'claude', model: 'claude-haiku-5-5',
+        folder: project(), text: context + ' Just acknowledge for now.' },
+      async (_target, message) => ({ ...message, composerRequest: message.text }))
+      const done = (id: string, count: number) =>
+        vi.waitFor(() => expect(o.seen.turnsEnded(id)).toBe(count), { timeout: 150_000, interval: 250 })
+      await done(caller.id, 1)
+      const text = work === 'explain' ? 'Start separate sessions in Almanac to explain those two issues. Return both links.'
+        : 'Start separate sessions in Weather to implement those two tasks. Return both links.'
+      await o.deps.supervisor.continueRun(caller.id, {text, composerRequest:text, images:[]})
+      await done(caller.id, 2)
+      expect(o.seen.unexpected).toEqual([])
+      const tools = sessionToolHandlers(o.deps, async () => {}, o.waits)
+      const {items} = JSON.parse(await tools.launches!(caller.id, {waitMs: 10000}))
+      expect(items).toHaveLength(2)
+      expect(items[0].link).not.toBe(items[1].link)
+      for (const item of items) {
+        expect(item).toMatchObject({kind: 'parent', status: 'verified', actualCwd: destination, provider: 'claude'})
+        expect(o.seen.finals(caller.id).at(-1)).toContain(item.link)
+        await done(item.runId, 1)
+        expect(o.seen.failures(item.runId)).toEqual([])
+        if (work === 'explain') {
+          expect(getRun(o.db, item.runId)?.tools).toBe('none')
+          expect(o.seen.tools(item.runId)).toEqual([])
+        }
+      }
+      if (work === 'implement') {
+        expect(readFileSync(join(destination, 'sun.txt'), 'utf8').trim()).toBe('sunny')
+        expect(readFileSync(join(destination, 'rain.txt'), 'utf8').trim()).toBe('rainy')
+      }
+      expect(o.seen.unexpected).toEqual([])
+    } finally {
+      await hk.dispose?.()
+      await claude.dispose()
       o.close()
     }
   })

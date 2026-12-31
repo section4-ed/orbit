@@ -43,6 +43,7 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'stopping_at', decl: 'INTEGER' },
   { column: 'stop_shortfall', decl: 'TEXT' },
   { column: 'extra_folders', decl: 'TEXT' },
+  { column: 'tools', decl: 'TEXT' },
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [

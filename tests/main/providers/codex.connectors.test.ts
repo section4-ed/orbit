@@ -25,7 +25,7 @@ function setup() {
     injectSkills: noSkills, binPath: '/fake/codex', env: { CODEX_HOME: '/orbit-test/no-codex-home' }, spawn, callTimeoutMs: 1000,
   })
   const start = (runId: string, tools?: RunConfig['tools']) => adapter.start({
-    runId, folder: '/tmp/orbit-test-folder', model: 'gpt-6.1-terra', permissionProfile: 'auto', tools,
+    runId, folder: '/tmp/orbit-test-folder', model: 'gpt-6.1-terra', permissionProfile: 'auto', tools, ...(tools === 'none' && { endsWithOrbit: true }),
   }, msg('Check a synthetic release'))
   const pendingSnapshot = (runId: string) => {
     server.handlers.set(method, () => HOLD)

@@ -33,6 +33,7 @@ interface RunRow {
   fast: number
   fast_known: number
   permission_profile: string | null
+  tools: string | null
   folder: string | null
   native_ref: string | null
   origin: string
@@ -99,6 +100,8 @@ function toRun(r: RunRow): Run {
     fast: r.fast === 1,
     ...(r.provider === 'codex' && r.origin === 'external' ? { fastKnown: r.fast_known === 1 } : {}),
     permissionProfile: (r.permission_profile ?? 'auto') as PermissionProfile,
+    // Only NULL means the default tool policy. An unrecognized stored restriction stays closed.
+    ...(r.tools !== null && { tools: 'none' as const }),
     folder: r.folder ?? '',
     ...runExtraFolders(r),
     nativeRef: r.native_ref,
@@ -158,6 +161,7 @@ export interface NewRun {
   /** Fast mode; standard speed when omitted. */
   fast?: boolean
   permissionProfile: PermissionProfile
+  tools?: Run['tools']
   folder: string
   /** Extra folders beside the main one, already validated (validateExtraFolders); none when omitted. */
   extraFolders?: string[]
@@ -234,13 +238,13 @@ export function createRun(db: DatabaseSync, input: NewRun): Run {
   stmt(
     db,
     `INSERT INTO runs(id, instruction, provider, model, effort, fast, permission_profile, folder, native_ref, origin, status, title,
-       started_at, last_event_at, parent_ref, extra_folders)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       started_at, last_event_at, parent_ref, extra_folders, tools)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     runId, input.instruction, input.provider, input.model, input.effort, input.fast ? 1 : 0, input.permissionProfile,
     input.folder, input.nativeRef ?? null, input.origin ?? 'orbit', input.status ?? 'starting', runTitle(input.instruction.trim() ? input.instruction : (input.untitled ?? '')), now, now,
     // Orbit's own run has decided its folders, even as none; a filed outside session names none until Chad sets some.
-    input.parentRef ?? null, input.origin === 'external' ? null : folderListJson(input.extraFolders ?? []),
+    input.parentRef ?? null, input.origin === 'external' ? null : folderListJson(input.extraFolders ?? []), input.tools ?? null,
   )
   return getRun(db, runId)!
 }
@@ -263,6 +267,10 @@ export function setRunExtraFolders(db: DatabaseSync, runId: string, folders: str
 export function getRun(db: DatabaseSync, id: string): Run | null {
   const row = stmt(db, `${RUN_SELECT} WHERE r.id = ?`).get(id) as unknown as RunRow | undefined
   return row ? toRun(row) : null
+}
+
+export function runAllowsTools(db: DatabaseSync, id: string): boolean {
+  return stmt(db, 'SELECT tools FROM runs WHERE id = ?').get(id)?.tools === null
 }
 
 export function requireRun(db: DatabaseSync, id: string, expectedNativeRef?: string): Run {

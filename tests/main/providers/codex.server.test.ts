@@ -1189,7 +1189,7 @@ describe("the Codex terminal's relay", () => {
 
   it("loads no folder's skills for a tool-less run's turn", async () => {
     const adapter = adapterWith()
-    const { rpc } = await tui(adapter, runCfg({ tools: 'none' }))
+    const { rpc } = await tui(adapter, runCfg({ tools: 'none', endsWithOrbit: true }))
     await ask(rpc, 'skills/list', { cwds: ['/w/b'] })
     await ask(rpc, 'thread/compact/start', { threadId: 'thr-a' })
     expect(await trail(adapter, ['thread/compact/start'])).toEqual(['set /inject/w/b', 'set []', 'thread/compact/start'])

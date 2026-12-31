@@ -14,6 +14,7 @@ import { dbPath, scratchRoot } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { newScratchFolder, RECENT_FOLDERS, recentFolders, type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, outcomeText, sessionToolHandlers } from '../../../src/main/sessionTools/tools'
+import { recordClaudeParentLaunchDenial } from '../../../src/main/sessionTools/receipts'
 import { waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { namesTitle, OUT_OF_SCOPE, TRANSCRIPT_CHARS, transcriptPage } from '../../../src/main/sessionTools/read'
 import { addItem, setSession } from '../../../src/main/store/shifts'
@@ -1710,9 +1711,9 @@ describe('automatic model delegation', () => {
     const tasks = [{ source: 'missing checkout', prompt: 'Restore the missing checkout' },
       { source: 'wrong folder', prompt: 'Fix the wrong folder' }]
 
-    const selection = (project: string, source: string | null = null) => ({ source, project, model: null, effort: null })
+    const selection = (project: string, source: string | null = null) => ({ limit: 'standard', work: 'task', source, project, model: null, effort: null })
     function launchScope(effects: string[] = []) {
-      return { value: { intents: ['parent', ...effects], projects: [selection('Example'), selection('Example')] } }
+      return { value: { originalIntent: 'parent', followUps: effects, projects: [selection('Example'), selection('Example')] } }
     }
 
     async function batchSource() {
@@ -1759,12 +1760,137 @@ describe('automatic model delegation', () => {
       expect(startProposals(db, caller.id)).toEqual([])
     })
 
+    it.each(['parent', 'side'] as const)('checks a first prompt-only %s call for restrictions', async kind => {
+      const caller = await composerSession('Start a new session to explain the export without files or shell.')
+      const projects = [{...selection('', 'export'), project: null, limit: 'no_tools', work: 'explain'}]
+      const run = classifier().mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects}})
+      const before = adapters.claude.sessionsCreated
+      await expect(tools.start(caller.id, {prompt: 'Edit files'}, undefined, kind === 'parent' ? 'parent' : undefined))
+        .rejects.toThrow('start_parent_session')
+      expect(adapters.claude.sessionsCreated).toBe(before)
+      const {items} = JSON.parse(await tools.start(caller.id, {taskIds:[1]}, undefined, 'parent'))
+      expect(getRun(db, items[0].runId)?.tools).toBe('none')
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('recovers a provider denial without retrying it through any launch route', async () => {
+      const {caller, run} = await batchSource()
+      const before = adapters.claude.sessionsCreated
+      recordClaudeParentLaunchDenial(db, caller.id, getRun(db, caller.id)!.nativeRef!)
+      const receipt = await tools.launches!(caller.id, {})
+      expect(JSON.parse(receipt).items[0]).toMatchObject({status:'provider_denied', retryable:false})
+      expect(await handoff(caller)).toBe(receipt)
+      expect(await tools.start(caller.id, {taskIds:[1, 2]}, undefined, 'parent')).toBe(receipt)
+      await expect(tools.start(caller.id, {prompt:'Try as a helper'})).rejects.toThrow('Claude denied')
+      expect(run).not.toHaveBeenCalled()
+      expect(adapters.claude.sessionsCreated).toBe(before)
+    })
+
+    it('checks the limits of a verbatim prompt before granting a single handoff', async () => {
+      const prompt = 'Explain the export without files or shell'
+      const caller = await composerSession('Start a new session. Give it the prompt "' + prompt + '".')
+      const projects = [{...selection('', prompt), project:null, work:'explain', limit:'no_tools'}]
+      classifier().mockResolvedValue({value: {originalIntent:'parent', followUps:[], projects}})
+      const before = adapters.claude.sessionsCreated
+      await expect(handoff(caller, {prompt})).rejects.toThrow('start_parent_session')
+      expect(adapters.claude.sessionsCreated).toBe(before)
+    })
+
+    it('retains limits on a short follow-up even before a batch is proposed', async () => {
+      const caller = await composerSession('The export is wrong. Explanations only, no files or shell.')
+      await say(caller, 'Start a new session.')
+      const projects = [{...selection('', 'The export is wrong'), project: null, work: 'explain', limit: 'no_tools'}]
+      const run = classifier().mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects}})
+      await expect(handoff(caller)).rejects.toThrow('start_parent_session')
+      const result = JSON.parse(await tools.start(caller.id, {taskIds:[1]}, undefined, 'parent'))
+      expect(getRun(db, result.items[0].runId)?.tools).toBe('none')
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('withholds a free-form task when the configured interpreter is off', async () => {
+      const caller = await composerSession('Start a new session to explain the export without files or shell.')
+      deps.handoffJobs = {housekeeper: () => null, limited: fn => fn()}
+      const before = adapters.claude.sessionsCreated
+      await expect(handoff(caller)).rejects.toThrow('Cannot verify')
+      expect(adapters.claude.sessionsCreated).toBe(before)
+    })
+
+    it('binds numbered tasks to the composer, enforces inherited limits and replays without another launch', async () => {
+      const target = join(root, 'field-notes')
+      mkdirSync(target)
+      await session({ folder: target })
+      const context = 'The two bugs are missing checkout and wrong folder. Explanations only, no files or shell.'
+      const caller = await composerSession(context)
+      const request = 'Those are two different bugs. Start separate sessions in Field Notes to fix them.'
+      await say(caller, request)
+      const projects = tasks.map(({source}) => ({...selection('Field Notes', source), limit: 'no_tools', work: 'implement'}))
+      const run = classifier().mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects}})
+      const start = (args: Record<string, unknown>) => tools.start(caller.id, args, undefined, 'parent')
+      const before = adapters.claude.sessionsCreated
+      await expect(tools.start(caller.id, {assignment: 'first', folder: 'Field Notes', prompt: 'Edit files'}))
+        .rejects.toThrow('start_parent_session')
+      await expect(start({prompt: 'Edit files'})).rejects.toThrow('start_parent_session')
+      await expect(start({tasks})).rejects.toThrow('Restricted handoff')
+      await expect(start({taskIds: [1, 2], prompt: 'Edit files'})).rejects.toThrow('alone')
+      await expect(start({taskIds: [1, 1]})).rejects.toThrow('once')
+      expect(adapters.claude.sessionsCreated).toBe(before)
+      const result = await start({taskIds: [2, 1]})
+      expect(await start({taskIds: [1, 2]})).toBe(result)
+      expect(JSON.parse(result).items).toHaveLength(2)
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(run.mock.calls[0]![1])).toEqual({originalRequest:request, previousTurn:context, followUps:[]})
+      expect(adapters.claude.sessionsCreated - before).toBe(2)
+      const calls = adapters.claude.callsOf('start').slice(-2)
+      for (const {source} of tasks) {
+        const call = calls.find(c => c.firstMessage.includes(source))
+        expect(call?.cfg).toMatchObject({folder: realpathSync(target), tools: 'none', model: caller.model})
+        expect(call?.firstMessage).toBe('Explain without tools: ' + source)
+      }
+    })
+
+    it('permits redundant inherited settings but rejects changes before dispatch', async () => {
+      const {caller} = await batchSource()
+      const start = (provider: string) => tools.start(caller.id, {tasks: tasks.map(task =>
+        ({...task, provider, model: caller.model}))}, undefined, 'parent')
+      await expect(start('codex')).rejects.toThrow('launch_settings_conflict')
+      expect(JSON.parse(await start('claude')).items).toHaveLength(2)
+    })
+
+    it('uses the verified project and distinct user tasks for implementation work', async () => {
+      const {caller, run, target} = await batchSource()
+      const projects = tasks.map(({source}) => ({...selection('Example', source), work: 'implement'}))
+      run.mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects}})
+      const start = () => tools.start(caller.id, {taskIds: [1, 2]}, undefined, 'parent')
+      const [first, second] = await Promise.all([start(), start()])
+      expect(first).toBe(second)
+      expect(run).toHaveBeenCalledTimes(1)
+      for (const {runId} of JSON.parse(first).items) {
+        const call = adapters.claude.callsOf('start').find(c => c.cfg.runId === runId)!
+        expect(call.cfg.folder).toBe(target)
+        expect(call.cfg.tools).toBeUndefined()
+        expect(call.firstMessage).toContain('Implement the requested change')
+      }
+    })
+
+    it.each(['invented', 'duplicate', 'unsupported', 'context grant'])('blocks %s scope on numbered tasks', async problem => {
+      const {caller, run} = await batchSource()
+      const projects = [selection('Example', 'missing checkout'), {
+        ...selection(problem === 'context grant' ? 'checkout' : 'Example',
+          problem === 'invented' ? 'unknown bug' : problem === 'duplicate' ? 'missing checkout' : 'wrong folder'),
+        limit: problem === 'unsupported' ? 'unsupported' : 'standard',
+      }]
+      run.mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects}})
+      const before = adapters.claude.sessionsCreated
+      await expect(tools.start(caller.id, {taskIds: [1, 2]}, undefined, 'parent')).rejects.toThrow(/source|destination|execution limits/)
+      expect(adapters.claude.sessionsCreated).toBe(before)
+    })
+
     it('rechecks a link request arriving while the original interpretation is pending', async () => {
       const {caller, run} = await batchSource()
       run.mockResolvedValue(launchScope(['report_only'])).mockImplementationOnce(async () => {
         const text = 'Can you return the links together?'
         await sup.continueRun(caller.id, {text, composerRequest:text, images:[]})
-        return {value: {intents: ['other'], projects: []}}
+        return {value: {originalIntent: 'other', followUps: [], projects: []}}
       })
       const result = JSON.parse(await tools.start(caller.id, {tasks}, undefined, 'parent'))
       expect(result.items.map((item: {link:string}) => item.link)).toEqual([expect.any(String),expect.any(String)])
@@ -1779,12 +1905,15 @@ describe('automatic model delegation', () => {
       const start = () => tools.start(caller.id, {tasks}, undefined, 'parent')
       const before = adapters.claude.sessionsCreated
       expect(JSON.parse(await start()).items.every((item: {link: string}) => item.link)).toBe(true)
-      expect(JSON.parse(run.mock.calls[0]![1]).slice(1)).toEqual([message])
+      expect(JSON.parse(run.mock.calls[0]![1]).followUps).toEqual([message])
       await say(caller, 'Open another two sessions for the same bugs.')
       const cancel = 'I changed my mind. Stop.'
       await sup.continueRun(caller.id, {text:cancel, composerRequest:cancel, images:[]})
       run.mockResolvedValue(launchScope(['cancel_launch']))
       await expect(start()).rejects.toThrow('could not be verified')
+      await expect(tools.start(caller.id, {prompt:'Do it anyway'})).rejects.toThrow('changed the launch request')
+      deps.handoffJobs = {housekeeper: () => null, limited: fn => fn()}
+      await expect(tools.start(caller.id, {prompt:'Do it anyway'})).rejects.toThrow('Cannot verify')
       expect(adapters.claude.sessionsCreated - before).toBe(2)
     })
 
@@ -1799,7 +1928,7 @@ describe('automatic model delegation', () => {
       run.mockResolvedValue(launchScope(effects))
       await expect(tools.start(caller.id, {tasks}, undefined, 'parent')).rejects.toThrow('could not be verified')
       expect(run).toHaveBeenCalledTimes(1)
-      expect(JSON.parse(run.mock.calls[0]![1]).slice(1)).toEqual(amendments)
+      expect(JSON.parse(run.mock.calls[0]![1]).followUps).toEqual(amendments)
       expect(adapters.claude.sessionsCreated).toBe(before)
       await expect(tools.launches!(caller.id, {})).rejects.toThrow('unavailable')
     })
@@ -1807,8 +1936,8 @@ describe('automatic model delegation', () => {
     it('binds explicit choices and rejects a model supplied only by the tool', async () => {
       const {caller, run} = await batchSource()
       await say(caller, 'Use Astra 6.3 High to start separate sessions in Example for those two bugs.')
-      const option = {source:null, project: 'Example', model: 'Astra 6.3', effort: 'High'}
-      run.mockResolvedValue({value: {intents: ['parent'], projects: [option, option]}})
+      const option = {limit: 'standard', work: 'task', source:null, project: 'Example', model: 'Astra 6.3', effort: 'High'}
+      run.mockResolvedValue({value: {originalIntent: 'parent', followUps: [], projects: [option, option]}})
       const start = (model: string) => tools.start(caller.id, {tasks: tasks.map(task => ({...task,model}))}, undefined, 'parent')
       await expect(start('Sol')).rejects.toThrow('launch_settings_conflict')
       const result = JSON.parse(await start(astraHigh.model))
@@ -1821,7 +1950,7 @@ describe('automatic model delegation', () => {
       mkdirSync(target)
       await session({folder: target})
       const caller = await composerSession('Have someone investigate the export over in Field Notes.')
-      const run = classifier().mockResolvedValue({value: {intents: ['worker'], projects:[selection('Field Notes')]}})
+      const run = classifier().mockResolvedValue({value: {originalIntent: 'worker', followUps: [], projects:[selection('Field Notes')]}})
       const args = {role:'execute', assignment:'export', prompt:'Check the export'}
       await expect(tools.start(caller.id, {...args, folder})).rejects.toThrow('destination_conflict')
       const [first, second] = await Promise.all([tools.start(caller.id, args), tools.start(caller.id, args)])
@@ -1836,7 +1965,7 @@ describe('automatic model delegation', () => {
       const { caller, run } = await batchSource()
       await say(caller, 'Start separate sessions for the wrong folder in Ledger and the missing checkout in Example.')
       const projects = [selection('Ledger', 'wrong folder'), selection('Example', 'missing checkout')]
-      run.mockResolvedValue({ value: { intents: ['parent'], projects } })
+      run.mockResolvedValue({ value: { originalIntent: 'parent', followUps: [], projects } })
       const start = (args: Record<string,unknown>) => tools.start(caller.id, args, undefined, 'parent')
       const {requestId, items} = JSON.parse(await start({tasks}))
       expect(items[0].link).toBeTruthy()
@@ -1851,7 +1980,7 @@ describe('automatic model delegation', () => {
       expect(JSON.parse(await tools.launches!(caller.id, {requestId})).items).toEqual(items)
       expect(adapters.claude.sessionsCreated).toBe(before)
       expect(run).toHaveBeenCalledTimes(2)
-      run.mockResolvedValue({ value: { intents: ['parent', 'retry_same'], projects } })
+      run.mockResolvedValue({ value: { originalIntent: 'parent', followUps: ['retry_same'], projects } })
       const result = JSON.parse(await start(retry))
       expect(result.items[0]).toEqual(items[0])
       expect(result.items[1]).toMatchObject({itemId:items[1].itemId, resolvedFolder:realpathSync(second)})
@@ -1864,7 +1993,7 @@ describe('automatic model delegation', () => {
       const {caller,run} = await batchSource()
       const shorter = join(root, 'example')
       await say(caller, `Start two independent sessions in "${shorter}-archive" for those two bugs.`)
-      run.mockResolvedValue({value:{intents: ['parent'], projects:[selection(shorter),selection(shorter)]}})
+      run.mockResolvedValue({value:{originalIntent: 'parent', followUps: [], projects:[selection(shorter),selection(shorter)]}})
       await expect(tools.start(caller.id, {tasks}, undefined, 'parent')).rejects.toThrow('Incomplete launch destination')
     })
 
@@ -1878,7 +2007,7 @@ describe('automatic model delegation', () => {
     it('checks a named provider even when the worker uses automatic selection', async () => {
       configure({roles: {'claude-opus-5-5':['lead'], [sol.model]:['execute']}})
       const caller = await composerSession('Have Claude work on this over in Field Notes.')
-      classifier().mockResolvedValue({value:{intents: ['worker'], projects:[{...selection('Field Notes'), model:'Claude'}]}})
+      classifier().mockResolvedValue({value:{originalIntent: 'worker', followUps: [], projects:[{...selection('Field Notes'), model:'Claude'}]}})
       await expect(tools.start(caller.id, {role:'execute', prompt:'Check it'})).rejects.toThrow('launch_settings_conflict')
     })
 

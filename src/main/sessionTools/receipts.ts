@@ -6,6 +6,8 @@ import type { Run } from '../../shared/types'
 import type { DeliveryGuard } from '../providers/types'
 import { realOrSelf } from '../paths'
 import { stmt, transaction } from '../store/db'
+import { getRun } from '../store/runs'
+import { currentComposerRequest } from './directedChild'
 
 // Only a new Orbit process can prove an unfinished reservation has lost its executor.
 const instance = randomUUID()
@@ -38,6 +40,8 @@ export interface LaunchRequest {
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const launchBinding = (run: Run) => digest([run.folder, run.permissionProfile, run.model, run.effort, run.fast])
 const owner = (caller: Caller) => sessionRefKey(caller.provider, caller.nativeRef)
+export const PARENT_DENIED_ACTION = 'parent_provider_denied'
+const RECEIPT_SOURCE = `(action <> '${PARENT_DENIED_ACTION}' OR source=?)`
 
 export function priorLaunch(db: DatabaseSync, caller: Caller, seq: number, action: string) {
   return stmt(db, 'SELECT * FROM launch_requests WHERE source=? AND seq=? AND action=? AND owner=?')
@@ -62,8 +66,29 @@ export function launchItems(db: DatabaseSync, request: string) {
   return stmt(db, 'SELECT * FROM launch_items WHERE request=? ORDER BY position').all(request) as unknown as LaunchItem[]
 }
 
+/** Claude reports the denial before completing the active provider turn. */
+export function recordClaudeParentLaunchDenial(db: DatabaseSync, runId: string, nativeRef: string): void {
+  if (!db.isOpen) return
+  const caller = getRun(db, runId)
+  if (!caller || caller.provider !== 'claude' || caller.nativeRef !== nativeRef) return
+  const request = currentComposerRequest(db, caller, 'evidence')
+  if (!request) return
+  transaction(db, () => {
+    const id = randomUUID()
+    // Leave the real launch's reservation key available to any already-dispatched Orbit tool call.
+    const inserted = stmt(db, `INSERT INTO launch_requests(id,owner,source,seq,action,digest,binding)
+      SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM launch_requests WHERE source=? AND seq=? AND action='parent')
+      ON CONFLICT(source,seq,action) DO NOTHING`).run(id, sessionRefKey('claude', nativeRef), runId, request.seq,
+      PARENT_DENIED_ACTION, digest(PARENT_DENIED_ACTION), launchBinding(caller), runId, request.seq)
+    if (inserted.changes) {
+      stmt(db, `INSERT INTO launch_items(id,request,position,kind,provider,phase,reason)
+        VALUES(?,?,0,'parent','claude','provider_denied','claude_permission_denied')`).run(randomUUID(), id)
+    }
+  })
+}
+
 export function ownedRequest(db: DatabaseSync, caller: Caller, id: string) {
-  const row = stmt(db, 'SELECT * FROM launch_requests WHERE owner=? AND id=?').get(owner(caller), id)
+  const row = stmt(db, `SELECT * FROM launch_requests WHERE owner=? AND id=? AND ${RECEIPT_SOURCE}`).get(owner(caller), id, caller.id)
   if (!row) throw new Error('Launch request unavailable.')
   return row as unknown as LaunchRequest
 }
@@ -119,6 +144,9 @@ export function receipt(db: DatabaseSync, caller: Caller, id: string, message?: 
   const items = stmt(db, `SELECT i.id,i.kind,i.requested,i.folder,i.identity,i.phase,i.reason,i.cwd,i.evidence,
     i.model AS reported,i.accepted,i.payload IS NOT NULL AS retained,i.target,i.instance,r.id AS run,i.native_ref,i.configured AS model,i.provider
     FROM launch_items i LEFT JOIN runs r ON r.id=i.target WHERE i.request=? ORDER BY i.position`).all(id).map(row => {
+    if (row.phase === 'provider_denied') return {
+      itemId: row.id, kind: row.kind, provider: row.provider, status: row.phase, accepted: false, retryable: false, reason: row.reason,
+    }
     if (row.target && !row.run) return { itemId: row.id, kind: row.kind, status: 'removed', retryable: false }
     const link = row.native_ref && sessionLink(row.provider as Run['provider'], String(row.native_ref))
     const mismatch = (row.cwd && row.cwd !== row.folder) || (row.reported && row.reported !== row.model)
@@ -135,8 +163,8 @@ export function receipt(db: DatabaseSync, caller: Caller, id: string, message?: 
       retryable: phase === 'failed' && !!row.retained, reason: mismatch ? 'provider_mismatch' : row.reason,
     }
   })
-  const older = stmt(db, 'SELECT id FROM launch_requests WHERE owner=? AND rowid < (SELECT rowid FROM launch_requests WHERE id=?) ORDER BY rowid DESC LIMIT 1')
-    .get(owner(caller), id)
+  const older = stmt(db, `SELECT id FROM launch_requests WHERE owner=? AND ${RECEIPT_SOURCE}
+    AND rowid < (SELECT rowid FROM launch_requests WHERE id=?) ORDER BY rowid DESC LIMIT 1`).get(owner(caller), caller.id, id)
   return JSON.stringify({ requestId: id, revision: request.revision, items, cursor: older?.id ?? null, message })
 }
 
@@ -155,11 +183,13 @@ export function claimRetry(db: DatabaseSync, id: string) {
 }
 
 export async function lookupLaunch(db: DatabaseSync, caller: Caller, args: Record<string, unknown>, signal?: AbortSignal) {
-  const id = args.requestId ?? args.cursor ?? stmt(db, 'SELECT id FROM launch_requests WHERE owner=? ORDER BY rowid DESC LIMIT 1').get(owner(caller))?.id
+  const id = args.requestId ?? args.cursor ?? stmt(db, `SELECT id FROM launch_requests WHERE owner=? AND ${RECEIPT_SOURCE}
+    ORDER BY rowid DESC LIMIT 1`).get(owner(caller), caller.id)?.id
   if (typeof id !== 'string') throw new Error('Launch request unavailable.')
   const current = receipt(db, caller, id)
-  if (!args.waitMs || !JSON.parse(current).items.some((item: {status: string}) =>
-    ['pending','creating','created','dispatched'].includes(item.status))) return current
+  const waiting = (body: string) => JSON.parse(body).items.some((item: {status: string; kind: string}) =>
+    ['pending','creating','created','dispatched'].includes(item.status) || (item.kind === 'parent' && item.status === 'accepted'))
+  if (!args.waitMs || !waiting(current)) return current
   signal?.throwIfAborted()
   const listeners = watchers.get(id) ?? new Set()
   watchers.set(id, listeners)
@@ -167,13 +197,22 @@ export async function lookupLaunch(db: DatabaseSync, caller: Caller, args: Recor
     const done = () => {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', done)
-      listeners.delete(done)
+      listeners.delete(notify)
       if (!listeners.size) watchers.delete(id)
       resolve()
     }
+    // Acceptance and directory evidence can arrive separately, in either order, for each sibling.
+    // Recovery and the initial wait use the same rule. Sends and worker lookups still wake on any change.
+    const notify = () => {
+      if (db.isOpen && stmt(db, `SELECT 1 FROM launch_items WHERE request=? AND kind='parent'
+        AND (target IS NULL OR EXISTS (SELECT 1 FROM runs WHERE id=launch_items.target))
+        AND (phase IN ('pending','creating') OR (phase='dispatched' AND (accepted=0 OR cwd IS NULL OR native_ref IS NULL)))
+        LIMIT 1`).get(id)) return
+      done()
+    }
     const timeout = setTimeout(done, Math.min(30_000, Number(args.waitMs)))
     signal?.addEventListener('abort', done, { once: true })
-    listeners.add(done)
+    listeners.add(notify)
   })
   signal?.throwIfAborted()
   return receipt(db, caller, id)

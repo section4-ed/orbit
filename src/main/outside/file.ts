@@ -458,7 +458,8 @@ export function dismissOutsideSession(db: DatabaseSync, id: string): void {
  * How a run's session opens, by its provider and native ref: a Claude one by the link that hands it to the Claude app
  * (claudeResumeLink, which imports it the first time); none before it has a native ref.
  */
-export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef' | 'origin'> & { model: string | null }): OpenWays {
+export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef' | 'origin' | 'tools'> & { model: string | null }): OpenWays {
+  if (run.tools === 'none') return { url: null, resume: null }
   // A session Orbit started on a route (OpenRouter's) has its model provider only in what Orbit gives Codex: the Codex
   // app or a plain `codex resume` would find it unconfigured (modelProviderNotConfigured), so neither is offered. One
   // taken over from outside runs on a provider of its own config, which they find as before.

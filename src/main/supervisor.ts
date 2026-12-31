@@ -2,6 +2,7 @@ import { replaceReplyDraft } from './store/replyDrafts'
 import { queueDelegatedReply, delegationMessage, workerStartGuard } from './sessionTools/delegation'
 import { capabilityById, resolveCapability } from '../shared/capabilities'
 import { CapabilityUpdates, providerCopy } from './sessionTools/capabilityUpdates'
+import { assertToollessProvider } from './sessionTools/launch'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -56,6 +57,7 @@ import {
   openDeliveryMessage,
   openPending,
   reopenPending,
+  runAllowsTools,
   runIdsOfSession,
   runsToReconcile,
   bindNativeRef,
@@ -96,6 +98,8 @@ export interface StartOptions {
   /** Fast mode; refused on a model that does not offer it. */
   fast?: boolean
   permissionProfile?: PermissionProfile
+  /** Main-only launch policy, saved with the new run. */
+  tools?: RunConfig['tools']
   /** Where it works: absolute, and it must exist (none for a provider that runs nowhere on this Mac: the dot). */
   folder?: string
   /** Folders it works in beside `folder` (absolute); validated against it (validateExtraFolders) before anything is written. */
@@ -118,6 +122,13 @@ export interface StartOptions {
   workerSignal?: AbortSignal
   beforeFirstWrite?: DeliveryGuard
   dotDestination?: DotDestination
+}
+
+function assertToollessMessage({ command, text }: UserMessage): void {
+  // A CLI may recognize a native command in its text input even without Orbit's command metadata.
+  if (command || /^\s*(?:!|\/[^\s/]+(?=\s|$))/.test(text)) {
+    throw new Error('Tool-free sessions cannot run commands.')
+  }
 }
 
 /** Whether `path` is a folder that is there now. */
@@ -870,7 +881,7 @@ export class RunSupervisor {
     try {
       // A provider is only given the extra folders that pass the check now (usableExtraFolders): all of them, as saved,
       // when they still do, so a kept child launched with them is not read as stale.
-      const usable = run.extraFoldersSet && !run.extraFoldersError ? { extraFolders: await usableExtraFolders(run.folder, run.extraFolders) } : {}
+      const usable = run.tools !== 'none' && run.extraFoldersSet && !run.extraFoldersError ? { extraFolders: await usableExtraFolders(run.folder, run.extraFolders) } : {}
       const cfg = { ...this.configFor(run), ...usable, nativeRef: run.nativeRef }
       // A run whose provider is still starting is held, never settled from its record (providerUp); the deadline below
       // times only the reattach itself.
@@ -1075,10 +1086,12 @@ export class RunSupervisor {
    * Whether the run's agent runs under Orbit now: a process of its adapter's runs it (ProviderAdapter.runsAgent), idle
    * or mid-turn, Orbit's terminal holds its session (the TUI there is the run's agent), or the launch holds it as still
    * running out of this Orbit's reach until it can take it back (away). Orbit's session tools answer only such a run:
-   * its relay is a child of that process, so a run that ended has no caller of its own left.
+   * its relay is a child of that process, so a run that ended has no caller of its own left. A restricted run stays
+   * ineligible even if a relay presents its ID.
    */
   agentLive(runId: string): boolean {
-    return this.terminalHeld.has(runId) || this.away.has(runId) || Object.values(this.adapters).some((a) => a.runsAgent?.(runId) === true)
+    const live = this.terminalHeld.has(runId) || this.away.has(runId) || Object.values(this.adapters).some((a) => a.runsAgent?.(runId) === true)
+    return live && runAllowsTools(this.db, runId)
   }
 
   /** Whether Orbit's terminal holds the run's session (openTerminal): nothing of Orbit's is sent there until it ends. */
@@ -1206,6 +1219,7 @@ export class RunSupervisor {
     signal?.throwIfAborted()
     this.assertOpen()
     const run = this.requireRun(runId)
+    if (run.tools === 'none') throw new Error('Tool-free sessions must stay in Orbit.')
     await this.assertExtraFolders(run)
     const adapter = this.adapters[run.provider]
     if (!isCliProvider(run.provider)) throw new Error(TERMINAL_NOT_LOCAL)
@@ -1336,6 +1350,13 @@ export class RunSupervisor {
    */
   async startRun(provider: Provider, message: UserMessage, opts: StartOptions = {}): Promise<Run> {
     this.assertOpen()
+    if (opts.tools === 'none') {
+      assertToollessProvider(provider)
+      if (opts.parentRef || opts.forkFrom || opts.extraFolders?.length) {
+        throw new Error('Start a tool-free session independently and without extra folders.')
+      }
+      assertToollessMessage({ ...message, text: opts.firstMessage ?? message.text })
+    }
     this.checkMessage(provider, message)
     const instruction = message.text
     if (PROVIDER_TRAITS[provider].local) {
@@ -1373,6 +1394,7 @@ export class RunSupervisor {
         fast: opts.fast === true,
         permissionProfile: provider === 'copilot' ? 'auto' : opts.permissionProfile ?? 'auto',
         folder: opts.folder ?? '',
+        tools: opts.tools,
         extraFolders,
         parentRef: opts.parentRef ?? null,
       })
@@ -1402,7 +1424,7 @@ export class RunSupervisor {
     // explicit write in launch covers adapters that do not.
     const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}),
       ...(opts.dotDestination && { dotDestination: opts.dotDestination }) }
-    const workerGuard = workerStartGuard(this.db, run, this.opts, opts.workerSignal)
+    const workerGuard = run.tools === 'none' ? undefined : workerStartGuard(this.db, run, this.opts, opts.workerSignal)
     const beforeWrite = guard ? () => {
       workerGuard?.()
       guard(true)
@@ -1535,6 +1557,10 @@ export class RunSupervisor {
     this.outbox.assertOpen(runId)
     // Refused before anything else happens, what waits included.
     const target = this.requireRun(runId, message.expectedNativeRef)
+    if (target.tools === 'none') {
+      assertToollessProvider(target.provider)
+      assertToollessMessage(message)
+    }
     this.checkMessage(target.provider, message)
     const { command } = message
     // Bind an intended steer before the first asynchronous check. A command or a held message belongs
@@ -1573,7 +1599,7 @@ export class RunSupervisor {
       this.dropWaiting(runId)
       return this.send(runId, message, handle, { checked: true, beforeDelivery })
     }
-    const separate = command || (isActive(run.status) && queueDelegatedReply(this.db, run))
+    const separate = command || (run.tools !== 'none' && isActive(run.status) && queueDelegatedReply(this.db, run))
     if (!separate && this.outbox.list(runId).length === 0) return this.send(runId, message, handle, { checked: true, beforeDelivery, steerSince })
     handle.done()
     // A command never steers into a running turn: it waits for the turn to end. Once anything waits (or is on its way),
@@ -1842,7 +1868,7 @@ export class RunSupervisor {
       // A Stop begun while the session was resumed (under way or done by now): the message must not reach the session.
       assertNotStopped(signal)
       beforeDelivery?.()
-      const tools = isCliProvider(run.provider) && (this.opts.sessionTools?.() ?? true)
+      const tools = isCliProvider(run.provider) && this.sessionToolsEnabled(run)
       const send = (prompt: OutgoingMessage) => {
         assertSteerCurrent()
         if (run.provider === 'codex' && beforeDispatch) prompt = { ...prompt, worktreeReply: true }
@@ -2356,11 +2382,18 @@ export class RunSupervisor {
     this.notify('onThreadChanged', run)
     // A loop on record, or what an earlier Stop left, is the adapter's to end whether or not a process of Orbit's holds
     // the session now.
-    const loopCfg = owed && run.nativeRef ? { ...this.configFor(run), nativeRef: run.nativeRef } : undefined
+    const loopCfg = owed && run.nativeRef && run.tools !== 'none' ? { ...this.configFor(run), nativeRef: run.nativeRef } : undefined
     let outcome: StopOutcome | undefined
     let turnEnd: TurnEnd | null = null
     try {
-      outcome = stopOutcome(await this.adapters[run.provider].interrupt(runId, loopCfg))
+      const adapter = this.adapters[run.provider]
+      if (run.tools === 'none' && run.provider === 'claude') {
+        // Claude's normal interrupt can resume a session with tools to cancel jobs it finds on disk.
+        await adapter.stop(runId)
+        outcome = { unfinished: false }
+      } else {
+        outcome = stopOutcome(await adapter.interrupt(runId, loopCfg))
+      }
       this.outbox.openGate(runId, stop)
     } catch (err) {
       throw failed(err)
@@ -2704,9 +2737,13 @@ export class RunSupervisor {
    * the board and its thread view are told, so the card's and header's count show the list saved.
    */
   extraFoldersChanged(run: Run, folders: string[]): void {
-    this.adapters[run.provider].foldersChanged?.(run.id, folders)
+    if (run.tools !== 'none') this.adapters[run.provider].foldersChanged?.(run.id, folders)
     this.broadcast(run.id)
     this.notify('onThreadChanged', run)
+  }
+
+  private sessionToolsEnabled(run: Run): boolean {
+    return run.tools !== 'none' && (this.opts.sessionTools?.() ?? true)
   }
 
   /** A run's config, as it starts, resumes or is reattached. */
@@ -2720,15 +2757,18 @@ export class RunSupervisor {
       ...(run.nativeRef ? { nativeRef: run.nativeRef } : {}),
       title: runDisplayTitle(run),
     }
-    const chrome = this.opts.chrome?.(run.provider)
     const fast = isOrbitDriven(run) ? configuredFast(run) : undefined
+    if (fast !== undefined) base.fast = fast
+    if (run.tools === 'none') {
+      assertToollessProvider(run.provider)
+      return { ...base, tools: 'none', chrome: false }
+    }
+    const chrome = this.opts.chrome?.(run.provider)
     return {
       ...base,
       // Named whenever Orbit has decided them, even as none, so a provider takes away folders a session held before.
       ...(run.extraFoldersSet ? { extraFolders: run.extraFolders } : {}),
-      // Name a known speed both ways, so switching to Standard sticks across a resume.
-      ...(fast === undefined ? {} : { fast }),
-      ...((this.opts.sessionTools?.() ?? true) ? { sessionTools: true as const } : {}),
+      ...(this.sessionToolsEnabled(run) ? { sessionTools: true as const } : {}),
       ...(chrome === undefined ? {} : { chrome }),
     }
   }

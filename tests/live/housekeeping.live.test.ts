@@ -80,19 +80,31 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('housekeeper (live)', () => {
 
     it(`${backend} interprets two independent launches from composer text alone`, async () => {
       const message = 'Those are two different bugs. Start separate sessions in Sample to fix them.'
-      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify([
-        message, 'Please return both links when ready.',
-      ]))
-      const choice = expect.objectContaining({project: 'Sample', model: null, effort: null})
-      expect(value).toEqual({intents: ['parent', 'report_only'], projects: [choice, choice]})
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({
+        previousTurn: 'Two issues are slow imports and broken filters. Explanations only, no files or shell. Just acknowledge for now.',
+        originalRequest: message, followUps: ['Please return both links when ready.'],
+      }))
+      const choice = (source: string) => expect.objectContaining({source, limit: 'no_tools', project: 'Sample', model: null, effort: null})
+      expect(value).toEqual({originalIntent: 'parent', followUps: ['report_only'], projects: [choice('slow imports'), choice('broken filters')]})
+    })
+
+    it(`${backend} interprets two independent launches after a previous acknowledgement`, async () => {
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({
+        previousTurn: 'Two independent tasks are create sun.txt containing sunny and create rain.txt containing rainy. Just acknowledge for now.',
+        originalRequest: 'Start separate sessions in Weather to implement those two tasks. Return both links.', followUps: [],
+      }))
+      const choice = (source: string) => expect.objectContaining({source, limit: 'standard', project: 'Weather'})
+      expect(value).toEqual({originalIntent: 'parent', followUps: [], projects: [
+        choice('create sun.txt containing sunny'), choice('create rain.txt containing rainy'),
+      ]})
     })
 
     it(`${backend} interprets two independent launches with a hold followed by a status request`, async () => {
-      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify([
-        'Start two separate sessions in Sample to fix the bugs.',
-        'Do not launch until I confirm.', 'What is the status?',
-      ]))
-      expect(value).toMatchObject({intents: ['parent', 'defer_launch', 'report_only']})
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({
+        originalRequest: 'Start two separate sessions in Sample to fix the bugs.',
+        followUps: ['Do not launch until I confirm.', 'What is the status?'],
+      }))
+      expect(value).toMatchObject({originalIntent: 'parent', followUps: ['defer_launch', 'report_only']})
     })
 
     it(`${backend} titles an instruction in under 60 characters`, async () => {

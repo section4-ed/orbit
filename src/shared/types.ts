@@ -559,6 +559,8 @@ export interface Run {
   /** For an imported Codex session, whether its speed has been reported or picked in Orbit. */
   fastKnown?: boolean
   permissionProfile: PermissionProfile
+  /** Set by main at creation and kept for every launch of this run. */
+  tools?: 'none'
   folder: string
   /** Folders it works in beside its main one (absolute, validated in main); empty when none. */
   extraFolders: string[]

@@ -758,7 +758,7 @@ describe('CodexAdapter', () => {
   })
 
   it('leaves manual review, full access and tool-free work without the automatic ticket context', async () => {
-    for (const [config, env] of [[cfg(), { ORBIT_FORCE_PROMPTS: '1' }], [cfg({ permissionProfile: 'full' }), {}], [cfg({ tools: 'none' }), {}]] as const) {
+    for (const [config, env] of [[cfg(), { ORBIT_FORCE_PROMPTS: '1' }], [cfg({ permissionProfile: 'full' }), {}], [cfg({ tools: 'none', endsWithOrbit: true }), {}]] as const) {
       const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('mcpServerStatus/list', () => ({ data: [] })), { env })
       await adapter.start(config, msg('hi'))
       expect((server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([{ type: 'text', text: 'hi', text_elements: [] }])
@@ -1095,7 +1095,7 @@ describe('CodexAdapter', () => {
     const { adapter, server } = setup('simple', {}, (s) => {
       s.handlers.set('mcpServerStatus/list', () => ({ data: [] }))
     }, { trackerGuidance })
-    await adapter.start(cfg({ tools: 'none' }), msg('Summarize the supplied text'))
+    await adapter.start(cfg({ tools: 'none', endsWithOrbit: true }), msg('Summarize the supplied text'))
     expect(trackerGuidance).not.toHaveBeenCalled()
     expect(server().sent('turn/start')[0]?.params).toMatchObject({
       input: [{ type: 'text', text: 'Summarize the supplied text', text_elements: [] }],
@@ -4032,9 +4032,9 @@ describe('CodexAdapter skills and commands', () => {
     await adapter.folderCommands('/w/a') // connects
     // Any other failure to clear the roots fails the tool-less turn.
     server().handlers.set('skills/extraRoots/set', () => new Reject('disk full'))
-    await expect(adapter.start(cfg({ runId: 'f', tools: 'none' }), msg('task'))).rejects.toThrow('disk full')
+    await expect(adapter.start(cfg({ runId: 'f', tools: 'none', endsWithOrbit: true }), msg('task'))).rejects.toThrow('disk full')
     server().handlers.set('skills/extraRoots/set', () => new Reject('unknown variant `skills/extraRoots/set`', -32601))
-    await adapter.start(cfg({ tools: 'none' }), msg('task'))
+    await adapter.start(cfg({ tools: 'none', endsWithOrbit: true }), msg('task'))
     await adapter.send('run-1', msg('more'))
     expect(server().sent('turn/start')).toHaveLength(1)
     expect(server().sent('turn/steer')).toHaveLength(1)
@@ -4403,7 +4403,7 @@ describe('CodexAdapter skills and commands', () => {
   it("a tool-less run's turns and commands list run with no extra roots, after a normal run set its folder's", async () => {
     const { adapter, order, injected } = skillSetup()
     await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('hi'))
-    await adapter.start(cfg({ runId: 't', folder: '/w/a', tools: 'none' }), msg('task'))
+    await adapter.start(cfg({ runId: 't', folder: '/w/a', tools: 'none', endsWithOrbit: true }), msg('task'))
     await adapter.send('t', msg('more'))
     await adapter.commands('t')
     expect(order()).toEqual(['set /inject/w/a', 'turn/start thr-1', 'set []', 'turn/start thr-2', 'turn/steer thr-2', 'list /w/a'])
@@ -4502,7 +4502,7 @@ describe('Chrome', () => {
       withRuntime('chrome')(s)
       s.handlers.set('mcpServerStatus/list', () => ({ data: [], nextCursor: null }))
     })
-    await adapter.start(cfg({ tools: 'none', chrome: false }), msg('hi'))
+    await adapter.start(cfg({ tools: 'none', endsWithOrbit: true, chrome: false }), msg('hi'))
     expect(server().sent('config/read')).toEqual([])
     expect(JSON.stringify(server().sent('thread/start')[0]!['params'])).not.toContain('BROWSER_USE_AVAILABLE_BACKENDS')
   })

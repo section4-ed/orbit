@@ -84,15 +84,19 @@ A single-task request can create one independent card, including retries. The ne
 
 Ask directly in one composer message for separate sessions and name any outside projects. For example, “Start two separate sessions in Field Notes for the missing checkout and the wrong folder.” Before starting the batch, Orbit uses the selected housekeeping model to verify the action, count and destinations from the composer request and follow-ups.
 
-With session tools connected, call `start_parent_session` with `tasks` containing 1–16 items. Each item needs a distinct `source` excerpt from the recent conversation and a self-contained `prompt`. Each card gets its own prompt and inherits the caller's permission profile. Launch settings carry over unless you explicitly select a model, provider or effort. The optional `folder` must match a destination authorized for that item.
+Use `start_parent_session` with `taskIds` alone, numbered from 1 through the number of requested sessions (up to 16). Orbit binds each number to a distinct excerpt from the request or the previous composer message. The earlier message can supply subjects and limits. Only the current request can authorize a start or a destination. If a subject is missing or ambiguous, clarify it before starting.
+
+Each card inherits your permission profile and launch settings unless you select a different model, provider or effort. For explanation-only work without tools, Orbit keeps tools off when the session resumes and blocks switching it to a terminal. An unsupported restriction stops the launch. Older callers can still submit `tasks` with a distinct `source` and `prompt` per task. A supplied folder must match the authorized destination. A caller cannot replace a restricted task with a broader prompt.
 
 Repeating the same batch returns its receipt. If the batch succeeds in part, check the receipt and retry only items marked `retryable` during the same request. Call `start_parent_session` with the receipt’s `requestId` and the failed item IDs in `retryItems`. Already launched items keep their original links.
 
 ## Checking launch receipts
 
-Use `session_launches` to read the calling session's latest receipt, pass a `requestId` to check a specific receipt, or pass the returned `cursor` to read an older one. Use `waitMs` to wait up to 30 seconds for an update on a receipt still in progress.
+Use `session_launches` to read the calling session's latest receipt, pass a `requestId` to check a specific receipt, or pass the returned `cursor` to read an older one. Use `waitMs` to wait up to 30 seconds for an update. Independent sessions wait for launch evidence from every pending task.
 
 Receipts cover starts and direct handoffs to existing sessions. They show per-item status, links when available and the launch evidence Orbit has. A verified launch requires a session link, recorded dispatch, provider acceptance and working-directory evidence that matches the launch. A configured model can appear before a provider reports it. Open the destination session to check the work itself.
+
+A batch start waits up to 15 seconds for evidence from all siblings. If Claude reports a denied parent tool call before Orbit creates a launch, the source can see a non-retryable `provider_denied` receipt. This does not grant conversation access or change Claude Auto permissions.
 
 If creation or delivery is uncertain, check the receipt and any available session link before asking Orbit to start or send again.
 

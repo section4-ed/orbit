@@ -57,12 +57,13 @@ import type { WsLines } from './wsLines'
 import { joinInFlight, serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { codexConfigPath, codexHome, codexLockdown, mcpServerCache } from './lockdown'
+import { codexConfigPath, codexHome, codexLockdown, configuredMcpServerNames, mcpServerCache, persistentCodexLockdown, supportsPersistentLockdown } from './lockdown'
 import { inlineGeneratedImage, savedGeneratedImage } from './generatedImages'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
 import type { AppsInstalledParams } from './protocol/v2/AppsInstalledParams'
 import type { ConfigReadParams } from './protocol/v2/ConfigReadParams'
+import type { InitializeResponse } from './protocol/InitializeResponse'
 import type { ConfigReadResponse } from './protocol/v2/ConfigReadResponse'
 import { delegationInput, unwrapDelegation } from './delegation'
 import type { FileUpdateChange } from './protocol/v2/FileUpdateChange'
@@ -598,6 +599,7 @@ interface Connection {
   link: Link
   rpc: JsonRpcClient
   ready: Promise<void>
+  userAgent?: string
   /** Until `ready` settles: the server is still being started or connected to, or the handshake is out. */
   making: boolean
   gone: boolean
@@ -1357,6 +1359,9 @@ export class CodexAdapter implements ProviderAdapter {
    * calls.
    */
   async start(cfg: RunConfig, firstMessage: OutgoingMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
+    if (cfg.tools === 'none' && (cfg.forkFrom || firstMessage.command)) {
+      throw new Error('Tool-free Codex sessions cannot fork a thread or run commands.')
+    }
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     // A model on a route Orbit cannot take (OpenRouter with no key) is refused here, before any Codex call.
@@ -1378,10 +1383,12 @@ export class CodexAdapter implements ProviderAdapter {
             } satisfies ThreadForkParams, route), firstMessage.beforeCreate)
           : this.call<ThreadStartResponse>('thread/start', routed({
               cwd: cfg.folder, model: cfg.model, ...(cfg.extraFolders?.length ? { runtimeWorkspaceRoots } : {}), ...settings,
+              ...(cfg.tools === 'none' && supportsPersistentLockdown(this.conn?.userAgent) && { environments: [] }),
             } satisfies ThreadStartParams, route), firstMessage.beforeCreate)
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
+    this.confirmLockdown(cfg, res)
     const report = firstMessage.onLaunchEvidence
     if (report) {
       try {
@@ -1419,15 +1426,32 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * A tool-less run (cfg.tools 'none') starts or resumes under the housekeeping lockdown, with the user's MCP servers
-   * off (listed through the timed path, cached until config.toml changes); any other run gets its permission profile.
+   * Tool-free threads apply the lockdown to the effective configuration of their destination folder.
+   * Reading config does not start MCP servers as inventorying their tools can.
    */
   private async permissions(cfg: RunConfig, signal?: AbortSignal): Promise<Pick<ThreadStartParams, 'sandbox' | 'permissions' | 'approvalPolicy' | 'approvalsReviewer' | 'config'>> {
     if (cfg.tools !== 'none') return codexPermissions(cfg.permissionProfile, this.env)
     const rpc = await this.connect()
     signal?.throwIfAborted()
-    const userServers = await this.userServers((m, p) => this.request(rpc, m, p), codexConfigPath(this.env))
+    if (supportsPersistentLockdown(this.conn?.userAgent)) {
+      const config = await this.request(rpc, 'config/read', { cwd: cfg.folder } satisfies ConfigReadParams, undefined, signal)
+      return persistentCodexLockdown(configuredMcpServerNames(config))
+    }
+    if (!cfg.endsWithOrbit) {
+      throw new Error('Tool-free Codex sessions require an app-server with persistent collaboration controls (Codex 0.172 or later).')
+    }
+    // The Tasks runner can still use its original inventory protocol on older servers.
+    const userServers = await this.userServers((method, params) => this.request(rpc, method, params), codexConfigPath(this.env))
     return codexLockdown(userServers)
+  }
+
+  private confirmLockdown(cfg: RunConfig, response: ThreadStartResponse | ThreadResumeResponse): void {
+    if (cfg.tools !== 'none') return
+    if (cfg.endsWithOrbit && !supportsPersistentLockdown(this.conn?.userAgent)) return
+    if (response.approvalPolicy !== 'never' || response.sandbox?.type !== 'readOnly' || response.sandbox.networkAccess !== false || response.thread.ephemeral !== false) {
+      this.unsubscribe(response.thread.id)
+      throw new Error('Codex did not confirm a persistent, network-disabled read-only thread for the tool-free session.')
+    }
   }
 
   /**
@@ -1540,6 +1564,7 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     this.assertStillSending(session, signal)
+    if (session.tools === 'none' && message.command) throw new Error('Tool-free Codex sessions cannot run commands.')
     while (session.savingImages) {
       await unlessAborted(session.savingImages, signal)
       this.assertStillSending(session, signal)
@@ -1624,9 +1649,13 @@ export class CodexAdapter implements ProviderAdapter {
     // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
     if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
     return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
-      const skills = await this.skillInputs(session.folder, message)
+      const tools = session.tools !== 'none'
+      const skills = tools ? await this.skillInputs(session.folder, message) : []
       // Only a new turn gets a new delegation budget, including a steer that lost the race with completion.
-      const begin = () => this.startTurn(session, [...skills, ...userInput(onNewTurn?.() ?? message)], signal, message)
+      const begin = () => {
+        const prompt = (tools && onNewTurn?.()) || message
+        return this.startTurn(session, [...skills, ...userInput(prompt)], signal, message)
+      }
       // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the message never
       // reaches the thread.
       this.assertStillSending(session, signal)
@@ -1971,6 +2000,7 @@ export class CodexAdapter implements ProviderAdapter {
             pending.session = this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
             pending.session.held = []
           })
+          this.confirmLockdown(cfg, resumed)
           await this.alignEffort(cfg, resumed.reasoningEffort, signal)
           return resumed
         },
@@ -2154,6 +2184,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (!(err instanceof CallTimeoutError)) subscribed = undefined
         throw err
       })
+      this.confirmLockdown(cfg, res)
       const turns = await this.threadTurns(rpc, cfg.nativeRef, res.thread.historyMode, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, signal)
       signal?.throwIfAborted()
       if (cfg.fast === undefined) session.tier = res.serviceTier ?? null
@@ -3155,6 +3186,7 @@ export class CodexAdapter implements ProviderAdapter {
       ...(message.worktreeReply && { cwd: session.folder }),
       threadId: session.threadId,
       input,
+      ...(session.tools === 'none' && supportsPersistentLockdown(this.conn?.userAgent) && { environments: [] }),
       approvalsReviewer: session.reviewer,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
@@ -3316,7 +3348,8 @@ export class CodexAdapter implements ProviderAdapter {
     rpc.onServerRequest = (id, method, params) => this.dispatch(params, () => this.onServerRequest(conn, { id, method, params } as ServerRequest))
     conn.ready = (async () => {
       await link.connecting
-      await this.request(rpc, 'initialize', CODEX_INITIALIZE)
+      const initialized = (await this.request(rpc, 'initialize', CODEX_INITIALIZE)) as InitializeResponse
+      if (typeof initialized?.userAgent === 'string') conn.userAgent = initialized.userAgent
       rpc.notify('initialized')
       const account = (await this.request(rpc, 'account/read', {})) as GetAccountResponse
       if (!account.account && account.requiresOpenaiAuth) throw new Error(NOT_SIGNED_IN)

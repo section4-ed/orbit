@@ -12,6 +12,7 @@ import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { projectGrant } from '../../approvals/protocol'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
+import { PARENT_TOOL } from '../../../shared/sessionToolNames'
 import { TERMINAL_CHILD_STUCK, TERMINAL_JOBS } from '../../../shared/terminal'
 import type { ReportedCommand } from '../../../shared/commands'
 import type { RemoteControlStatus } from '../../../shared/remoteControl'
@@ -23,6 +24,7 @@ import { sameFolders } from '../../../shared/extraFolders'
 import { loadAttachments } from '../../attachments'
 import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
+import { SESSION_TOOLS_SERVER } from '../../sessionTools/launch'
 import {
   attachKept,
   discardKeeperGen,
@@ -69,6 +71,7 @@ import {
 export interface ClaudeAdapterOptions {
   mcpProgress?: McpProgress
   trackerRefused?(runId: string, operation: TrackerWrite): void
+  parentLaunchDenied?(runId: string, nativeRef: string): void
   /** Defaults to ORBIT_CLAUDE_BIN, then the first `claude` on Orbit's PATH. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -174,6 +177,7 @@ export const REMOTE_CONTROL_UNAVAILABLE = 'Your Claude account or plan does not 
 export const DECLINED = 'Declined in Orbit'
 const LOGIN_RE = /not logged in|please run \/login/i
 const QUESTION_TOOL = 'AskUserQuestion'
+const PARENT_LAUNCH_TOOL = `mcp__${SESSION_TOOLS_SERVER}__${PARENT_TOOL}`
 const CONTROL_TIMEOUT_MS = 10_000
 const IDLE_TIMEOUT_MS = 10 * 60_000
 /**
@@ -316,6 +320,8 @@ interface Proc {
   pendingPrompt?: { uuid: string; settle(started: boolean): void }
   /** After the launch's command starts, its next init describes the turn's settings. */
   launchEvidence?: { uuid?: string; report: NonNullable<OutgoingMessage['onLaunchEvidence']> }
+  /** Error tool-result IDs from this process's active turn. Only its result can prove a denial. */
+  turnToolErrors?: Set<string>
   /** The commands the CLI last reported (initialize's answer, then commands_changed); null before any. */
   commands: ReportedCommand[] | null
   /** The commands its latest system/init lists as working only in the CLI's own terminal; null before the first. */
@@ -2242,6 +2248,8 @@ export class ClaudeAdapter implements ProviderAdapter {
             if (actualCwd || model) launch.report({ ...(actualCwd && { actualCwd, cwdEvidence: 'provider' }), ...(model && { model }) })
           }
           this.opts.mcpProgress?.clear(runId)
+          proc.turnToolErrors = this.opts.parentLaunchDenied && session.cfg.sessionTools && session.cfg.tools !== 'none' &&
+            m['session_id'] === session.cfg.nativeRef && this.replayingOlder !== runId ? new Set() : undefined
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
           proc.unstarted = Math.max(0, proc.unstarted - 1)
           if (Array.isArray(m['terminal_slash_commands'])) proc.terminalCommands = new Set(m['terminal_slash_commands'].filter((n): n is string => typeof n === 'string'))
@@ -2310,9 +2318,11 @@ export class ClaudeAdapter implements ProviderAdapter {
       case 'user': {
         const message = m.message
         if (!session.dropping && this.replayingOlder !== runId && isRecord(message) && Array.isArray(message.content)) {
+          const errors = m['session_id'] === session.cfg.nativeRef && m['parent_tool_use_id'] === null ? proc.turnToolErrors : undefined
           for (const block of message.content) {
             if (isRecord(block) && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
               this.opts.mcpProgress?.finish(runId, block.tool_use_id)
+              if (block.is_error === true && block.tool_use_id) errors?.add(block.tool_use_id)
             }
           }
         }
@@ -2388,13 +2398,21 @@ export class ClaudeAdapter implements ProviderAdapter {
   private onResult(session: Session, proc: Proc, r: Extract<StreamMessage, { type: 'result' }>): void {
     const runId = session.cfg.runId
     if (proc.launchEvidence && !proc.launchEvidence.uuid) delete proc.launchEvidence
+    const errors = !session.dropping && r.session_id === session.cfg.nativeRef ? proc.turnToolErrors : undefined
+    delete proc.turnToolErrors
     // A CLI policy can deny a tool without sending Orbit an approval request.
+    let parentDenied = false
     if (Array.isArray(r.permission_denials)) {
       for (const denial of r.permission_denials) {
-        const operation = isRecord(denial) && trackerWrite(denial.tool_name, { input: denial.tool_input })
+        if (!isRecord(denial)) continue
+        const operation = trackerWrite(denial.tool_name, { input: denial.tool_input })
         if (operation) this.opts.trackerRefused?.(runId, operation)
+        if (denial.tool_name === PARENT_LAUNCH_TOOL && typeof denial.tool_use_id === 'string' && errors?.has(denial.tool_use_id)) {
+          parentDenied = true
+        }
       }
     }
+    if (parentDenied) this.opts.parentLaunchDenied?.(runId, session.cfg.nativeRef)
     const { dropping, heldText, authFailed } = session
     Object.assign(session, { busy: false, dropping: false, heldText: null, authFailed: false })
     // A turn billed at fast speed ends a temporary fallback: the next one is said again.

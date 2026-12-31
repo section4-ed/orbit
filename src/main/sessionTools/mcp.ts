@@ -270,6 +270,14 @@ const nonblank = { type: 'string', pattern: '\\S' }
 const launchRequestId = nonblank
 const MAX_ASSIGNMENT_LENGTH = 512
 const MAX_PARENT_TASKS = 16
+// Task numbers refer to composer order, not model-authored labels. The whole batch must be present.
+export function taskNumbers(value: unknown): number[] {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_PARENT_TASKS || new Set(value).size !== value.length ||
+      !value.every(id => Number.isInteger(id) && id >= 1 && id <= value.length))
+    throw new Error('Supply every task number once, starting at 1.')
+  return [...value].sort((a, b) => a - b)
+}
+
 const parentTaskProperties = {
   prompt: nonblank,
   provider: { type: 'string', enum: [...CLI_PROVIDERS] },
@@ -278,10 +286,12 @@ const parentTaskProperties = {
   folder: nonblank,
 }
 const parentBatchTaskProperties = {
-  source: { ...nonblank, description: 'Distinct task excerpt. Use composer wording for different destinations or settings.' },
+  source: { ...nonblank, description: 'Distinct composer excerpt.' },
   ...parentTaskProperties,
 }
 const parentProperties = {
+  taskIds: { type: 'array', minItems: 1, maxItems: MAX_PARENT_TASKS, uniqueItems: true,
+    items: { type: 'integer', minimum: 1, maximum: MAX_PARENT_TASKS } },
   ...parentTaskProperties,
   tasks: {
     type: 'array', minItems: 1, maxItems: MAX_PARENT_TASKS,
@@ -293,7 +303,7 @@ const parentProperties = {
 const launchProperties = {
   requestId: launchRequestId,
   cursor: { ...nonblank, description: 'Returned cursor for the previous receipt.' },
-  waitMs: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Wait for change, capped at 30s.' },
+  waitMs: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Wait for launch evidence, capped at 30s.' },
 }
 
 function isNonblank(value: unknown): value is string {
@@ -312,7 +322,10 @@ function parentArgs(input: unknown): Record<string, unknown> {
   if (!isRecord(input)) throw new Error('Expected a parent launch object.')
   const { tasks, requestId, retryItems } = input
   const fields = Object.keys(input).length
-  if ('tasks' in input) {
+  if ('taskIds' in input) {
+    if (fields !== 1) throw new Error('Use taskIds alone.')
+    taskNumbers(input.taskIds)
+  } else if ('tasks' in input) {
     if (fields !== 1 || !Array.isArray(tasks) || !tasks.length || tasks.length > MAX_PARENT_TASKS ||
         !tasks.every(task => validParentTask(task, true))) {
       throw new Error(`Use tasks alone with 1 to ${MAX_PARENT_TASKS} tasks, each with source, prompt and optional provider, model, effort or folder.`)
@@ -694,22 +707,27 @@ const TOOLS = [
   }),
   sessionTool('start', {
     name: PARENT_TOOL,
-    title: 'Start a parent session',
-    description: 'Start independent cards on a direct Mac or paired iPhone request. Each inherits permissions and receives only its prompt. ' +
-      'Submit separate tasks together. Retry failed item IDs only. ' +
-      'Use user-named overrides only. Return confirmed Orbit links. Launching grants no follow-up access.',
+    title: 'Start separate sessions',
+    description: 'For separate sessions use taskIds alone (1 to N in user order). Orbit binds each task. Return verified links.',
     inputSchema: {
       type: 'object',
       properties: parentProperties,
       oneOf: [
-        { required: ['prompt'], not: { anyOf: [{ required: ['tasks'] }, { required: ['requestId'] }, { required: ['retryItems'] }] } },
+        { required: ['taskIds'], maxProperties: 1 },
+        { required: ['prompt'], not: { anyOf: [{ required: ['taskIds'] }, { required: ['tasks'] }, { required: ['requestId'] }, { required: ['retryItems'] }] } },
         { required: ['tasks'], maxProperties: 1 },
         { required: ['requestId', 'retryItems'], maxProperties: 2 },
       ],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, (start, { runId, args, signal }) => start(runId, args, signal, 'parent'), parentArgs),
+  }, async (start, { runId, args, signal, tools }) => {
+    const body = await start(runId, args, signal, 'parent')
+    const batch = parseJsonObject<{requestId: string; items: {status: string}[]; message?: string}>(body)
+    if (!tools.launches || !batch?.requestId || batch.message || !Array.isArray(batch.items) ||
+        !batch.items.some(item => item.status === 'dispatched' || item.status === 'accepted')) return body
+    return tools.launches(runId, { requestId: batch.requestId, waitMs: 15_000 }, signal)
+  }, parentArgs),
   sessionTool('launches', {
     name: LAUNCHES_TOOL,
     title: 'Check session launch receipts',

@@ -32,7 +32,7 @@ export interface LocalImageDeps {
   /** fs.promises.readlink: where a symlink points, as written in it. */
   readlink: (path: string) => Promise<string>
   /** The bytes of the regular file at `path`, never through a symlink, or null when it is no such file or over `max` (readImageFile). */
-  readImage: (path: string, max: number) => Promise<Buffer | null>
+  readImage: (path: string, max: number) => Promise<Buffer<ArrayBuffer> | null>
   /** Where a failure other than a missing file is reported. */
   log?: (message: string) => void
 }
@@ -60,7 +60,7 @@ export function thumbnailMayTouch(
  * read from it, so the bytes are the file that was checked even if the path is swapped for a link meanwhile. Null when
  * it is no regular file or is too big.
  */
-export async function readImageFile(path: string, max: number): Promise<Buffer | null> {
+export async function readImageFile(path: string, max: number): Promise<Buffer<ArrayBuffer> | null> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await handle.stat()

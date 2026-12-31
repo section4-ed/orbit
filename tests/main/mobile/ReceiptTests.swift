@@ -1,7 +1,43 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 @main struct ReceiptTests {
+    @MainActor private static func checkConversationImages() async throws {
+        let cache = ConversationImages()
+        var reads = 0
+        let data = Data([10, 20, 30])
+        func read() -> Data { reads += 1; return data }
+        let upload = MessagePhoto(id: "upload", digest: Data(SHA256.hash(data: data)).base64EncodedString())
+        cache.remember([MobileAttachment(mediaType: "image/png", name: "Photo", data: data)])
+        for full in [false, true] {
+            let result = try await cache.bytes(upload, full: full) { read() }
+            precondition(result == data && reads == 0)
+        }
+        let generated = MessagePhoto(id: "generated", digest: nil)
+        for full in [false, false, true, true] {
+            _ = try await cache.bytes(generated, full: full) { read() }
+        }
+        precondition(reads == 2)
+        cache.clear()
+        _ = try await cache.bytes(generated, full: false) { read() }
+        _ = try await cache.bytes(upload, full: false) { read() }
+        precondition(reads == 4)
+        do {
+            _ = try await cache.bytes(generated, full: true) { cache.clear(); return read() }
+            preconditionFailure("A cleared connection must drop a late image")
+        } catch PilotError.missingResponse {}
+        _ = try await cache.bytes(generated, full: true) { read() }
+        precondition(reads == 6)
+        let history = MessagePhoto(id: "history", digest: nil, history: true)
+        _ = try await cache.bytes(history, full: true) { read() }
+        do {
+            _ = try await cache.bytes(history, full: true, validate: { throw PilotError.denied }) { read() }
+            preconditionFailure("A cached History image must still require controls")
+        } catch PilotError.denied {}
+        precondition(reads == 7)
+    }
+
     @MainActor static func main() async throws {
         for action in ["start", "startInterview", "reply", "queue", "steer", "answer", "allow", "allowOnce", "savePlan", "workAgentRun"] {
             precondition(Request(action: action).needsAIConsent)
@@ -25,6 +61,7 @@ import SwiftUI
         approval.generation = "generation"
         let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("contents".utf8))
         try checkPhotoAttachment()
+        try await checkConversationImages()
         try checkMediaReplacement(file)
         try await checkShutterCountdown()
         checkDraftValidation(file)

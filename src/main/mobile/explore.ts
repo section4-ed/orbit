@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { toUSVString } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
@@ -9,8 +9,9 @@ import { stmt } from '../store/db'
 import type { MobileDeps } from './run'
 import { artifacts, excerpt, recordedText, toolLabel } from './exploreArtifacts'
 import { instructionColumn, messageDetail, mobileText } from './message'
+import { cursor, decodeCursor } from './cursor'
+import { imageReferences } from './images'
 
-const key = randomBytes(32)
 export const exploreDenied = { status: 'denied' }
 export const exploreLocked = { status: 'locked' }
 const stale = { status: 'stale' }
@@ -42,19 +43,6 @@ export function mobileSearchScope(sessions: SearchSession[]) {
 }
 
 type MobileSearchScope = ReturnType<typeof mobileSearchScope>
-
-export function cursor(scope: unknown, ...values: number[]) {
-  const data = values.join('.')
-  const mac = createHmac('sha256', key).update(JSON.stringify([scope, data])).digest('base64url')
-  return data + '.' + mac
-}
-
-export function decodeCursor(scope: unknown, token: unknown, count: number) {
-  if (typeof token !== 'string' || token.length > 150) return
-  const values = token.split('.').slice(0, -1).map(Number)
-  if (values.length !== count || values.some(n => !Number.isSafeInteger(n) || n < 0)) return
-  if (cursor(scope, ...values) === token) return values
-}
 
 // Measure the JSON handed to the gateway after serializing the nested payload.
 // Quotes, backslashes, control characters and multibyte text all count.
@@ -90,10 +78,10 @@ const messageFilter = `type = 'message' AND json_extract(payload, '$.role') IN (
   AND (length(json_extract(payload, '$.text')) > 0 OR json_array_length(payload, '$.images') > 0)`
 
 function* history(
-  deps: MobileDeps, run: string, scope: unknown, before: number, end: number,
+  deps: MobileDeps, run: string, scope: string[], before: number, end: number,
 ) {
   const rows = stmt(deps.db, `SELECT seq, at, json_extract(payload, '$.role') AS role,
-      json_extract(payload, '$.text') AS text, json_array_length(payload, '$.images') AS images,
+      json_extract(payload, '$.text') AS text, json_array_length(payload, '$.images') AS images, json_extract(payload, '$.images') AS files,
       json_extract(payload, '$.composerRequest') AS composerRequest,
       json_extract(payload, '$.requiresFreshInputs') AS requiresFreshInputs, ${instructionColumn}
     FROM events WHERE run_id = ? AND seq <= ? AND ${messageFilter} ORDER BY seq DESC LIMIT 19`).iterate(run, before)
@@ -104,17 +92,21 @@ function* history(
       composerRequest: typeof row.composerRequest === 'string' ? row.composerRequest : undefined,
       requiresFreshInputs: row.requiresFreshInputs ? true : undefined,
     }, row.first))
+    const photos = imageReferences(scope[0]!, deps.controlRevision?.(), seq,
+      typeof row.files === 'string' ? JSON.parse(row.files) : null, true)
     let stop = seq === before && end > 0 ? Math.min(end, text.length) : text.length
     do {
       let start = Math.max(0, stop - 4000)
       if (start && /[\uDC00-\uDFFF]/.test(text[start]!)) start--
       const part = start > 0 || stop < text.length
-      const detail = !part && role === 'assistant' && messageDetail(role, text, undefined)
+      const markdown = !part && role === 'assistant' ? messageDetail(role, text, undefined) : null
+      const shown = stop === text.length ? photos : undefined
+      const detail = shown ? { ...markdown, photos: shown } : markdown
       yield {
         item: {
           id: seq + ':' + stop, at, role, text: text.slice(start, stop),
           ...(part ? { part: true } : {}),
-          ...(detail && Buffer.byteLength(JSON.stringify(detail)) <= 4000 ? { detail } : {}),
+          ...(detail && Buffer.byteLength(JSON.stringify(detail)) <= 4000 ? { detail } : shown ? { detail: { photos: shown } } : {}),
           ...(images && stop === text.length ? { attachments: images } : {}),
         },
         next: start ? cursor(scope, seq, start) : cursor(scope, seq - 1, 0),
@@ -176,7 +168,7 @@ function filePage(deps: MobileDeps, run: Run, session: string, scope: unknown, b
 }
 
 export function mobileExplore(deps: MobileDeps, run: Run, session: string, state: MobileState, raw: Record<string, unknown>) {
-  const scope = [session, raw.text]
+  const scope = [session, String(raw.text)]
   const { generation } = raw
   if (raw.project !== undefined) return exploreDenied
   if (raw.text === 'history') {

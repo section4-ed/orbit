@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, SAVED_FILE_PATTERN, attachmentExtension, attachmentKind, imageExtension, parseMessage } from '../shared/attachments'
+import { isFile, ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, SAVED_FILE_PATTERN, attachmentExtension, attachmentKind, imageExtension, parseMessage } from '../shared/attachments'
 import type { Attachment, ImageMediaType, StoredAttachment, UserMessage } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
 import { writeFileAtomic } from './fsAtomic'
@@ -38,7 +38,12 @@ export async function saveAttachments(images: readonly Attachment[]): Promise<St
   const stored = images.map((image): StoredAttachment => ({ ...attachmentKind(image), path: join(dir, savedName(image)) }))
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const writes = await Promise.allSettled(images.map((image, i) => writeFileAtomic(stored[i]!.path, Buffer.from(image.data, 'base64'), 0o600)))
+    const writes = await Promise.allSettled(images.map(async (image, i) => {
+      const bytes = Buffer.from(image.data, 'base64')
+      const file = stored[i]!
+      if (validated.has(images) && !isFile(image)) file.imageDigest = createHash('sha256').update(bytes).digest('base64')
+      await writeFileAtomic(file.path, bytes, 0o600)
+    }))
     const failed = writes.find((w) => w.status === 'rejected')
     if (failed) {
       // The ones that were written are removed: a message whose files cannot all be saved leaves none behind.
@@ -84,7 +89,7 @@ export function requestedAttachment(url: string): { name: string; mediaType: Ima
 }
 
 /** A file name as saveAttachments names one, with the image type its extension names; null for any other name. */
-function savedImage(name: string): { name: string; mediaType: ImageMediaType } | null {
+export function savedImage(name: string): { name: string; mediaType: ImageMediaType } | null {
   const mediaType = SAVED_NAME.test(name) ? mediaTypeOf(extname(name).slice(1)) : null
   return mediaType ? { name, mediaType } : null
 }
@@ -119,7 +124,7 @@ export async function serveAttachment(request: Request): Promise<Response> {
 
 // A phone request needs the normalized payload for its receipt before Start can save it.
 // Only this process can supply that exact, immutable array. A copy or a different text is new input.
-const validated = new WeakMap<Attachment[], string>()
+const validated = new WeakMap<readonly Attachment[], string>()
 
 export function parseForReceipt(text: unknown, images: unknown) {
   const message = parseMessage(text, images)

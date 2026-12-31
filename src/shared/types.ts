@@ -711,7 +711,7 @@ export type NormalizedEvent = (
       /** Direct iPhone Home message. Only a parent handoff may use it. */
       homeComposer?: true
       homeCopilotGrant?: string
-      /** Images sent with a user message, as main saved them under Orbit's attachments folder. */
+      /** Attachments and generated outputs, as main saved them under Orbit's attachments folder. */
       images?: StoredAttachment[]
       /** Read from the provider's own record after a restart: the turn finished while Orbit was closed. */
       recovered?: true

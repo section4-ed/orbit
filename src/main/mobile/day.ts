@@ -16,7 +16,7 @@ import { getRun, newestRunOf } from '../store/runs'
 import { getSetting } from '../store/settings'
 import { sitePinKeys } from '../store/siteGroups'
 import { workRelations } from '../store/workRelations'
-import { cursor, decodeCursor } from './explore'
+import { cursor, decodeCursor } from './cursor'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { mobileTitle, selected, targetOf, type MobileDeps } from './run'
 

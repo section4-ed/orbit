@@ -27,6 +27,7 @@ import { approvalJSON, controlActions, dropQueuedFollowUp, mobileAnswer, mobileP
 import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './message'
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { mobilePlanReview, type PlanPrompt } from './planReview'
+import { mobileImage } from './images'
 import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
 
@@ -48,6 +49,7 @@ interface MobileRequestSource {
 }
 
 export interface MobileDeps extends SessionsDeps {
+  renderImage?: (bytes: Buffer, full: boolean) => Promise<Buffer | undefined>
   displayBoard?: BoardProjection
   sendPush?: import('./apns').Push
   supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'> &
@@ -162,6 +164,7 @@ function snapshot(read: ReturnType<typeof transcriptWindow>['read'], raw: Record
   const page = {
     status: 'ok' as const, session, title: mobileTitle(run), ...mobileComposerSupport, theme: mobileTheme(db),
     folder: run.folder,
+    ...(deps.interactive?.() && { imageGrant: deps.controlRevision?.() }),
     ...(toolProgress ? { toolProgress } : {}),
     ...(settings ? { settings } : {}),
     ...(controls ? { controls, queueAttachments: true as const } : {}),
@@ -248,13 +251,19 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
   return async (sender: string, raw: unknown): Promise<(ReturnType<typeof snapshot> | { status: string }) & { replyDraft?: ReplyDraft; replyDraftsDisabled?: true }> => {
     if (sender !== peer || !isRecord(raw)) return denied
     const { action, id: operation, text, generation, draftRevision } = raw
-    const completedRead = action === 'read' && completion?.done && interactive()
+    const completedRead = (action === 'read' || action === 'image') && completion?.done && interactive()
     const run = completedRead && active() ? selected(deps, target, undefined, true, true) : current()
     if (!run) {
       if (action === 'read') transcript.clear()
       return denied
     }
     const session = card ?? run.id
+    if (action === 'image') {
+      if (raw.session !== session) return denied
+      return mobileImage(deps, run.id, raw, () => completedRead
+        ? active() && interactive() && !!selected(deps, target, undefined, true, true)
+        : !!current())
+    }
     const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
     const drafts = interactive() && deps.replyDrafts?.() === true && raw.session === session && typeof draftRevision === 'string' && draftRevision.length <= 64
     // A legacy phone cannot decode a larger draft, including one returned on a save conflict.

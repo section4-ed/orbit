@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { StatementSync } from 'node:sqlite'
-import { mkdir, readFile, realpath, rename } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, symlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { deferred } from '../../deferred'
+import { saveAttachments } from '../../../src/main/attachments'
+import * as localImages from '../../../src/main/localImages'
 import * as fileBoundary from '../../../src/shared/attachments'
 import * as atomic from '../../../src/main/fsAtomic'
 import * as tickets from '../../../src/main/store/tickets'
@@ -1910,4 +1912,66 @@ it('refreshes pagination, palette and layout while keeping a matching first page
   expect((await read()).cards.find(card => !card.pinned)?.section).toBe('Previous work')
   clock.mockReturnValue(now + PREVIOUS_MS)
   expect((await read()).cards.every(card => card.pinned)).toBe(true)
+})
+
+it('renders only requested conversation images and rejects stale, foreign and replaced sources', async () => {
+  const h = await setup()
+  const session = h.page.cards[0]!.session
+  const renderImage = vi.fn(async (data: Buffer, _full: boolean) => data)
+  const handle = mobileHome({ ...h.deps, renderImage }, 'phone', () => true)
+  const send = (request: object) => handle('phone', request)
+  const png = { mediaType: 'image/png' as const, data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/q0cAAAAASUVORK5CYII=' }
+  const files = await saveAttachments([png, { name: 'note.txt', mediaType: 'text/plain', data: 'YQ==' }, png])
+  const path = files[0]!.path
+  appendEvent(h.deps.db, h.runId, { type: 'message', role: 'user', text: '', images: files, final: true })
+  appendEvent(h.deps.db, h.runId, { type: 'message', role: 'assistant', text: '![disk](' + path + ')', final: true })
+  appendEvent(h.deps.db, h.runId, { type: 'message', role: 'assistant', text: '', images: [files[2]!], final: true })
+  const read = vi.spyOn(localImages, 'readImageFile')
+  onTestFinished(() => read.mockRestore())
+  type Detail = { photos?: { id: string; digest?: string }[] }
+  const request = { action: 'read', session, trackTranscript: true }
+  const page = await send(request) as { status: string; transcriptDigest: string; details: Detail[] }
+  const [user, link, answer] = page.details.slice(-3)
+  expect(user).toMatchObject({ files: ['note.txt'], images: 2 })
+  expect(user?.photos).toHaveLength(2)
+  expect(link?.photos).toBeUndefined()
+  expect(answer?.photos).toHaveLength(1)
+  expect(JSON.stringify(user)).not.toContain(path)
+  expect(JSON.stringify(page)).not.toContain(png.data)
+  for (let i = 0; i < 5; i++) expect(await send({ ...request, transcriptDigest: page.transcriptDigest }))
+    .toMatchObject({ transcriptUnchanged: true })
+  const generation = user!.photos![0]!.id
+  const image = { action: 'image', session, generation, text: 'thumbnail' }
+  for (const invalid of [{ ...image, path }, { ...image, text: path }, { ...image, generation: generation + 'x' }]) {
+    expect(await send(invalid)).toEqual({ status: 'unavailable' })
+  }
+  expect(await handle('other', image)).toEqual({ status: 'denied' })
+  const other = await h.send(h.start) as { status: string; session: string }
+  expect(await send({ ...image, session: other.session })).toEqual({ status: 'unavailable' })
+  expect(read).not.toHaveBeenCalled()
+  expect(renderImage).not.toHaveBeenCalled()
+  expect(await send(image)).toEqual({ status: 'ok', imageData: png.data })
+  expect(await send({ ...image, generation: answer!.photos![0]!.id, text: 'full' })).toEqual({ status: 'ok', imageData: png.data })
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(renderImage.mock.calls.map(([, full]) => full)).toEqual([false, true])
+
+  h.controls(true)
+  expect(await send(image)).toEqual({ status: 'unavailable' })
+  const result = await send({ action: 'explore', session, text: 'history' }) as { status: string; explore: string }
+  const history = JSON.parse(result.explore).items
+  const earlier = { ...image, generation: history.at(-3).detail.photos[0].id }
+  expect(await send({ ...earlier, text: 'check' })).toEqual({ status: 'ok' })
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(await send(earlier)).toEqual({ status: 'ok', imageData: png.data })
+  await rename(path, path + '.moved')
+  expect(await send(earlier)).toEqual({ status: 'unavailable' })
+  await symlink(path + '.moved', path)
+  expect(await send(earlier)).toEqual({ status: 'unavailable' })
+  expect(renderImage).toHaveBeenCalledTimes(3)
+  renderImage.mockImplementationOnce(async data => { h.controls(false); return data })
+  const last = { ...image, generation: history.at(-1).detail.photos[0].id }
+  expect(await send(last)).toEqual({ status: 'unavailable' })
+  expect(await send(last)).toEqual({ status: 'unavailable' })
+  expect(await send({ ...earlier, text: 'check' })).toEqual({ status: 'unavailable' })
+  expect(renderImage).toHaveBeenCalledTimes(4)
 })

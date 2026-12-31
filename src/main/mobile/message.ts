@@ -56,6 +56,7 @@ export function messageExcerpt(text: string, assistant: boolean) {
 export interface MessageDetail {
   files?: string[]
   images?: number
+  photos?: { id: string; digest?: string }[]
   markdown?: Block[]
 }
 

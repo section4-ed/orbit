@@ -12,7 +12,8 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
-import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '../../../shared/attachments'
+import { base64Bytes, isFile, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES, textWithoutFileLines, withFileLines, type Attachment, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
+import { discardAttachments, saveAttachments } from '../../attachments'
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
 import { assertCommandsOnPath, collectStderr, EventHub, prepareUntilStopped, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
@@ -56,7 +57,8 @@ import type { WsLines } from './wsLines'
 import { joinInFlight, serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
+import { codexConfigPath, codexHome, codexLockdown, mcpServerCache } from './lockdown'
+import { inlineGeneratedImage, savedGeneratedImage } from './generatedImages'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
 import type { AppsInstalledParams } from './protocol/v2/AppsInstalledParams'
@@ -480,6 +482,12 @@ interface Session {
    * or as the snapshot had it once the next item starts or the turn ends.
    */
   heldAnswer: AgentMessageItem | null
+  /** Image candidates of the current live turn, in the order their completions arrived. */
+  imageTurn?: ImageTurn
+  /** A late image can follow the text answer without replacing it as the turn's final. */
+  lastFinalTurnId?: string
+  /** Saving the images before delivering the answer and end. Thread notifications wait in `held`. */
+  savingImages?: Promise<void>
   /** A speed Chad picked mid-session, sent with the next turn (and kept by the thread for later ones); null: none. */
   nextTier: string | null
   /** The tier requested for this thread, or the tier Codex reported when Orbit inherited it. */
@@ -517,6 +525,14 @@ interface Session {
 }
 
 type AgentMessageItem = Extract<ThreadItem, { type: 'agentMessage' }>
+type AssistantMessage = Extract<NormalizedEvent, { type: 'message' }> & { role: 'assistant' }
+type ImageGenerationItem = Extract<ThreadItem, { type: 'imageGeneration' }>
+interface ImageTurn {
+  turnId: string
+  files: Map<string, Attachment | NonNullable<ReturnType<typeof savedGeneratedImage>>>
+  inlineBytes: number
+  answer?: AssistantMessage
+}
 
 /**
  * What live voice on a run's thread reports (the thread/realtime/* notifications): the answer SDP for the WebRTC offer,
@@ -1524,6 +1540,10 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     this.assertStillSending(session, signal)
+    while (session.savingImages) {
+      await unlessAborted(session.savingImages, signal)
+      this.assertStillSending(session, signal)
+    }
     const command = message.command ? codexCommand(message.command) : null
     if (command && message.worktreeReply) await this.checkWorktreeThread(session, signal)
     return command ? this.runCommand(session, command, signal, message.onPromptDispatch) : this.deliver(session, message, signal, onNewTurn)
@@ -2166,9 +2186,17 @@ export class CodexAdapter implements ProviderAdapter {
   private releaseHeld(session: Session): void {
     // Only a successful resume replaces old cards. Clear them before delivering the new connection's requests.
     this.emit(session.runId, { type: 'request.connectorReset' })
+    this.drainHeld(session)
+  }
+
+  private drainHeld(session: Session): void {
     const held = session.held
     session.held = null
-    for (const handle of held ?? []) handle()
+    for (const handle of held ?? []) {
+      if (this.sessions.get(session.runId) !== session) return
+      // A held turn end can start an image save, which also holds the notifications after it.
+      this.dispatch({ threadId: session.threadId }, handle)
+    }
   }
 
   private async runningTurn(threadId: string, signal?: AbortSignal): Promise<string | undefined> {
@@ -2270,6 +2298,12 @@ export class CodexAdapter implements ProviderAdapter {
       if (unseen) emit(turnStarted(turn.id, isoFromSeconds(turn.startedAt)))
       const running = turn.status === 'inProgress'
       const items = turn.items.filter((item) => !stored.has(item.id))
+      // Keep completed generations in a still-running turn until its live end.
+      // A history read or a replay of an already finished turn never reads image files.
+      if (running) {
+        this.setActiveTurn(session, turn.id)
+        for (const item of items) if (item.type === 'imageGeneration') this.collectImage(session, turn.id, item)
+      }
       // A running turn's reasoning items stay out of `seen`, those Orbit stored too (an earlier reattach replayed them):
       // their completion, which comes after, may say a newer summary. A stored one is not replayed: what came after it
       // was stored after it, and its thought would land after that.
@@ -2280,14 +2314,16 @@ export class CodexAdapter implements ProviderAdapter {
         if (running && item.type === 'fileChange') this.fileChanges.set(`${session.threadId}:${item.id}`, fileChanges(item.changes))
         // A thought is live only while its turn runs: a finished turn's would be stale.
         const e = item.type === 'agentMessage' ? answerEvent(item) : item.type === 'reasoning' ? (running ? thoughtEvent(item) : null) : startedEvent(item)
-        if (!(running && item.type === 'reasoning')) session.seen.add(item.id)
+        // An in-progress generation in the snapshot can still deliver its result live.
+        if (!(running && (item.type === 'reasoning' || (item.type === 'imageGeneration' && item.status !== 'completed')))) {
+          session.seen.add(item.id)
+        }
         if (e?.type === 'thought') session.lastThought = { itemId: item.id, text: e.text }
         if (e) emit(e)
         emitted ||= e !== null
       }
       if (running) {
         session.resumedPrompt = { identity: turnIdentity(turn), hadFinal: finalStored(turn, stored) }
-        this.setActiveTurn(session, turn.id)
         // A stored start can still have live updates after reattachment.
         for (const item of turn.items) {
           if (item.type === 'mcpToolCall' && item.status === 'inProgress') {
@@ -2322,6 +2358,7 @@ export class CodexAdapter implements ProviderAdapter {
     s.terminalLandings?.delete(turnId)
     if (s.activeTurnId === turnId) return
     if (s.activeTurnId) this.opts.mcpProgress?.clear(s.runId)
+    delete s.imageTurn
     s.activeTurnId = turnId
     if (s.resumingMcp) {
       this.opts.mcpProgress?.adopt(s.runId, turnId, s.resumingMcp)
@@ -2383,14 +2420,104 @@ export class CodexAdapter implements ProviderAdapter {
     const held = s.heldAnswer
     if (!held || held.id === itemId) return
     s.heldAnswer = null
-    this.emitAnswer(s, held)
+    this.emitAnswer(s, held, s.resumedPrompt?.identity.turnId)
   }
 
-  private emitAnswer(s: Session, item: AgentMessageItem): void {
+  private emitAnswer(s: Session, item: AgentMessageItem, turnId?: string): void {
     if (!this.firstTime(s, item.id)) return
     const event = answerEvent(item)
-    if (event) this.emit(s.runId, event)
-    else this.heartbeat(s)
+    if (!event) return this.heartbeat(s)
+    const images = s.imageTurn?.turnId === turnId ? s.imageTurn : undefined
+    if (images?.answer?.itemId === item.id) return
+    if (images) {
+      this.flushImageAnswer(s, images.turnId)
+      if (event.final) {
+        images.answer = event
+        return
+      }
+    }
+    if (event.final && turnId) s.lastFinalTurnId = turnId
+    this.emit(s.runId, event)
+  }
+
+  private flushImageAnswer(s: Session, turnId: string): void {
+    const images = s.imageTurn
+    if (images?.turnId !== turnId || !images.answer) return
+    const answer = images.answer
+    delete images.answer
+    s.lastFinalTurnId = turnId
+    this.emit(s.runId, answer)
+  }
+
+  private collectImage(s: Session, turnId: string, item: ImageGenerationItem): void {
+    if (!turnId || s.activeTurnId !== turnId || s.seen?.has(item.id)) return
+    if (item.status !== 'completed' || item.failure || typeof item.id !== 'string' || !item.id) return
+    const pending = s.imageTurn
+    const previous = pending?.files.get(item.id)
+    if (previous ? 'data' in previous : pending?.files.size === MAX_ATTACHMENTS) return
+    const data = 'result' in item ? item.result : undefined
+    const maxBytes = Math.min(MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES - (pending?.inlineBytes ?? 0))
+    const image = data == null || data === ''
+      ? (!previous && savedGeneratedImage(codexHome(this.env), s.threadId, item.savedPath))
+      : inlineGeneratedImage(data, maxBytes)
+    if (!image) return
+    const images = s.imageTurn ??= { turnId, files: new Map(), inlineBytes: 0 }
+    images.files.set(item.id, image)
+    if ('data' in image) images.inlineBytes += base64Bytes(image.data)
+  }
+
+  /** A live turn end can include completed items the server did not send separately. */
+  private collectTurnImages(s: Session, turn: Turn, hadFinal = false): void {
+    for (const item of turn.items ?? []) {
+      if (item.type === 'imageGeneration') this.collectImage(s, turn.id, item)
+    }
+    const images = s.imageTurn
+    if (!images?.files.size) return
+    this.flushHeldAnswer(s)
+    if (images.answer || s.lastFinalTurnId === turn.id || hadFinal) return
+    const final = turn.items?.findLast((item): item is AgentMessageItem =>
+      item.type === 'agentMessage' && isFinalAnswer(item) && !s.seen?.has(item.id) && answerText(item) !== null)
+    if (final) images.answer = answerEvent(final) ?? undefined
+  }
+
+  private async finishImages(s: Session, pending: ImageTurn, end: NormalizedEvent, hasFinal: boolean): Promise<void> {
+    const attached = () => this.sessions.get(s.runId) === s && this.threadToRun.get(s.threadId) === s.runId
+    const files: Attachment[] = []
+    let firstItemId: string | undefined
+    let remaining = MAX_MESSAGE_FILE_BYTES
+    try {
+      for (const [id, candidate] of pending.files) {
+        if (!attached() || remaining === 0) break
+        const image = 'data' in candidate ? candidate : await candidate.read(Math.min(MAX_IMAGE_BYTES, remaining))
+        if (!image) continue
+        const bytes = base64Bytes(image.data)
+        if (bytes > remaining) continue
+        firstItemId ??= id
+        remaining -= bytes
+        files.push(image)
+      }
+      let images: StoredAttachment[] = []
+      if (files.length && attached()) {
+        try {
+          images = await saveAttachments(files)
+        } catch {
+          console.warn('[orbit] Could not save Codex generated images.')
+        }
+      }
+      if (!attached()) {
+        await discardAttachments(images)
+        return
+      }
+      const answer = pending.answer ?? (images.length ? {
+        type: 'message', role: 'assistant', text: '', final: !hasFinal, itemId: firstItemId,
+      } satisfies AssistantMessage : undefined)
+      if (answer) this.emit(s.runId, { ...answer, ...(images.length && { images }) })
+      this.emit(s.runId, end)
+    } finally {
+      delete s.savingImages
+      if (attached()) this.drainHeld(s)
+      else s.held = null
+    }
   }
 
   private trackerContext(threadId: string, runId?: string): UserInput {
@@ -2543,6 +2670,7 @@ export class CodexAdapter implements ProviderAdapter {
   private abandonTurn(session: Session, turnId: string): void {
     session.interruptedTurns.add(turnId)
     if (session.activeTurnId === turnId) {
+      delete session.imageTurn
       this.opts.mcpProgress?.clear(session.runId)
       session.activeTurnId = null
     }
@@ -2568,6 +2696,7 @@ export class CodexAdapter implements ProviderAdapter {
         this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
       session.interruptedTurns.add(turnId)
       if (this.sessions.get(runId) === session && session.activeTurnId === turnId) {
+        delete session.imageTurn
         this.opts.mcpProgress?.clear(runId)
         session.activeTurnId = null
         this.dropRequests(runId)
@@ -3227,7 +3356,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.conn = null
     this.releaseLandings()
     const waiting = new Set([...this.requests.values()].map((r) => r.runId))
-    const active = [...this.sessions.values()].filter((s) => s.activeTurnId !== null || waiting.has(s.runId))
+    const active = [...this.sessions.values()].filter((s) => s.activeTurnId !== null || s.savingImages || waiting.has(s.runId))
     const voiced = [...this.sessions.values()].filter((s) => s.realtime)
     for (const { runId, threadId, unconfirmedInterrupt, pendingStart } of this.sessions.values()) {
       if (unconfirmedInterrupt) this.disconnectedStops.set(runId, { threadId, turnId: unconfirmedInterrupt })
@@ -3382,7 +3511,14 @@ export class CodexAdapter implements ProviderAdapter {
         }
         if (live && stopSettled && !live.goalActive && !this.stopPending(live)) this.emit(live.runId, { type: 'stop.settled' })
         const s = this.route(threadId, turn.id)
+        const resumed = s?.resumedPrompt?.identity.turnId === turn.id ? s?.resumedPrompt : undefined
+        let images: ImageTurn | undefined
         if (s?.activeTurnId === turn.id) {
+          if (this.conn === conn && !ended && turn.status === 'completed') {
+            this.collectTurnImages(s, turn, resumed?.hadFinal)
+          }
+          images = s.imageTurn
+          delete s.imageTurn
           this.opts.mcpProgress?.clear(s.runId)
           s.activeTurnId = null
           delete s.linearReviews
@@ -3392,15 +3528,26 @@ export class CodexAdapter implements ProviderAdapter {
         if (live) this.applyRoots(live)
         if (!s || ended) return
         this.flushHeldAnswer(s)
-        const resumed = s.resumedPrompt?.identity.turnId === turn.id ? s.resumedPrompt : undefined
         if (resumed) delete s.resumedPrompt
-        this.emit(s.runId, { ...resumed?.identity, ...turnEndEvent(turn, resumed?.hadFinal) })
+        const end = { ...resumed?.identity, ...turnEndEvent(turn, resumed?.hadFinal) }
+        if (turn.status === 'completed' && images?.files.size) {
+          s.held = []
+          s.savingImages = this.finishImages(s, images, end, s.lastFinalTurnId === turn.id || resumed?.hadFinal === true)
+          void s.savingImages.catch((err: unknown) => console.warn(`[orbit] Could not deliver Codex image answer: ${errorMessage(err)}`))
+        } else {
+          if (images?.answer) this.emit(s.runId, images.answer)
+          this.emit(s.runId, end)
+        }
         return
       }
       case 'item/started': {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
         const { item } = n.params
+        if (item.type === 'imageGeneration' && this.conn === conn && n.params.turnId && s.activeTurnId === n.params.turnId &&
+            !s.finishedTurns.has(n.params.turnId) && !s.seen?.has(item.id)) {
+          s.imageTurn ??= { turnId: n.params.turnId, files: new Map(), inlineBytes: 0 }
+        }
         if (item.type === 'fileChange') this.fileChanges.set(`${n.params.threadId}:${item.id}`, fileChanges(item.changes))
         this.flushHeldAnswer(s)
         // A prompt of Orbit's spends its id. On a thread the Codex TUI in Orbit's terminal joined, a prompt Orbit did not
@@ -3422,8 +3569,10 @@ export class CodexAdapter implements ProviderAdapter {
           this.mcpForTurn(s, n.params.turnId)?.start(s.runId, item.id, mcpName(item), n.params.turnId)
         }
         const e = startedEvent(item, foreign)
-        if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
-        else this.heartbeat(s)
+        if (e && this.firstTime(s, item.id)) {
+          this.flushImageAnswer(s, n.params.turnId)
+          this.emit(s.runId, e)
+        } else this.heartbeat(s)
         return
       }
       case 'item/mcpToolCall/progress': {
@@ -3445,6 +3594,9 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
         const item = n.params.item
+        if (item.type === 'imageGeneration' && this.conn === conn && !s.finishedTurns.has(n.params.turnId)) {
+          this.collectImage(s, n.params.turnId, item)
+        }
         if (item.type === 'mcpToolCall') {
           s.linearReviews?.delete(item.id)
           this.mcpForTurn(s, n.params.turnId)?.finish(s.runId, item.id, n.params.turnId)
@@ -3452,12 +3604,14 @@ export class CodexAdapter implements ProviderAdapter {
         }
         if (item.type === 'fileChange') this.fileChanges.delete(`${n.params.threadId}:${item.id}`)
         if (item.type === 'agentMessage') {
+          if (s.finishedTurns.has(n.params.turnId)) return
           this.flushHeldAnswer(s, item.id)
           if (s.heldAnswer?.id === item.id) s.heldAnswer = null
-          this.emitAnswer(s, item)
+          this.emitAnswer(s, item, n.params.turnId)
         } else {
           const e = item.type === 'reasoning' ? thoughtEvent(item) : null
           if (e && this.firstTime(s, item.id) && (s.lastThought?.itemId !== item.id || s.lastThought.text !== e.text)) {
+            this.flushImageAnswer(s, n.params.turnId)
             s.lastThought = { itemId: item.id, text: e.text }
             this.emit(s.runId, e)
           } else this.heartbeat(s)
@@ -3739,7 +3893,7 @@ function answerText(item: AgentMessageItem): string | null {
   return (text !== item.text || item.memoryCitation != null) && !text.trim() ? null : text
 }
 
-function answerEvent(item: AgentMessageItem): NormalizedEvent | null {
+function answerEvent(item: AgentMessageItem): AssistantMessage | null {
   const text = answerText(item)
   return text === null ? null : { type: 'message', role: 'assistant', text, final: isFinalAnswer(item), itemId: item.id }
 }
@@ -3776,10 +3930,11 @@ const turnStarted = (turnId: string, startedAt?: string | null): NormalizedEvent
   ...(startedAt == null ? {} : { startedAt }),
 })
 
-/** Whether the turn's final answer (its last answer that is not commentary) is among the item ids Orbit stored. */
+/** Whether Orbit already stored the turn's final text or its image-only answer. */
 function finalStored(turn: Turn, stored: Set<string>): boolean {
   const final = turn.items.findLast((item): item is AgentMessageItem => item.type === 'agentMessage' && isFinalAnswer(item) && answerText(item) !== null)
-  return final !== undefined && stored.has(final.id)
+  return (final !== undefined && stored.has(final.id)) ||
+    turn.items.some(item => item.type === 'imageGeneration' && item.status === 'completed' && stored.has(item.id))
 }
 
 const normalizeText = (s: string): string => s.replace(/\s+/g, ' ').trim()

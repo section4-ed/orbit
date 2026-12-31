@@ -123,7 +123,7 @@ struct MobileRoot: View {
             Button("OK", role: .cancel) {}
         }
         .sheet(item: $explore) { target in
-            ExploreThread(device: device, route: target)
+            ExploreThread(device: device, route: target).environment(device)
         }
         .onChange(of: phase) { _, phase in if phase != .active { explore = nil } }
         .onChange(of: device.online) { _, online in if !online { explore = nil } }

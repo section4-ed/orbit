@@ -248,6 +248,42 @@ struct StartSubmission {
     }
 
     let session = Session()
+    #if os(iOS)
+    let conversationImages = ConversationImages()
+
+    func photo(_ ref: MessagePhoto, sessionID: String, full: Bool) async throws -> UIImage {
+        let destination = submissionDestination
+        let grant = credential
+        func current() -> Bool {
+            mode.isLive && sameGrant(as: grant) && submissionDestination == destination &&
+                session.page?.session == sessionID && phase == .active && unlocked
+        }
+        guard current() else { throw PilotError.inactive }
+        func requestImage(_ size: String) async throws -> ResultPage {
+            guard online, !recovering, let phone = session.phone, permits(phone) else { throw PilotError.inactive }
+            let request = Request(action: "image", session: sessionID, text: size,
+                                  generation: ref.id, includeDone: mode == .home ? true : nil)
+            let result = try await send(request, via: phone) { [weak self] in
+                self?.submissionDestination == destination && self?.session.page?.session == sessionID
+            }
+            guard current(), result.status == "ok" else {
+                if ref.history == true { conversationImages.clear() }
+                throw PilotError.missingResponse
+            }
+            return result
+        }
+        let bytes = try await conversationImages.bytes(ref, full: full, validate: {
+            _ = try await requestImage("check")
+        }) {
+            guard let data = try await requestImage(full ? "full" : "thumbnail").imageData
+            else { throw PilotError.missingResponse }
+            return data
+        }
+        let image = try await ConversationImages.decode(bytes, full: full)
+        guard current() else { throw PilotError.inactive }
+        return image
+    }
+    #endif
     var credential: Credential?
     var scanID: UUID?
     #if os(iOS)
@@ -878,6 +914,9 @@ struct StartSubmission {
                     // A missing or mismatched echo must fall back to a standalone lookup.
                     result.fastQueue = nil
                 }
+                #if os(iOS)
+                if let previous = session.page, previous.imageGrant != result.imageGrant { conversationImages.clear() }
+                #endif
                 let replyDraft = result.replyDraft
                 result.replyDraft = nil
                 try session.apply(result, mode: mode, requestedSession: threadID, sentDigest: request.transcriptDigest)
@@ -908,6 +947,9 @@ struct StartSubmission {
                 if replyDraft != nil || shared.firstEdit != nil { scheduleReplyDraftSave() }
                 return
             }
+            #if os(iOS)
+            conversationImages.clear()
+            #endif
             let notice = "This session is unavailable."
             #if os(iOS)
             if threadOpenedFromWork {
@@ -961,6 +1003,9 @@ struct StartSubmission {
         // Older Macs can deny an unknown Work receipt. Keep the operation pending
         // and let the following authenticated destination read verify the pairing.
         if result.status == "denied" && ["read", "receipt"].contains(request.action) {
+            #if os(iOS)
+            conversationImages.clear()
+            #endif
             throw PilotError.denied
         }
         return result
@@ -1935,6 +1980,9 @@ struct StartSubmission {
             submission = prepared
         }
         let request = submission.request
+        #if os(iOS)
+        conversationImages.remember(request.images)
+        #endif
         let context = submissionContext
         @MainActor func current(_ device: Device) -> Bool {
             device.permitsSubmission(context, via: phone, request: request) && device.tabDraft === draft &&
@@ -2216,6 +2264,7 @@ struct StartSubmission {
 
         #if os(iOS)
         if write.request.needsAIConsent && !canSendToAgent() { return }
+        conversationImages.remember(write.request.images)
         #endif
 
         let context = submissionContext
@@ -2425,6 +2474,7 @@ struct StartSubmission {
 
     func clearConnection() {
         #if os(iOS)
+        conversationImages.clear()
         // Detach first so a pending read cannot use this connection again.
         // Forget locally even when the Mac cannot acknowledge the unsubscribe.
         if mode == .home, online, let phone = session.phone, permits(phone) {

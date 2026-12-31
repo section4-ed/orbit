@@ -1168,7 +1168,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     const message = action === 'reply' || action === 'queue' || action === 'steer'
     const doneOffer = (message || action === 'saveDraft') && completedThread?.session === session ? completedThread : undefined
     if (target && doneOffer) target.doneOffer = doneOffer
-    const wantsCompletion = action === 'read' || action === 'sessionDoneOptions'
+    const wantsCompletion = action === 'read' || action === 'image' || action === 'sessionDoneOptions'
     const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run) : undefined
     const threadCompletion = completion && completionMark && run ? completion(run, completionMark) : undefined
     if (!target || !run || cardId(run) !== session || !selected(threadDeps, target, run, true, threadCompletion?.done)) {

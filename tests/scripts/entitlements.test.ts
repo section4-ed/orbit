@@ -23,6 +23,7 @@ const PACKAGED: [string, keyof typeof ENTITLEMENTS][] = [
   ['Contents/Resources/bin/orbit-dock', 'none'],
   ['Contents/Resources/bin/orbit-pairing', 'none'],
   ['Contents/Resources/bin/orbit-mobile', 'none'],
+  ['Contents/Resources/bin/orbit-image-preview', 'none'],
   ['Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper', 'none'],
   ['Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/pty.node', 'none'],
   ['Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework', 'none'],

@@ -15,15 +15,23 @@ A session link in a conversation works with standard Home access if the phone ca
 
 Full search, History, Activity and Files require controls for the paired Home connection. Linked work and previews of other Orbit records require the expanded grant on a compatible Mac. In **Settings → Mobile**, choose **Enable controls** or the upgrade button shown for your pairing. The Mac checks current access and eligibility on each read, including pages and previews. Protected calendar time has no phone detail view. The phone uses bounded previews for linked records, and the Mac remains the place to see full briefs and project files.
 
-History and search cover user and assistant messages in Orbit’s event recording. Provider-only history, unrecorded tool output, and attachments stored as paths are outside the scope. Files is a view of recorded content and references. It never opens a local file, follows a symlink, loads a URL, or runs a Git command. It omits references outside the session’s project. Recorded prose is presented with common local path forms removed. Code and diff previews show up to 8,000 UTF-16 units with a shortened-preview label. Embedded images are bounded in bytes and decoded dimensions. Preview discovery scans the first 160,000 UTF-16 units of each recorded assistant message and keeps up to 16 previews or references per event.
+History and search cover user and assistant messages in Orbit’s event recording. Provider-only history and unrecorded tool output are outside the scope. Conversations and History can show saved images associated with a message. A path in a message never grants the phone access to a file. Files is a view of recorded content and references. It never opens a local file, follows a symlink, loads a URL, or runs a Git command. It omits references outside the session’s project. Recorded prose is presented with common local path forms removed. Code and diff previews show up to 8,000 UTF-16 units with a shortened-preview label. Embedded images are bounded in bytes and decoded dimensions. Preview discovery scans the first 160,000 UTF-16 units of each recorded assistant message and keeps up to 16 previews or references per event.
 
 For a session started from reviewed plugin context, the conversation, History and search show the authored prompt. Orbit leaves out the reference material it appended for the provider. This also applies to older recordings. A banner quoted in the saved prompt stays visible. Assistant replies can still discuss the reference material. The provider receives the original input.
+
+## Conversation images
+
+Tap a sent photo or a generated image to open it. Pinch or double-tap to zoom, swipe between images from the same message and swipe down to return. Long-press a thumbnail or open the viewer menu to save, copy, share or attach an image to your reply. Saving to Photos asks for permission the first time.
+
+Both devices need the image update. Photos already saved with a message can appear in History. New Codex generations appear when Orbit receives a supported completed image. Older answers containing only a file link keep their text. GIFs show a still frame. Orbit keeps a limited in-memory cache on the phone. If a preview is missing, reconnect to your Mac and retry. Forgetting the Mac clears the cache.
 
 ## Wire protocol
 
 A conversation read with `trackTranscript` returns an opaque `transcriptDigest` and a `messageKeys` entry for each displayed message. A phone holding that exact window can return the digest on its next read. When the Mac replies with `transcriptUnchanged`, keep those rows and apply the current controls, tickets and status. Drop the validator when changing sessions or losing the local window. Peers without this extension exchange full pages.
 
-The existing authenticated request and response envelopes carry these reads. The request is capped at 8 KiB. The full UTF-8 response, including both levels of JSON escaping, is bounded at 64,000 bytes.
+The existing authenticated request and response envelopes carry these reads. The request is capped at 8 KiB. The full UTF-8 search or explore response, including both levels of JSON escaping, is bounded at 64,000 bytes.
+
+Conversation and History details can include an ordered `photos` array with opaque IDs. An optional digest matches the exact bytes uploaded from a draft. The separate `image` action takes the session, image ID in `generation` and `thumbnail` or `full` in `text`. The Mac rechecks session eligibility and the grant, including controls for History, before returning `imageData`. Only recorded Orbit image attachments are eligible. The Mac downsamples to at most 720 or 3,072 pixels on the long edge and strips original metadata. The response is limited to 5 MiB of image data within a 7 MiB JSON frame.
 
 | Action | Fields | Payload in `explore` |
 | --- | --- | --- |

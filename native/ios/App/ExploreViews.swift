@@ -260,6 +260,7 @@ struct ExploreThread: View {
             files.invalidate()
             revision = UUID()
         }
+        .onChange(of: device.session.page?.imageGrant) { dismiss() }
         .onChange(of: current) { _, available in if !available { dismiss() } }
         .task(id: revision) { await follow(tab) }
         .sheet(item: $selectedFile) { file in
@@ -351,8 +352,9 @@ struct ExploreThread: View {
                 Text(Date(timeIntervalSince1970: message.at / 1000), style: .date)
                     .font(.caption).foregroundStyle(theme.secondary)
             }
-            TranscriptContent(message: message.text, detail: message.detail)
-            if let attachments = message.attachments, attachments > 0 {
+            TranscriptContent(message: message.text, detail: message.detail, sessionID: route.session)
+            let attachments = (message.attachments ?? 0) - (message.detail?.photos?.count ?? 0)
+            if attachments > 0 {
                 Label(attachments == 1 ? "1 attachment" : "\(attachments) attachments", systemImage: "paperclip")
                     .font(.caption).foregroundStyle(theme.secondary)
             }

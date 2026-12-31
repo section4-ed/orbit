@@ -95,6 +95,8 @@ Tap **Open session** to continue a linked conversation that’s available on the
 
 ### Appearance and attachments
 
+Tap a photo in a draft to inspect it. After sending, tap it in the conversation or [History](../../../docs/mobile-explore.md#conversation-images) to zoom, share or reuse it. The same viewer opens supported generated images.
+
 Tap the gear at the top right of Home, Plan or Agents to open **Settings**. The gear is also available in conversations and on the connection screen. Choose **Color theme** to set any of the 16 built-in themes just for this iPhone, or choose **Follow Mac** to sync your Mac’s active colors when Home or a conversation refreshes. Before connecting or with an older Mac build, Follow Mac uses Default dark. **Settings** also shows the connection status and has **Forget Mac** for a saved pairing.
 
 In a reply, queued follow-up or new session, tap **+** and choose **Camera**. Swipe or tap to switch between Video, Photo and Portrait where supported. Tap the preview to focus and adjust exposure. Pinch to zoom or choose a lens. Photo controls include a timer, aspect ratio, flash and Live Photo where available. Portrait applies depth blur after capture. Tap **Retake** to try again. For a Live Photo, choose the still or the motion clip. Video recording needs microphone access. Orbit does not save captures to Photos.

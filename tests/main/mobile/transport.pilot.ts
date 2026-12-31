@@ -1,6 +1,7 @@
 import { waitUntil } from '../../processes'
 import { readFile } from 'node:fs/promises'
 import { managedRequests, type Pending } from '../../../src/main/managedRequests'
+import { imageRenderer } from '../../../src/main/mobile/images'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { getRun } from '../../../src/main/store/runs'
 import { helpers } from './helpers'
@@ -84,7 +85,7 @@ async function pairedTransport(card?: string, answerManaged?: MobileDeps['answer
   const gateway = children.start('gateway', { peer: key })
   phone.write((await gateway.read()).address)
   const target = targetOf(getRun(host.deps.db, host.runId)!)!
-  const handle = mobileRun({ ...host.deps, answerManaged, planReviews: () => !!answerManaged,
+  const handle = mobileRun({ ...host.deps, renderImage: imageRenderer(process.env.MOBILE_BUILD!), answerManaged, planReviews: () => !!answerManaged,
     claude: { currentRequest: () => undefined }, interactive: () => !!card, replyDrafts: () => !!card },
     target, key, () => true, card)
   async function send(request: object, drop = false) {
@@ -178,4 +179,19 @@ it('round-trips a long unsent reply over the paired Swift connection and clears 
   expect((await send({ action: 'reply', id: 'long-text', draftRevision, text })).status).toBe('accepted')
   expect(host.agent.callsOf('send')).toMatchObject([{ text }])
   expect((await send({ action: 'read', draftRevision })).replyDraft.text).toBe('')
+})
+
+it('opens a photo-only reply with a bounded preview and a larger view through the paired Swift client', async () => {
+  const { send } = await pairedTransport()
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/q0cAAAAASUVORK5CYII='
+  const images = [{ mediaType: 'image/png', name: 'Photo', data }]
+  expect((await send({ action: 'reply', id: 'photo', text: '', images })).status).toBe('accepted')
+  const { details } = await send({ action: 'read', trackTranscript: true })
+  const { id, digest } = details.at(-1).photos[0]
+  expect(digest).toHaveLength(44)
+  for (const text of ['thumbnail', 'full']) {
+    const result = await send({ action: 'image', generation: id, text })
+    expect(result.status).toBe('ok')
+    expect(Buffer.from(result.imageData, 'base64').length).toBeGreaterThan(32)
+  }
 })

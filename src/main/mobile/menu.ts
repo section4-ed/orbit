@@ -6,6 +6,7 @@ import { SYSTEM_CLOCK } from '../clock'
 import { stmt } from '../store/db'
 import { getRun } from '../store/runs'
 import { applePush } from './apns'
+import { imageRenderer } from './images'
 import { MobileHost, mobilePipe } from './host'
 import { type MobileDeps, mobileTitle, selected, targetOf } from './run'
 
@@ -13,7 +14,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   const { db } = deps
   const bin = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'), 'bin')
   if (!existsSync(join(bin, 'orbit-mobile')) || !existsSync(join(bin, 'orbit-pairing'))) return
-  const host = new MobileHost({ ...deps, sendPush: applePush() }, safeStorage, pairing => mobilePipe(bin, pairing), () => {
+  const host = new MobileHost({ ...deps, renderImage: imageRenderer(bin), sendPush: applePush() }, safeStorage, pairing => mobilePipe(bin, pairing), () => {
     void dialog.showMessageBox({ message: 'Couldn’t connect to your iPhone', detail: 'Check the network, Keychain and selected session. Try again in Settings → Mobile.' })
   }, changed, SYSTEM_CLOCK, () => net.isOnline())
   // Electron's main process has no network-up event; a wake is the signal it does give.

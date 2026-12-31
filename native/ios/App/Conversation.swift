@@ -650,7 +650,7 @@ struct Conversation: View {
         if row.isUser {
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 36)
-                TranscriptContent(message: message, detail: detail)
+                TranscriptContent(message: message, detail: detail, sessionID: session.page?.session)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(theme.tinted(theme.accent), in: RoundedRectangle(cornerRadius: 17))
@@ -676,7 +676,7 @@ struct Conversation: View {
                     CopyMessageButton(message: message)
                         .id(Data(message.utf8))
                 }
-                TranscriptContent(message: message, detail: detail)
+                TranscriptContent(message: message, detail: detail, sessionID: session.page?.session)
                     .id(Data(message.utf8))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

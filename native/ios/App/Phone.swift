@@ -60,6 +60,7 @@ struct Request: Codable, Sendable {
     }
 
     var responseLimit: Int {
+        if action == "image" { return 7 * 1024 * 1024 }
         let shared = draftRevision != nil && session != nil && (action == "read" || action == "saveDraft")
         return 64 * 1024 + (shared || action == "workTaskDraft" ? Self.textBytes : 0)
     }
@@ -599,6 +600,8 @@ struct ReplyDraft: Codable, Sendable {
 }
 
 struct ResultPage: Codable, Sendable {
+    var imageGrant: Int?
+    var imageData: Data?
     var explore: String? = nil
     let status: String
     var session: String?
@@ -732,8 +735,15 @@ struct WorkAgent: Codable, Identifiable, Sendable {
     }
 }
 
+struct MessagePhoto: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let digest: String?
+    var history: Bool?
+}
+
 struct MessageDetail: Codable, Equatable, Sendable {
     let files: [String]?
+    var photos: [MessagePhoto]?
     let images: Int?
     let markdown: [MarkdownBlock]?
 }

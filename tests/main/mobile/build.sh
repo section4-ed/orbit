@@ -41,6 +41,7 @@ tags="$(cat build-tags.txt)"
 CGO_CFLAGS=-mmacosx-version-min=14.0 CGO_LDFLAGS=-mmacosx-version-min=14.0 MACOSX_DEPLOYMENT_TARGET=14.0 go build -buildmode=c-archive -tags "$tags" -ldflags "-s -w" -o "$out/mac.a" ./cmd/libtailcat
 mkdir -p "$out/transport"
 cp "$here/transport_test.go" "$root/native/mobile/gateway.go" "$out/transport/"
+xcrun swiftc -swift-version 6 "$root/native/mobile/ImagePreview.swift" -o "$out/orbit-image-preview"
 go test -c -tags ts_omit_portmapper,ts_omit_captiveportal -o "$out/gateway" "$out"/transport/*.go
 xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library \
   "$sources/Alerts.swift" "$root/native/ios/Shared/OrbitActivity.swift" "$here/SmartAlertsTests.swift" -o "$out/smart-alert-tests"
@@ -56,7 +57,7 @@ xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$sources/MobilePlayback
 xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library \
   "$sources/TranscriptLayout.swift" "$here/TranscriptTests.swift" -o "$out/transcript-tests"
 "$out/transcript-tests"
-common+=("$sources/MobilePlayback.swift" "$sources/Conversation.swift" "$sources/AttachmentComposer.swift" "$sources/Transcript.swift")
+common+=("$sources/ConversationImages.swift" "$sources/MobilePlayback.swift" "$sources/Conversation.swift" "$sources/AttachmentComposer.swift" "$sources/Transcript.swift")
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$here/fixtures/Demo.swift" "$out/mac.a" -o "$out/companion"
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$sources/MobileViews.swift" "$sources/PlanAgenda.swift" "$here/ReceiptTests.swift" "$out/mac.a" -o "$out/receipt-tests"
 "$out/receipt-tests"

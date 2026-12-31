@@ -338,7 +338,7 @@ private func thumbnail(_ bytes: Data) -> CGImage? {
     return thumbnail(from: source, maxPixels: 144)
 }
 
-private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
+func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
     CGImageSourceCreateThumbnailAtIndex(source, 0, [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,

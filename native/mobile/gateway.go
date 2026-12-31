@@ -24,7 +24,7 @@ const (
 	pairedRequestLimit = 14 * 1024 * 1024
 	// Allow six JSON bytes per UTF-16 unit plus metadata, and a transcript on reads.
 	textRequestLimit    = 6*100_000 + smallRequestLimit
-	pairedResponseLimit = 64*1024 + textRequestLimit
+	pairedResponseLimit = 7 * 1024 * 1024 // One bounded 5 MiB image in base64.
 )
 
 type identity struct {

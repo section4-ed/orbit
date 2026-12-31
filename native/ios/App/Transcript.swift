@@ -166,6 +166,7 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
 struct TranscriptContent: View {
     let message: String
     let detail: MessageDetail?
+    var sessionID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -174,7 +175,12 @@ struct TranscriptContent: View {
             } else if !message.isEmpty {
                 Text(verbatim: message).lineSpacing(4)
             }
-            if let images = detail?.images, images > 0 {
+            #if os(iOS)
+            if let photos = detail?.photos, !photos.isEmpty, let sessionID {
+                ConversationGallery(photos: photos, sessionID: sessionID)
+            }
+            #endif
+            if let images = detail?.images, images > (detail?.photos?.count ?? 0) {
                 Label(images == 1 ? "Attached image" : "\(images) attached images", systemImage: "photo")
                     .font(.footnote)
             }

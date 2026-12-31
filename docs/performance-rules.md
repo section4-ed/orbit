@@ -252,6 +252,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   in `tests/main/sessionTools/relatedWork.test.ts`, and on-demand topic reads in
   `tests/renderer/WorkTopics.test.tsx`.
   “Reuses one search view” in `tests/main/mobile/explore.test.ts` counts membership transfers and requests through sparse batches.
+  “Renders only requested conversation images” in `tests/main/mobile/home.test.ts` counts file reads and
+  render requests across polling, History, rejected requests and loss of access. `checkConversationImages`
+  in `tests/main/mobile/ReceiptTests.swift` counts downloads for uploads, cached sizes and late responses.
   “Reuses clipped messages” in `tests/main/mobile/home.test.ts` and the large approval check in `tests/main/mobile/controls.test.ts`
   count payload reads, conversions and result checks. The Search recovery checks in `tests/main/mobile/ReceiptTests.swift`
   count replacement reads and verify the retry limit.
@@ -296,6 +299,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot
   and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
+  The iPhone image helper starts only on a requested cache miss, once per rendition. Count render calls
+  in “Renders only requested conversation images” in `tests/main/mobile/home.test.ts`.
   Worktree replies start no Git process for an unchanged checkout. Concurrent replies share one checkout
   creation. Count both in `tests/main/git/resumeWorktree.test.ts`.
   Provider update checks share in-flight work and daily metadata, skip hidden providers and reuse versions

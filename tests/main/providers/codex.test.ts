@@ -1,10 +1,13 @@
-import { realpathSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as attachments from '../../../src/main/attachments'
+import * as localImages from '../../../src/main/localImages'
 import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CODEX_FOLDERS_LATE, CODEX_FOLDERS_NOT_APPLIED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
+import { savedGeneratedImage } from '../../../src/main/providers/codex/generatedImages'
 import { CODEX_COMMANDS, slashMentions, type SlashCall } from '../../../src/shared/commands'
-import { mentioned, type UserMessage } from '../../../src/shared/attachments'
+import { MAX_IMAGE_BYTES, mentioned, type UserMessage } from '../../../src/shared/attachments'
 import { MessageNotDispatchedError, RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import type { RelayAnswer, RelayGate } from '../../../src/main/providers/codex/terminalRelay'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
@@ -304,6 +307,404 @@ describe('CodexAdapter', () => {
 
   const memoryFooter = '<oai-mem-citation><citation_entries></citation_entries><rollout_ids>00000001-0000-7000-8000-000000000008</rollout_ids></oai-mem-citation>'
   const finalItem = (id: string, text: string) => ({ type: 'agentMessage', id, text, phase: 'final_answer' })
+
+  describe('generated images', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+    const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==' // A synthetic JPEG header for the media sniff.
+    const imageItem = (id: string, result: string = png) => ({ type: 'imageGeneration', id, status: 'completed', failure: null, result })
+    const savedItem = (id: string, savedPath: string) => ({ type: 'imageGeneration', id, status: 'completed', failure: null, fileId: id, savedPath })
+    const threadId = fixtureThreadId('simple')
+    const turnId = fixtureTurnId('simple')
+    const tempRoot = () => mkdtempSync(join(realpathSync(process.env['ORBIT_HOME']!), 'codex-images-'))
+    const threadImages = (home: string) => join(home, 'generated_images', threadId)
+
+    async function live(home?: string) {
+      const t = setup('simple', { holdAfter: m => m['method'] === 'turn/started' }, undefined, home ? { env: { CODEX_HOME: home } } : {})
+      await t.adapter.start(cfg(), msg('Draw a tile'))
+      await t.waitFor(() => t.types().includes('turn.started'))
+      const notify = (method: string, fields: Json) => t.server().emitLine({ method, params: { threadId, ...fields } })
+      return {
+        ...t, notify,
+        item: (item: Json, fields: Json = {}) => notify('item/completed', { turnId, item, ...fields }),
+        end: (items: Json[] = [], status = 'completed') => notify('turn/completed', { turn: { id: turnId, status, items } }),
+        answers: () => t.events.flatMap(({ e }) => e.type === 'message' && e.role === 'assistant' ? [e] : []),
+      }
+    }
+
+    afterEach(() => vi.restoreAllMocks())
+
+    it('saves ordered images once and delivers the answer before the end and the next turn', async () => {
+      const t = await live()
+      const saveReal = attachments.saveAttachments
+      const gate = deferred()
+      const save = vi.spyOn(attachments, 'saveAttachments').mockImplementationOnce(async files => {
+        await gate.promise
+        return saveReal(files)
+      })
+      const first = imageItem('png')
+      const second = imageItem('jpeg', jpeg)
+      const answer = finalItem('answer', 'Here are the tiles.')
+      try {
+        // A generation already announced on this turn can finish after the answer.
+        t.notify('item/started', { turnId, item: { ...first, status: 'in_progress', result: '' } })
+        t.item(answer)
+        t.item(first)
+        t.item(first)
+        t.item(second)
+        t.end([first, second, answer])
+        t.item(answer)
+        t.notify('turn/started', { turn: { id: 'next' } })
+        t.item(finalItem('next-answer', 'Next turn.'), { turnId: 'next' })
+        await t.waitFor(() => save.mock.calls.length === 1)
+        expect(t.types()).toEqual(['run.started', 'turn.started'])
+        const files = [{ mediaType: 'image/png', data: png }, { mediaType: 'image/jpeg', data: jpeg }]
+        expect(save).toHaveBeenCalledExactlyOnceWith(files)
+        gate.resolve()
+        await t.waitFor(() => t.answers().length === 2)
+        expect(t.types()).toEqual(['run.started', 'turn.started', 'message', 'turn.completed', 'turn.started', 'message'])
+        expect(t.answers()[0]).toMatchObject({ itemId: 'answer', text: 'Here are the tiles.', final: true })
+        const stored = t.answers()[0]?.images ?? []
+        expect(stored.map(({ path }) => attachments.savedId(path))).toEqual([expect.any(String), expect.any(String)])
+        expect(await attachments.loadAttachments(stored)).toEqual(files)
+        expect(t.answers()[1]?.images).toBeUndefined()
+      } finally {
+        gate.resolve()
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('emits a final image-only answer and ignores other turns, out-of-scope paths and invalid results', async () => {
+      const t = await live()
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        const good = imageItem('kept')
+        t.item(imageItem('other-thread'), { threadId: 'unowned' })
+        t.item(imageItem('other-turn'), { turnId: 'old' })
+        t.item({ ...imageItem('unfinished'), status: 'in_progress' })
+        t.item({ ...imageItem('failed'), failure: { message: 'failed' } })
+        t.item({ type: 'imageGeneration', id: 'path-only', status: 'completed', savedPath: '/tmp/generated_images/sample/path.png' })
+        t.item({ ...imageItem('wrong-type'), type: 'imageView' })
+        t.item(imageItem('malformed', png + '!'))
+        t.item(imageItem('not-an-image', 'cGxhaW4gdGV4dA=='))
+        t.item(imageItem('oversized', png.slice(0, 12) + 'A'.repeat(Math.ceil(MAX_IMAGE_BYTES / 3) * 4)))
+        t.notify('item/started', { turnId, item: imageItem('started-only') })
+        t.end([good])
+        t.item(good)
+        t.end([good])
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(save).toHaveBeenCalledExactlyOnceWith([{ mediaType: 'image/png', data: png }])
+        expect(t.answers()).toMatchObject([{ itemId: 'kept', text: '', final: true, images: [{ mediaType: 'image/png' }] }])
+        expect(t.types().filter(type => type === 'turn.completed')).toHaveLength(1)
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('copies savedPath PNG and JPEG once in completion order and prefers an available inline result', async () => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      mkdirSync(dir, { recursive: true })
+      const pngPath = join(dir, 'tile.png')
+      const jpegPath = join(dir, 'photo.png')
+      writeFileSync(pngPath, Buffer.from(png, 'base64'))
+      writeFileSync(jpegPath, Buffer.from(jpeg, 'base64'))
+      const t = await live(home)
+      const read = vi.spyOn(localImages, 'readImageFile')
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      const first = savedItem('saved-png', pngPath)
+      const second = { ...savedItem('saved-jpeg', jpegPath), result: '' }
+      const inline = savedItem('inline-later', jpegPath)
+      try {
+        t.item(first)
+        t.item(first)
+        t.item(inline)
+        t.item(second)
+        t.end([first, second, { ...inline, result: png }])
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(read.mock.calls).toEqual(Array.from({ length: 2 }, () => [expect.stringMatching(/^\/dev\/fd\/\d+$/), MAX_IMAGE_BYTES]))
+        const expected = [{ mediaType: 'image/png', data: png }, { mediaType: 'image/png', data: png }, { mediaType: 'image/jpeg', data: jpeg }]
+        expect(save).toHaveBeenCalledExactlyOnceWith(expected)
+        expect(t.answers()).toMatchObject([{ text: '', final: true, itemId: 'saved-png' }])
+        const stored = t.answers()[0]?.images ?? []
+        expect(stored.every(({ path }) => dirname(path) !== dir && attachments.savedId(path))).toBe(true)
+        expect(await attachments.loadAttachments(stored)).toEqual(expected)
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('never reads savedPath from prose, another thread, a nested path or an item with a populated invalid result', async () => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      const other = join(home, 'generated_images', 'other-thread')
+      const nested = join(dir, 'nested')
+      for (const folder of [other, nested]) mkdirSync(folder, { recursive: true })
+      const eligible = join(dir, 'image.png')
+      for (const path of [eligible, join(other, 'image.png'), join(nested, 'image.png')]) writeFileSync(path, Buffer.from(png, 'base64'))
+      const t = await live(home)
+      const read = vi.spyOn(localImages, 'readImageFile')
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        for (const id of ['.', '..', '../' + threadId, 'outer/' + threadId, 'outer\\' + threadId, threadId + '\0']) {
+          expect(savedGeneratedImage(home, id, eligible)).toBeNull()
+        }
+        t.item(finalItem('answer', eligible))
+        t.item(savedItem('other', join(other, 'image.png')))
+        t.item(savedItem('nested', join(nested, 'image.png')))
+        t.item(savedItem('traversal', `${dir}/nested/../image.png`))
+        t.item(savedItem('relative', `generated_images/${threadId}/image.png`))
+        t.item(savedItem('wrong-case', `${home}/GENERATED_IMAGES/${threadId}/image.png`))
+        t.item({ ...savedItem('populated-result', eligible), result: 'malformed' })
+        t.item({ ...savedItem('running', eligible), status: 'in_progress' })
+        t.item({ ...savedItem('failed', eligible), failure: { message: 'failed' } })
+        t.notify('item/started', { turnId, item: savedItem('started-only', eligible) })
+        t.end()
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(read).not.toHaveBeenCalled()
+        expect(save).not.toHaveBeenCalled()
+        expect(t.answers()).toMatchObject([{ text: eligible }])
+        expect(t.answers()[0]?.images).toBeUndefined()
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it.each(['ancestor', 'home', 'generated_images', 'thread', 'file'] as const)('rejects a savedPath with a symlink at the %s', async part => {
+      const root = tempRoot()
+      const home = join(root, 'ancestor', 'codex')
+      const dir = threadImages(home)
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, 'image.png')
+      writeFileSync(file, Buffer.from(png, 'base64'))
+      const link = { ancestor: dirname(home), home, generated_images: dirname(dir), thread: dir, file }[part]
+      const target = link + '-real'
+      renameSync(link, target)
+      symlinkSync(target, link)
+      const t = await live(home)
+      const read = vi.spyOn(localImages, 'readImageFile')
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        t.item(savedItem('symlink', file))
+        t.end()
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(read).not.toHaveBeenCalled()
+        expect(save).not.toHaveBeenCalled()
+        expect(t.answers()).toEqual([])
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('rejects oversized savedPath files, non-files and invalid signatures while keeping the next valid image', async () => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      const oversized = join(dir, 'large.png')
+      const directory = join(dir, 'directory.png')
+      const text = join(dir, 'text.png')
+      const valid = join(dir, 'valid.png')
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(oversized, Buffer.from(png, 'base64'))
+      truncateSync(oversized, MAX_IMAGE_BYTES + 1)
+      writeFileSync(text, 'not a PNG')
+      writeFileSync(valid, Buffer.from(png, 'base64'))
+      const t = await live(home)
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        t.end([savedItem('size', oversized), savedItem('directory', directory), savedItem('text', text), savedItem('valid', valid)])
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(save).toHaveBeenCalledExactlyOnceWith([{ mediaType: 'image/png', data: png }])
+        expect(t.answers()).toMatchObject([{ itemId: 'valid', final: true }])
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('stops reading savedPath files once the turn attachment byte budget is full', async () => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      mkdirSync(dir, { recursive: true })
+      const path = join(dir, 'image.png')
+      writeFileSync(path, Buffer.from(png, 'base64'))
+      truncateSync(path, MAX_IMAGE_BYTES)
+      const t = await live(home)
+      const read = vi.spyOn(localImages, 'readImageFile')
+      try {
+        t.end(['a', 'b', 'c'].map(id => savedItem(id, path)))
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(read).toHaveBeenCalledTimes(2)
+        expect(t.answers()[0]?.images).toHaveLength(2)
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('reads the pinned savedPath file when its ancestor is replaced after opening', async () => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      const other = join(home, 'substitute')
+      const file = join(dir, 'image.png')
+      mkdirSync(dir, { recursive: true })
+      mkdirSync(other)
+      writeFileSync(file, Buffer.from(png, 'base64'))
+      writeFileSync(join(other, 'image.png'), Buffer.from(jpeg, 'base64'))
+      const t = await live(home)
+      const readFile = localImages.readImageFile
+      vi.spyOn(localImages, 'readImageFile').mockImplementationOnce((path, max) => {
+        renameSync(dir, dir + '-opened')
+        symlinkSync(other, dir)
+        return readFile(path, max)
+      })
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        t.item(savedItem('pinned', file))
+        t.end()
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(save).toHaveBeenCalledExactlyOnceWith([{ mediaType: 'image/png', data: png }])
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('preserves the text answer and ends the turn when the image save fails', async () => {
+      const t = await live()
+      vi.spyOn(attachments, 'saveAttachments').mockRejectedValueOnce(new Error('Disk unavailable'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        t.item(imageItem('generated'))
+        t.item(finalItem('answer', 'See /tmp/generated_images/sample/path.png'))
+        t.end()
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(t.answers()).toEqual([{ type: 'message', role: 'assistant', text: 'See /tmp/generated_images/sample/path.png', final: true, itemId: 'answer' }])
+        expect(warn).toHaveBeenCalledWith('[orbit] Could not save Codex generated images.')
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('skips interrupted turns and discards an in-flight save if the session goes away', async () => {
+      const t = await live()
+      const saveReal = attachments.saveAttachments
+      const gate = deferred()
+      const discarded = deferred()
+      const discardReal = attachments.discardAttachments
+      vi.spyOn(attachments, 'discardAttachments').mockImplementationOnce(async files => {
+        await discardReal(files)
+        discarded.resolve()
+      })
+      const save = vi.spyOn(attachments, 'saveAttachments').mockImplementationOnce(async files => {
+        await gate.promise
+        return saveReal(files)
+      })
+      try {
+        t.item(imageItem('interrupted'))
+        t.end([], 'interrupted')
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(save).not.toHaveBeenCalled()
+        t.notify('turn/started', { turn: { id: 'next' } })
+        t.item(imageItem('old'))
+        t.item(imageItem('next'), { turnId: 'next' })
+        t.notify('turn/completed', { turn: { id: 'next', status: 'completed' } })
+        await t.waitFor(() => save.mock.calls.length === 1)
+        expect(save.mock.calls[0]?.[0]).toHaveLength(1)
+        await t.adapter.closeForSmoke()
+        gate.resolve()
+        await discarded.promise
+        const [file] = await save.mock.results[0]!.value
+        await expect(attachments.loadAttachments([file])).rejects.toThrow('could not be read')
+        expect(t.answers()).toEqual([])
+        expect(t.types().filter(type => type === 'turn.completed')).toHaveLength(1)
+      } finally {
+        gate.resolve()
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('preserves an already emitted final when a late image only appears at the turn end', async () => {
+      const t = await live()
+      try {
+        t.item(finalItem('answer', 'Done.'))
+        await t.waitFor(() => t.answers().length === 1)
+        t.end([imageItem('late')])
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(t.answers()).toMatchObject([
+          { itemId: 'answer', text: 'Done.', final: true },
+          { itemId: 'late', text: '', final: false, images: [{ mediaType: 'image/png' }] },
+        ])
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('pairs a summary-only answer and image from the live turn end', async () => {
+      const t = await live()
+      const answer = finalItem('summary-answer', 'Done.')
+      try {
+        t.end([imageItem('image-summary'), answer])
+        t.item(answer)
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        expect(t.answers()).toMatchObject([{ itemId: 'summary-answer', text: 'Done.', final: true, images: [{ mediaType: 'image/png' }] }])
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it.each([false, true])('keeps history read-only and saves reattached images only at a live turn end (running %s)', async running => {
+      const home = tempRoot()
+      const dir = threadImages(home)
+      const path = join(dir, 'historic.png')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path, Buffer.from(png, 'base64'))
+      const items = [imageItem('historic'), savedItem('historic-path', path), finalItem('historic-answer', 'Done.')]
+      if (running) items.push({ ...imageItem('generating', ''), status: 'in_progress' })
+      const turn = { id: turnId, status: running ? 'inProgress' : 'completed', startedAt: 1, completedAt: running ? null : 2, items }
+      const t = setup('simple', {}, s => {
+        serveThreadHistory(s, () => ({ thread: { id: threadId, status: { type: running ? 'active' : 'idle' }, createdAt: 1, updatedAt: 2, turns: [turn] } }))
+        s.handlers.set('thread/settings/update', () => ({}))
+      }, { env: { CODEX_HOME: home }, storedItemIds: () => [], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) })
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      const read = vi.spyOn(localImages, 'readImageFile')
+      try {
+        expect((await t.adapter.readHistory(threadId))?.turns[0]?.assistantFinal).toBe(running ? null : 'Done.')
+        await expect(t.adapter.reattach({ ...cfg(), nativeRef: threadId })).resolves.toBe(running ? 'attached' : 'replayed')
+        expect(t.events.filter(({ e }) => e.type === 'message')).toMatchObject([{ e: { text: 'Done.', replayed: true } }])
+        expect(save).not.toHaveBeenCalled()
+        expect(read).not.toHaveBeenCalled()
+        if (running) {
+          for (const item of [imageItem('historic'), savedItem('historic-path', path), imageItem('generating', jpeg), finalItem('answer-live', 'Finished.')]) {
+            t.server().emitLine({ method: 'item/completed', params: { threadId, turnId, item } })
+          }
+          expect(read).not.toHaveBeenCalled()
+          expect(save).not.toHaveBeenCalled()
+          t.server().emitLine({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed', items: [] } } })
+          await t.waitFor(() => t.types().includes('turn.completed'))
+          // Each of the three distinct generation IDs survives once, including the file from this live turn.
+          expect(read).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^\/dev\/fd\/\d+$/), MAX_IMAGE_BYTES)
+          const expected = [{ mediaType: 'image/png', data: png }, { mediaType: 'image/png', data: png }, { mediaType: 'image/jpeg', data: jpeg }]
+          expect(save).toHaveBeenCalledExactlyOnceWith(expected)
+          expect(t.events.filter(({ e }) => e.type === 'message').at(-1)?.e).toMatchObject({
+            text: 'Finished.', itemId: 'answer-live', images: expected.map(({ mediaType }) => ({ mediaType })),
+          })
+        }
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+
+    it('recognizes a stored image-only answer when reattaching before the turn end was recorded', async () => {
+      const turn = { id: turnId, status: 'completed', completedAt: 2, items: [imageItem('stored-image')] }
+      const t = setup('simple', {}, s => {
+        serveThreadHistory(s, () => ({ thread: { id: threadId, status: { type: 'idle' }, turns: [turn] } }))
+      }, { storedItemIds: () => ['stored-image'], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) })
+      const save = vi.spyOn(attachments, 'saveAttachments')
+      try {
+        await expect(t.adapter.reattach({ ...cfg(), nativeRef: threadId })).resolves.toBe('replayed')
+        expect(t.events.filter(({ e }) => e.type === 'turn.completed')).toMatchObject([{ e: { turnId, hadFinal: true, replayed: true } }])
+        expect(save).not.toHaveBeenCalled()
+      } finally {
+        await t.adapter.closeForSmoke()
+      }
+    })
+  })
 
   it('keeps the latest stored live answer when a footer-only final follows it', async () => {
     const { adapter, server, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })

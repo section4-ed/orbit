@@ -3,18 +3,24 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../../shared/types'
 import { stmt } from '../store/db'
 import { instructionColumn, messageDetail, messageExcerpt, mobileText, type MessageDetail } from './message'
+import { imageReferences } from './images'
 import { threadTickets } from './tickets'
 
 const limit = 12
 
-function displayMessage(seq: number, payload: string, first: unknown) {
+function displayMessage(session: string, revision: number | undefined, seq: number, payload: string, first: unknown) {
   const event = JSON.parse(payload)
   const { role, images } = event
   if ((role !== 'user' && role !== 'assistant') || typeof event.text !== 'string') return
   const text = mobileText(event, first)
   if (!text && !images?.length) return
   const { message, markdown } = messageExcerpt(text, role === 'assistant')
-  const detail = messageDetail(role, markdown, images)
+  const photos = imageReferences(session, revision, seq, images)
+  let detail = messageDetail(role, markdown, images)
+  if (photos) {
+    detail = { ...detail, photos }
+    if (Buffer.byteLength(JSON.stringify(detail)) > 12_000) detail = { photos }
+  }
   const detailBytes = detail ? Buffer.byteLength(JSON.stringify(detail)) : 0
   const bytes = Buffer.byteLength(JSON.stringify(message)) + 24
   // Never retain the full payload, or a Markdown tree too large to send.
@@ -45,7 +51,7 @@ export function transcriptWindow() {
     const updates = stmt(db, `SELECT seq, payload, ${instructionColumn} FROM events
       WHERE run_id = ? AND type = 'message' AND seq > ? ORDER BY seq DESC LIMIT ${limit}`).all(run.id, latest)
     if (updates.length) {
-      rows = updates.map(row => displayMessage(Number(row.seq), String(row.payload), row.first))
+      rows = updates.map(row => displayMessage(page.session, revision, Number(row.seq), String(row.payload), row.first))
         .concat(rows).slice(0, limit)
       latest = Number(updates[0]!.seq)
     }

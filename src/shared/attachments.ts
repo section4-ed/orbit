@@ -36,6 +36,8 @@ export type Attachment = AttachmentKind & { data: string }
 export type StoredAttachment = AttachmentKind & {
   /** Absolute path of the saved copy (named by a uuid). */
   path: string
+  /** Reconcile an uploaded draft preview with its stored message. */
+  imageDigest?: string
 }
 
 /** The largest image accepted, in bytes: the Claude API's per-image limit. */

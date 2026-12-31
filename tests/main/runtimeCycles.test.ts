@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { init, parse } from 'es-module-lexer'
 import ts from 'typescript'
 import { transformWithEsbuild } from 'vite'
 import { describe, expect, it } from 'vitest'
@@ -15,14 +16,10 @@ async function staticSpecifiers(file: string, source: string): Promise<string[]>
   const { code } = await transformWithEsbuild(source, file, {
     format: 'esm', target: 'esnext', jsx: 'automatic', sourcemap: false, treeShaking: false, tsconfigRaw: {},
   })
-  const emitted = ts.createSourceFile(file, code, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS)
-  const specifiers: string[] = []
-  for (const statement of emitted.statements) {
-    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
-    const specifier = statement.moduleSpecifier
-    if (specifier && ts.isStringLiteral(specifier)) specifiers.push(specifier.text)
-  }
-  return specifiers
+  // Only static module names are needed. Avoid building a second full syntax tree for every file.
+  await init
+  const [imports] = parse(code, file)
+  return imports.filter(entry => entry.d === -1).map(entry => entry.n!)
 }
 
 /** Each edge back into the current search path closes a cycle. */

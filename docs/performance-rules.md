@@ -231,6 +231,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Smart Notifications check only named Home runs with an active push subscription. Count projection reads
   and sends across changes, repeat events and revocation, and title reads across unchanged summaries in
   `tests/main/mobile/alerts.test.ts`. Count foreground deliveries and replays in `tests/main/mobile/SmartAlertsTests.swift`.
+  The iPhone shutter counts down only on request. `checkShutterCountdown` in
+  `tests/main/mobile/ReceiptTests.swift` counts ticks and waits through capture and cancellation.
   iPhone card clocks update only visible labels and fills. `checkHomeCardClock` in
   `tests/main/mobile/ReceiptTests.swift` counts tint changes, first-hour boundaries and covered ticks.
   “Compiles a phone plan review once” in `tests/main/managedRuns.test.ts` counts plan compilations and full copies across Home,

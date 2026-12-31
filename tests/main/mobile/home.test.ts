@@ -661,6 +661,22 @@ it('starts a desktop agent interview once and keeps definition review and ordina
   expect(starts().at(-1)!.firstMessage).toBe(h.start.text)
 })
 
+it('saves one video file across iPhone retries and returns only its name', async () => {
+  const h = await setup('codex')
+  const clip = { mediaType: 'video/mp4', name: 'Video.mp4', data: Buffer.from('synthetic movie bytes').toString('base64') }
+  const request = { ...h.start, text: '', images: [clip] }
+  const result = await h.send(request)
+  if (!('session' in result) || typeof result.session !== 'string') throw new Error('Missing session')
+  expect(await h.connect()('phone', request)).toEqual(result)
+  const stored = h.codex.callsOf('start').at(-1)!.images![0]!
+  expect(stored).toMatchObject({ name: clip.name, mediaType: clip.mediaType })
+  expect(stored.path).toMatch(/\.mp4$/)
+  expect(await readFile(stored.path, 'base64')).toBe(clip.data)
+  const read = await h.send({ action: 'read', session: result.session })
+  expect(read).toMatchObject({ details: [{ files: [clip.name], images: 0 }] })
+  expect(JSON.stringify(read)).not.toContain(stored.path)
+})
+
 it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s card across reconnects', async provider => {
   const h = await setup(provider)
   const bytes = Buffer.alloc(24_000, 42)

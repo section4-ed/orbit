@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(iOS)
 import VisionKit
+import PhotosUI
 import AVFoundation
 import LocalAuthentication
 import Security
@@ -249,11 +250,28 @@ struct StartSubmission {
     let session = Session()
     var credential: Credential?
     var scanID: UUID?
+    #if os(iOS)
+    enum MediaSource {
+        case camera
+        case library([PhotosPickerItem])
+        case attachment(MobileDraft.Item)
+    }
+    private(set) var mediaSource = MediaSource.camera
+
+    func review(_ source: MediaSource, for draft: MobileDraft) {
+        guard cameraDraft == nil, phase == .active, online else { return }
+        mediaSource = source
+        cameraDraft = draft
+    }
+    #endif
     var cameraDraft: MobileDraft? {
         didSet {
             if cameraDraft != nil {
                 poll?.cancel()
             } else if oldValue != nil {
+                #if os(iOS)
+                mediaSource = .camera
+                #endif
                 wakeRefresh()
             }
         }
@@ -490,10 +508,10 @@ struct StartSubmission {
         }
     }
 
-    func takePhoto(for draft: MobileDraft) async {
+    func openCamera(for draft: MobileDraft) async {
         guard online, phase == .active, cameraDraft == nil else { return }
         guard draft.remainingBytes > 0 else {
-            draft.problem = "Remove an attachment to make room for a photo."
+            draft.problem = "Remove an attachment to make room for a photo or video."
             return
         }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
@@ -513,7 +531,7 @@ struct StartSubmission {
         }
         guard allowed else {
             draft.problem = AVCaptureDevice.authorizationStatus(for: .video) == .denied
-                ? "Allow camera access in Settings to take a photo."
+                ? "Allow camera access in Settings to take photos or videos."
                 : "Camera unavailable. Choose a photo or file instead."
             return
         }
@@ -2517,13 +2535,22 @@ struct DeviceView: View {
         .environment(\.orbitTheme, theme)
         .preferredColorScheme(theme.scheme)
         .onChange(of: phase, initial: true) { _, phase in device.sceneChanged(phase) }
-        // Keep the system photo review alive while a brief interruption hides MobileRoot.
+        // Keep media review alive while a brief interruption hides MobileRoot.
         .fullScreenCover(item: $device.cameraDraft) { draft in
-            CameraPicker(draft: draft, active: $device.cameraDraft)
-                .ignoresSafeArea()
-                .overlay {
-                    if phase != .active { Color.black.ignoresSafeArea() }
+            let close = { if device.cameraDraft === draft { device.cameraDraft = nil } }
+            Group {
+                if device.cameraDraft === draft {
+                    switch device.mediaSource {
+                    case .camera: CameraPicker(draft: draft, active: $device.cameraDraft)
+                    case .library(let items): LibraryReview(draft: draft, selection: items, dismiss: close)
+                    case .attachment(let item): AttachmentReview(draft: draft, item: item, dismiss: close)
+                    }
                 }
+            }
+            .accessibilityHidden(phase != .active)
+            .overlay {
+                if phase != .active { Color.black.ignoresSafeArea() }
+            }
         }
         .sheet(isPresented: Binding(get: { device.scanID != nil }, set: { if !$0 { device.scanID = nil } })) {
             if phase == .active, let id = device.scanID {

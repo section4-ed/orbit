@@ -122,6 +122,21 @@ extension CharacterSet {
         problem = nil
     }
 
+    // Replacement is atomic. A removed attachment can’t reappear after an asynchronous edit.
+    func attach(_ file: MobileAttachment, replacing original: Item? = nil) throws {
+        let index = original.flatMap { item in items.firstIndex { $0 === item } }
+        guard original == nil || index != nil else { throw CancellationError() }
+        guard index != nil || items.count < MobileAttachment.countLimit,
+              file.data.count <= min(file.sizeLimit, remainingBytes + (original?.file.data.count ?? 0))
+        else { throw AttachmentReadError.oversized }
+        let item = Item(file: file)
+        #if os(iOS)
+        guard !file.isInlineImage || item.preview != nil else { throw AttachmentReadError.unreadable }
+        #endif
+        if let index { items[index] = item }
+        else { items.append(item) }
+    }
+
     #if os(iOS)
     func add(_ sources: [AttachmentSource]) async {
         guard !loading, !sources.isEmpty else { return }
@@ -136,9 +151,8 @@ extension CharacterSet {
             }
             do {
                 let file = try await source.read(remainingBytes)
-                let item = Item(file: file)
-                guard !file.isInlineImage || item.preview != nil else { throw AttachmentReadError.unreadable }
-                items.append(item)
+                try Task.checkCancellation()
+                try attach(file)
             } catch AttachmentReadError.oversized {
                 problem = "Check the 5 MB image and 10 MB total limits."
             } catch is CancellationError {
@@ -165,6 +179,17 @@ enum PromptLayout {
         let preferred = lines > 4 ? expanded : min(measured, expanded)
         return max(44, min(preferred, available ?? preferred))
     }
+}
+
+@MainActor
+func shutterCountdown(seconds: Int, tick: (Int) -> Void,
+                      wait: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }) async throws {
+    for remaining in stride(from: seconds, to: 0, by: -1) {
+        try Task.checkCancellation()
+        tick(remaining)
+        try await wait()
+    }
+    try Task.checkCancellation()
 }
 
 enum AttachmentReadError: Error { case unreadable, oversized }
@@ -231,20 +256,29 @@ struct AttachmentSource {
         }
     }
 
-    static func captured(_ image: UIImage) -> Self {
+    static func captured(_ image: UIImage, aspect: CGFloat?, turns: Int) -> Self {
         Self { limit in
             try await Task.detached {
                 guard limit > 0 else { throw AttachmentReadError.oversized }
                 // Draw upright at the attachment size, without carrying over camera metadata.
                 let size = image.size
-                let scale = min(image.scale, CGFloat(MobileAttachment.photoMaxPixels) / max(size.width, size.height))
-                let target = CGSize(width: size.width * scale, height: size.height * scale)
+                let ratio = aspect ?? size.width / size.height
+                let width = min(size.width, size.height * ratio)
+                let crop = CGSize(width: width, height: width / ratio)
+                let scale = min(image.scale, CGFloat(MobileAttachment.photoMaxPixels) / max(crop.width, crop.height))
+                let target = turns.isMultiple(of: 2)
+                    ? CGSize(width: crop.width * scale, height: crop.height * scale)
+                    : CGSize(width: crop.height * scale, height: crop.width * scale)
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
                 format.opaque = true
                 format.preferredRange = .standard
-                let photo = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-                    image.draw(in: CGRect(origin: .zero, size: target))
+                let photo = UIGraphicsImageRenderer(size: target, format: format).image { context in
+                    let canvas = context.cgContext
+                    canvas.translateBy(x: target.width / 2, y: target.height / 2)
+                    canvas.rotate(by: CGFloat(turns) * .pi / 2)
+                    canvas.scaleBy(x: scale, y: scale)
+                    image.draw(in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
                 }
                 guard let pixels = photo.cgImage else { throw AttachmentReadError.unreadable }
                 return try MobileAttachment.jpeg(pixels, limit: limit)
@@ -310,44 +344,6 @@ private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceThumbnailMaxPixelSize: maxPixels,
     ] as CFDictionary)
-}
-
-struct CameraPicker: UIViewControllerRepresentable {
-    let draft: MobileDraft
-    @Binding var active: MobileDraft?
-
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let camera: CameraPicker
-
-        init(_ camera: CameraPicker) { self.camera = camera }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            if camera.active === camera.draft { camera.active = nil }
-        }
-
-        func imagePickerController(_ picker: UIImagePickerController,
-                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let draft = camera.draft
-            guard camera.active === draft else { return }
-            camera.active = nil
-            guard let image = info[.originalImage] as? UIImage else {
-                draft.problem = "Couldn’t read the photo. Try again."
-                return
-            }
-            Task { await draft.add([.captured(image)]) }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
 }
 
 private struct PromptEditor: UIViewRepresentable {
@@ -459,6 +455,7 @@ struct MessageComposer: View {
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
+    @State private var photoDraft: MobileDraft?
 
     private var canAdd: Bool {
         !locked && !draft.isDictating && !draft.loading && draft.items.count < MobileAttachment.countLimit
@@ -584,11 +581,16 @@ struct MessageComposer: View {
         }
         .photosPicker(isPresented: $pickingPhotos, selection: $photos,
                       maxSelectionCount: max(1, MobileAttachment.countLimit - draft.items.count),
-                      matching: .images, preferredItemEncoding: .compatible)
+                      selectionBehavior: .ordered, matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
         .onChange(of: photos) { _, selection in
             guard !selection.isEmpty else { return }
             photos = []
-            Task { await draft.add(selection.map(AttachmentSource.photo)) }
+            guard photoDraft === draft, canAdd else { return }
+            if selection.contains(where: \.isMovie) { device.review(.library(selection), for: draft) }
+            else { Task { await draft.add(selection.map(AttachmentSource.photo)) } }
+        }
+        .onChange(of: ObjectIdentifier(draft)) { _, _ in
+            photoDraft = nil
         }
     }
 
@@ -708,11 +710,13 @@ struct MessageComposer: View {
             HStack(spacing: 8) {
                 ForEach(draft.items) { item in
                     HStack(spacing: 6) {
-                        if let image = item.preview {
-                            Image(uiImage: UIImage(cgImage: image))
-                                .resizable().scaledToFill().frame(width: 36, height: 36)
-                                .clipped().cornerRadius(6)
-                                .accessibilityLabel(Text(verbatim: item.file.name))
+                        if item.file.isInlineImage || item.file.mediaType.hasPrefix("video/") {
+                            Button {
+                                playback?.stop()
+                                editing.wrappedValue = false
+                                device.review(.attachment(item), for: draft)
+                            } label: { MediaThumbnail(item: item) }
+                            .disabled(locked || draft.loading || draft.isDictating)
                         } else {
                             Label(item.file.name, systemImage: "doc")
                                 .lineLimit(1).frame(maxWidth: 150)
@@ -769,8 +773,8 @@ struct MessageComposer: View {
         defer { nextPicker = nil }
         guard supportsAttachments, canAdd else { return }
         switch nextPicker {
-        case .camera: Task { await device.takePhoto(for: draft) }
-        case .photos: pickingPhotos = true
+        case .camera: Task { await device.openCamera(for: draft) }
+        case .photos: photoDraft = draft; pickingPhotos = true
         case .files: pickingFiles = true
         case nil: break
         }

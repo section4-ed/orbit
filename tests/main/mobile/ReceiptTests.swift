@@ -25,6 +25,8 @@ import SwiftUI
         approval.generation = "generation"
         let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("contents".utf8))
         try checkPhotoAttachment()
+        try checkMediaReplacement(file)
+        try await checkShutterCountdown()
         checkDraftValidation(file)
         let draft = MobileDraft(text: "Check this", items: [.init(file: file)])
         session.thread.composer = draft
@@ -520,6 +522,51 @@ import SwiftUI
         precondition(device.session.thread.sharedReply.conflict?.revision == "mac-edit")
         precondition(device.session.draft == "Response lost" && device.session.pending == nil)
         precondition(phone.requests.filter { $0.action == "reply" }.count == 1)
+    }
+
+    @MainActor private static func checkShutterCountdown() async throws {
+        var ticks = [Int]()
+        var waits = 0
+        for delay in [0, 3, 5, 10] {
+            ticks = []
+            waits = 0
+            try await shutterCountdown(seconds: delay, tick: { ticks.append($0) }, wait: { waits += 1 })
+            precondition(waits == delay && ticks == Array(stride(from: delay, to: 0, by: -1)))
+        }
+        ticks = []
+        do {
+            try await shutterCountdown(seconds: 5, tick: { ticks.append($0) }, wait: { throw CancellationError() })
+            preconditionFailure("Leaving the camera must interrupt the shutter")
+        } catch is CancellationError {}
+        precondition(ticks == [5])
+    }
+
+    @MainActor private static func checkMediaReplacement(_ existing: MobileAttachment) throws {
+        let first = MobileDraft.Item(file: existing)
+        let draft = MobileDraft(text: "Check the recording", items: [first])
+        let budget = draft.remainingBytes
+        func clip(_ bytes: Int) -> MobileAttachment {
+            MobileAttachment(mediaType: "video/mp4", name: "Video.mp4", data: Data(count: bytes))
+        }
+        try draft.attach(clip(budget))
+        let original = draft.items[1]
+        let before = draft.version
+        do {
+            try draft.attach(clip(budget + 1), replacing: original)
+            preconditionFailure("An oversized edit replaced the clip")
+        } catch AttachmentReadError.oversized {}
+        precondition(before.matches(draft) && draft.remainingBytes == 0)
+        try draft.attach(clip(24), replacing: original)
+        precondition(!before.matches(draft) && draft.items.count == 2 && draft.items[0] === first)
+        precondition(draft.remainingBytes == budget - 24 && draft.canSend)
+        draft.clearSharedSubmission(before)
+        precondition(draft.items.count == 2, "An old receipt must preserve a replacement")
+        draft.remove(draft.items[1].id)
+        do {
+            try draft.attach(clip(12), replacing: original)
+            preconditionFailure("A stale editor resurrected a removed clip")
+        } catch is CancellationError {}
+        precondition(draft.items.count == 1 && draft.items[0] === first)
     }
 
     private static func checkPhotoAttachment() throws {

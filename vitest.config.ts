@@ -50,6 +50,9 @@ const PROCESS_TABLE = [
 const NATIVE_SERVER = ['tests/main/providers/codex.server.test.ts']
 // Measures registry unlink notifications with a real child process. Keep the process limits and isolate file writes.
 const REGISTRY_WATCH = ['tests/main/outside/liveness.test.ts']
+// The 20,000-row rekey checks build several full board snapshots. Keep those allocations
+// separate from concurrent unit workers while retaining the unit test time limit.
+const LARGE_BOARD = ['tests/main/rowChanges.test.ts']
 // These exercise real macOS folder notifications, including the delay from a write to its scan.
 // Run before the other suites. Even after their workers exit, queued filesystem activity can
 // delay native folder notifications until after the assertion deadline.
@@ -115,11 +118,12 @@ export default defineConfig({
           maxWorkers: 1, isolate: false, env: { ORBIT_SHARED_TEST_FORK: '1' },
         },
       },
-      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...PROCESS_TABLE, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES] } },
+      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...PROCESS_TABLE, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES, ...LARGE_BOARD] } },
       { extends: true, test: { name: 'processes', include: REAL_PROCESSES, exclude: [...EXCLUDE, ...PROCESS_TABLE], sequence: { groupOrder: 3 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 4 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'registry-watch', include: REGISTRY_WATCH, sequence: { groupOrder: 5 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'process-table', include: PROCESS_TABLE, sequence: { groupOrder: 6 }, maxWorkers: 1, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'large-board', include: LARGE_BOARD, sequence: { groupOrder: 7 } } },
     ],
   },
 })

@@ -764,9 +764,11 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
 }
 
 // Inactive runs have no clock, so throttle their late heartbeats against the stored time.
+// A provider heartbeat alone is not new work after an automatically filed turn.
 // An observed run's last activity is its record's, never a heartbeat from a child still holding it.
 const TOUCH_RUN = `UPDATE runs SET last_event_at = ?1 WHERE id = ?2
   AND (status IN (${sqlList(ACTIVE_STATUSES)}) OR coalesce(last_event_at, 0) <= ?3)
+  AND NOT (status = 'idle' AND managed_result IS 'done' AND done_at IS last_event_at)
   AND NOT EXISTS (SELECT 1 FROM external_sessions es WHERE es.run_id = ?2 AND ${observedSessionSql('es')})
   RETURNING status`
 

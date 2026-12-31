@@ -20,6 +20,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   concurrent answers. “Skips the run lookup” in `tests/main/store/blockerEvents.test.ts` covers unsubscribed events.
   “Reevaluates an observed run’s quiet period” in `tests/renderer/ThreadView.test.tsx` counts reads on unrelated
   blocker changes. “Pushes new blockers once” in `tests/main/mobile/alerts.test.ts` counts pushes across turns.
+  “Enables one Calendar Agent” in `tests/main/managedRuns.test.ts` counts zero writes for a late heartbeat after automatic completion.
   A real move sends the window one layout snapshot. A no-op sends none.
 - **Nothing in the main process rebuilds the board on a change event.** The menu bar, the dot, the iPhone and
   anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).

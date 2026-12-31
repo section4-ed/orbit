@@ -16,6 +16,7 @@ export function sameItem(a: ThreadItem, b: ThreadItem): boolean {
   if (a.kind === 'shell' || b.kind === 'shell') {
     return a.kind === 'shell' && b.kind === 'shell' && a.at === b.at && a.command === b.command && a.stdout === b.stdout && a.stderr === b.stderr
   }
+  if (a.kind === 'skill' && b.kind === 'skill' && a.name !== b.name) return false
   if (a.kind === 'user' && b.kind === 'user') {
     if (a.imagesOmitted !== b.imagesOmitted || !sameStrings(a.images, b.images) || !sameStrings(a.files, b.files)) return false
   }

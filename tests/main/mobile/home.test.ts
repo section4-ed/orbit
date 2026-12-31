@@ -2,7 +2,7 @@
 import { StatementSync } from 'node:sqlite'
 import { mkdir, readFile, realpath, rename } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { deferred } from '../../deferred'
 import * as fileBoundary from '../../../src/shared/attachments'
 import * as atomic from '../../../src/main/fsAtomic'
@@ -1635,7 +1635,9 @@ function seedPhoneBoard(db: Parameters<typeof boardProjection>[0], folder: strin
       CASE WHEN i % 10 = 0 THEN NULL ELSE ? + i END FROM n`).run(count, folder, at, at, at)
 }
 
-it.each([2_000, 20_000])('places only the renamed family and checks one ticket key among %i cards', async count => {
+// The guard measures a rename on an already loaded board. Build the cold projection
+// in fixture setup so creating and indexing 20,000 runs does not compete with the update.
+async function loadedPhoneBoard(count: number) {
   const h = await setup()
   const { db } = h.deps
   db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
@@ -1647,19 +1649,29 @@ it.each([2_000, 20_000])('places only the renamed family and checks one ticket k
     action: 'read', trackBoard: true, includeDone: true, ...extra,
   }) as Promise<Board>
   const first = await read()
-  const placements = vi.spyOn(sharedBoard, 'boardFamilies')
-  const comparisons = vi.spyOn(sharedBoard, 'compareBoardRows')
-  const keys = vi.spyOn(tickets, 'sessionTicketKey')
-  onTestFinished(() => { placements.mockRestore(); comparisons.mockRestore(); keys.mockRestore() })
-  renameInOrbit(db, 'codex', 'ref-1', 'Last card')
-  displayBoard.changed({ kind: 'sessions', runIds: ['card-1'] })
-  const page = await read({ prefixLength: first.cards.length, prefixDigest: first.prefixDigest })
-  expect(page.prefixUnchanged).toBe(true)
-  expect(page.boardDigest).not.toBe(first.boardDigest)
-  expect((await read({ offset: count - 1 })).cards[0]?.title).toBe('Last card')
-  expect(placements.mock.calls.map(([rows]) => rows.length)).toEqual([1])
-  expect(keys).toHaveBeenCalledTimes(1)
-  expect(comparisons.mock.calls.length).toBeLessThan(100)
+  return { db, displayBoard, read, first }
+}
+
+describe.each([2_000, 20_000])('phone board with %i cards', count => {
+  let board: Awaited<ReturnType<typeof loadedPhoneBoard>>
+  beforeEach(async () => { board = await loadedPhoneBoard(count) })
+
+  it('places only the renamed family and checks one ticket key', async () => {
+    const { db, displayBoard, read, first } = board
+    const placements = vi.spyOn(sharedBoard, 'boardFamilies')
+    const comparisons = vi.spyOn(sharedBoard, 'compareBoardRows')
+    const keys = vi.spyOn(tickets, 'sessionTicketKey')
+    onTestFinished(() => { placements.mockRestore(); comparisons.mockRestore(); keys.mockRestore() })
+    renameInOrbit(db, 'codex', 'ref-1', 'Last card')
+    displayBoard.changed({ kind: 'sessions', runIds: ['card-1'] })
+    const page = await read({ prefixLength: first.cards.length, prefixDigest: first.prefixDigest })
+    expect(page.prefixUnchanged).toBe(true)
+    expect(page.boardDigest).not.toBe(first.boardDigest)
+    expect((await read({ offset: count - 1 })).cards[0]?.title).toBe('Last card')
+    expect(placements.mock.calls.map(([rows]) => rows.length)).toEqual([1])
+    expect(keys).toHaveBeenCalledTimes(1)
+    expect(comparisons.mock.calls.length).toBeLessThan(100)
+  })
 })
 
 it.each([false, true])('keeps a renamed family together across alert reads (duplicate parent %s)', async duplicate => {

@@ -1,4 +1,5 @@
 import { textWithoutFileLines, withImages } from '../../../shared/attachments'
+import { slashMentions } from '../../../shared/commands'
 import { withoutOrbitContext } from '../../../shared/orbitContext'
 import { readSteps, type TaskCall } from '../../../shared/taskList'
 import { addShellItems, addToolCall, imageFromDataUrl, withFiles, type ParsedThread, type ThreadItem, type ThreadToolCall } from '../../../shared/thread'
@@ -35,6 +36,7 @@ interface RolloutLine {
     id?: unknown
     call_id?: unknown
     role?: unknown
+    internal_chat_message_metadata_passthrough?: { content_item_kinds?: unknown }
     phase?: unknown
     content?: unknown
     name?: unknown
@@ -51,6 +53,16 @@ export function webSearchTarget(action: unknown): string | null {
   const queries = (action as { queries?: unknown } | null)?.queries
   const named = Array.isArray(queries) ? queries.filter((q): q is string => typeof q === 'string' && q !== '') : []
   return firstTargetString(action, ['query']) ?? (named.length > 0 ? named.join(', ') : null) ?? firstTargetString(action, ['url'])
+}
+
+// Codex records a separate user-role message for each selected skill. Older rollouts
+// lack the kind marker. Only accept a complete, standalone skill envelope.
+function selectedSkill(text: string) {
+  if (!text.startsWith('<skill>') || !text.endsWith('</skill>')) return null
+  const header = /^<skill>\r?\n<name>([^<>\s/]+)<\/name>\r?\n<path>[^\r\n]+\/SKILL\.md<\/path>\r?\n/.exec(text)
+  if (!header) return null
+  const body = text.slice(header[0].length, -'</skill>'.length).trimEnd()
+  return body ? { name: header[1]!, text: body } : null
 }
 
 /** The text parts of a message's content, joined. */
@@ -191,6 +203,8 @@ function codexReader(): IncrementalThreadParser {
   let hasAnswer = false
   let answerComplete: boolean | undefined
   let completedTurnId: string | undefined
+  // Resolve legacy entries against the invoking prompt once, even across appends.
+  let mentions: string | Set<string> | undefined
   return (lines, items): ParsedThread => {
     const taskCalls: TaskCall[] = []
     let toolOutputs: string[] = []
@@ -202,17 +216,30 @@ function codexReader(): IncrementalThreadParser {
           answerComplete = p.type === 'task_complete' && hasAnswer
           completedTurnId = typeof p.turn_id === 'string' ? p.turn_id : undefined
           hasAnswer = false
+          mentions = undefined
         }
         continue
       }
       if (!record || record.type !== 'response_item' || !p) continue
       const id = itemId(p.id ?? p.call_id, line)
       const at = isoAt(record.timestamp)
+      if (p.type !== 'message' || p.role !== 'user') mentions = undefined
       if (p.type === 'message') {
         const text = messageText(p.content)
         if (p.role === 'user') {
           // Codex's own injected messages are known by how their recorded text starts, before anything is taken off it.
           if (INJECTED_PREFIXES.some((prefix) => text.startsWith(prefix))) continue
+          const skill = Array.isArray(p.content) && p.content.length === 1 && selectedSkill(text)
+          if (skill) {
+            const kinds = p.internal_chat_message_metadata_passthrough?.content_item_kinds
+            if (typeof mentions === 'string') mentions = new Set(slashMentions(mentions))
+            const called = mentions?.delete(skill.name)
+            if (kinds === undefined ? called : Array.isArray(kinds) && kinds[0] === 'skills.selected_skill_instructions') {
+              items.push({ kind: 'skill', id, at, ...skill })
+              continue
+            }
+          }
+          mentions = undefined
           // Files Orbit attached ride ahead of the text as fileLine lines; they show as files, not as text.
           const { text: said, files } = userText(p.content)
           // A request Codex's live voice handed to the agent shows as what Chad said, without its wrapper.
@@ -222,6 +249,7 @@ function codexReader(): IncrementalThreadParser {
           if (typed || images.length > 0 || files.length > 0) {
             hasAnswer = false
             if (answerComplete) answerComplete = false
+            mentions = typed
             items.push({ kind: 'user', id, text: typed, at, ...withImages(images), ...withFiles(files) })
             toolOutputs = []
           }

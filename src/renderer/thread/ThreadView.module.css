@@ -240,12 +240,24 @@
   display: inline-flex;
   align-items: center;
   gap: var(--gap-sm);
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
   width: fit-content;
   padding: 0;
   border: none;
   background: none;
   color: var(--fg-tertiary);
   cursor: pointer;
+}
+
+.instructions {
+  position: relative;
+  padding-inline-start: calc(14px + var(--gap-sm));
+  max-height: min(360px, 40vh);
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .fold:hover span {

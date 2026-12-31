@@ -215,6 +215,35 @@ it('reconsiders previously omitted small images when a new large image changes t
 })
 
 describe('readCodexThread', () => {
+  it('separates selected skills from prompts, including on append, without folding quoted examples', async () => {
+    const user = (id: string, text: string, kind?: string) => response({
+      type: 'message', role: 'user', id, content: [{ type: 'input_text', text }],
+      ...(kind && { internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] } }),
+    }) + '\n'
+    const skill = (name: string) => `<skill>\n<name>${name}</name>\n<path>/demo/${name}/SKILL.md</path>\nWrite a brief.\n\n</skill>`
+    const path = write(user('prompt', '/brief with /docs:style'))
+    expect((await readCodexThread(path))?.items).toHaveLength(1)
+    appendFileSync(path, user('one', skill('brief'), 'skills.selected_skill_instructions'))
+    expect((await readCodexThread(path))?.items.at(-1)?.kind).toBe('skill')
+    appendFileSync(path, user('two', skill('docs:style')) + user('pasted', skill('brief')) +
+      user('ask', 'Explain /brief') + user('quoted', skill('brief'), 'user.text') +
+      user('prior', 'Explain /brief') + JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }) + '\n' +
+      user('next', skill('brief')) +
+      user('example', 'Explain ' + skill('brief')) + user('cut', skill('brief').slice(0, -8)))
+    expect((await readCodexThread(path))?.items).toEqual([
+      { kind: 'user', id: 'prompt', text: '/brief with /docs:style', at: null },
+      { kind: 'skill', id: 'one', name: 'brief', text: 'Write a brief.', at: null },
+      { kind: 'skill', id: 'two', name: 'docs:style', text: 'Write a brief.', at: null },
+      { kind: 'user', id: 'pasted', text: skill('brief'), at: null },
+      { kind: 'user', id: 'ask', text: 'Explain /brief', at: null },
+      { kind: 'user', id: 'quoted', text: skill('brief'), at: null },
+      { kind: 'user', id: 'prior', text: 'Explain /brief', at: null },
+      { kind: 'user', id: 'next', text: skill('brief'), at: null },
+      { kind: 'user', id: 'example', text: 'Explain ' + skill('brief'), at: null },
+      { kind: 'user', id: 'cut', text: skill('brief').slice(0, -8).trim(), at: null },
+    ])
+  })
+
   it('only treats the last assistant text in the completed turn as a source of follow-ups', async () => {
     const event = (type: string) => JSON.stringify({ type: 'event_msg', payload: { type } })
     const answer = (phase: string | null) => JSON.stringify({ type: 'response_item',

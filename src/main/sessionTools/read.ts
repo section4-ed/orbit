@@ -231,6 +231,8 @@ function itemText(item: ThreadItem, budget: number): string | null {
     }
     case 'shell':
       return `User ran: ${item.command}`
+    case 'skill':
+      return `Skill: /${item.name}\n${item.text}`
     case 'notice':
       return `Orbit: ${item.text}`
   }

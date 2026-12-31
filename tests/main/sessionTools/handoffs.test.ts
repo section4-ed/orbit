@@ -1193,6 +1193,11 @@ describe('namesTitle', () => {
 describe('transcriptPage', () => {
   const item = (i: number, size: number): ThreadItem => ({ kind: 'assistant', id: `a${i}`, text: `${i}:${'y'.repeat(size)}`, at: null })
 
+  it('identifies a skill without attributing its instructions to the user', () => {
+    const page = transcriptPage([{ kind: 'skill', id: 's', name: 'brief', text: 'Write a brief.', at: null }])
+    expect(page).toContain('[1] Skill: /brief\nWrite a brief.')
+  })
+
   it('gives the newest messages that fit, and pages back through the rest without losing one', () => {
     const items = Array.from({ length: 30 }, (_, i) => item(i + 1, 5000))
     const last = transcriptPage(items)

@@ -58,6 +58,8 @@ export interface ThreadToolCall {
 export type ThreadItem =
   /** imagesOmitted: images the person attached that the thread leaves out (a Gemini thread's image budget). */
   | { kind: 'user'; id: string; text: string; at: string | null; images?: string[]; imagesOmitted?: number; files?: string[] }
+  /** Provider-injected instructions, separate from the prompt that invoked the skill. */
+  | { kind: 'skill'; id: string; name: string; text: string; at: string | null }
   /** files: the names of files the agent sent with it (the ChatGPT dot's attachments), shown as chips. */
   | { kind: 'assistant'; id: string; text: string; at: string | null; files?: string[] }
   | { kind: 'tools'; id: string; calls: ThreadToolCall[] }

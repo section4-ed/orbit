@@ -261,6 +261,7 @@ describe('prompt history', () => {
     expect(
       threadPrompts([
         { kind: 'user', id: 'u1', text: '  Tidy the script\n', at: null },
+        { kind: 'skill', id: 'skill', name: 'tidy', text: 'Instructions', at: null },
         { kind: 'assistant', id: 'a1', text: 'Done.', at: null },
         { kind: 'shell', id: 's1', at: null, command: 'git status', stdout: '', stderr: '' },
         { kind: 'user', id: 'u2', text: '\n\n', at: null, images: ['data:image/png;base64,AAAA'] },

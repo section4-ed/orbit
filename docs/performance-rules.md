@@ -36,6 +36,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/quietUpdates.test.tsx`, `tests/renderer/useOrbit.test.tsx`.
   “Cycles the same control through both widths” in `tests/renderer/SubagentsPanel.test.tsx` counts thread
   renders and subagent reads while widening the panel and resizing the window.
+  “Reveals expanded skill instructions once” in `tests/renderer/ThreadView.test.tsx` counts scrolls on open and later resizes.
   The bell and footer share one bounded notification read per change. Both open local targets by notice ID
   without listing sessions. Count notification and session reads in
   `tests/renderer/NotificationBell.test.tsx`. Count launch checks and retained batches in

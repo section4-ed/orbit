@@ -873,6 +873,26 @@ describe('ThreadView', () => {
     expect(heading.closest('header')!.querySelector('[data-worktree]')).toBeNull()
   })
 
+  it('keeps the prompt visible and expands each skill independently as literal text', async () => {
+    show(thread({ provider: 'codex', thread: { items: [
+      { kind: 'user', id: 'u', text: '/brief with /docs:style', at: null },
+      { kind: 'skill', id: 's1', name: 'brief', text: 'Write a **brief**.', at: null },
+      { kind: 'skill', id: 's2', name: 'docs:style', text: 'Use short sentences.', at: null },
+    ] } }))
+    const first = await screen.findByRole('button', { name: 'Running /brief' })
+    const second = screen.getByRole('button', { name: 'Running /docs:style' })
+    expect(first).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Write a **brief**.')).toBeNull()
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Write a **brief**.')).toBeVisible()
+    expect(second).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Use short sentences.')).toBeNull()
+    fireEvent.click(first)
+    expect(screen.queryByText('Write a **brief**.')).toBeNull()
+    expect(screen.getByText('/brief with /docs:style')).toBeVisible()
+  })
+
   it('shows the header, the user and assistant text, and tool calls folded into one line that expands', async () => {
     show(thread())
     expect(await screen.findByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
@@ -1461,6 +1481,22 @@ describe('ThreadView', () => {
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       return screen.findByText(text)
     }
+
+    it('reveals expanded skill instructions once and leaves later resizes alone', async () => {
+      const { view } = show(thread({ thread: { items: [
+        { kind: 'skill', id: 'brief', name: 'brief', text: 'Write a short summary.', at: null },
+      ] } }))
+      const { into, grow } = layout(view)
+      const button = await screen.findByRole('button', { name: 'Running /brief' })
+      grow(20)
+      expect(into).not.toHaveBeenCalled()
+      fireEvent.click(button)
+      grow(300)
+      expect(into).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', container: 'nearest' })
+      expect(into.mock.contexts[0]).toBe(button.closest('li'))
+      grow(20)
+      expect(into).toHaveBeenCalledTimes(1)
+    })
 
     it('reveals the newest exact hit of the requested role and leaves later reading and focus alone', async () => {
       vi.stubGlobal('CSS', { escape: (key: string) => key })

@@ -1108,6 +1108,7 @@ function BookmarkMarker({ owner, id }: { owner: string; id: string }) {
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
 export const Item = memo(function Item({ item, bookmarkKey, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
+  if (item.kind === 'skill') return <Skill item={item} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {
     return (
@@ -1260,6 +1261,43 @@ function viewedImages(views: ToolView[], folder: string | null): LocalImageRef[]
   })
 }
 
+function FoldButton({ open, onToggle, summary }: { open: boolean; onToggle: () => void; summary: string }) {
+  return (
+    <button type="button" className={styles.fold} aria-expanded={open} onClick={onToggle}>
+      <ChevronRight size={14} aria-hidden className={open ? styles.chevronOpen : styles.chevron} />
+      <Text variant="body-sm" tone="tertiary" as="span">
+        {summary}
+      </Text>
+    </button>
+  )
+}
+
+function Skill({ item }: { item: Extract<ThreadItem, { kind: 'skill' }> }) {
+  const [open, setOpen] = useState(false)
+  const row = useRef<HTMLLIElement>(null)
+  useLayoutEffect(() => {
+    if (!open || !row.current) return
+    // After the transcript follows its new end, keep the disclosure and instructions
+    // together in view. Stop before the reader starts scrolling.
+    const observer = new ResizeObserver(() => {
+      observer.disconnect()
+      row.current?.scrollIntoView({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
+    })
+    observer.observe(row.current)
+    return () => observer.disconnect()
+  }, [open])
+  return (
+    <li ref={row} role="listitem" className={styles.tools} data-thread-message={item.id}>
+      <FoldButton open={open} onToggle={() => setOpen(!open)} summary={`Running /${item.name}`} />
+      {open && (
+        <Text variant="body-sm" tone="secondary" as="div" className={styles.instructions} tabIndex={0}>
+          {item.text}
+        </Text>
+      )}
+    </li>
+  )
+}
+
 /**
  * Tool calls between two texts, as the session's own app shows them: one quiet line in its words ("Read 2 files, ran
  * 1 command" for Claude, "Explored 3 files, 1 search" for Codex) that opens to one line per call (its verb and target).
@@ -1271,12 +1309,7 @@ function Tools({ item, provider, folder }: { item: Extract<ThreadItem, { kind: '
   const images = useMemo(() => viewedImages(views, folder), [views, folder])
   return (
     <li role="listitem" className={styles.tools} data-thread-message={item.id}>
-      <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ChevronRight size={14} aria-hidden className={open ? styles.chevronOpen : styles.chevron} />
-        <Text variant="body-sm" tone="tertiary" as="span">
-          {summary}
-        </Text>
-      </button>
+      <FoldButton open={open} onToggle={() => setOpen(!open)} summary={summary} />
       {/* The images the agent looked at, shown without opening the line: what it saw is often what it asks about. */}
       <LocalImageRow images={images} small className={styles.viewed} />
       {open && (

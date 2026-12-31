@@ -1,4 +1,4 @@
-import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
+import { Button, DropdownSelect, Text } from '@orbit/design-system'
 import { ArrowUpRight, FolderOpen, Play } from 'lucide-react'
 import { useState } from 'react'
 import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedConfig, type ManagedDraft, type ManagedState } from '../../shared/managedRuns'
@@ -6,7 +6,7 @@ import { PROVIDER_NAME } from '../../shared/providerNames'
 import { folderName } from '../board/folders'
 import { useAction } from '../state/useAction'
 import { ManagedRunHistory } from '../agents/ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, scheduleLabel, SlackFields, managedDate, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat, ScheduleApproval, type ScheduleReview } from '../agents/ManagedScheduleFields'
+import { MANAGED_SESSION_CHANGE, scheduleLabel, SlackFields, managedDate, ManagedTimingFields, scheduleEdit, timingForm, ManagedEffort, ScheduleApproval, type ScheduleReview } from '../agents/ManagedScheduleFields'
 import { ManagedInstructions, ManagedScheduleReview } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
 
@@ -57,7 +57,7 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
     <>
       <div className={styles.reviewBody}>
         <Text variant="body-emphasis-sm" as="h3">Review proposed settings</Text>
-        <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={review.timeZone} showAgent={false} />
+        <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={review.timeZone} advanced={form.cadence === 'cron'} showAgent={false} />
       </div>
       {hasManagedSchedule(review.config) && <ScheduleApproval enabled={enable} disabled={unavailable}
         onChange={enableOverride => setForm({ ...form, enableOverride })} />}
@@ -126,26 +126,12 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
                 onChange={(effort) => setForm((prev) => ({ ...prev, effort }))} />
             </div>
           )}
-          <div className={styles.repeat}>
-            <div className={styles.field}>
-              <Text variant="body-emphasis-sm" as="span">Repeat</Text>
-              <ManagedRepeat cadence={form.cadence} disabled={unavailable}
-                onChange={(cadence) => setForm((prev) => ({ ...prev, cadence }))} />
-            </div>
-            {form.cadence !== 'cron' && form.cadence !== 'half-hour' && <label className={styles.field}>
-              <Text variant="body-emphasis-sm" as="span">Local time</Text>
-              <Input type="time" value={form.time} disabled={unavailable}
-                onChange={(event) => setForm({ ...form, time: event.target.value })} />
-            </label>}
-          </div>
-          {form.cadence === 'cron' && <ManagedCron value={form.cron} disabled={unavailable}
-            onChange={(cron) => setForm((prev) => ({ ...prev, cron }))} />}
-          {form.cadence === 'custom' && <ManagedDays days={form.days} disabled={unavailable}
-            onChange={(days) => setForm((prev) => ({ ...prev, days }))} />}
+          <ManagedTimingFields form={form} disabled={unavailable} timeLabel="Local time"
+            edit={patch => setForm(prev => ({ ...prev, ...patch }))} />
           <SlackFields value={form.slackCheck} disabled={unavailable}
             onChange={slackCheck => setForm(prev => ({ ...prev, slackCheck }))} />
           <Text variant="body-sm" tone="tertiary">
-            {form.cadence !== 'cron' && form.cadence !== 'half-hour' && 'Leave time blank for manual runs. '}Orbit uses Auto permissions while open and catches up only the latest missed time today.
+            {state.timeZone} · Orbit uses Auto permissions while open and catches up only the latest missed time today.
           </Text>
         </div>
         <ManagedInstructions draft={draft} />

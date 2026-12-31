@@ -1,5 +1,7 @@
+import { useMemo } from 'react'
 import { Button, DropdownSelect, Input, Text, Textarea } from '@orbit/design-system'
-import { hasManagedSchedule, normalizeManagedCron, sameManagedTiming, type ManagedBinding, type ManagedBridge, type ManagedProject, validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
+import { hasManagedSchedule, normalizeManagedCron, sameManagedTiming, type ManagedBinding, type ManagedBridge, type ManagedProject, validSlackCheck, type SlackCheck, managedCronError, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
+import { hourLabel, intervals, schedulePattern, type DayChoice, type Hours, type Repeat } from '../../shared/managedSchedule'
 import { effortLabel } from '../../shared/models'
 import { nextCronFire, scheduleInWords } from '../../shared/standing'
 import styles from './ManagedAgents.module.css'
@@ -7,25 +9,48 @@ import { DayToggles } from '../settings/DayToggles'
 
 export { managedDaysLabel, cronLabel, scheduleLabel } from '../../shared/managedRuns'
 
-type Repeat = ManagedCadence | 'half-hour'
-const HALF_HOUR = '*/30 * * * *'
-const CADENCES = [
-  { value: 'half-hour', label: 'Every 30 minutes' },
+const DAYS = [
   { value: 'daily', label: 'Every day' }, { value: 'weekdays', label: 'Weekdays' }, { value: 'custom', label: 'Specific days' },
-  { value: 'cron', label: 'Cron' },
-]
+] as const
+const CADENCES = [...DAYS, { value: 'monthly', label: 'Monthly' }, ...intervals, { value: 'cron', label: 'Advanced' }] as const
+const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))
+const hourOptions = (first: number) => Array.from({ length: 24 }, (_, i) => ({
+  value: String(first + i), label: hourLabel(first + i),
+}))
+
+function Choice<T extends string>({ name, value, options, disabled, change }: {
+  name: string
+  value: T
+  options: readonly { value: T; label: string }[]
+  disabled: boolean
+  change(value: T): void
+}) {
+  return <div className={styles.executionField}>
+    {name}
+    <DropdownSelect name={name} options={options} hierarchy="secondary" value={value} disabled={disabled}
+      onValueChange={key => {
+        const choice = options.find(option => option.value === key)
+        if (choice) change(choice.value)
+      }} />
+  </div>
+}
+
+function HourRange({ hours, disabled, change }: { hours: Hours; disabled: boolean; change(hours: Hours): void }) {
+  const starts = useMemo(() => hourOptions(0), [])
+  const ends = useMemo(() => hourOptions(1), [])
+  return <>
+    <div className={styles.executionSettings}>
+      <Choice name="From" options={starts} value={String(hours.start)} disabled={disabled}
+        change={start => change({ ...hours, start: Number(start) })} />
+      <Choice name="Until" options={ends} value={String(hours.end)} disabled={disabled}
+        change={end => change({ ...hours, end: Number(end) })} />
+    </div>
+    {hours.end <= hours.start && <Text variant="body-sm" tone="system-destructive">Choose an end time after the start time.</Text>}
+  </>
+}
 
 export function managedDate(at: number, timeZone: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(at)
-}
-
-export function ManagedRepeat({ cadence, disabled, onChange }: {
-  cadence: Repeat
-  disabled: boolean
-  onChange(cadence: Repeat): void
-}) {
-  return <DropdownSelect name="Repeat" options={CADENCES} hierarchy="secondary" value={cadence} disabled={disabled}
-    onValueChange={(value) => { if (value === 'half-hour' || isManagedCadence(value)) onChange(value) }} />
 }
 
 export const MANAGED_DEFAULT_EFFORT = 'Provider default'
@@ -44,7 +69,7 @@ export function ManagedEffort({ model, effort, disabled, onChange }: {
     onValueChange={(value) => onChange(value || null)} />
 }
 
-export function ManagedDays({ days, disabled, onChange }: {
+function ManagedDays({ days, disabled, onChange }: {
   days: number[]
   disabled: boolean
   onChange(days: number[]): void
@@ -57,22 +82,67 @@ export function ManagedDays({ days, disabled, onChange }: {
 
 type Settings = ManagedTiming & { slackCheck?: SlackCheck }
 
+interface Picker {
+  cadence: Repeat
+  on: DayChoice
+  days: number[]
+  hours: Hours | null
+  time: string
+  monthDay: string
+  cron: string
+}
+
+function pickerTiming({ cadence, on, days, hours, time, monthDay, cron }: Picker): ManagedTiming {
+  if (cadence === 'cron') return { time: null, cadence, cron: normalizeManagedCron(cron) }
+  if (cadence === 'monthly') {
+    const [hour, minute] = time.split(':')
+    return { time: null, cadence: 'cron', cron: time ? `${Number(minute)} ${Number(hour)} ${monthDay} * *` : '' }
+  }
+  if (cadence === 'daily' || cadence === 'weekdays' || cadence === 'custom')
+    return { time: time || null, cadence, ...(cadence === 'custom' && { days }) }
+  const weekdays = on === 'daily' ? '*' : on === 'weekdays' ? '1-5' : days.join(',')
+  const range = hours ? `${hours.start}-${hours.end - 1}` : '*'
+  return { time: null, cadence: 'cron', cron: `${cadence} ${range} * * ${weekdays}` }
+}
+
 export function timingForm(saved?: Settings | null) {
-  const cadence: Repeat = saved?.cron === HALF_HOUR ? 'half-hour' : saved?.cadence ?? 'daily'
+  const pattern = saved?.cron ? schedulePattern(saved.cron) : undefined
+  const picker: Picker = {
+    time: saved?.time ?? '', cadence: saved?.cadence ?? 'daily', days: saved?.days ?? [], cron: saved?.cron ?? '',
+    on: DAYS.find(day => day.value === saved?.cadence)?.value ?? 'daily', hours: null, monthDay: '1', ...pattern,
+  }
   return {
-    time: saved?.time ?? '', cadence, days: saved?.days ?? [], cron: saved?.cron ?? '',
+    ...picker, original: pattern ? { ...pickerTiming(picker), expression: picker.cron } : undefined,
     slackCheck: saved?.slackCheck, enableOverride: undefined as boolean | undefined,
   }
 }
 
-export function scheduleEdit(form: ReturnType<typeof timingForm>, saved: ManagedBinding | null | undefined, revision: number) {
-  const { time, cadence, days, cron, slackCheck } = form
-  const timing: Settings = cadence === 'half-hour' ? { time: null, cadence: 'cron', cron: HALF_HOUR }
-    : cadence === 'cron' ? { time: null, cadence, cron: normalizeManagedCron(cron) }
-    : { time: time || null, cadence, ...(cadence === 'custom' && { days }) }
+type TimingForm = ReturnType<typeof timingForm>
+
+function matchesFields(timing: ManagedTiming, other?: ManagedTiming | null) {
+  return timing.time === (other?.time ?? null) && timing.cadence === (other?.cadence ?? 'daily') &&
+    timing.cron === other?.cron && timing.days?.join() === other?.days?.join()
+}
+
+function invalidPicker({ cadence, cron, time, days, on, hours }: Picker) {
+  if (cadence === 'cron') return !!managedCronError(cron)
+  if (cadence === 'monthly') return !time
+  if (cadence === 'custom') return !days.length
+  if (cadence === 'daily' || cadence === 'weekdays') return false
+  return (on === 'custom' && !days.length) || (!!hours && hours.end <= hours.start)
+}
+
+export function scheduleEdit(form: TimingForm, saved: ManagedBinding | null | undefined, revision: number) {
+  const { cadence, slackCheck, original } = form
+  const picked = pickerTiming(form)
+  // Keep the exact expression when the controls still describe the saved schedule.
+  // Day presets and individual days can describe the same paused weekly schedule.
+  const unchanged = original && cadence !== 'cron' && (original.cron
+    ? picked.cron === original.cron
+    : sameManagedTiming(picked, original))
+  const timing: Settings = unchanged ? { time: null, cadence: 'cron', cron: original.expression } : picked
   if (slackCheck) timing.slackCheck = slackCheck
-  const dirty = timing.time !== (saved?.time ?? null) || timing.cadence !== (saved?.cadence ?? 'daily') ||
-    timing.cron !== saved?.cron || timing.days?.join() !== saved?.days?.join() ||
+  const dirty = !matchesFields(timing, saved) ||
     slackCheck?.channelId !== saved?.slackCheck?.channelId || slackCheck?.match !== saved?.slackCheck?.match
   // Resolve the zone and compare cron dates once when the user asks to review.
   const review = async (api: ManagedBridge, folder: string): Promise<ScheduleReview> => {
@@ -80,8 +150,47 @@ export function scheduleEdit(form: ReturnType<typeof timingForm>, saved: Managed
     const enable = hasManagedSchedule(timing) && (saved?.revision !== revision || saved.enabled || !sameManagedTiming(timing, saved))
     return { project, timeZone, enable }
   }
-  const invalid = cadence === 'cron' ? !!managedCronError(cron) : cadence === 'custom' && !days.length
-  return { timing, dirty, review, invalid: invalid || (!!slackCheck && (!validSlackCheck(slackCheck) || !(timing.time || timing.cron))) }
+  const invalid = invalidPicker(form) || (!!slackCheck && (!validSlackCheck(slackCheck) || !hasManagedSchedule(timing)))
+  return { timing, dirty, review, invalid }
+}
+
+export function ManagedTimingFields({ form, disabled, edit, timeLabel }: {
+  form: TimingForm
+  disabled: boolean
+  edit(patch: Partial<Picker>): void
+  timeLabel: string
+}) {
+  const { cadence, time, hours, on, days, monthDay } = form
+  const interval = intervals.some(option => option.value === cadence)
+  return <>
+    <div className={styles.executionSettings}>
+      <Choice name="Repeat" options={CADENCES} value={cadence} disabled={disabled}
+        change={value => edit({ cadence: value, on: DAYS.find(day => day.value === value)?.value ?? on })} />
+      {interval && <Choice name="Days" options={DAYS} value={on} disabled={disabled} change={on => edit({ on })} />}
+      {cadence === 'monthly' && <Choice name="Day of month" options={MONTH_DAYS} value={monthDay}
+        disabled={disabled} change={monthDay => edit({ monthDay })} />}
+      {!interval && cadence !== 'cron' && <label className={styles.executionField}>
+        {timeLabel}
+        <Input type="time" value={time} disabled={disabled} onChange={event => edit({ time: event.target.value })} />
+      </label>}
+    </div>
+    {(cadence === 'custom' || (interval && on === 'custom')) &&
+      <ManagedDays days={days} disabled={disabled} onChange={days => edit({ days })} />}
+    {interval && <>
+      <label className={styles.approval}>
+        <input type="checkbox" checked={!!hours} disabled={disabled}
+          onChange={event => edit({ hours: event.target.checked ? { start: 9, end: 17 } : null })} />
+        Limit to certain hours
+      </label>
+      {hours && <HourRange hours={hours} disabled={disabled} change={hours => edit({ hours })} />}
+    </>}
+    {cadence === 'monthly' && !time && <Text variant="body-sm" tone="secondary">Choose a time for the monthly run.</Text>}
+    {cadence === 'monthly' && Number(monthDay) > 28 &&
+      <Text variant="body-sm" tone="secondary">Months without this date are skipped.</Text>}
+    {cadence === 'cron' && <ManagedCron value={form.cron} disabled={disabled} onChange={cron => edit({ cron })} />}
+    {!interval && cadence !== 'monthly' && cadence !== 'cron' && !form.slackCheck &&
+      <Text variant="body-sm" tone="secondary">Leave the time blank for manual runs.</Text>}
+  </>
 }
 
 export type ScheduleReview = { project: ManagedProject; timeZone: string; enable: boolean }
@@ -97,7 +206,7 @@ export function ScheduleApproval({ enabled, disabled, onChange }: {
   </label>
 }
 
-export function ManagedCron({ value, disabled, onChange }: {
+function ManagedCron({ value, disabled, onChange }: {
   value: string
   disabled: boolean
   onChange(value: string): void

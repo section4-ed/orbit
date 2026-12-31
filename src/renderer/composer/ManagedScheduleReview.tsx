@@ -27,16 +27,17 @@ export function ManagedInstructions({ draft, previous }: { draft: ManagedDraft; 
 
 type Schedule = NonNullable<ManagedRequest['replace']>
 
-export function ManagedScheduleReview({ draft, previous, config, timeZone, replace, showAgent = true }: Schedule & {
+export function ManagedScheduleReview({ draft, previous, config, timeZone, replace, advanced, showAgent = true }: Schedule & {
   previous?: ManagedDraft
   replace?: Schedule
   timeZone: string
+  advanced?: boolean
   showAgent?: boolean
 }) {
   if (replace) return <ReplacementReview draft={draft} config={config} timeZone={timeZone} replace={replace} />
   return (
     <div className={styles.details}>
-      <ScheduleFacts config={config} timeZone={timeZone} agent={showAgent ? draft.definition.name : undefined} />
+      <ScheduleFacts config={config} timeZone={timeZone} advanced={advanced} agent={showAgent ? draft.definition.name : undefined} />
       <ManagedInstructions draft={draft} previous={previous} />
     </div>
   )
@@ -99,12 +100,12 @@ function zoneLabel(config: ManagedTiming, timeZone: string) {
   return localZone && localZone !== timeZone ? `${localZone} (${timeZone})` : timeZone
 }
 
-export function ScheduleFacts({ config, timeZone, agent }: { config: ManagedConfig; timeZone?: string; agent?: string }) {
+export function ScheduleFacts({ config, timeZone, agent, advanced }: { config: ManagedConfig; advanced?: boolean; timeZone?: string; agent?: string }) {
   const model = modelLabel(config.model, config.provider)
   return (
     <dl className={styles.facts}>
       {agent && <><dt>Agent</dt><dd>{agent}</dd></>}
-      {timeZone && <><dt>Schedule</dt><dd>{scheduleLabel(config)}
+      {timeZone && <><dt>Schedule</dt><dd>{scheduleLabel(config, advanced)}
         {hasManagedSchedule(config) && <span className={styles.exact}>{zoneLabel(config, timeZone)}</span>}
       </dd></>}
       {config.slackCheck && <>

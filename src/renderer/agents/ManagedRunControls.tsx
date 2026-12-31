@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useImperativeHandle, useMemo, useState, type Ref } from 'react'
-import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
+import { Button, DropdownSelect, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, ClipboardList, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
 import { capabilityById, findCapabilities, resolveCapability, type CapabilityId } from '../../shared/capabilities'
 import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
@@ -16,7 +16,7 @@ import type { useInvestigation } from './FailureDetails'
 import styles from './ManagedAgents.module.css'
 import { ManagedEventTriggers } from './ManagedEventTriggers'
 import { InspectorHistory } from './ManagedRunHistory'
-import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat, ScheduleApproval, type ScheduleReview } from './ManagedScheduleFields'
+import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedTimingFields, scheduleEdit, timingForm, managedDate, ManagedEffort, ScheduleApproval, type ScheduleReview } from './ManagedScheduleFields'
 import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
@@ -53,7 +53,7 @@ export function ManagedRunControls({
   const savedEffort = saved?.effort ?? null
   const effort = form ? form.effort : savedEffort
   const fields = form ?? timingForm(saved)
-  const { time, cadence, days, cron, slackCheck } = fields
+  const { slackCheck } = fields
   const schedule = scheduleEdit(fields, saved, revision)
   const options = state?.models.map((m) => ({ value: modelKey(m.provider, m.id), label: PROVIDER_NAME[m.provider] + ' · ' + m.label })) ?? []
   const selected = state?.models.find((m) => modelKey(m.provider, m.id) === model)
@@ -99,7 +99,7 @@ export function ManagedRunControls({
   if (hidden) return null
 
   const previousSchedule = reviewing && saved ? scheduleLabel(saved) : null
-  const nextSchedule = reviewing ? scheduleLabel(schedule.timing) : null
+  const nextSchedule = reviewing ? scheduleLabel(schedule.timing, fields.cadence === 'cron') : null
   const toggle = saved && hasManagedSchedule(saved) && (saved.enabled || ready) && (
     <Button hierarchy="ghost" role="switch" aria-label={saved.enabled ? 'Pause schedule' : 'Enable schedule'}
       aria-checked={saved.enabled} endIcon={saved.enabled ? <ToggleRight /> : <ToggleLeft />}
@@ -230,20 +230,9 @@ export function ManagedRunControls({
               </div>
             )}
           </> : <>
-            <div className={styles.executionSettings}>
-              {cadence !== 'cron' && cadence !== 'half-hour' && <label>
-                Schedule time
-                <Input type="time" value={time} onChange={(e) => edit({ time: e.target.value })} disabled={settings.busy} />
-              </label>}
-              <div className={styles.executionField}>
-                Repeat
-                <ManagedRepeat cadence={cadence} disabled={settings.busy} onChange={(cadence) => edit({ cadence })} />
-              </div>
-            </div>
-            {cadence === 'cron' && <ManagedCron value={cron} disabled={settings.busy} onChange={(cron) => edit({ cron })} />}
-            {cadence === 'custom' && <ManagedDays days={days} disabled={settings.busy} onChange={(days) => edit({ days })} />}
+            <ManagedTimingFields form={fields} disabled={settings.busy} edit={edit} timeLabel="Schedule time" />
             <SlackFields value={slackCheck} disabled={settings.busy} onChange={slackCheck => edit({ slackCheck })} />
-            <span>{state.timeZone}{cadence !== 'cron' && cadence !== 'half-hour' && !slackCheck && ' · Leave the time blank for manual runs.'}</span>
+            <span>{state.timeZone}</span>
             <span>Checks run while Orbit is open. Orbit catches up only the latest missed time today.</span>
           </>}
           {newSession && state.runId && <span>The next run starts a new session.</span>}
@@ -280,7 +269,7 @@ export function ManagedRunControls({
 }
 
 const scheduleRequirements = {
-  missing: 'Optional for manual runs. Choose a schedule time or cron expression for automatic checks.',
+  missing: 'Optional for manual runs. Choose a time or repeat interval for automatic checks.',
   invalid: 'Setup needed. Complete the schedule settings.',
   off: '',
   enabled: 'Delivery unverified. Review the recent runs to confirm the check ran.',

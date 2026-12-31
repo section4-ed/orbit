@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ManagedRunControls } from '../../src/renderer/agents/ManagedRunControls'
+import { scheduleEdit, timingForm } from '../../src/renderer/agents/ManagedScheduleFields'
+import { nextCronFire } from '../../src/shared/standing'
 import { resolveCapability } from '../../src/shared/capabilities'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import type { AgentTriggers, ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
@@ -316,7 +318,7 @@ it('uses the current instructions and selected model to distinguish setup, unver
   const instructions = 'Use Chrome and Google Drive for weekly checks. Compare with previous reports.'
   const { api, rerender } = setup(instructions)
   await screen.findByRole('region', { name: 'Capability requirements' })
-  expect(requirements().getByText(/Choose a schedule time or cron expression/)).toBeVisible()
+  expect(requirements().getByText(/Choose a time or repeat interval/)).toBeVisible()
   expect(requirements().getByText(/A new conversation may have no previous report/)).toBeVisible()
   expect(requirements().getAllByText(/Choose an available model/)).toHaveLength(2)
   const choose = (name: string) => {
@@ -401,4 +403,82 @@ it('keeps grouped sources out of individual toggles and offers one group revocat
   expect(panel.getByText(/Wait for Build check \+ Collect notes.*08:00/)).toBeVisible()
   fireEvent.click(panel.getByRole('button', { name: 'Revoke group' }))
   expect(setEventTrigger).toHaveBeenCalledWith(targetRef, 'saved', { id: 'subscription:window', revision: 0 }, false)
+})
+
+it('edits a saved hourly schedule as a weekday window without exposing cron', async () => {
+  const project = { folder: configured.folder, id: 'project' }
+  const { api } = setup('Summarize the queue.', { ...configured, time: null, cadence: 'cron', cron: '0 * * * *' },
+    { reviewFolder: vi.fn().mockResolvedValue({ project, timeZone: 'UTC' }) })
+  const edit = await screen.findByRole('button', { name: 'Edit schedule' })
+  expect(edit.textContent).toBe('Every hour')
+  fireEvent.click(edit)
+  expect(screen.getByRole('button', { name: 'Repeat: Every hour' })).toBeEnabled()
+  expect(screen.queryByText(/cron/i)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Review changes' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Days: Every day' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Weekdays' }))
+  fireEvent.click(screen.getByLabelText('Limit to certain hours'))
+  fireEvent.click(screen.getByRole('button', { name: /Until:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: /8:00 AM|08:00$/i }))
+  expect(screen.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: /Until:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: /5:00 PM|17:00$/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+  expect(await screen.findByText(/Every hour from .* until .* · Weekdays UTC/)).toBeVisible()
+  expect(api.configure).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Approve settings' }))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
+    { id: 'agent', revision: 2 }, 'saved', expect.objectContaining({ time: null, cadence: 'cron', cron: '0 9-16 * * 1-5' }),
+    project, { enable: true, timeZone: 'UTC' },
+  ))
+})
+
+it('keeps selected days when switching to short intervals and requires a selection', async () => {
+  setup('Check the queue.', { ...configured, cadence: 'custom', days: [1] })
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit schedule' }))
+  fireEvent.click(screen.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Every 15 minutes' }))
+  expect(screen.getByRole('button', { name: 'Days: Specific days' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Mon', pressed: true }))
+  expect(screen.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Fri' }))
+  expect(screen.getByRole('button', { name: 'Review changes' })).toBeEnabled()
+})
+
+it.each([
+  ['0 * * * *', { cadence: '0', on: 'daily', hours: null }],
+  ['*/10 9-16 * * MON-FRI', { cadence: '*/10', on: 'weekdays', hours: { start: 9, end: 17 } }],
+  ['*/5 23-23 * * 1,3,7', { cadence: '*/5', on: 'custom', days: [0, 1, 3], hours: { start: 23, end: 24 } }],
+  ['5 8 31 * *', { cadence: 'monthly', monthDay: '31', time: '08:05' }],
+  ['30 11 * * MON-FRI', { cadence: 'weekdays', time: '11:30' }],
+  ['0 8,16 * * MON-FRI', { cadence: 'cron' }],
+  ['0 9 1 * MON', { cadence: 'cron' }],
+])('opens %s without rewriting the saved schedule', (cron, fields) => {
+  const saved = { ...configured, time: null, cadence: 'cron' as const, cron, enabled: false }
+  const form = timingForm(saved)
+  expect(form).toMatchObject(fields)
+  expect(scheduleEdit(form, saved, 2)).toMatchObject({
+    dirty: false, invalid: false, timing: { time: null, cadence: 'cron', cron },
+  })
+})
+
+it('stops before the end hour and resumes on the next selected day', () => {
+  const form = timingForm({ time: null, cadence: 'cron', cron: '*/15 * * * *' })
+  const { timing } = scheduleEdit({ ...form, hours: { start: 9, end: 17 }, on: 'custom', days: [1, 5] }, null, 2)
+  expect(timing.cron).toBe('*/15 9-16 * * 1,5')
+  expect(nextCronFire(timing.cron!, new Date(2026, 0, 2, 16, 45))).toEqual(new Date(2026, 0, 5, 9))
+})
+
+it('keeps a paused weekday expression when the same days are selected individually', async () => {
+  const saved = { ...configured, time: null, cadence: 'cron' as const, cron: '0 9 * * MON-FRI', enabled: false }
+  const { api } = setup('Summarize the queue.', saved, {
+    reviewFolder: vi.fn().mockResolvedValue({ project: { folder: saved.folder }, timeZone: 'UTC' }),
+  })
+  const form = { ...timingForm(saved), cadence: 'custom' as const, days: [1, 2, 3, 4, 5] }
+  const edit = scheduleEdit(form, saved, 2)
+  expect(edit.timing).toEqual({ time: null, cadence: 'cron', cron: saved.cron })
+  expect((await edit.review(api, saved.folder)).enable).toBe(false)
+  const changed = scheduleEdit({ ...form, days: [1, 3, 5] }, saved, 2)
+  expect(changed.timing).toEqual({ time: '09:00', cadence: 'custom', days: [1, 3, 5] })
+  expect((await changed.review(api, saved.folder)).enable).toBe(true)
 })

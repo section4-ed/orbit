@@ -708,7 +708,7 @@ it('reviews the exact expression, human cadence and local zone before approving 
   const { api } = mount()
   const dialog = await openSchedule()
   fireEvent.click(dialog.getByRole('button', { name: /Repeat:/ }))
-  fireEvent.click(await screen.findByRole('option', { name: 'Cron' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Advanced' }))
   expect(dialog.getByRole('button', { name: 'Review changes' })).toBeDisabled()
   const cron = '*/15 * * * *'
   fireEvent.change(dialog.getByLabelText('Cron expression'), { target: { value: cron } })
@@ -727,6 +727,8 @@ it('reviews a half-hour Slack check before saving the schedule', async () => {
   const dialog = await openSchedule()
   fireEvent.click(dialog.getByRole('button', { name: /Repeat:/ }))
   fireEvent.click(await screen.findByRole('option', { name: 'Every 30 minutes' }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Days: Weekdays' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Every day' }))
   fireEvent.click(dialog.getByRole('button', { name: 'Add Slack check' }))
   expect(dialog.getByRole('button', { name: 'Review changes' })).toBeDisabled()
   const slackCheck = { channelId: 'C0123456789', match: 'Review requests' }
@@ -810,4 +812,25 @@ it('shows the report sources, delivery deadline and fallback before the user gra
   expect(dialog.getByText(/Mon, Tue before 08:00 \(America\/New_York\)/)).toBeVisible()
   expect(dialog.getByText(/save a local notice/)).toBeVisible()
   expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('sets a monthly date and time from the conversation, warning about short months', async () => {
+  const { api } = mount()
+  const dialog = await openSchedule()
+  fireEvent.click(dialog.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Monthly' }))
+  fireEvent.click(dialog.getByRole('button', { name: /Day of month:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: '31' }))
+  expect(dialog.getByText(/Months without this date/)).toBeVisible()
+  fireEvent.change(dialog.getByLabelText('Local time'), { target: { value: '' } })
+  expect(dialog.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  fireEvent.change(dialog.getByLabelText('Local time'), { target: { value: '08:05' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
+  expect(await dialog.findByText(/Monthly on day 31 at/)).toBeVisible()
+  expect(dialog.queryByText(/5 8 31/)).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
+    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron: '5 8 31 * *' },
+    project, { enable: true, timeZone: 'America/New_York' },
+  ))
 })

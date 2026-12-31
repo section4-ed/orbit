@@ -204,7 +204,9 @@ The **Orbit Managed plan upgrade** session records the outcome without including
 
 Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 
-For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approving a new revision or changing the timing turns the schedule on by default. Clear **Enable schedule on approval** to leave it paused. Choose **Run now** for a single run.
+For a new draft, choose the workspace and model, then a schedule. Under **Repeat**, pick a time on selected days, a monthly date or a repeating interval. For example, choose **Every hour**, set **Days** to **Weekdays** and check **Limit to certain hours**. From 9 AM until 5 PM, the last hourly run is at 4 PM. Monthly schedules skip months without the selected date. **Advanced** accepts a five-field cron expression.
+
+For manual runs, choose **Every day** and leave the time blank. **Review changes** shows the settings before you approve them. Approving a new revision or changing the timing turns the schedule on by default. Clear **Enable schedule on approval** to leave it paused. Choose **Run now** for a single run.
 
 Select a recent run to see its details, or **View all** for the available history. Use [run history](agents-portfolio.md#check-a-run) to distinguish dispatch, completion and a verified result.
 

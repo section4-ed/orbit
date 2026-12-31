@@ -118,8 +118,12 @@
   align-items: flex-end;
 }
 
-.executionField:first-child {
-  flex: 1 1 164px;
+.executionSettings .executionField {
+  flex: 1 1 120px;
+}
+
+.executionSettings .executionField:first-child {
+  flex-basis: 158px;
 }
 
 .executionField button[aria-haspopup] {

@@ -229,9 +229,30 @@ final class TranscriptRow: Identifiable, Equatable {
     }
 }
 
+// Unsent answers outlive the form, which closes each time Orbit leaves the foreground.
+@MainActor @Observable final class QuestionAnswers {
+    private var saved: (question: Data, answers: [MobileChoice])?
+
+    var isEmpty: Bool { saved?.answers.allSatisfy { $0.choices.isEmpty && $0.text.isEmpty } ?? true }
+
+    subscript(prompt: MobilePrompt) -> [MobileChoice] {
+        get {
+            if let saved, saved.question == Data(prompt.generation.utf8) { return saved.answers }
+            return Array(repeating: MobileChoice(), count: prompt.questions?.count ?? 0)
+        }
+        set { saved = (Data(prompt.generation.utf8), newValue) }
+    }
+
+    // Answers belong to one exact question. Drop them once it closes or changes.
+    func keep(for prompt: MobilePrompt?) {
+        if let saved, saved.question != prompt.map({ Data($0.generation.utf8) }) { self.saved = nil }
+    }
+}
+
 @MainActor @Observable final class Session {
     @MainActor struct ThreadState {
         var composer = MobileDraft()
+        let answers = QuestionAnswers()
         var sharedReply = SharedReplyDraft()
         var notice = ""
         var pending: PendingWrite?
@@ -244,6 +265,7 @@ final class TranscriptRow: Identifiable, Equatable {
 
         var needsParking: Bool {
             !composer.text.isEmpty || !composer.items.isEmpty || composer.loading || composer.isDictating ||
+                !answers.isEmpty ||
                 composer.problem != nil || !notice.isEmpty || pending != nil || queued != nil || updating != nil ||
                 replyOutcomeUnknown || decided != nil || refreshNeeded ||
                 sharedReply.conflict != nil || sharedReply.saving != nil ||
@@ -487,6 +509,7 @@ final class TranscriptRow: Identifiable, Equatable {
             notice = "The session changed. The previous request’s outcome is unknown."
         }
         if decided != WriteTarget(result) { decided = nil }
+        thread.answers.keep(for: result.prompt)
         refreshNeeded = false
         macTheme = result.theme
         if composer.supportsLongText != (result.longText == true) { composer.supportsLongText = result.longText == true }
@@ -1168,8 +1191,8 @@ struct Conversation: View {
                         VStack(alignment: .leading) { requestButtons(prompt, target: target) }
                     }.disabled(!available)
                 }
-            } else if prompt.kind == "question", let questions = prompt.questions, !questions.isEmpty {
-                MobileQuestionForm(questions: questions, available: available) { answers in
+            } else if prompt.kind == "question", prompt.questions?.isEmpty == false {
+                MobileQuestionForm(prompt: prompt, available: available, saved: session.thread.answers) { answers in
                     submit("answer", WriteTarget(page, answers: answers))
                 }.id(Data(prompt.generation.utf8))
             }
@@ -1266,18 +1289,18 @@ struct Conversation: View {
     }
 }
 
-private struct MobileQuestionForm: View {
+struct MobileQuestionForm: View {
     @Environment(\.orbitTheme) private var theme
-    let questions: [MobilePrompt.Question]
+    let prompt: MobilePrompt
     let available: Bool
+    // Passing a binding would make the whole conversation read, and redraw for, each keystroke.
+    let saved: QuestionAnswers
     let submit: ([MobileChoice]) -> Void
-    @State private var answers: [MobileChoice]
 
-    init(questions: [MobilePrompt.Question], available: Bool, submit: @escaping ([MobileChoice]) -> Void) {
-        self.questions = questions
-        self.available = available
-        self.submit = submit
-        _answers = State(initialValue: Array(repeating: MobileChoice(), count: questions.count))
+    private var questions: [MobilePrompt.Question] { prompt.questions ?? [] }
+    private var answers: [MobileChoice] {
+        get { saved[prompt] }
+        nonmutating set { saved[prompt] = newValue }
     }
 
     var body: some View {
@@ -1315,11 +1338,11 @@ private struct MobileQuestionForm: View {
                         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
                     }
                     if question.freeText {
-                        TextField(question.options.isEmpty ? "Your answer" : "Other answer", text: $answers[index].text, axis: .vertical)
+                        TextField(question.options.isEmpty ? "Your answer" : "Other answer", text: Binding { answers[index].text } set: { answers[index].text = $0 }, axis: .vertical)
                             .textFieldStyle(.roundedBorder)
                             .reservesHorizontalDrag()
                             .onChange(of: answers[index].text) { _, value in
-                                if !question.multiSelect && !value.isEmpty { answers[index].choices = [] }
+                                if !question.multiSelect && !value.isEmpty && !answers[index].choices.isEmpty { answers[index].choices = [] }
                             }
                     }
                 }

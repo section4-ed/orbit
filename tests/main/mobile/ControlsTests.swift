@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 @main struct ControlsTests {
     @MainActor private static func checkThreadParking() {
@@ -31,8 +31,61 @@ import Foundation
         precondition(device.retainedThreadCount == 0)
     }
 
+    @MainActor private static func checkQuestionAnswers() throws {
+        let device = Device()
+        func prompt(_ generation: String) -> MobilePrompt {
+            MobilePrompt(generation: generation, kind: "question", questions: ["One", "Two"].map {
+                .init(text: $0, header: "", options: [.init(label: "First", description: "")], freeText: false, multiSelect: false)
+            })
+        }
+        func show(_ prompt: MobilePrompt?) throws {
+            var page = ResultPage(status: "ok", session: device.threadID, title: "Fixture", folder: "/tmp", messages: [], roles: [])
+            page.prompt = prompt
+            try device.session.apply(page, mode: .home, requestedSession: device.threadID)
+        }
+        func form(_ prompt: MobilePrompt) -> MobileQuestionForm {
+            MobileQuestionForm(prompt: prompt, available: true, saved: device.session.thread.answers) { _ in }
+        }
+        func drawn(_ prompt: MobilePrompt) -> Data {
+            ImageRenderer(content: form(prompt).frame(width: 340)).cgImage!.dataProvider!.data! as Data
+        }
+        func answers(_ prompt: MobilePrompt) -> [String] {
+            device.session.thread.answers[prompt].map { "\($0.choices)\($0.text)" }
+        }
+        let question = prompt("q-a"), next = prompt("q-b")
+        let blank = ["[]", "[]"], filled = ["[]", "[0]Typed"]
+        device.selectThread("first")
+        try show(question)
+        nonisolated(unsafe) var updates = 0
+        withObservationTracking { _ = form(question) } onChange: { updates += 1 }
+        device.session.thread.answers[question][1] = MobileChoice(choices: [0], text: "Typed")
+        precondition(updates == 0, "An answer must update only its form")
+
+        for phase in [ScenePhase.inactive, .background, .active] { device.sceneChanged(phase) }
+        try show(question)
+        precondition(answers(question) == filled, "Returning to Orbit must keep unsent answers")
+        // The button's shading can round one step differently each time it is drawn.
+        precondition(zip(drawn(question), drawn(next)).contains { abs(Int($0) - Int($1)) > 1 }, "A new form must show kept answers")
+
+        device.selectThread("second")
+        try show(question)
+        precondition(answers(question) == blank && device.retainedThreadCount == 1)
+        device.selectThread("first")
+        try show(question)
+        precondition(answers(question) == filled, "Leaving a conversation must keep unsent answers")
+
+        precondition(answers(next) == blank)
+        try show(next)
+        precondition(device.session.thread.answers.isEmpty, "A new question must start blank")
+        device.session.thread.answers[next][0].choices = [0]
+        try show(nil)
+        device.selectThread(nil)
+        precondition(device.retainedThreadCount == 0, "A closed question must not keep its answers")
+    }
+
     @MainActor static func main() throws {
         checkThreadParking()
+        try checkQuestionAnswers()
         let session = Session()
         var page = ResultPage(status: "ok", session: "opaque-card", title: "Fixture", folder: "/tmp",
                               messages: [], roles: [])

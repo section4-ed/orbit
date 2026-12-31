@@ -105,7 +105,7 @@ Tap **Use Photo** or **Use Video** to add the result to the draft. Tap its thumb
 
 You can also choose **Photos** (including screenshots and videos), **Files** or **Paste**. The iOS paste control accepts images and file URLs. Use the remove button on a preview to take it out of the draft. You can send attachments on their own. A message can carry up to 10 attachments and 10 MB total, with up to 5 MB per inline image. Both the iPhone app and Mac gateway need the attachment-capable build.
 
-If a start is unconfirmed, tap **Check delivery**. Orbit opens the new conversation when the Mac confirms it. **Retry same request** appears when the Mac has no receipt and the original options are still valid. If the Mac cannot determine the outcome, check Home on the Mac before choosing **I checked the Mac. Edit draft**. Pending request IDs and drafts on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
+If a start is unconfirmed, tap **Check delivery**. Orbit opens the new conversation when the Mac confirms it. **Retry same request** appears when the Mac has no receipt and the original options are still valid. If the Mac cannot determine the outcome, check Home on the Mac before choosing **I checked the Mac. Edit draft**. Pending request IDs, drafts and unsent answers to an open question on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
 
 ## Reconnect or replace a pairing
 

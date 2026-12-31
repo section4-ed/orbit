@@ -17,7 +17,6 @@ export function useThreadScroll(
   data: Pick<SessionThread, 'shells'> | null,
   visit: Visit | undefined,
   covered: boolean,
-  wide: boolean,
 ) {
   const atBottom = useRef(true)
   // Hold the first approval in place through layout changes until the reader scrolls, replies, or answers it.
@@ -75,8 +74,7 @@ export function useThreadScroll(
       if (navigationAt.current !== null) navigationAt.current = automaticTop.current
     } else place()
   }, [covered, place, scrollRef])
-  // Standard and Wide can have the same outer width but different margins.
-  useLayoutEffect(syncLayout, [syncLayout, wide])
+  useLayoutEffect(syncLayout, [syncLayout])
   useLayoutEffect(() => {
     if (covered) return
     const stopStyle = onThemeChange('conversation', syncLayout)

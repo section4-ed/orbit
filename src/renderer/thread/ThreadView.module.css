@@ -6,13 +6,10 @@
   min-height: 0;
 }
 
-/* Keep the standard reading column centred over the composer while there is room on both sides. */
+/* Center the transcript above the composer while there is room on both sides. */
 .bar,
 .scroll {
   margin-right: var(--session-panel, 0px);
-}
-
-.view:not([data-wide]) :is(.bar, .scroll) {
   padding-left: clamp(0px, 100% - var(--composer-measure) - var(--session-panel, 0px), var(--session-panel, 0px));
 }
 
@@ -40,20 +37,8 @@
   will-change: transform;
 }
 
-/* A reading measure, centred, with the page's side spacing. */
 .measure {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: var(--composer-measure);
-  margin: 0 auto;
-  padding: 0 var(--padding-2xl);
-}
-
-/* Wide grows to twice the standard column, leaving 120px on each side for the left-off label
-   when it sits in the gutter. The composer stays at its standard width. */
-.view[data-wide] .bar > .measure,
-.view[data-wide] .scroll > .measure {
-  max-width: clamp(var(--composer-measure), 100% - 240px, 2 * var(--composer-measure));
+  composes: measure from '../measure.module.css';
 }
 
 /* Back to the board, New Child Session and Mark done, above the scrolling thread so they stay in view however long it runs. */
@@ -62,7 +47,7 @@
   /* The scroller's gutter (.scroll), so the bar's measure is the thread's below it. */
   overflow: hidden;
   scrollbar-gutter: stable;
-  padding: var(--padding-md) 0 var(--padding-xs);
+  padding-block: var(--padding-md) var(--padding-xs);
 }
 
 .bar > .measure {
@@ -439,8 +424,8 @@
   white-space: nowrap;
 }
 
-/* 1040px: the reading measure and a 120px gutter each side, the wide measure's gutter too. */
-@container (max-width: 1040px) {
+/* Allow 120px on either side of the 1008px column before moving the label into the gutter. */
+@container (max-width: 1248px) {
   .leftOffLabel {
     position: static;
     padding-right: 0;

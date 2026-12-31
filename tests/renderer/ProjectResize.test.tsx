@@ -20,7 +20,7 @@ const toggle = { wide: { current: false }, name: 'project sessions', buttonRef: 
 function fixture(open = true) {
   return (
     <div data-panel="open" data-testid="outer-layout">
-      <div data-panel={open ? 'open' : 'closed'} data-testid="session-layout" style={{ '--composer-measure': '800px' } as CSSProperties}>
+      <div data-panel={open ? 'open' : 'closed'} data-testid="session-layout" style={{ '--composer-measure': '1008px' } as CSSProperties}>
         {open ? <aside id="drawer" aria-label="Project sessions"><PanelControls drawerId="drawer" toggle={toggle} /></aside> : <button>Show project</button>}
       </div>
     </div>

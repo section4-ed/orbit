@@ -1,15 +1,15 @@
 import { ToggleGroup } from '@orbit/design-system'
-import { FoldHorizontal, MoveHorizontal, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
+import { PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
 import { SettingsError } from './HousekeepingPicker'
 import type { useOrbit } from '../state/useOrbit'
-import type { Layout, NavLabels, ThreadWidth } from '../views'
+import type { Layout, NavLabels } from '../views'
 import { SettingRow } from './SettingRow'
 
 export type NavigationPreferences = Pick<ReturnType<typeof useOrbit>,
   | 'layout' | 'layoutError' | 'setLayout'
   | 'topLabels' | 'topLabelsError' | 'setTopLabels'
   | 'railLabels' | 'setRailLabels'
-  | 'threadWidth' | 'threadWidthError' | 'setThreadWidth' | 'savingNavigation'
+  | 'savingNavigation'
 >
 
 const LAYOUTS = [
@@ -22,14 +22,9 @@ const NAV_LABELS = [
   { value: 'icons', label: 'Icons', icon: <Shapes /> },
 ] as const
 
-const THREAD_WIDTHS = [
-  { value: 'standard', label: 'Standard', icon: <FoldHorizontal /> },
-  { value: 'wide', label: 'Wide', icon: <MoveHorizontal /> },
-] as const
-
 export function NavigationSettings({
   preferences: { layout, layoutError, setLayout, topLabels, topLabelsError, setTopLabels,
-    railLabels, setRailLabels, threadWidth, threadWidthError, setThreadWidth },
+    railLabels, setRailLabels },
   activeNavOnly = false,
 }: {
   preferences: NavigationPreferences
@@ -71,15 +66,6 @@ export function NavigationSettings({
           </SettingRow>
         </>
       )}
-      <SettingRow label="Session width" hint="Wide uses up to twice the standard width, depending on available space.">
-        <ToggleGroup
-          aria-label="Session width"
-          items={THREAD_WIDTHS}
-          value={threadWidth}
-          onValueChange={(v) => setThreadWidth(v as ThreadWidth)}
-        />
-      </SettingRow>
-      {threadWidthError && <SettingsError error={threadWidthError} />}
     </>
   )
 }

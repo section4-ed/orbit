@@ -7,9 +7,6 @@ export type Layout = 'top' | 'left'
 /** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
 export type NavLabels = 'text' | 'icons'
 
-/** A session's reading column can expand to twice its standard width. */
-export type ThreadWidth = 'standard' | 'wide'
-
 /**
  * What the content area shows: the board, Plan, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
  * is), or one board session's thread.

@@ -1,0 +1,8 @@
+/* Line the box up with the thread's reading column. */
+.measure {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--composer-measure);
+  margin: 0 auto;
+  padding: 0 var(--padding-2xl);
+}

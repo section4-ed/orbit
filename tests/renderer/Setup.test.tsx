@@ -349,7 +349,7 @@ describe('First-run setup', () => {
     expect(navigation.compareDocumentPosition(await colorList()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(within(navigation).getByRole('radio', { name: 'Left' }))
     fireEvent.click(within(navigation).getByRole('radio', { name: 'Icons' }))
-    fireEvent.click(within(navigation).getByRole('radio', { name: 'Wide' }))
+    expect(within(navigation).queryByRole('radiogroup', { name: 'Session width' })).toBeNull()
     fireEvent.click(within(navigation).getByRole('button', { name: /^New sessions:/ }))
     fireEvent.click(within(screen.getByRole('listbox', { name: 'New sessions' })).getByRole('option', { name: 'Run in background' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled())
@@ -367,7 +367,6 @@ describe('First-run setup', () => {
     await board()
     expect(await bridge.settings.get('ui.layout')).toBe('left')
     expect(await bridge.settings.get('ui.railLabels')).toBe('icons')
-    expect(await bridge.settings.get('ui.threadWidth')).toBe('wide')
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
   })
 

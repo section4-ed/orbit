@@ -62,7 +62,7 @@
 }
 
 /* Wrap within the gutter beside the centred composer, rising with a thread's terminal panel. */
-@container (min-width: 1120px) {
+@container (min-width: 1328px) {
   .frame > .message {
     position: absolute;
     bottom: 0;
@@ -76,13 +76,14 @@
     position: absolute;
     right: var(--padding-xl);
     bottom: var(--terminal-panel-height, 0px);
-    max-width: calc(50% - var(--composer-measure) / 2);
+    max-width: min(var(--usage-limit, 100%), 50% - var(--composer-measure) / 2 - var(--rail, 0px));
     padding-inline: 0;
   }
 
   /* At short heights the terminal can push the figures above the footer beside the session icons. */
   :global(main:has([data-panel='closed'])) .corner {
-    right: calc(var(--size-height-standard-xs) + 3 * var(--padding-xs));
+    --rail: calc(var(--size-height-standard-xs) + 2 * var(--padding-xs));
+    right: calc(var(--rail) + var(--padding-xs));
   }
 
   /* Leave the gap between items, but give three-digit percentages the full gutter. */
@@ -92,10 +93,10 @@
 }
 
 /* Keep the ratio and first provider together, with the other pair below them in a smaller gutter. */
-@container (1120px <= width < 1376px) {
+@container (1328px <= width < 1584px) {
   .corner {
     column-gap: var(--padding-sm);
-    max-width: min(180px, 50% - var(--composer-measure) / 2);
+    --usage-limit: 180px;
   }
 }
 

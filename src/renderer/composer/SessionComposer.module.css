@@ -90,8 +90,8 @@
   background-repeat: no-repeat;
 }
 
-/* Fit the curve inside the page padding when the 800px measure fills the pane. */
-@container (width < 820px) {
+/* Fit the curve inside the page padding when the composer fills the pane. */
+@container (width < 1028px) {
   .dock .wrap {
     --curve: calc(var(--padding-2xl) - var(--rim));
   }

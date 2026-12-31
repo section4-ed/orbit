@@ -350,12 +350,12 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: '1 side session' })).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it.each(['ui.sessionSidebar', 'ui.threadWidth'])('renders Home before the session preference %s arrives', async (key) => {
+  it('renders Home before the session sidebar preference arrives', async () => {
     const bridge = homeBridge()
     const delay = deferred()
     const get = bridge.settings.get
     bridge.settings.get = async (name) => {
-      if (name === key) await delay.promise
+      if (name === 'ui.sessionSidebar') await delay.promise
       return get(name)
     }
     await renderHome(bridge)

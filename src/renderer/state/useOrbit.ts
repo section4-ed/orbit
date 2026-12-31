@@ -16,7 +16,7 @@ import { sessionFromKey } from '../../shared/thread'
 import { orbitObjectPlace, settingsSectionOf } from '../../shared/navigate'
 import { initialHistory, visit, destination, moveVisits, replaceVisit } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
-import type { Layout, NavLabels, ThreadWidth, View, VoiceStart } from '../views'
+import type { Layout, NavLabels, View, VoiceStart } from '../views'
 import { createBoardProjection } from '../board/boardProjection'
 import type { VictoryLap } from '../board/useVictoryLap'
 import { visibleReads } from './visibleReads'
@@ -51,10 +51,6 @@ const readRailWidth = async (settings: OrbitBridge['settings']): Promise<number>
   const stored = await settings.get(RAIL_WIDTH_KEY)
   return stored ? clampRailWidth(Number(stored)) : RAIL_DEFAULT
 }
-export const THREAD_WIDTH_KEY = 'ui.threadWidth'
-/** The stored default thread width; anything but 'wide' is the reading measure. */
-const readThreadWidth = async (settings: OrbitBridge['settings']): Promise<ThreadWidth> =>
-  (await settings.get(THREAD_WIDTH_KEY)) === 'wide' ? 'wide' : 'standard'
 const SESSION_SIDEBAR_KEY = 'ui.sessionSidebar'
 /** With no explicit choice, each session follows its existing automatic display rules. */
 const readSessionSidebar = async (settings: OrbitBridge['settings']): Promise<boolean | null> => {
@@ -153,7 +149,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const topLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readTopLabels)
   const railLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readRailLabels)
   const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
-  const threadWidth = useSettingsChoice<ThreadWidth>(bridge.settings, 'standard', readThreadWidth)
   const sessionSidebar = useSettingsChoice<boolean | null>(bridge.settings, null, readSessionSidebar)
   const writeSessionSidebar = useRef(sessionSidebar.write)
   writeSessionSidebar.current = sessionSidebar.write
@@ -722,7 +717,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     // Apply the stored layout and pane preferences before showing the restored view.
     listsReady,
     ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready &&
-      (view.kind !== 'session' || (threadWidth.ready && sessionSidebar.ready)),
+      (view.kind !== 'session' || sessionSidebar.ready),
     /** Main's launch has finished; until then a session's thread is not read. */
     launched,
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
@@ -755,13 +750,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** The left rail's width with its names showing; a failed save puts the stored width back with its error. */
     railWidth: railWidth.value,
     railWidthError: railWidth.error,
-    /** How wide a session's thread opens, until its own toggle says otherwise; a failed save puts the stored one back. */
-    threadWidth: threadWidth.value,
-    threadWidthError: threadWidth.error,
     sessionSidebarOpen: sessionSidebar.value,
     sessionSidebarError: sessionSidebar.error,
     setSessionSidebarOpen,
-    savingNavigation: layout.saving || topLabels.saving || railLabels.saving || threadWidth.saving,
+    savingNavigation: layout.saving || topLabels.saving || railLabels.saving,
     /** What the content area shows. */
     view,
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
@@ -783,7 +775,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     setTopLabels: (next: NavLabels) => topLabels.write(next, [[TOP_LABELS_KEY, next]]),
     setRailLabels: (next: NavLabels) => railLabels.write(next, [[RAIL_LABELS_KEY, next]]),
     setRailWidth: (next: number) => railWidth.write(next, [[RAIL_WIDTH_KEY, String(next)]]),
-    setThreadWidth: (next: ThreadWidth) => threadWidth.write(next, [[THREAD_WIDTH_KEY, next]]),
     /** Opening resolves or rejects to the card, which shows its own error. */
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */

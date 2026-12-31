@@ -862,7 +862,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   onView: viewShift,
                   onOpenShifts: () => void select(SHIFTS),
                 }}
-                wideDefault={orbit.threadWidth === 'wide'}
                 onShow={(ref) => void select(sessionView(ref), null, view.ref)}
                 // New Child Session starts under the card's top session, so it joins this card's panel. A card
                 // whose top keeps one conversation of its own (the dot) takes none: no button, no `/clear`.
@@ -912,7 +911,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </div>
   ), [
     bridge, view, select, viewSession, orbit.intent, orbit.consumeIntent, orbit.openedVisit, orbit.currentVisit,
-    orbit.opened, orbit.threadWidth, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
+    orbit.opened, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
     orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen, terminalTarget, capabilityLanding, shownKey, finishTerminalFocus,
     projection, family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])

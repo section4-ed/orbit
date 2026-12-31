@@ -45,7 +45,7 @@ function Harness({ items, active, visit, flatTail }: { items: ThreadItem[]; acti
     })
     scroller.getBoundingClientRect = () => new DOMRect(0, 0, 500, VIEWPORT)
   }, [])
-  const scroll = useThreadScroll(scrollRef, history, data, visit, !active, false)
+  const scroll = useThreadScroll(scrollRef, history, data, visit, !active)
   const rowRect = (index: number) => () => new DOMRect(0, at(index, history.from) - scrollRef.current!.scrollTop, 500, ROW)
 
   return (

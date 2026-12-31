@@ -34,7 +34,7 @@
 }
 
 /* With no room beside the composer, sit along its top-right edge in the dock padding. */
-@container page (width < 1040px) {
+@container page (width < 1248px) {
   :global(main) > .sky {
     right: var(--padding-2xl);
     bottom: max(anchor(--usage-footer top, 0px), anchor(--prompt-dock top, 0px) - var(--padding-lg));

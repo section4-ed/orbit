@@ -1270,17 +1270,6 @@ describe('ThreadView', () => {
     expect(within(screen.getByRole('list', { name: 'Thread' })).getByText('Also check logout')).toBeInTheDocument()
   })
 
-  it("a session's Wide toggle goes with it to where a held reply moved it", async () => {
-    const from: SessionRef = { type: 'outside', id: 'o-wide' }
-    const to: SessionRef = { type: 'run', id: 'fork-wide' }
-    const { emit, view } = show(thread({ ref: from, held: [{ text: 'x', images: [], shells: [], error: null }] }), from)
-    fireEvent.click(await screen.findByRole('button', { name: 'Wide' }))
-    act(() => emit({ kind: 'thread', key: 'outside:o-wide', movedTo: to }))
-    view.unmount()
-    show(thread({ ref: to }), to)
-    expect(await screen.findByRole('button', { name: 'Wide' })).toHaveAttribute('aria-pressed', 'true')
-  })
-
   it('moves to where a held reply went once it is sent', async () => {
     const { emit, onShow } = show(thread({ ref: OUTSIDE_REF, held: [{ text: 'x', images: [], shells: [], error: null }] }), OUTSIDE_REF)
     await screen.findByRole('region', { name: 'Held reply' })
@@ -4941,7 +4930,6 @@ it('switches the transcript style without a history read, losing draft text or c
     fireEvent.click(fold)
     const box = screen.getByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: 'Keep my draft' } })
-    const width = screen.getByRole('button', { name: 'Wide' }).getAttribute('aria-pressed')
     const reads = fake.sessions.thread.mock.calls.length
     expect(screen.queryByRole('combobox', { name: 'Conversation style' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
@@ -4954,7 +4942,7 @@ it('switches the transcript style without a history read, losing draft text or c
       expect(screen.getByRole('list', { name: 'Thread' })).toBe(list)
       expect(fold).toHaveAttribute('aria-expanded', 'true')
       expect(box).toHaveValue('Keep my draft')
-      expect(screen.getByRole('button', { name: 'Wide' })).toHaveAttribute('aria-pressed', width)
+      expect(screen.queryByRole('button', { name: 'Wide' })).toBeNull()
     }
     expect(fake.sessions.thread.mock.calls).toHaveLength(reads)
   } finally {

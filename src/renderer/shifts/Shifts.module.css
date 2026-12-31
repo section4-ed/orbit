@@ -8,7 +8,7 @@
 }
 
 .measure {
-  composes: measure from '../App.module.css';
+  composes: measure from '../measure.module.css';
 }
 
 /* The head's Night shift line: quiet, a link to Settings > Shifts at the head's right. */

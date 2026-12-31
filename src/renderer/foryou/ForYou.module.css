@@ -556,10 +556,7 @@
 }
 
 .dockMeasure {
-  box-sizing: border-box;
-  max-width: calc(660px + 2 * var(--padding-2xl));
-  padding-inline: var(--padding-2xl);
-  margin-inline: auto;
+  composes: measure from '../measure.module.css';
 }
 .destinations {
   display: flex;

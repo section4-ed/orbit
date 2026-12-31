@@ -81,7 +81,6 @@ const KEYS = {
   'ui.railLabels': win('text'),
   'ui.navLabels': main(),
   'ui.railWidth': win('number'),
-  'ui.threadWidth': win('text'),
   'ui.sessionSidebar': win('on-off'),
   'ui.selected': win('text'),
   'ui.markedUnread': win('json'),

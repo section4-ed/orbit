@@ -9,7 +9,7 @@ export function sessionPaneWidth(initial: number) {
     return this.hasAttribute('data-panel') ? room : 0
   })
   const style = document.createElement('style')
-  style.textContent = '[data-panel] { --composer-measure: 800px }'
+  style.textContent = '[data-panel] { --composer-measure: 1008px }'
   document.head.append(style)
   vi.stubGlobal('ResizeObserver', class {
     constructor(private callback: () => void) {}

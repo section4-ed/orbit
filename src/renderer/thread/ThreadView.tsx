@@ -5,7 +5,7 @@ import { TrackerSessionSettings } from '../settings/TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
-import { ArrowRight, ArrowUpRight, Bookmark, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Bookmark, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { contextualReplyText } from '../../shared/contextualReply'
 import { errorMessage } from '../../shared/errors'
@@ -129,8 +129,6 @@ export interface ThreadViewProps {
    */
   sideCosts?: readonly (SessionCost | undefined)[]
   sideReviews?: readonly { id: string; title: string }[]
-  /** Whether the thread opens wide (Settings' Session width) until this session's own toggle says otherwise. */
-  wideDefault?: boolean
   /** This session's shift; none: no strip, no Add to a shift. */
   shift?: ThreadShift | null
 }
@@ -163,7 +161,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts ? draftFor(drafts, key) : newDraft(), [drafts, key])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
@@ -174,11 +172,9 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
   const moveTo = (next: SessionRef, sent?: string) => {
     voiceFollow(next, sent)
     // The session goes on under its new ref, and so does its draft: what was typed for it, or a reply still going out,
-    // whose clear then lands in the box the view moves to. So does its width, when it was toggled.
+    // whose clear then lands in the box the view moves to.
     moveBookmarks(key, next)
     if (drafts) moveDraft(drafts, key, sessionKey(next))
-    const toggled = wideSessions.get(key)
-    if (toggled !== undefined) wideSessions.set(sessionKey(next), toggled)
     onShow(next)
   }
 
@@ -236,10 +232,8 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
   const copilot = data?.provider === 'copilot'
   const copilotSignIn = copilot && !!(failure?.includes('copilot login') || data.held[0]?.error?.includes('copilot login'))
 
-  // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
-  const wide = wideSessions.get(key) ?? wideDefault
   const { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, placeNavigation, isReaderScroll, startReply } =
-    useThreadScroll(scrollRef, history, data, visit, covered, wide)
+    useThreadScroll(scrollRef, history, data, visit, covered)
   const noteSeen = () => {
     if (!onScreen || !atBottom.current || !last || lastSeen()) return
     seen.current = { item: last.id, size: lastSize }
@@ -337,10 +331,6 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
     if (terminalReady) terminalButton.current?.focus()
     onTerminalFocus(terminalReady ? 'focused' : data ? 'no-folder' : 'error')
   }, [onTerminalFocus, covered, data, searchReady, terminalReady])
-  const setWide = (next: boolean) => {
-    wideSessions.set(key, next)
-    redraw()
-  }
   // Relative paths in the thread (images, file links) are where the session works now: a worktree it moved into.
   const pathsFolder = data?.workFolder ?? data?.folder ?? null
   // Starts as Fresh; `/clear` in the composer opens it too.
@@ -583,7 +573,7 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
   }, [focusDraft, covered, data, child, onSearchMessageHandled])
   const view = (
     // The viewer steps through every mounted image on the page: the thread's, and those in the cards waiting on Chad.
-    <div className={styles.view} data-image-scope="" data-wide={wide || undefined} data-no-prompt={!showPrompt || undefined}>
+    <div className={styles.view} data-image-scope="" data-no-prompt={!showPrompt || undefined}>
       <div className={styles.bar}>
         <div className={styles.measure}>
           <div className={styles.topRow}>
@@ -617,18 +607,6 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
                 tabIndex={terminalReady ? undefined : -1}
                 aria-hidden={terminalReady ? undefined : true}
                 onClick={() => setTerminalOpen(!terminalOpen)}
-              />
-            </HoverTooltip>
-            <HoverTooltip content={wide ? 'Standard width' : 'Wide'} focusable={false}>
-              <Button
-                hierarchy="ghost"
-                size="xs"
-                iconOnly
-                startIcon={<MoveHorizontal />}
-                aria-label="Wide"
-                data-view-toggle=""
-                aria-pressed={wide}
-                onClick={() => setWide(!wide)}
               />
             </HoverTooltip>
             {card && (
@@ -941,8 +919,6 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
 
 /** The sessions whose terminal panel is open in this window, so it stays open across leaving and coming back. */
 const openTerminals = new Set<string>()
-/** The sessions toggled wide or not in this window, each kept as left; the others follow Settings' Session width. */
-const wideSessions = new Map<string, boolean>()
 
 /**
  * Title, where it runs, what it is doing, and the ways out: the app it lives in and the terminal command. A renamable

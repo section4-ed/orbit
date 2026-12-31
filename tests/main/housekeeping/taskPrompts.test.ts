@@ -22,9 +22,13 @@ it('keeps parent request classification tool-free, strict and private on failure
 it('limits launch interpretation to tool-free typed selections', () => {
   expect(usesConnectors('launch_scope')).toBe(false)
   const one = {source: null, project: 'Field Notes', model: null, effort: null}
-  expect(validate('launch_scope', {action: 'parent', projects: [one]})).toBe(true)
-  expect(validate('launch_scope', {action: 'worker', projects: [{...one, approved: true}]})).toBe(false)
-  expect(validate('launch_scope', {action: 'parent', projects: Array(17).fill(one)})).toBe(false)
+  const scope = {intents: ['parent'], projects: [one]}
+  expect(validate('launch_scope', scope)).toBe(true)
+  expect(validate('launch_scope', {...scope, intents: ['worker', 'defer_launch', 'cancel_launch', 'report_only']})).toBe(true)
+  for (const intents of ['parent', [], ['approve'], Array(33).fill('report_only')])
+    expect(validate('launch_scope', {...scope, intents})).toBe(false)
+  expect(validate('launch_scope', {...scope, projects: [{...one, approved: true}]})).toBe(false)
+  expect(validate('launch_scope', {...scope, projects: Array(17).fill(one)})).toBe(false)
   expect(() => parseOutput('launch_scope', 'private input')).toThrow(/omitted/)
 })
 

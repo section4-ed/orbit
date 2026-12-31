@@ -80,11 +80,19 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('housekeeper (live)', () => {
 
     it(`${backend} interprets two independent launches from composer text alone`, async () => {
       const message = 'Those are two different bugs. Start separate sessions in Sample to fix them.'
-      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({
-        message, amendments: ['Please return both links when ready.'],
-      }))
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify([
+        message, 'Please return both links when ready.',
+      ]))
       const choice = expect.objectContaining({project: 'Sample', model: null, effort: null})
-      expect(value).toEqual({action: 'parent', projects: [choice, choice]})
+      expect(value).toEqual({intents: ['parent', 'report_only'], projects: [choice, choice]})
+    })
+
+    it(`${backend} interprets two independent launches with a hold followed by a status request`, async () => {
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify([
+        'Start two separate sessions in Sample to fix the bugs.',
+        'Do not launch until I confirm.', 'What is the status?',
+      ]))
+      expect(value).toMatchObject({intents: ['parent', 'defer_launch', 'report_only']})
     })
 
     it(`${backend} titles an instruction in under 60 characters`, async () => {

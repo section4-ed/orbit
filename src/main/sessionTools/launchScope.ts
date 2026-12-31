@@ -9,7 +9,8 @@ import type { TurnWaits } from './waits'
 
 interface Selection { source: string | null; project: string | null; model: string | null; effort: string | null }
 type Interpretation = { action: 'parent' | 'worker' | 'reject'; projects: Selection[] }
-const scopes = new WeakMap<AbortSignal, { input: string; hk: object; result: Promise<Interpretation> }>()
+type Judgment = { intents: string[]; projects: Selection[] }
+const scopes = new WeakMap<AbortSignal, { input: string; hk: object; result: Promise<Judgment> }>()
 
 export function batchWords(deps: SessionsDeps, caller: Run, retrySeq?: number): UserWords | undefined {
   const current = currentComposerRequest(deps.db, caller, 'batch')
@@ -50,13 +51,14 @@ function completeDestination(text: string, value: string) {
 }
 
 // Never send the proposed prompts or destinations to the authority check.
-export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, caller: Run, words: UserWords, signal?: AbortSignal) {
+export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, caller: Run, words: UserWords, signal?: AbortSignal): Promise<Interpretation> {
   const jobs = deps.handoffJobs
   const hk = jobs?.housekeeper()
   const text = ownWords(words.texts[0]!).trim()
   const amendments = (words.amendments ?? []).map(value => ownWords(value).trim())
-  const input = JSON.stringify({ message: text, amendments })
-  if (!jobs || !hk || !text || input.length > 4096 || [text, ...amendments].some(value => !value ||
+  const messages = [text, ...amendments]
+  const input = JSON.stringify(messages)
+  if (!jobs || !hk || input.length > 4096 || messages.some(value => !value ||
     maskCredentials(value) !== value || /-----BEGIN .*PRIVATE KEY-----/u.test(value)))
     throw new Error('Cannot verify launch scope with current housekeeping settings.')
   const turn = waits.parentCheck(caller.id, words.turnSeq)
@@ -72,18 +74,28 @@ export async function interpretScope(deps: SessionsDeps, waits: TurnWaits, calle
   let pending = scopes.get(turn)
   if (pending?.input !== input || pending.hk !== hk) {
     const stop = AbortSignal.any([turn, AbortSignal.timeout(30_000)])
-    const result = unlessAborted(jobs.limited(async () => (await hk.run<Interpretation>('launch_scope', check(), check, stop)).value), stop)
+    const result = unlessAborted(jobs.limited(async () => {
+      const { value } = await hk.run<Judgment>('launch_scope', check(), check, stop)
+      // An incomplete answer is a failed check, not a cancellation of saved retries.
+      if (value.intents.length !== messages.length) throw new Error('Launch message count could not be verified.')
+      return value
+    }), stop)
     pending = { input, hk, result }
     scopes.set(turn, pending)
     void result.catch(() => { if (scopes.get(turn)?.result === result) scopes.delete(turn) })
   }
   const value = await (signal ? unlessAborted(pending.result, signal) : pending.result)
   check()
+  // A later status request cannot undo an earlier cancellation or expand the original grant.
+  const [action, ...effects] = value.intents
+  if ((action !== 'parent' && action !== 'worker') ||
+      !effects.every(effect => effect === 'report_only' || effect === 'retry_same' || effect === 'comment_only'))
+    return { action: 'reject', projects: [] }
   if (!Array.isArray(value.projects) || value.projects.some(selection => !selection ||
     [selection.source, selection.project, selection.model, selection.effort].some(span => span !== null &&
       (typeof span !== 'string' || !span.trim() || !text.includes(span))))) throw new Error('Unverified launch destination.')
   if (value.projects.some(({project}) => project && !completeDestination(text, project))) throw new Error('Incomplete launch destination.')
-  return value
+  return { action, projects: value.projects }
 }
 
 const normalize = (s: string) => s.trim().normalize('NFC').toLowerCase().replace(/\s+/g, ' ')

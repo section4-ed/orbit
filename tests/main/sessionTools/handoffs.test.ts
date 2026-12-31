@@ -1706,13 +1706,17 @@ describe('automatic model delegation', () => {
       { source: 'wrong folder', prompt: 'Fix the wrong folder' }]
 
     const selection = (project: string, source: string | null = null) => ({ source, project, model: null, effort: null })
+    function launchScope(effects: string[] = []) {
+      return { value: { intents: ['parent', ...effects], projects: [selection('Example'), selection('Example')] } }
+    }
+
     async function batchSource() {
       const target = join(root, 'example')
       mkdirSync(target)
       await session({ folder: target })
       const caller = await composerSession('There is a missing checkout and a wrong folder.')
       await say(caller, 'Those are two different bugs. Start separate sessions in Example to fix them.')
-      const run = classifier().mockResolvedValue({ value: { action: 'parent', projects: [selection('Example'), selection('Example')] } })
+      const run = classifier().mockResolvedValue(launchScope())
       return { caller, run, target: realpathSync(target) }
     }
 
@@ -1752,10 +1756,10 @@ describe('automatic model delegation', () => {
 
     it('rechecks a link request arriving while the original interpretation is pending', async () => {
       const {caller, run} = await batchSource()
-      run.mockImplementationOnce(async () => {
+      run.mockResolvedValue(launchScope(['report_only'])).mockImplementationOnce(async () => {
         const text = 'Can you return the links together?'
         await sup.continueRun(caller.id, {text, composerRequest:text, images:[]})
-        return {value: {action:'reject', projects:[]}}
+        return {value: {intents: ['other'], projects: []}}
       })
       const result = JSON.parse(await tools.start(caller.id, {tasks}, undefined, 'parent'))
       expect(result.items.map((item: {link:string}) => item.link)).toEqual([expect.any(String),expect.any(String)])
@@ -1764,25 +1768,42 @@ describe('automatic model delegation', () => {
 
     it('interprets ordinary steers once and refuses a cancelled request', async () => {
       const {caller, run} = await batchSource()
+      run.mockResolvedValue(launchScope(['report_only']))
       const message = 'Can you send both links when ready?'
       await sup.continueRun(caller.id, {text:message, composerRequest:message, images:[]})
       const start = () => tools.start(caller.id, {tasks}, undefined, 'parent')
       const before = adapters.claude.sessionsCreated
       expect(JSON.parse(await start()).items.every((item: {link: string}) => item.link)).toBe(true)
-      expect(JSON.parse(run.mock.calls[0]![1]).amendments).toEqual([message])
+      expect(JSON.parse(run.mock.calls[0]![1]).slice(1)).toEqual([message])
       await say(caller, 'Open another two sessions for the same bugs.')
       const cancel = 'I changed my mind. Stop.'
       await sup.continueRun(caller.id, {text:cancel, composerRequest:cancel, images:[]})
-      run.mockResolvedValue({value:{action:'reject',projects:[]}})
+      run.mockResolvedValue(launchScope(['cancel_launch']))
       await expect(start()).rejects.toThrow('could not be verified')
       expect(adapters.claude.sessionsCreated - before).toBe(2)
+    })
+
+    it.each([
+      {effects: ['defer_launch', 'report_only']}, {effects: ['cancel_launch', 'report_only']}, {effects: ['change_launch', 'retry_same']},
+      {effects: ['other', 'comment_only']}, {effects: ['report_only']}, {effects: ['report_only', 'retry_same', 'comment_only']},
+    ])('blocks unsafe or mismatched amendment results $effects before reserving launches', async ({effects}) => {
+      const {caller, run} = await batchSource()
+      const amendments = ['Wait for confirmation.', 'What is the status?']
+      for (const text of amendments) await sup.continueRun(caller.id, {text, composerRequest: text, images: []})
+      const before = adapters.claude.sessionsCreated
+      run.mockResolvedValue(launchScope(effects))
+      await expect(tools.start(caller.id, {tasks}, undefined, 'parent')).rejects.toThrow('could not be verified')
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(run.mock.calls[0]![1]).slice(1)).toEqual(amendments)
+      expect(adapters.claude.sessionsCreated).toBe(before)
+      await expect(tools.launches!(caller.id, {})).rejects.toThrow('unavailable')
     })
 
     it('binds explicit choices and rejects a model supplied only by the tool', async () => {
       const {caller, run} = await batchSource()
       await say(caller, 'Use Astra 6.3 High to start separate sessions in Example for those two bugs.')
       const option = {source:null, project: 'Example', model: 'Astra 6.3', effort: 'High'}
-      run.mockResolvedValue({value: {action: 'parent', projects: [option, option]}})
+      run.mockResolvedValue({value: {intents: ['parent'], projects: [option, option]}})
       const start = (model: string) => tools.start(caller.id, {tasks: tasks.map(task => ({...task,model}))}, undefined, 'parent')
       await expect(start('Sol')).rejects.toThrow('launch_settings_conflict')
       const result = JSON.parse(await start(astraHigh.model))
@@ -1795,7 +1816,7 @@ describe('automatic model delegation', () => {
       mkdirSync(target)
       await session({folder: target})
       const caller = await composerSession('Have someone investigate the export over in Field Notes.')
-      const run = classifier().mockResolvedValue({value: {action:'worker', projects:[selection('Field Notes')]}})
+      const run = classifier().mockResolvedValue({value: {intents: ['worker'], projects:[selection('Field Notes')]}})
       const args = {role:'execute', assignment:'export', prompt:'Check the export'}
       await expect(tools.start(caller.id, {...args, folder})).rejects.toThrow('destination_conflict')
       const [first, second] = await Promise.all([tools.start(caller.id, args), tools.start(caller.id, args)])
@@ -1809,7 +1830,8 @@ describe('automatic model delegation', () => {
     it('keeps a completed sibling and retries only the unresolved launch', async () => {
       const { caller, run } = await batchSource()
       await say(caller, 'Start separate sessions for the wrong folder in Ledger and the missing checkout in Example.')
-      run.mockResolvedValue({ value: { action: 'parent', projects: [selection('Ledger','wrong folder'), selection('Example','missing checkout')] } })
+      const projects = [selection('Ledger', 'wrong folder'), selection('Example', 'missing checkout')]
+      run.mockResolvedValue({ value: { intents: ['parent'], projects } })
       const start = (args: Record<string,unknown>) => tools.start(caller.id, args, undefined, 'parent')
       const {requestId, items} = JSON.parse(await start({tasks}))
       expect(items[0].link).toBeTruthy()
@@ -1819,18 +1841,25 @@ describe('automatic model delegation', () => {
       await session({folder:second})
       const retry = {requestId, retryItems: [items[1].itemId]}
       await say(caller, 'The second repo is available now. Please finish the remaining launch.')
+      const before = adapters.claude.sessionsCreated
+      await expect(start(retry)).rejects.toThrow('Launch message count could not be verified')
+      expect(JSON.parse(await tools.launches!(caller.id, {requestId})).items).toEqual(items)
+      expect(adapters.claude.sessionsCreated).toBe(before)
+      expect(run).toHaveBeenCalledTimes(2)
+      run.mockResolvedValue({ value: { intents: ['parent', 'retry_same'], projects } })
       const result = JSON.parse(await start(retry))
       expect(result.items[0]).toEqual(items[0])
       expect(result.items[1]).toMatchObject({itemId:items[1].itemId, resolvedFolder:realpathSync(second)})
       expect(JSON.parse(await start(retry))).toEqual(result)
-      expect(run).toHaveBeenCalledTimes(2)
+      expect(run).toHaveBeenCalledTimes(3)
+      expect(adapters.claude.sessionsCreated - before).toBe(1)
     })
 
     it('does not grant a shorter path than the quoted destination', async () => {
       const {caller,run} = await batchSource()
       const shorter = join(root, 'example')
       await say(caller, `Start two independent sessions in "${shorter}-archive" for those two bugs.`)
-      run.mockResolvedValue({value:{action:'parent', projects:[selection(shorter),selection(shorter)]}})
+      run.mockResolvedValue({value:{intents: ['parent'], projects:[selection(shorter),selection(shorter)]}})
       await expect(tools.start(caller.id, {tasks}, undefined, 'parent')).rejects.toThrow('Incomplete launch destination')
     })
 
@@ -1844,7 +1873,7 @@ describe('automatic model delegation', () => {
     it('checks a named provider even when the worker uses automatic selection', async () => {
       configure({roles: {'claude-opus-5-5':['lead'], [sol.model]:['execute']}})
       const caller = await composerSession('Have Claude work on this over in Field Notes.')
-      classifier().mockResolvedValue({value:{action:'worker', projects:[{...selection('Field Notes'), model:'Claude'}]}})
+      classifier().mockResolvedValue({value:{intents: ['worker'], projects:[{...selection('Field Notes'), model:'Claude'}]}})
       await expect(tools.start(caller.id, {role:'execute', prompt:'Check it'})).rejects.toThrow('launch_settings_conflict')
     })
 

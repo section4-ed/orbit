@@ -35,7 +35,10 @@ for that model, and folder access follows the scope of the request.
   the child there, Dismiss (or "no") refuses it, and Stop, the turn ending or
   the proposal's time running out withdraw it. A proposal lasts at most 30
   minutes, and a minute less than the call's time limit, so the launch after
-  Start fits in the call. Automatic workers stay in their lead's folder, and
+  Start fits in the call. An eligible automatic worker can use a different project when you
+  directly name the destination, as in “Start a side session in the Field
+  Notes working directory.” Worker limits still apply. Otherwise, workers
+  stay within the lead's folder. In cases
   where no one could approve a proposal (a Shift lead, or a session Orbit did
   not start), the start is refused at once, saying to have the user name the
   project.

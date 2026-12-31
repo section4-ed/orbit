@@ -45,7 +45,7 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
 const PARENT_COMMENT = /^(?:and )?(?:you (?:should(?:n['’]t| not)|don['’]t) need (?:my )?(?:approval|permission)(?: (?:if|when|since|because) i (?:already )?(?:told|asked) you to(?: do (?:it|that))?)?|(?:please )?(?:send|show|return) (?:me )?(?:the|its) (?:session )?link)[.!]?$/iu
 
 /** Only a composer message that began the current turn can authorize a start. */
-export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac') {
+export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' | 'worker' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
   const query = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
       CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
@@ -71,7 +71,7 @@ export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' 
     if (event.type !== 'turn.started') return
     start = event
   }
-  const text = message?.request ?? (scope === 'parent' ? message?.homeText : null)
+  const text = message?.request ?? (scope !== 'mac' ? message?.homeText : null)
   if (start && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
     return { seq: message.seq, turnSeq: start.seq, text, fromHome: message.homeText !== null, homeCopilotGrant: message.homeCopilotGrant }
   }
@@ -178,7 +178,7 @@ export function userWords(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 
 }
 
 /** Whether the user named exactly this provider's model, by any of its names (modelNames.ts). */
-export function userNamedModel(words: UserWords, choice: Pick<AgentChoice, 'provider' | 'model'>): boolean {
+export function userNamedModel(words: Pick<UserWords, 'mentions'>, choice: Pick<AgentChoice, 'provider' | 'model'>): boolean {
   const key = modelKey(choice.model, choice.provider)
   return words.mentions.some((mentions) => mentions.some(({ provider, model }) => provider === choice.provider && model && modelKey(model.id, provider) === key))
 }
@@ -357,7 +357,7 @@ async function classifyParentRequest(
   }
 }
 
-function matchesParentProject(db: DatabaseSync, project: string, folder: string, given: string | undefined, home: string) {
+function matchesRequestedProject(db: DatabaseSync, project: string, folder: string, given: string | undefined, home: string) {
   if (/^[~/]/.test(project)) return matchesProjectPath(project, folder, home)
   // Reuse the tool's unique name lookup. For an absolute path, check the user's name independently.
   if (given && !/^[~/]/.test(given)) return projectKey(project) === projectKey(given)
@@ -366,6 +366,25 @@ function matchesParentProject(db: DatabaseSync, project: string, folder: string,
   } catch {
     return false
   }
+}
+
+// Automatic delegation chooses a model, never an outside project. Require the whole
+// destination in the live instruction. A mention in the task or a prior turn is insufficient.
+function workerDestination(sent: string, choice: AgentChoice) {
+  const text = ownWords(sent).trim()
+  if (WITHDRAWN_OR_DEFERRED.test(text) || awaitsApproval(text) ||
+      /\b(?:instead|or|except|but|ask me|check with me|confirm|actually|only|before)\b/iu.test(text)) return
+  const instruction = text.replace(WRONG_FOLDER, '').replace(REQUEST_PREFIX, '').replace(/[.!?]$/u, '')
+  const launch = /^(?:start|launch|open|run|create) (?:an? |the )?(?:([\w.-]+) )?(?:side )?(?:session|worker|child) (?:in|from) (.+)$/iu.exec(instruction)
+  const destination = launch?.[2] ?? CONTEXT_HANDOFF.exec(instruction)?.[1]
+  if (!destination) return
+  const modifier = launch?.[1]
+  if (modifier && !/^(?:new|separate|side|automatic|delegated)$/iu.test(modifier)) {
+    const mentions = modelMentions(modifier)
+    if (mentions.length !== 1 || !userNamedModel({ mentions: [mentions] }, choice)) return
+  }
+  const named = WORKING_DIRECTORY.exec(destination) ?? /^the (.+) (?:project(?: root)?|repo|folder)$/iu.exec(destination)
+  return (named?.[1] ?? destination).replace(/^["“'‘\x60]|["”'’\x60]$/gu, '')
 }
 
 /** A parent handoff or a side session outside the caller's fence. Pin the project through dispatch.
@@ -386,13 +405,21 @@ export async function directedStart(
   const { folder, given, home, topLevel } = start
   start.checkAccess?.()
   const kind = topLevel ? 'parent' : 'side'
-  if (start.worker) throw new Error(`Automatic workers work only in this session's folder (${parent.folder}) or inside it: do this part yourself.`)
+  const scope = topLevel ? 'parent' : start.worker ? 'worker' : 'mac'
   if (topLevel && (!words || inShift(db, parent.id))) {
     throw new Error('Ask the user to request a new parent session in this session’s Orbit composer outside a Shift.')
   }
   // An independent session may stay in the caller's own Scratch workspace, never another one.
   if (isInside(realOrSelf(orbitHome()), folder) && !(topLevel && start.sameFolder && isScratchWorkspace(folder))) {
     throw new Error(`${folder} is Orbit's own data, so a ${kind} session cannot work from it.`)
+  }
+  if (start.worker) {
+    const current = currentComposerRequest(db, parent, 'worker')
+    const project = current && workerDestination(current.text, choice)
+    if (!current || !project || !matchesRequestedProject(db, project, folder, undefined, home)) {
+      throw new Error('Automatic workers need a direct request naming the outside project. Keep this work in the current folder.')
+    }
+    words = { seq: current.seq, turnSeq: current.turnSeq, texts: [current.text], mentions: [] }
   }
   const identity = projectIdentity(folder)
   if (!identity) throw new Error(`${folder} cannot be read as a project folder.`)
@@ -409,15 +436,16 @@ export async function directedStart(
   }
   const requested = async (): Promise<ProjectGrant | undefined> => {
     if (!words) return
+    if (start.worker) return grant
     if (!topLevel) return userNamedProject(db, words, folder, given, home) ? grant : undefined
     const text = words.texts[0]!
     const request = parentRequest(text, start.prompt)
     const effort = request?.effort ?? choiceForModel(choice.model, parent.fast, parent, choice.provider).effort
     if (choice.effort !== effort) return
     if (request?.model) {
-      if (!userNamedModel({ ...words, mentions: [modelMentions(request.model)] }, choice)) return
+      if (!userNamedModel({ mentions: [modelMentions(request.model)] }, choice)) return
     } else if (choice.provider !== parent.provider || modelKey(choice.model, choice.provider) !== modelKey(parent.model, parent.provider)) return
-    if (request?.project) return matchesParentProject(db, request.project, folder, given, home) ? grant : undefined
+    if (request?.project) return matchesRequestedProject(db, request.project, folder, given, home) ? grant : undefined
     const checkDestination = !request?.model && !request?.effort &&
       /\b(?:project|folder|repo)\b/iu.test(text) && start.handoffJobs?.housekeeper()
     if (words.retryProject && !request) return
@@ -427,7 +455,7 @@ export async function directedStart(
         text, checkLive, start.lifetimeMs, signal)
       if (!intent) return
       // A project name may have become ambiguous while the model was running.
-      if (intent.project) return matchesParentProject(db, intent.project, folder, undefined, home) ? grant : undefined
+      if (intent.project) return matchesRequestedProject(db, intent.project, folder, undefined, home) ? grant : undefined
     }
     if (start.sameFolder) return grant
     if (words.retryProject) return
@@ -440,7 +468,7 @@ export async function directedStart(
   }
   const sameRequest = (live: Run) => {
     start.checkAccess?.()
-    const current = currentComposerRequest(db, live, topLevel ? 'parent' : 'mac')
+    const current = currentComposerRequest(db, live, scope)
     if (!words || current?.turnSeq !== words.turnSeq || current.seq !== (words.retrySeq ?? words.seq)) throw new Error(`The user request changed before the ${kind} session started.`)
   }
   const checkLive = () => {

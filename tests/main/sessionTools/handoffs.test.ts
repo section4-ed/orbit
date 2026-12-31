@@ -2391,6 +2391,75 @@ describe('automatic model delegation', () => {
     await expect(tools.send(lead.id, repair)).rejects.toThrow('from this request')
   })
 
+  it.each(['Mac', 'iPhone'] as const)('runs an eligible worker in the project named on %s and retains worker limits', async device => {
+    configure({ limits: { total: 2, concurrent: 1, followUps: 1 } })
+    const target = join(root, 'field-notes')
+    mkdirSync(target)
+    await session({ folder: target })
+    const caller = await session()
+    const request = device === 'Mac' ? 'Please open a side session in the Field Notes working directory.'
+      : 'Start a Sol side session in the Field Notes project root.'
+    await askForParent(caller, request, device)
+    const args = { ...sol, folder: target }
+    await expect(tools.start(caller.id, args)).resolves.toContain(realpathSync(target))
+    const worker = newestRun()
+    expect(worker).toMatchObject({ model: sol.model, folder: realpathSync(target), permissionProfile: caller.permissionProfile })
+    expect(db.prepare('SELECT run_id FROM delegation_workers').all()).toEqual([{ run_id: worker.id }])
+    expect(startProposals(db, caller.id)).toEqual([])
+    await expect(tools.start(worker.id, sol)).rejects.toThrow('delegated worker')
+    finish(worker, 'Checked')
+    await expect(tools.start(caller.id, args)).rejects.toThrow('already started a child')
+    const follow = { session: linkOf(worker), prompt: 'Check once more' }
+    await expect(tools.send(caller.id, follow)).resolves.toContain('Sent to')
+    finish(worker, 'Verified')
+    await expect(tools.send(caller.id, follow)).rejects.toThrow('follow-up')
+    expect(adapters.codex.sessionsCreated).toBe(1)
+  })
+
+  it('requires an explicit, unique live destination for an automatic worker', async () => {
+    configure()
+    const target = join(root, 'field-notes')
+    mkdirSync(target)
+    await session({ folder: target })
+    const caller = await composerSession('Look into Field Notes.')
+    const start = () => tools.start(caller.id, { ...sol, folder: target })
+    await expect(start()).rejects.toThrow('direct request')
+    const launch = 'Start a worker in the Field Notes project.'
+    for (const instruction of ['Do not ' + launch, '> ' + launch, launch + ' Wait for permission.',
+      launch.replace('Notes', 'Notes Archive'), 'Start a worker in the Field Notes project or the editor.']) {
+      await say(caller, instruction)
+      await expect(start()).rejects.toThrow('direct request')
+    }
+    await say(caller, launch)
+    await say(caller, 'Thanks.')
+    await expect(start()).rejects.toThrow('direct request')
+    const other = join(root, 'another', 'field-notes')
+    mkdirSync(other, { recursive: true })
+    await session({ folder: other })
+    await say(caller, launch)
+    await expect(start()).rejects.toThrow('direct request')
+    expect(adapters.codex.sessionsCreated).toBe(0)
+    expect(startProposals(db, caller.id)).toEqual([])
+    await say(caller, 'Launch a worker in ' + target)
+    await expect(start()).resolves.toContain(realpathSync(target))
+  })
+
+  it('retains policy and live directory checks during a directed automatic launch', async () => {
+    configure({ crossProvider: false })
+    const target = join(root, 'other')
+    mkdirSync(target)
+    const caller = await composerSession('Launch a worker in ' + target)
+    const start = () => tools.start(caller.id, { ...sol, folder: target })
+    await expect(start()).rejects.toThrow('not enabled')
+    configure()
+    adapters.codex.checkModel = async () => {
+      renameSync(target, target + '-saved')
+      mkdirSync(target)
+    }
+    await expect(start()).rejects.toThrow('project folder changed')
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
   it('keeps Balanced work with the lead and allows parallel help without a mandatory review session', async () => {
     configure({ roles: { 'gpt-6.2-astra': ['lead'], [sol.model]: ['execute', 'review'] } })
     const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra' })

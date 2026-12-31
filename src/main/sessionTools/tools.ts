@@ -785,7 +785,7 @@ async function sendToSession(
       }
       const worker = !handoff && isDelegatedWorker(deps.db, current.id)
       let access: ReturnType<typeof check> = null
-      if (!project && !handoff) {
+      if ((!project || worker) && !handoff) {
         try {
           access = check(current)
         } catch (error) {
@@ -795,7 +795,7 @@ async function sendToSession(
           if (!words || !userNamedModel(words, current)) throw error
         }
       }
-      const guardedWorker = !!access || (!project && worker)
+      const guardedWorker = !!access || worker
       const checkHandoff = handoff && ((dispatch = false) => {
         signal?.throwIfAborted()
         if (waits.handoff(runId, handoff.turn)) throw new Error('Already sent this handoff.')

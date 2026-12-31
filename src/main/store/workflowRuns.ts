@@ -10,6 +10,11 @@ import { liveJobs, RUN_SESSION_JOIN } from './external'
 import { USER_EVENTS, USER_MESSAGE } from './runs'
 import { groupBy, iso, stmt } from './sqlite'
 
+export const WORKFLOW_WAITING = `(r.waits_on_you_at IS NOT NULL
+        OR EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open')
+        OR EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'run' AND o.key = r.id)
+        OR EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id = r.id))`
+
 type WorkflowInput = { agents: WorkflowAgent[]; folderId: string; createdAt: number; subscriptions: string[] }
 
 type Step = Omit<ManagedAttempt, 'sessionLink'> & {
@@ -60,10 +65,7 @@ export function workflowRuns(db: DatabaseSync, { agents, folderId, createdAt, su
     SELECT c.root, a.id, a.at, a.trigger, a.outcome, a.after_seq AS afterSeq,
       a.message_seq IS NOT NULL AS unsettled, count(*) OVER (PARTITION BY a.id) > 1 AS ambiguous,
       d.state AS delivery, r.id AS runId, r.provider, r.native_ref AS nativeRef, r.status,
-      (r.waits_on_you_at IS NOT NULL
-        OR EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open')
-        OR EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'run' AND o.key = r.id)
-        OR EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id = r.id)) AS waiting,
+      ${WORKFLOW_WAITING} AS waiting,
       (r.id IS NULL OR r.error IS NOT NULL OR r.stopping_at IS NOT NULL OR r.stop_shortfall IS NOT NULL
         OR (es.id IS NOT NULL AND es.driven_at IS NULL)) AS unavailable,
       es.background_job_list AS jobs, es.record_activity_at AS jobActivity
@@ -116,21 +118,23 @@ function stepState(db: DatabaseSync, step: Step, now: number): WorkflowRun['stat
   return 'incomplete'
 }
 
+// Steers and imported history do not start a new turn.
+export const nextPrompt = (run: string, after: string) => `SELECT seq FROM ${USER_EVENTS}
+        WHERE run_id = ${run} AND seq > ${after} AND ${USER_MESSAGE}
+          AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL
+        ORDER BY seq LIMIT 1`
+
 // Batch finalAnswerSince's prompt boundary and last-current-final lookup. The matched
 // turn must also have a confirmed end in that window, after the answer. A recovered
 // transcript can set the attempt's outcome without recording a confirmed turn end.
-function confirmedAnswers(db: DatabaseSync, steps: Pick<Step, 'id' | 'runId' | 'afterSeq'>[]): Set<string> {
+export function confirmedAnswers(db: DatabaseSync, steps: Pick<Step, 'id' | 'runId' | 'afterSeq'>[]): Set<string> {
   const rows = stmt(db, `WITH bounds AS MATERIALIZED (
       SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.runId') AS runId,
         json_extract(value, '$.afterSeq') AS afterSeq
       FROM json_each(?)
     ),
     windows AS MATERIALIZED (
-      SELECT b.*, coalesce((
-        SELECT seq FROM ${USER_EVENTS} WHERE run_id = b.runId AND seq > b.afterSeq AND ${USER_MESSAGE}
-          AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL
-        ORDER BY seq LIMIT 1
-      ), 9223372036854775807) AS beforeSeq FROM bounds b
+      SELECT b.*, coalesce((${nextPrompt('b.runId', 'b.afterSeq')}), 9223372036854775807) AS beforeSeq FROM bounds b
     )
     SELECT w.id, json_extract(answer.payload, '$.text') AS text
     FROM windows w

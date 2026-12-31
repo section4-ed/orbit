@@ -31,7 +31,13 @@ export function WorkflowDecisionForm({ workflow, run, api, refresh, compact }: {
     <Text variant="body-emphasis-sm">{!compact && workflow.name + ' · '}{run.decision ?? 'Needs you'}</Text>
     <Text variant="body-xs" tone="secondary">{!compact && new Date(run.at).toLocaleString() + ' · '} {workflow.agents.at(-1)?.name}</Text>
     {run.brief && <Text as="p" variant="body-sm" className={styles.brief}>{run.brief}</Text>}
-    {run.note && <Text variant="body-sm">{run.note}</Text>}
+    {run.decisions?.length ? run.decisions.map(({ at, choice, note }) => (
+      <div key={choice}>
+        <Text variant="body-xs" tone="secondary">{choice} · This Mac · {at === undefined ? 'Time unknown' : new Date(at).toLocaleString()}</Text>
+        {note && <Text variant="body-sm">{note}</Text>}
+      </div>
+    )) : run.note && <Text variant="body-sm">{run.note}</Text>}
+    {run.outcomeAt !== undefined && <Text variant="body-xs" tone="secondary">Recorded on this Mac · {new Date(run.outcomeAt).toLocaleString()}</Text>}
     {run.outcome && <Text variant="body-sm">Trial outcome · {run.outcome}</Text>}
     {!settled && <>
       <Text variant="body-xs" tone="secondary">{trial

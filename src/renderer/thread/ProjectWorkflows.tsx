@@ -44,7 +44,7 @@ export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, pr
             {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : run.state)].join(' · ') : 'No recent runs'}
           </Text>
           {workflow.agents.map((agent, i) => {
-            const step = run?.steps[i]
+            const step = run?.steps.find((item, index) => (item.position ?? index) === i)
             const id = step?.runId
             const status = step?.outcome
             const label = status ? OUTCOME[status] : 'Not started'

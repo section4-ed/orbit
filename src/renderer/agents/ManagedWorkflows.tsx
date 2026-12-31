@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Play, Plus, RefreshCw, 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { innovationWorkflow } from '../../shared/innovationWorkflow'
-import type { Workflow, WorkflowAgent, WorkflowBridge, WorkflowDraft, WorkflowPage, WorkflowRun } from '../../shared/managedWorkflows'
+import type { Workflow, WorkflowAgent, WorkflowBridge, WorkflowDraft, WorkflowPage, WorkflowPolicy, WorkflowRun } from '../../shared/managedWorkflows'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { isProvider } from '../../shared/types'
 import { DialogPortal } from '../DialogPortal'
@@ -19,6 +19,13 @@ import styles from './ManagedWorkflows.module.css'
 
 const MIN_STEPS = 2
 const MAX_STEPS = 8
+const MIN_PARALLEL_STEPS = 4
+const MAX_DAILY_STARTS = 1000
+const START_LABEL: Record<WorkflowPolicy['start'], string> = {
+  any: 'Any successful run',
+  workflow: 'Only this workflow’s Run now',
+  scheduled: 'Only scheduled runs',
+}
 const RUN_STATUS: Record<WorkflowRun['state'], string> = {
   running: 'Running',
   waiting: 'Waiting',
@@ -58,10 +65,15 @@ function useWorkflowPage(api: WorkflowBridge, teamKey: string | undefined) {
   useEffect(() => {
     if (!visible) return
     const teamIds: string[] | undefined = teamKey === undefined ? undefined : JSON.parse(teamKey)
+    let active = true
     const read = latestRead(async () => {
       setLoading(true)
       setError(undefined)
-      return api.list(teamIds)
+      const day = Math.floor(Date.now() / 86_400_000)
+      const page = await api.list(teamIds)
+      if (active && day !== Math.floor(Date.now() / 86_400_000) && page.workflows.some(w => w.policy?.dailyLimit))
+        return api.list(teamIds)
+      return page
     }, page => {
       setResult({ page, teamKey })
       setLoading(false)
@@ -72,6 +84,7 @@ function useWorkflowPage(api: WorkflowBridge, teamKey: string | undefined) {
     request.current = read.refresh
     void read.reread()
     return () => {
+      active = false
       request.current = undefined
       read.dispose()
     }
@@ -85,6 +98,12 @@ function useWorkflowPage(api: WorkflowBridge, teamKey: string | undefined) {
     refresh()
   }, [refresh])
   const page = result?.teamKey === teamKey ? result?.page : undefined
+  useEffect(() => {
+    if (!visible || !page?.workflows.some(workflow => workflow.policy?.dailyLimit)) return
+    const day = 86_400_000
+    const timer = setTimeout(refresh, day - Date.now() % day)
+    return () => clearTimeout(timer)
+  }, [page, refresh, visible])
   return { page, loading, error, refresh, removed }
 }
 
@@ -185,6 +204,8 @@ function WorkflowCard({ workflow, api, onSession, refresh, projectName, expanded
   const id = useId()
   const runs = useMemo(() => [...workflow.runs].sort((a, b) => b.at - a.at), [workflow.runs])
   const latest = runs[0]
+  const { dailyLimit } = workflow.policy ?? {}
+  const spent = dailyLimit !== undefined && workflow.usedToday !== undefined && workflow.usedToday >= dailyLimit
   return <li className={styles.card}>
     <Text as="h3" variant="body-emphasis-md">
       <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={expanded ? id : undefined}
@@ -197,18 +218,21 @@ function WorkflowCard({ workflow, api, onSession, refresh, projectName, expanded
           </Text>
         </span>
         {!workflow.ready ? <Tag color="warning">Run unavailable</Tag>
-          : latest ? <RunStatus run={latest} /> : <Tag color="outline">Ready</Tag>}
+          : latest ? <RunStatus run={latest} />
+          : spent ? <Tag color="warning">Daily limit reached</Tag>
+          : <Tag color="outline">{workflow.policy?.start === 'scheduled' ? 'Scheduled only' : 'Ready'}</Tag>}
       </button>
     </Text>
-    {expanded && <WorkflowDetails id={id} workflow={workflow} runs={runs} api={api} onSession={onSession}
+    {expanded && <WorkflowDetails id={id} workflow={workflow} runs={runs} spent={spent} api={api} onSession={onSession}
       refresh={refresh} onRemoved={onRemoved} restoreFocus={restoreFocus} />}
   </li>
 }
 
-function WorkflowDetails({ id, workflow, runs, api, onSession, refresh, onRemoved, restoreFocus }: {
+function WorkflowDetails({ id, workflow, runs, spent, api, onSession, refresh, onRemoved, restoreFocus }: {
   id: string
   workflow: Workflow
   runs: WorkflowRun[]
+  spent: boolean
   api: WorkflowBridge
   onSession(runId: string): void
   refresh(): void
@@ -221,6 +245,9 @@ function WorkflowDetails({ id, workflow, runs, api, onSession, refresh, onRemove
   type Page = Pick<Workflow, 'runs' | 'moreDecisions'> & { before: string }
   const [pages, setPages] = useState<Page[]>([])
   const [latest, ...earlier] = runs
+  const { policy, usedToday } = workflow
+  const scheduledOnly = policy?.start === 'scheduled'
+  const dailyLimit = policy?.dailyLimit
   const tail = pages.at(-1) ?? workflow
   const cursor = tail.runs.findLast(r => r.decision)?.id
   function load(before: string) {
@@ -248,7 +275,7 @@ function WorkflowDetails({ id, workflow, runs, api, onSession, refresh, onRemove
     <div className={styles.bar}>
       <Text as="span" variant="body-sm" tone="secondary"><b>Folder</b>{' · '}{workflow.folder}</Text>
       <div className={styles.actions}>
-        <Button size="xs" startIcon={<Play />} disabled={!workflow.ready || action.busy}
+        <Button size="xs" startIcon={<Play />} disabled={!workflow.ready || scheduledOnly || spent || action.busy}
           onClick={async () => {
             setRequested(false)
             if (await action.run(() => api.run(workflow.id))) {
@@ -261,6 +288,14 @@ function WorkflowDetails({ id, workflow, runs, api, onSession, refresh, onRemove
     </div>
     {!workflow.ready && <Text variant="body-sm" tone="system-warning">
       Check the participating agents’ approvals and run settings.
+    </Text>}
+    {scheduledOnly && <Text variant="body-sm" tone="secondary">
+      Run now is unavailable for scheduled-only workflows.
+    </Text>}
+    {policy && <WorkflowPolicySummary policy={policy} />}
+    {dailyLimit !== undefined && <Text variant="body-sm" tone={spent ? 'system-warning' : 'secondary'}>
+      {usedToday === undefined ? 'Today’s usage is unavailable.' : `${usedToday} of ${dailyLimit} starts used today (UTC).`}
+      {spent && ' Daily limit reached.'}
     </Text>}
     {action.error && <Text role="alert" variant="body-sm" tone="system-destructive">{action.error}</Text>}
     {requested && <Text role="status" variant="body-sm" tone="secondary">Run requested.</Text>}
@@ -309,20 +344,36 @@ function RunDetails({ workflow, run, api, onSession, refresh }: {
   return <div className={styles.runDetails}>
     {run.state === 'review' && <WorkflowDecisionForm workflow={workflow} run={run} api={api} refresh={refresh} />}
     {run.steps.length ? <ol className={styles.attempts} aria-label="Run steps">{run.steps.map((attempt, index) => {
-      const name = workflow.agents[index]?.name ?? `Step ${index + 1}`
+      const position = attempt.position ?? index
+      const name = workflow.agents[position]?.name ?? `Step ${position + 1}`
       const { runId } = attempt
       const outcomeId = `${stepsId}-${index}`
       const label = <span className={styles.identity}>
         <Text as="span" variant="body-emphasis-sm">{name}</Text>
-        <Text as="span" id={outcomeId} variant="body-xs" tone="secondary">{OUTCOME[attempt.outcome]}</Text>
+        <Text as="span" id={outcomeId} variant="body-xs" tone="secondary">{OUTCOME[attempt.outcome]}
+          {workflow.policy && workflow.agents[position] && ' · ' + providerName(workflow.agents[position].provider)}
+        </Text>
       </span>
-      return <li key={attempt.id} className={styles.attempt}>
+      return <li key={attempt.id} value={position + 1} className={styles.attempt}>
         {runId
           ? <button type="button" className={styles.disclosure} aria-label={`Open session for ${name}`}
             aria-describedby={outcomeId} onClick={() => onSession(runId)}>{label}<ArrowUpRight size={14} aria-hidden /></button>
           : <div className={styles.attemptLabel}>{label}</div>}
       </li>
     })}</ol> : <Text variant="body-sm" tone="secondary">No steps recorded yet.</Text>}
+  </div>
+}
+
+function WorkflowPolicySummary({ policy }: { policy: WorkflowPolicy }) {
+  return <div className={styles.reviewFacts}>
+    <Text variant="body-sm" tone="secondary"><b>First agent’s report</b>{' · '}{START_LABEL[policy.start]}</Text>
+    {policy.parallel && <Text variant="body-sm" tone="secondary">
+      The first agent’s report goes to each middle agent independently. The last agent waits for successful reports
+      from all middle agents in the same workflow run. Use independent tasks that can finish within 24 hours of the first branch report.
+    </Text>}
+    {policy.dailyLimit !== undefined && <Text variant="body-sm" tone="secondary">
+      <b>Daily start limit</b>{` · ${policy.dailyLimit} per UTC day. Only starts of this workflow count toward this limit. Failed starts count too.`}
+    </Text>}
   </div>
 }
 
@@ -397,10 +448,16 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
   const [name, setName] = useState(initialName ?? '')
   const [ids, setIds] = useState(() => prefilledAgents(page.agents, roleNames ?? []))
   const [projectId, setProjectId] = useState('')
+  const [controlsOpen, setControlsOpen] = useState(false)
+  const [parallel, setParallel] = useState(false)
+  const [start, setStart] = useState<WorkflowPolicy['start']>('any')
+  const [limit, setLimit] = useState('')
   const [review, setReview] = useState<{ draft: WorkflowDraft; agents: WorkflowAgent[]; projectName?: string }>()
   const action = useAction()
   const selectId = useId()
   const projectSelectId = useId()
+  const startSelectId = useId()
+  const limitHelpId = useId()
   const title = useRef<HTMLHeadingElement>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const picker = useRef<HTMLSelectElement>(null)
@@ -412,8 +469,10 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
   const sameFolder = agents.every(agent => agent.folder === folder)
   const screenedReceiver = agents.slice(1).some(agent => agent.screened)
   const project = page.projects.find(item => item.id === projectId)
+  const dailyLimit = limit === '' ? undefined : Number(limit)
+  const validLimit = dailyLimit === undefined || (/^\d+$/.test(limit) && dailyLimit >= 1 && dailyLimit <= MAX_DAILY_STARTS)
   const canReview = !!name.trim() && agents.length >= MIN_STEPS && agents.length === ids.length &&
-    sameFolder && !screenedReceiver && (!projectId || !!project)
+    sameFolder && !screenedReceiver && (!projectId || !!project) && validLimit
   const reviewChanged = review && (review.agents.some(agent => {
     const latest = byId.get(agent.id)
     return !latest || latest.revision !== agent.revision || latest.token !== agent.token ||
@@ -432,18 +491,24 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
 
   const remove = (id: string) => {
     setIds(current => current.filter(value => value !== id))
+    if (ids.length <= MIN_PARALLEL_STEPS) setParallel(false)
     // This control also receives focus when the picker is at its limit or has no available agent.
     picker.current?.focus()
   }
 
   const reviewDraft = () => {
     if (!canReview) return
+    const runInParallel = parallel && agents.length >= MIN_PARALLEL_STEPS
+    const policy: WorkflowPolicy | undefined = runInParallel || start !== 'any' || dailyLimit !== undefined
+      ? { parallel: runInParallel, start, ...(dailyLimit === undefined ? {} : { dailyLimit }) }
+      : undefined
     setReview({
       agents,
       projectName: project?.name,
       draft: {
         name: name.trim(),
         ...(project ? { projectId: project.id } : {}),
+        ...(policy ? { policy } : {}),
         agents: agents.map(({ id, revision, token }) => ({ id, revision, token })),
       },
     })
@@ -474,12 +539,16 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
           <ol className={styles.agentOrder} aria-label="Review step order">
             {review.agents.map(agent => <li key={agent.id}><AgentLabel agent={agent} /></li>)}
           </ol>
+          {review.draft.policy && <WorkflowPolicySummary policy={review.draft.policy} />}
           <div className={styles.callout}>
-            <Text variant="body-emphasis-sm" tone="system-warning">Final answers are shared with the next provider</Text>
+            <Text variant="body-emphasis-sm" tone="system-warning">
+              {review.draft.policy ? 'Matching final answers are shared with receiving providers' : 'Final answers are shared with the next provider'}
+            </Text>
             <Text variant="body-sm" tone="primary">
-              All future successful reports from each source agent will share their final answer with the next
-              agent’s provider. This includes scheduled, manual, and unrelated runs. Existing agent schedules stay active.
-              Each agent must allow “Run complete.” on its own final line. Strict formats such as JSON only
+              {review.draft.policy
+                ? 'Saving creates new connections dedicated to this workflow. These connections pass only matching reports.'
+                : 'All future successful reports from each source agent will share their final answer with the next agent’s provider. This includes scheduled, manual, and unrelated runs.'}
+              {' '}Existing agent schedules stay active. Each agent must allow “Run complete.” on its own final line. Strict formats such as JSON only
               prevent handoffs and the final decision.
             </Text>
           </div>
@@ -549,6 +618,32 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
               {page.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
             </select>
           </Field>}
+          <div className={styles.editorSteps}>
+            <details className={styles.controls} open={controlsOpen} onToggle={event => setControlsOpen(event.currentTarget.open)}>
+              <summary>Workflow controls (optional)</summary>
+              <div className={styles.controlFields}>
+                <Field id={startSelectId} label="First agent’s report">
+                  <select id={startSelectId} value={start} className={styles.select}
+                    onChange={event => setStart(event.target.value as WorkflowPolicy['start'])}>
+                    {Object.entries(START_LABEL).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                  </select>
+                </Field>
+                <Field label="Daily start limit (optional)">
+                  <Input inputMode="numeric" value={limit} placeholder="No limit" aria-describedby={limitHelpId}
+                    aria-invalid={!validLimit || undefined} onChange={event => setLimit(event.target.value)} />
+                </Field>
+              </div>
+              <label className={styles.parallel}>
+                <input type="checkbox" checked={parallel} disabled={agents.length < MIN_PARALLEL_STEPS}
+                  onChange={event => setParallel(event.target.checked)} />
+                Run middle agents in parallel{agents.length < MIN_PARALLEL_STEPS && ' (requires 4 agents)'}
+              </label>
+            </details>
+            {(controlsOpen || !validLimit) && <Text id={limitHelpId} variant="body-xs"
+              tone={validLimit ? 'secondary' : 'system-destructive'} role={validLimit ? undefined : 'alert'}>
+              {validLimit ? 'Limit applies only to starts of this workflow per UTC day.' : 'Enter a whole number from 1 to 1,000 or leave the limit blank.'}
+            </Text>}
+          </div>
           <div className={styles.footer}>
             <Dialog.Close asChild><Button>Cancel</Button></Dialog.Close>
             <Button type="submit" hierarchy="primary" disabled={!canReview}>Review workflow</Button>

@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Workflow, WorkflowAgent, WorkflowDecision, WorkflowDraft, WorkflowRun } from '../shared/managedWorkflows'
+import type { Delivery, Subscription } from '../../packages/events'
+import type { ManagedAttempt } from '../shared/managedRuns'
+import { connections, policyRuns, prepareHandoff, recordStep, routeFor, usedToday, validatePolicy, type Handoff } from './store/workflowPolicy'
+import type { Workflow, WorkflowPolicy, WorkflowAgent, WorkflowDecision, WorkflowDraft, WorkflowRun } from '../shared/managedWorkflows'
 import { maskCredentials } from '../shared/contextualReply'
 import { eventBus } from './automation/dispatch'
 import { afterCommit, stmt, transaction } from './store/sqlite'
 import { WORKFLOW_HELD } from './store/runs'
-import { completedWorkflow, workflowRuns } from './store/workflowRuns'
+import { completedWorkflow, confirmedAnswers, workflowRuns } from './store/workflowRuns'
 
 type Definition = {
   id: string
   name: string
   projectId?: string
   folderId: string
+  policy?: WorkflowPolicy
   createdAt: number
   agents: WorkflowAgent[]
   subscriptions: string[]
@@ -24,7 +28,7 @@ type Runtime = {
   connect(source: WorkflowAgent, receiver: WorkflowAgent): void
   disconnect(id: string): void
   preparing: ReadonlyMap<string, string>
-  run(agent: WorkflowAgent, guard: () => void): Promise<void>
+  run(agent: WorkflowAgent, guard: () => void, workflow: string): Promise<void>
   changed(agentIds: string[], runIds: string[]): void
 }
 
@@ -55,9 +59,11 @@ export class ManagedWorkflows {
       return agent
     })
     const bus = eventBus(this.db)
+    const edges = connections(agents.length, d.policy?.parallel)
     for (const [i, sub] of d.subscriptions.entries()) {
+      const { source, target } = edges[i]!
       const edge = bus.subscription(d.folderId, sub)
-      if (edge?.source !== agents[i]!.id || edge.target !== agents[i + 1]!.id || edge.topic !== 'agent.output.ready')
+      if (edge?.source !== agents[source]!.id || edge.target !== agents[target]!.id || edge.topic !== 'agent.output.ready')
         throw new Error('Workflow trigger changed. Review the agent connections.')
     }
     return agents
@@ -68,7 +74,8 @@ export class ManagedWorkflows {
     let agents = d.agents
     try { agents = this.live(d, resolve) } catch { ready = false }
     const history = pending ? { runs: pending } : this.history(d, count)
-    return { id: d.id, projectId: d.projectId, name: d.name, folder: agents[0]!.folder, agents, ready, ...history }
+    return { id: d.id, projectId: d.projectId, name: d.name, folder: agents[0]!.folder, agents, ready, ...history,
+      ...(d.policy && { policy: d.policy, usedToday: usedToday(this.db, d.id, this.now()) }) }
   }
 
   private history(d: Definition, count: number) {
@@ -83,7 +90,8 @@ export class ManagedWorkflows {
     saved.push(...decisions.runs)
     const ids = new Set(saved.map(r => r.id))
     // Only a verified snapshot taken at settlement can request a decision.
-    const recent = workflowRuns(this.db, d, false, this.runtime.preparing).filter(r => !ids.has(r.id))
+    const recent = (d.policy ? policyRuns(this.db, d.id, d.agents, this.runtime.preparing)
+      : workflowRuns(this.db, d, false, this.runtime.preparing)).filter(r => !ids.has(r.id))
     const runs = [...saved, ...recent].sort((a, b) => b.at - a.at)
     // The project drawer only needs the latest run and pending decisions.
     if (count === 1) return { runs: runs.filter((r, i) => !i || (r.state === 'review' && !r.decision)) }
@@ -164,13 +172,18 @@ export class ManagedWorkflows {
       throw new Error('Choose agents in the same project folder.')
     if (stmt(db, 'SELECT 1 FROM managed_workflows WHERE name=?').get(name)) throw new Error('Choose a unique workflow name.')
     const bus = eventBus(db)
-    const d: Definition = { id: randomUUID(), name, projectId, agents, folderId, createdAt: this.now(), subscriptions: [], owned: [] }
+    const policy = validatePolicy(input.policy, agents.length)
+    const edges = connections(agents.length, policy?.parallel)
+    const d: Definition = { id: randomUUID(), name, projectId, agents, policy, folderId, createdAt: this.now(), subscriptions: [], owned: [] }
     transaction(db, () => {
-      for (const [i, receiver] of agents.slice(1).entries()) {
-        const source = agents[i]!
+      for (const link of edges) {
+        const receiver = agents[link.target]!
+        const source = agents[link.source]!
         const edge = () => bus.subscriptions(receiver.id).find(s =>
           s.topic === 'agent.output.ready' && s.target === receiver.id && s.source === source.id)
         const existing = edge()
+        if (existing && (policy || routeFor(db, existing.id)))
+          throw new Error('Workflow rules require dedicated connections. Review existing agent triggers.')
         this.runtime.connect(source, receiver)
         const saved = existing ?? edge()
         if (!saved || saved.scope !== folderId) throw new Error('Could not verify the connection.')
@@ -180,6 +193,10 @@ export class ManagedWorkflows {
       }
       stmt(db, 'INSERT INTO managed_workflows(id,name,project_id,reviewer,definition) VALUES(?,?,?,?,?)')
         .run(d.id, name, projectId ?? null, agents.at(-1)!.id, JSON.stringify(d))
+      if (policy) edges.forEach(({ source, target }, i) => {
+        stmt(db, 'INSERT INTO workflow_edges(sub,workflow_id,source,target) VALUES(?,?,?,?)')
+          .run(d.subscriptions[i]!, d.id, source, target)
+      })
       afterCommit(db, () => this.runtime.changed(agents.map(a => a.id), []))
     })
   }
@@ -187,7 +204,47 @@ export class ManagedWorkflows {
   run(id: string) {
     const d = this.get(id)
     const first = this.live(d)[0]!
-    return this.runtime.run(first, () => { this.live(this.get(id)) })
+    if (d.policy?.start === 'scheduled') throw new Error('This workflow starts only on scheduled runs.')
+    return this.runtime.run(first, () => { this.live(this.get(id)) }, d.id)
+  }
+
+  // Restrict the dispatch snapshot, not just the UI. All edges of a fan-out
+  // share one admission and one budget reservation in the attempt transaction.
+  audience(links: Subscription[], attempt: string, at: number, trigger: ManagedAttempt['trigger'],
+    requested?: string, handoff?: Handoff) {
+    const allowed = new Map<string, boolean>()
+    return links.filter(link => {
+      const edge = routeFor(this.db, link.id)
+      if (!edge) return true
+      if (edge.source !== 0) return edge.id === handoff?.id && edge.source === handoff.position
+      if (allowed.has(edge.id)) return allowed.get(edge.id)
+      const d = this.get(edge.id)
+      const policy = d.policy!
+      let admit = policy.start === 'any' || (policy.start === 'workflow' ? requested === d.id : trigger === 'scheduled')
+      if (admit && policy.dailyLimit && usedToday(this.db, d.id, at) >= policy.dailyLimit) {
+        if (requested === d.id) throw new Error('Workflow daily limit reached.')
+        admit = false
+      }
+      if (admit) {
+        try { this.live(d) } catch (error) {
+          if (requested === d.id) throw error
+          admit = false
+        }
+      }
+      if (admit) recordStep(this.db, { id: d.id, root: attempt, position: 0 }, attempt, at, trigger)
+      allowed.set(d.id, admit)
+      return admit
+    })
+  }
+
+  prepare(delivery: Delivery) {
+    const route = routeFor(this.db, delivery.sub)
+    if (!route) return null
+    return prepareHandoff(this.db, route, delivery, this.now())
+  }
+
+  verify(id: string) {
+    this.live(this.get(id))
   }
 
   remove(id: string) {
@@ -208,9 +265,23 @@ export class ManagedWorkflows {
     return (stmt(this.db, 'SELECT definition FROM managed_workflows WHERE reviewer=?').all(agentId) as Saved[]).map(read)
   }
 
+  private verifiedRun(d: Definition, attempt: string, runId: string) {
+    if (!d.policy) return completedWorkflow(this.db, d, attempt, runId)
+    const [run] = policyRuns(this.db, d.id, d.agents, this.runtime.preparing, attempt)
+    if (!run || run.steps.length !== d.agents.length || run.steps.some(step => step.outcome !== 'completed' || !step.runId))
+      return
+    try { this.live(d) } catch { return }
+    const last = stmt(this.db, `SELECT id, run_id AS runId, after_seq AS afterSeq FROM managed_attempts
+      WHERE id=? AND run_id=? AND trigger='event' AND message_seq IS NULL AND after_seq IS NOT NULL`)
+      .get(attempt, runId) as { id: string; runId: string; afterSeq: number } | undefined
+    if (!last || !confirmedAnswers(this.db, [last]).has(attempt)) return
+    run.state = 'review'
+    return run
+  }
+
   complete(paths: Definition[], attempt: string, runId: string, answer: string) {
     for (const d of paths) {
-      const run = completedWorkflow(this.db, d, attempt, runId)
+      const run = this.verifiedRun(d, attempt, runId)
       if (!run || !answer) continue
       run.brief = maskCredentials(answer).slice(0, 4000)
       // The existing settlement notification includes the reviewer session.
@@ -232,7 +303,11 @@ export class ManagedWorkflows {
     if (run.decision && !trial && !revisit)
       throw new Error('Already decided. Refresh the workflow.')
     if (outcome && !trial) throw new Error('Record a trial decision first.')
-    const next = { ...run, decision, note: outcome ? run.note : note.trim(), outcome: outcome?.trim() }
+    const prior = run.decisions ?? (run.decision ? [{ choice: run.decision, note: run.note ?? '' }] : [])
+    const next = trial ? { ...run, outcome: outcome!.trim(), outcomeAt: this.now() } : {
+      ...run, decision, note: note.trim(),
+      decisions: [...prior, { at: this.now(), choice: decision, note: note.trim() }],
+    }
     stmt(this.db, 'UPDATE workflow_reviews SET decision=?,snapshot=? WHERE workflow_id=? AND root=?')
       .run(decision, JSON.stringify(next), id, root)
     this.runtime.changed([], [row.run_id])

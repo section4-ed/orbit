@@ -3673,6 +3673,9 @@ it('follows one exact workflow through restart, human review and a trial without
   expect(() => restored.decide(workflow.id, run, 'Decline', '')).toThrow()
   restored.decide(workflow.id, run, 'Pursue', '', 'Eight participants', 'Pursue')
   expect(restored.list().workflows[0].runs[0]).toMatchObject({ outcome: 'Eight participants', note: 'Two weeks' })
+  expect(restored.list().workflows[0].runs[0].decisions).toMatchObject([
+    { choice: 'Defer', note: 'Check pricing.' }, { choice: 'Pursue', note: 'Two weeks' },
+  ])
   expect(provider.calls.length).toBe(calls)
   const insert = db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
   for (let i = 1; i <= 20; i++) {
@@ -3758,4 +3761,365 @@ it('delivers five distinct steps in order and queues one decision only after the
       expect(placement(runId)?.column).not.toBe('needs_you')
     }
   }
+})
+
+function workflowRefs(roles: ReturnType<typeof approve>[]) {
+  return roles.map(role => ({ id: role.id, revision: role.revision, token: token(role) }))
+}
+
+function savePolicyWorkflow(name: string, roles: ReturnType<typeof approve>[],
+  policy: import('../../src/shared/managedWorkflows').WorkflowPolicy) {
+  const api = managed.workflows
+  api.save({ name, agents: workflowRefs(roles), policy })
+  const workflow = api.list().workflows.find(item => item.name === name)!
+  expect(workflow).toMatchObject({ policy, ready: true })
+  clock++
+  return workflow.id
+}
+
+async function deliverWorkflowReports() {
+  const bus = eventBus(db, () => clock)
+  managed.wakeEvents()
+  await vi.waitFor(() => {
+    expect(bus.pending()).toEqual([])
+    expect(managed.busy).toBe(false)
+  })
+}
+
+it('joins verified parallel reports once in reverse completion order and within one root attempt', async () => {
+  const roles = ['Source', 'Technical', 'Customer', 'Operations', 'Reviewer'].map(name => approve(false, { ...PLAN, name }))
+  const [source, technical, customer, operations, reviewer] = roles
+  const branches = [technical, customer, operations]
+  const api = managed.workflows
+  const workflow = savePolicyWorkflow('Parallel evidence', roles, { parallel: true, start: 'workflow' })
+  const history = (role: typeof source) => managed.state(role).history
+  const finish = (role: typeof source, report: string) => {
+    clock++
+    completeReport(managed.state(role).runId!, report)
+  }
+  managed.start()
+
+  await api.run(workflow)
+  const sourceId = managed.state(source).runId!
+  clock++
+  provider.emit(sourceId, { type: 'message', role: 'assistant', text: 'First source evidence\nRun complete.', final: true })
+  await deliverWorkflowReports()
+  for (const branch of branches) expect(history(branch)).toEqual([])
+
+  provider.emit(sourceId, { type: 'turn.completed' })
+  await deliverWorkflowReports()
+  expect(provider.callsOf('start')).toHaveLength(1 + branches.length)
+  for (const branch of branches) {
+    expect(history(branch)).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+    const call = provider.callsOf('start').find(item => item.cfg.runId === managed.state(branch).runId)
+    expect(call?.firstMessage).toContain('First source evidence')
+  }
+  finish(technical, 'Stale technical evidence\nRun complete.')
+  finish(customer, 'Incomplete customer evidence')
+  finish(operations, 'Stale operations evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(history(reviewer)).toEqual([])
+
+  clock++
+  await api.run(workflow)
+  finish(source, 'Second source evidence\nRun complete.')
+  await deliverWorkflowReports()
+  for (const branch of branches) {
+    expect(history(branch)).toHaveLength(2)
+    expect(history(branch)[0]).toMatchObject({ trigger: 'event', outcome: 'handed_off' })
+  }
+  finish(operations, 'Current operations evidence\nRun complete.')
+  finish(customer, 'Current customer evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(history(reviewer)).toEqual([])
+
+  finish(technical, 'Current technical evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(history(reviewer)).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const reviewId = managed.state(reviewer).runId!
+  const prompt = provider.callsOf('start').find(call => call.cfg.runId === reviewId)!.firstMessage
+  expect(prompt).toContain('Current technical evidence')
+  expect(prompt).toContain('Current customer evidence')
+  expect(prompt).toContain('Current operations evidence')
+  expect(prompt).not.toMatch(/Stale (technical|operations) evidence|Incomplete customer evidence/)
+  expect(api.pending(reviewId)).toEqual([])
+
+  provider.emit(managed.state(technical).runId!, { type: 'turn.completed' })
+  await deliverWorkflowReports()
+  finish(reviewer, 'Recommend a synthetic trial.\nRun complete.')
+  clock += 10 * 60_000
+  await deliverWorkflowReports()
+  expect(history(reviewer)).toHaveLength(1)
+  expect(provider.callsOf('send').filter(call => call.runId === reviewId)).toEqual([])
+  const rootAttempt = history(source)[0].id
+  expect(api.pending(reviewId)).toMatchObject([{ id: workflow, runs: [{
+    id: rootAttempt, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: roles.map(role => ({ id: history(role)[0].id, outcome: 'completed' })),
+  }] }])
+  api.decide(workflow, rootAttempt, 'Decline', 'Synthetic decision')
+  expect(api.pending(reviewId)).toEqual([])
+  expect(api.list().workflows[0].runs.find(run => run.id === rootAttempt)).toMatchObject({
+    decision: 'Decline', note: 'Synthetic decision',
+  })
+})
+
+it('withdraws a parallel review when a branch approval is revoked between reports', async () => {
+  const roles = ['Source', 'Technical', 'Customer', 'Reviewer'].map(name => approve(false, { ...PLAN, name }))
+  const [source, technical, customer, reviewer] = roles
+  const api = managed.workflows
+  const id = savePolicyWorkflow('Revocable review', roles, { parallel: true, start: 'workflow' })
+  managed.start()
+  await api.run(id)
+  clock++
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  expect(managed.state(technical).history[0]?.outcome).toBe('handed_off')
+  expect(managed.state(customer).history[0]?.outcome).toBe('handed_off')
+
+  clock++
+  completeReport(managed.state(technical).runId!, 'Technical evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toEqual([])
+  const link = eventBus(db).subscriptions(reviewer.id).find(edge =>
+    edge.source === technical.id && edge.target === reviewer.id && edge.topic === 'agent.output.ready')!
+  managed.setEventTrigger(reviewer, token(reviewer), { id: 'subscription:' + link.id, revision: 0 }, false)
+  expect(api.list().workflows[0].ready).toBe(false)
+  const sibling = eventBus(db).subscriptions(reviewer.id).find(edge => edge.source === customer.id)!
+  expect(managed.explain(projectFolder(config.folder), sibling.id).subscription).toBe('ineligible')
+
+  clock++
+  completeReport(managed.state(customer).runId!, 'Customer evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(customer).history[0]?.outcome).toBe('completed')
+  expect(managed.state(reviewer).history).toEqual([])
+})
+
+it.each(['workflow', 'scheduled'] as const)('only starts a %s policy chain from its approved entry point', async start => {
+  const source = approve(true)
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const id = savePolicyWorkflow('Restricted start', [source, reviewer], { parallel: false, start })
+  managed.start()
+
+  await managed.runNow(source, token(source))
+  clock++
+  completeReport(managed.state(source).runId!, 'Direct manual evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(source).history[0]).toMatchObject({ trigger: 'manual', outcome: 'completed' })
+  expect(managed.state(reviewer).history).toEqual([])
+
+  clock = local(18, 9, 15)
+  await managed.tick()
+  expect(managed.state(source).history[0]).toMatchObject({ trigger: 'scheduled', outcome: 'handed_off' })
+  clock++
+  completeReport(managed.state(source).runId!, 'Scheduled evidence\nRun complete.')
+  await deliverWorkflowReports()
+
+  if (start === 'scheduled') {
+    await expect(Promise.resolve().then(() => api.run(id))).rejects.toThrow(/schedul/i)
+    expect(managed.state(source).history).toHaveLength(2)
+  } else {
+    expect(managed.state(reviewer).history).toEqual([])
+    clock++
+    await api.run(id)
+    completeReport(managed.state(source).runId!, 'Workflow evidence\nRun complete.')
+    await deliverWorkflowReports()
+  }
+
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const reviewId = managed.state(reviewer).runId!
+  const prompt = provider.callsOf('start').find(call => call.cfg.runId === reviewId)!.firstMessage
+  expect(prompt).toContain(start === 'scheduled' ? 'Scheduled evidence' : 'Workflow evidence')
+  expect(prompt).not.toContain('Direct manual evidence')
+})
+
+it('keeps a policy workflow daily budget across restart and renews it at UTC midnight', async () => {
+  clock = Date.UTC(2026, 11, 18, 23, 55)
+  const roles = ['Source', 'Technical', 'Customer', 'Reviewer'].map(name => approve(false, { ...PLAN, name }))
+  const [source, technical, customer, reviewer] = roles
+  const id = savePolicyWorkflow('Daily evidence', roles, { parallel: true, start: 'workflow', dailyLimit: 1 })
+  const usage = () => managed.workflows.list().workflows[0].usedToday
+  expect(usage()).toBe(0)
+  managed.start()
+  await managed.runNow(source, token(source))
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  expect(usage()).toBe(0)
+
+  clock++
+  await managed.workflows.run(id)
+  expect(usage()).toBe(1)
+  clock++
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  for (const branch of [technical, customer]) {
+    expect(managed.state(branch).history[0]?.outcome).toBe('handed_off')
+    clock++
+    completeReport(managed.state(branch).runId!)
+  }
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history[0]?.outcome).toBe('handed_off')
+  clock++
+  provider.emit(managed.state(reviewer).runId!, { type: 'run.failed', message: 'Synthetic reviewer failure' })
+  await deliverWorkflowReports()
+  expect(usage()).toBe(1)
+
+  managed.dispose()
+  db.close()
+  openEngine()
+  clock = Date.UTC(2026, 11, 18, 23, 59, 59)
+  expect(usage()).toBe(1)
+  const attempts = managed.state(source).history.map(attempt => attempt.id)
+  await expect(Promise.resolve().then(() => managed.workflows.run(id))).rejects.toThrow(/limit|budget/i)
+  expect(managed.state(source).history.map(attempt => attempt.id)).toEqual(attempts)
+  expect(provider.callsOf('start')).toEqual([])
+  expect(provider.callsOf('send')).toEqual([])
+
+  clock = Date.UTC(2026, 11, 19)
+  expect(usage()).toBe(0)
+  await managed.workflows.run(id)
+  expect(usage()).toBe(1)
+  expect(managed.state(source).history).toHaveLength(attempts.length + 1)
+})
+
+it('keeps managed policy subscriptions exclusive when saving an ordinary workflow', () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const roles = [source, reviewer]
+  const id = savePolicyWorkflow('Governed review', roles, { parallel: false, start: 'workflow' })
+  const api = managed.workflows
+  const subscriptions = () => eventBus(db).subscriptions(reviewer.id)
+  const approved = subscriptions()
+  expect(approved).toHaveLength(1)
+  expect(() => api.save({ name: 'Ordinary review', agents: workflowRefs(roles) })).toThrow()
+  expect(api.list().workflows).toMatchObject([{ id, ready: true }])
+  expect(subscriptions()).toEqual(approved)
+})
+
+it('reopens the database between parallel reports and claims the reviewer once', async () => {
+  const roles = ['Scope', 'First branch', 'Second branch', 'Decision'].map(name => approve(false, { ...PLAN, name }))
+  const [source, first, second, reviewer] = roles
+  const workflow = savePolicyWorkflow('Resumable reports', roles, { parallel: true, start: 'workflow' })
+  managed.start()
+  await managed.workflows.run(workflow)
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  completeReport(managed.state(first).runId!, 'Early evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toHaveLength(0)
+  // Leave the second delivery pending on disk, before the next event drain.
+  completeReport(managed.state(second).runId!, 'Later evidence\nRun complete.')
+  managed.dispose()
+  db.close()
+  openEngine()
+  managed.start()
+  await deliverWorkflowReports()
+  const calls = provider.callsOf('start')
+  expect(calls).toHaveLength(1)
+  expect(calls[0].firstMessage).toContain('Early evidence')
+  expect(calls[0].firstMessage).toContain('Later evidence')
+  completeReport(managed.state(reviewer).runId!)
+  await deliverWorkflowReports()
+  expect(managed.workflows.list().workflows[0].runs[0].state).toBe('review')
+  expect(provider.callsOf('start')).toHaveLength(1)
+})
+
+it('rejects invalid workflow limits and layouts before connecting agents', () => {
+  const roles = [approve(), approve(false, MORNING_BRIEF)]
+  const agents = workflowRefs(roles)
+  for (const dailyLimit of [0, -1, 0.5, 1001, NaN]) {
+    expect(() => managed.workflows.save({ name: 'Rules', agents, policy: { start: 'any', parallel: false, dailyLimit } })).toThrow(/limit/)
+  }
+  expect(() => managed.workflows.save({ name: 'Rules', agents, policy: { start: 'any', parallel: true } })).toThrow(/parallel/)
+  expect(eventBus(db).subscriptions(roles[0].id)).toEqual([])
+})
+
+it('expires joined reports from publication even when the first drain is after a restart', async () => {
+  const roles = ['Scope', 'First branch', 'Second branch', 'Decision'].map(name => approve(false, { ...PLAN, name }))
+  const [source, first, second, reviewer] = roles
+  const workflow = savePolicyWorkflow('Expiring reports', roles, { parallel: true, start: 'workflow' })
+  managed.start()
+  await managed.workflows.run(workflow)
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  const runId = managed.state(first).runId!
+  db.prepare("INSERT INTO session_blockers (id,run_id,blocker,action,ticket) VALUES ('hold',?,'Test','Test','')").run(runId)
+  expect(managed.workflows.list().workflows[0].runs[0].state).toBe('waiting')
+  db.prepare("DELETE FROM session_blockers WHERE id='hold'").run()
+  completeReport(runId)
+  completeReport(managed.state(second).runId!)
+  managed.dispose()
+  db.close()
+  clock += 25 * 60 * 60_000
+  openEngine()
+  managed.start()
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toHaveLength(0)
+  expect(managed.workflows.list().workflows[0].runs[0].state).toBe('failed')
+})
+
+it.each(['question', 'replay'])('only shows the current turn’s workflow blocker after a %s', async kind => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const workflow = savePolicyWorkflow('Current question', [source, reviewer], { parallel: false, start: 'workflow' })
+  await api.run(workflow)
+  const runId = managed.state(source).runId!
+  const state = () => api.list().workflows[0].runs[0].state
+  if (kind === 'question') {
+    completeReport(runId, 'Which sample should I use?')
+    db.prepare('UPDATE runs SET waits_on_you_at=? WHERE id=?').run(clock, runId)
+    expect(state()).toBe('waiting')
+    db.prepare('UPDATE runs SET waits_on_you_at=NULL WHERE id=?').run(runId)
+  } else {
+    provider.emit(runId, { type: 'turn.completed', replayed: true, completedAt: new Date(0).toISOString() })
+    expect(state()).toBe('running')
+  }
+  await supervisor.continueRun(runId, { text: 'Separate reply.', images: [] })
+  db.prepare("INSERT INTO session_blockers (id,run_id,blocker,action,ticket) VALUES ('later',?,'Test','Test','')").run(runId)
+  expect(state()).toBe('incomplete')
+})
+
+it('keeps policy outcomes through eviction and bounds old claims without resetting the daily limit', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const workflow = savePolicyWorkflow('Bounded claims', [source, reviewer], { parallel: false, start: 'workflow', dailyLimit: 12 })
+  await api.run(workflow)
+  const runId = managed.state(source).runId!
+  completeReport(runId, 'No report')
+  for (let i = 0; i < 10; i++) {
+    clock++
+    await managed.runNow(source, token(source))
+    if (i === 0) {
+      db.prepare("INSERT INTO session_blockers (id,run_id,blocker,action,ticket) VALUES ('new',?,'Test','Test','')").run(runId)
+      expect(api.list().workflows[0].runs[0].state).toBe('incomplete')
+      db.prepare("DELETE FROM session_blockers WHERE id='new'").run()
+    }
+    completeReport(runId, 'Independent')
+  }
+  expect(api.list().workflows[0].runs).toMatchObject([{ state: 'incomplete', steps: [{ runId, outcome: 'completed' }] }])
+  for (let i = 0; i < 11; i++) {
+    clock++
+    await api.run(workflow)
+    completeReport(runId, 'No report')
+  }
+  expect(api.list().workflows[0].usedToday).toBe(12)
+  clock += 86_400_000
+  await api.run(workflow)
+  expect(db.prepare('SELECT count(*) AS n FROM workflow_steps WHERE workflow_id=?').get(workflow)?.n).toBe(10)
+  expect(api.list().workflows[0].usedToday).toBe(1)
+})
+
+it('keeps an earlier deferred reason when a legacy review is revisited', () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const id = savePolicyWorkflow('Older review', [source, reviewer], { parallel: false, start: 'workflow' })
+  const previous = { id: 'root', at: clock, steps: [], state: 'review', decision: 'Defer', note: 'Check the constraints' }
+  db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
+    .run(id, previous.id, 'review', previous.decision, JSON.stringify(previous))
+  managed.workflows.decide(id, previous.id, 'Pursue', 'Cleared', undefined, 'Defer')
+  expect(managed.workflows.list().workflows[0].runs[0].decisions).toEqual([
+    { choice: 'Defer', note: previous.note }, { at: clock, choice: 'Pursue', note: 'Cleared' },
+  ])
 })

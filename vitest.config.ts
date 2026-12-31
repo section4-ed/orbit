@@ -63,6 +63,9 @@ const FOLDER_WATCHES = [
   'tests/main/themes.test.ts',
   'tests/main/watchFiles.test.ts',
 ]
+// Large search fixtures build 50,000 postings and compare 20,000 ranked titles.
+// Competing with renderer workers can time out one query while its sort spy is still active.
+const SEARCH_FIXTURES = ['tests/main/outside/sessionSearch.test.ts']
 const EXCLUDE = ['tests/live/**', 'tests/bench/**', 'node_modules/**']
 
 // On a Mac with an endpoint-security agent every start of one that is
@@ -118,12 +121,13 @@ export default defineConfig({
           maxWorkers: 1, isolate: false, env: { ORBIT_SHARED_TEST_FORK: '1' },
         },
       },
-      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...PROCESS_TABLE, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES, ...LARGE_BOARD] } },
+      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 2 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...PROCESS_TABLE, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES, ...LARGE_BOARD, ...SEARCH_FIXTURES] } },
       { extends: true, test: { name: 'processes', include: REAL_PROCESSES, exclude: [...EXCLUDE, ...PROCESS_TABLE], sequence: { groupOrder: 3 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 4 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'registry-watch', include: REGISTRY_WATCH, sequence: { groupOrder: 5 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'process-table', include: PROCESS_TABLE, sequence: { groupOrder: 6 }, maxWorkers: 1, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'large-board', include: LARGE_BOARD, sequence: { groupOrder: 7 } } },
+      { extends: true, test: { name: 'search-fixtures', include: SEARCH_FIXTURES, sequence: { groupOrder: 8 } } },
     ],
   },
 })

@@ -40,11 +40,25 @@ one folder. Optionally link a project to make the workflow visible in its drawer
 provider and model for each handoff. **Save workflow** connects the agents. Existing schedules
 stay in place. **Run now** starts the first agent. Its schedule can also start a run.
 
-Each connection forwards **every** qualifying final report to the next agent’s provider.
+By default each connection forwards **every** qualifying final report to the next agent’s provider.
 This includes reports from other uses of the same agent. For a private chain, use dedicated
 agents. Use **Manage triggers** to inspect or revoke connections. Removing a workflow deletes
 its decisions and any triggers it created that no other workflow uses. It preserves the agents,
 existing schedules and independently configured triggers.
+
+Open **Workflow controls** before saving to restrict starts to **Run now** on this workflow
+or to scheduled checks of the first agent. Leave the start condition unchanged to accept any
+run of the first agent. An optional daily limit counts admitted starts, including failed attempts,
+and resets at 00:00 UTC. When the limit is reached, the workflow stops admitting new runs.
+The limit does not cap spending or stop the agent's own schedule or separate connections.
+
+With four or more agents, choose **Run middle agents in parallel**. The first report goes
+to each middle agent. The last agent starts once all of them have supplied successful reports
+for the same start. Early reports wait up to 24 hours. A missing report leaves the review
+incomplete. Use separate working locations if the branches write files.
+
+These controls require new, dedicated connections. Existing triggers keep their original
+scope. Revoking one required connection prevents further handoffs in that workflow.
 
 Under **Templates**, open **Customer feedback → Product innovation** to draft the five roles.
 Configure and approve each missing agent, then continue to setup and check the matches.
@@ -57,7 +71,8 @@ Orbit tracks the ten most recent starts. Use **Load earlier decisions** for olde
 Blockers and queued replies hold a verified decision until they clear.
 A final reviewer’s verified answer brings its session to **Needs You**. **Pursue** opens a
 trial record where you can save the result. **Defer** lets you revisit the decision in Agents.
-**Decline** records a final decision. These actions stay local and never contact a customer.
+**Decline** records a final decision. The history keeps the local decision times, earlier reasons
+and the time a trial result was recorded. These actions stay local and never contact a customer.
 
 ## Check a run
 

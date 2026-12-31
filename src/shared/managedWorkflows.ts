@@ -11,13 +11,20 @@ export type WorkflowAgent = Revision & {
   scheduled: boolean
   screened: boolean
 }
+export interface WorkflowPolicy {
+  parallel: boolean
+  start: 'any' | 'workflow' | 'scheduled'
+  dailyLimit?: number
+}
 export type WorkflowDecision = 'Pursue' | 'Defer' | 'Decline'
 export interface WorkflowRun {
   id: string
   at: number
-  steps: ManagedAttempt[]
+  steps: (ManagedAttempt & { position?: number })[]
   state: 'running' | 'waiting' | 'failed' | 'incomplete' | 'review'
   decision?: WorkflowDecision
+  decisions?: { at?: number; choice: WorkflowDecision; note: string }[]
+  outcomeAt?: number
   note?: string
   brief?: string
   outcome?: string
@@ -30,6 +37,8 @@ export interface Workflow {
   agents: WorkflowAgent[]
   ready: boolean
   runs: WorkflowRun[]
+  policy?: WorkflowPolicy
+  usedToday?: number
   moreDecisions?: boolean
 }
 export interface WorkflowPage {
@@ -37,7 +46,7 @@ export interface WorkflowPage {
   agents: WorkflowAgent[]
   projects: { id: string; name: string }[]
 }
-export type WorkflowDraft = { name: string; projectId?: string; agents: (Revision & { token: string })[] }
+export type WorkflowDraft = { policy?: WorkflowPolicy; name: string; projectId?: string; agents: (Revision & { token: string })[] }
 export interface WorkflowBridge {
   pending(runId: string): Promise<Workflow[]>
   project(projectId: string): Promise<Workflow[]>

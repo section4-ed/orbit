@@ -5,6 +5,7 @@ import { DelegationPanel } from '../../src/renderer/settings/DelegationSettings'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { everyAgent } from '../../src/shared/agents'
 import { DELEGATION_KEY, delegationRunKey, parseDelegation } from '../../src/shared/delegation'
+import type { OrbitBridge } from '../../src/shared/types'
 import { renderWithAgents } from './renderWithAgents'
 
 const button = (name: string) => screen.findByRole('button', { name })
@@ -12,7 +13,7 @@ const checked = (name: string) => screen.getByRole('checkbox', { name })
 const pick = (name: string) => fireEvent.click(screen.getByRole('menuitemradio', { name }))
 
 describe('Automatic model delegation', () => {
-  it('opens Settings from the composer, edits independent roles and applies the default to the unsent draft', async () => {
+  it('opens Settings from the composer and applies the default to the unsent draft', async () => {
     const bridge = createFixtureBridge({ settings: { 'agent.preferred': 'claude' } })
     render(<App bridge={bridge} />)
     fireEvent.click(await button('Delegation: Off'))
@@ -30,6 +31,21 @@ describe('Automatic model delegation', () => {
     fireEvent.click(balanced)
     expect(balanced).toBeChecked()
     expect(balanced).toHaveAccessibleDescription(/does the main work and can share independent tasks in parallel/)
+    fireEvent.click(await button('Cross-provider delegation: On'))
+    fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(await button('Delegation: Balanced'))
+    expect(screen.getByText('Tasks stay with the selected provider.')).toBeVisible()
+  })
+
+  it('saves independent model roles alongside the strategy, provider scope and worker limits', async () => {
+    // Exercise the full role grid without rerendering the app shell for each preference change.
+    let settings!: OrbitBridge['settings']
+    renderWithAgents(everyAgent('installed'), storage => {
+      settings = storage
+      return <DelegationPanel settings={settings} />
+    })
+    fireEvent.click(await screen.findByRole('radio', { name: 'Balanced' }))
     expect(screen.getByText(/Executors do the work and handle repairs/)).toBeVisible()
     // Read the role grid once instead of computing every checkbox's name for each assertion.
     const boxes = screen.getAllByRole('checkbox')
@@ -54,13 +70,10 @@ describe('Automatic model delegation', () => {
     expect(await button('Follow-ups per worker: 3')).toBeVisible()
     fireEvent.click(await button('Workers at once: 5'))
     fireEvent.click(screen.getByRole('option', { name: '2' }))
-    const saved = parseDelegation(await bridge.settings.get(DELEGATION_KEY))
+    const saved = parseDelegation(await settings.get(DELEGATION_KEY))
     expect(saved).toMatchObject({ strategy: 'balanced', crossProvider: false, limits: { total: 10, concurrent: 2, followUps: 3 } })
     expect(saved.roles['claude-haiku-5-5']).toEqual(['execute'])
     expect(saved.roles['gpt-6.2-sol']).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    fireEvent.click(await button('Delegation: Balanced'))
-    expect(screen.getByText('Tasks stay with the selected provider.')).toBeVisible()
   })
 
   it('queues the explicit composer override with a Night shift task', async () => {

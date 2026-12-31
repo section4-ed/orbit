@@ -15,6 +15,7 @@ const [evidenceRole, investigatorRole, strategistRole, builderRole, reviewerRole
 const scout = agent('scout', 'Scout', { scheduled: true, templateKey: evidenceRole.key })
 const reviewer = agent('reviewer', 'Reviewer', { provider: 'codex', model: 'Example Codex Model', templateKey: reviewerRole.key })
 const writer = agent('writer', 'Writer', { provider: 'gemini', model: 'Example Gemini Model' })
+const analyst = agent('analyst', 'Analyst')
 const other = agent('other', 'Other folder agent', { folder: '/tmp/other-fixture' })
 
 const attempt = (id: string, runId: string | null): ManagedAttempt => ({
@@ -152,6 +153,87 @@ it('enforces the picker bounds and leaves the project optional', async () => {
   })
 })
 
+it('reviews and saves dedicated parallel handoffs with a first-agent condition and a UTC limit', async () => {
+  const agents = [scout, writer, analyst, reviewer]
+  const { api } = setup({ workflows: [], agents })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} initialName="Parallel reports" />)
+
+  const editor = within(await screen.findByRole('dialog', { name: 'New workflow' }))
+  fireEvent.click(editor.getByText('Workflow controls (optional)'))
+  expect(await editor.findByText('Limit applies only to starts of this workflow per UTC day.')).toBeVisible()
+  const firstReport = editor.getByRole('combobox', { name: 'First agent’s report' })
+  expect(firstReport).toHaveDisplayValue('Any successful run')
+  expect(within(firstReport).getByRole('option', { name: 'Only scheduled runs' })).toHaveValue('scheduled')
+  const addAgent = editor.getByRole('combobox', { name: 'Add agent' })
+  const parallel = editor.getByRole('checkbox', { name: /Run middle agents in parallel/ })
+  agents.slice(0, 3).forEach(item => change(addAgent, item.id))
+  expect(parallel).toBeDisabled()
+  change(addAgent, reviewer.id)
+  fireEvent.click(parallel)
+  change(firstReport, 'workflow')
+
+  const limit = editor.getByRole('textbox', { name: 'Daily start limit (optional)' })
+  const reviewButton = editor.getByRole('button', { name: 'Review workflow' })
+  for (const invalid of ['0', '1001', '1.5', '1e2', 'unknown']) {
+    change(limit, invalid)
+    expect(limit).toBeInvalid()
+    expect(reviewButton).toBeDisabled()
+  }
+  change(limit, '1')
+  expect(reviewButton).toBeEnabled()
+  change(limit, '1000')
+  expect(editor.queryByRole('alert')).toBeNull()
+  fireEvent.click(reviewButton)
+
+  const review = within(screen.getByRole('dialog', { name: 'Review workflow' }))
+  expect(review.getByText(/The first agent’s report goes to each middle agent/)).toHaveTextContent(
+    /waits for successful reports from all middle agents in the same workflow run/,
+  )
+  expect(review.getByText(/Only this workflow’s Run now/)).toBeVisible()
+  expect(review.getByText(/1000 per UTC day. Only starts of this workflow count/)).toBeVisible()
+  expect(review.getByText(/Saving creates new connections dedicated to this workflow/)).toHaveTextContent(
+    /pass only matching reports.*Existing agent schedules stay active/,
+  )
+  expect(api.save).not.toHaveBeenCalled()
+  fireEvent.click(review.getByRole('button', { name: 'Back' }))
+  expect(editor.getByRole('textbox', { name: 'Daily start limit (optional)' })).toHaveValue('1000')
+  expect(editor.getByRole('checkbox', { name: 'Run middle agents in parallel' })).toBeChecked()
+  fireEvent.click(editor.getByRole('button', { name: 'Review workflow' }))
+  fireEvent.click(review.getByRole('button', { name: 'Save workflow' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(api.save).toHaveBeenCalledExactlyOnceWith({
+    name: 'Parallel reports',
+    agents: agents.map(({ id, revision, token }) => ({ id, revision, token })),
+    policy: { parallel: true, start: 'workflow', dailyLimit: 1000 },
+  })
+})
+
+it('omits the policy after resetting controls and removing the fourth agent', async () => {
+  const agents = [scout, writer, analyst, reviewer]
+  const { api } = setup({ workflows: [], agents })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} initialName="Default reports" />)
+  const editor = within(await screen.findByRole('dialog', { name: 'New workflow' }))
+  const addAgent = editor.getByRole('combobox', { name: 'Add agent' })
+  agents.forEach(item => change(addAgent, item.id))
+  fireEvent.click(editor.getByText('Workflow controls (optional)'))
+  fireEvent.click(editor.getByRole('checkbox', { name: 'Run middle agents in parallel' }))
+  const condition = editor.getByRole('combobox', { name: 'First agent’s report' })
+  const limit = editor.getByRole('textbox', { name: 'Daily start limit (optional)' })
+  change(condition, 'scheduled')
+  change(limit, '1')
+  change(condition, 'any')
+  change(limit, '')
+  fireEvent.click(editor.getByRole('button', { name: 'Remove Reviewer' }))
+  expect(editor.getByRole('checkbox', { name: /Run middle agents in parallel/ })).not.toBeChecked()
+  click('Review workflow')
+  expect(screen.getByText(/All future successful reports/)).toBeVisible()
+  click('Save workflow')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(api.save).toHaveBeenCalledExactlyOnceWith({
+    name: 'Default reports', agents: agents.slice(0, 3).map(({ id, revision, token }) => ({ id, revision, token })),
+  })
+})
+
 it('keeps a Slack-screened agent at the start of the reviewed chain', async () => {
   const screened = agent('screened', 'Screened scout', { screened: true, templateKey: investigatorRole.key })
   const { api } = setup({ agents: [scout, screened] })
@@ -202,6 +284,51 @@ it('opens the exact latest and prior step sessions and refreshes after a decisio
   expect(screen.getByText('Run requested.')).toBeVisible()
   expect(api.run).toHaveBeenCalledExactlyOnceWith(workflow.id)
   expect(api.list).toHaveBeenCalledTimes(3)
+})
+
+it('attributes a partial parallel run to recorded step positions', async () => {
+  const partial: WorkflowRun = {
+    ...latestRun, state: 'waiting',
+    steps: [{ ...attempt('root', 'scout-session'), position: 0 }, { ...attempt('branch', 'analyst-session'), position: 2 }],
+  }
+  const { api } = setup({ workflows: [{
+    ...workflow, agents: [scout, writer, analyst, reviewer], runs: [partial], policy: { parallel: true, start: 'any' },
+  }] })
+  const onSession = vi.fn()
+  render(<ManagedWorkflows api={api} onSession={onSession} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow.*Waiting/ }))
+  const steps = within(screen.getByRole('list', { name: 'Run steps' }))
+  expect(steps.queryByRole('button', { name: 'Open session for Writer' })).toBeNull()
+  fireEvent.click(steps.getByRole('button', { name: 'Open session for Scout' }))
+  fireEvent.click(steps.getByRole('button', { name: 'Open session for Analyst' }))
+  expect(onSession.mock.calls).toEqual([['scout-session'], ['analyst-session']])
+})
+
+it('shows the UTC budget and keeps Run now disabled when spent or scheduled-only', async () => {
+  const limited: Workflow = { ...workflow, policy: { parallel: false, start: 'any', dailyLimit: 1 }, usedToday: 1 }
+  const { api, setPage } = setup({ workflows: [limited] })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow/ }))
+  const runNow = screen.getByRole('button', { name: 'Run now' })
+  expect(screen.getByText(/1 of 1 starts used today \(UTC\)/)).toHaveTextContent('Daily limit reached.')
+  expect(runNow).toBeDisabled()
+  fireEvent.click(runNow)
+
+  setPage({ workflows: [{ ...limited, policy: { parallel: false, start: 'scheduled', dailyLimit: 1 }, usedToday: 0 }] })
+  click('Refresh')
+  expect(await screen.findByText('0 of 1 starts used today (UTC).')).toBeVisible()
+  expect(screen.getByText('Run now is unavailable for scheduled-only workflows.')).toBeVisible()
+  expect(runNow).toBeDisabled()
+  fireEvent.click(runNow)
+  expect(api.run).not.toHaveBeenCalled()
+
+  setPage({ workflows: [{ ...limited, usedToday: undefined }] })
+  click('Refresh')
+  expect(await screen.findByText('Today’s usage is unavailable.')).toBeVisible()
+  setPage({ workflows: [{ ...limited, usedToday: 0 }] })
+  click('Refresh')
+  expect(await screen.findByText('0 of 1 starts used today (UTC).')).toBeVisible()
+  expect(runNow).toBeEnabled()
 })
 
 it('requests older decisions only for the expanded workflow', async () => {
@@ -320,4 +447,50 @@ it('catches up once after being covered and keeps a failed action available for 
   expect(api.list).toHaveBeenCalledTimes(1)
   rerender(renderPage(false))
   expect(api.list).toHaveBeenCalledTimes(2)
+})
+
+it('refreshes the visible daily start allowance once at UTC midnight and pauses while covered', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-03-31T23:59:59.000Z'))
+    const limited: Workflow = { ...workflow, policy: { parallel: false, start: 'any', dailyLimit: 1 }, usedToday: 1 }
+    const { api, setPage } = setup({ workflows: [limited] })
+    const view = (covered: boolean) => <Covered.Provider value={covered}>
+      <ManagedWorkflows api={api} onSession={vi.fn()} />
+    </Covered.Provider>
+    const { rerender, unmount } = render(view(false))
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: /Report flow/ }))
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+    setPage({ workflows: [{ ...limited, usedToday: 0 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(api.list).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled()
+    rerender(view(true))
+    await act(async () => { await vi.advanceTimersByTimeAsync(86_400_000) })
+    expect(api.list).toHaveBeenCalledTimes(2)
+    unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('discards an exhausted allowance if the first response crosses UTC midnight', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-04-30T23:59:59Z'))
+    const limited: Workflow = { ...workflow, policy: { parallel: false, start: 'any', dailyLimit: 1 } }
+    const { api } = setup({ workflows: [{ ...limited, usedToday: 0 }] })
+    const first = deferred<WorkflowPage>()
+    api.list.mockReturnValueOnce(first.promise)
+    const { unmount } = render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
+    vi.setSystemTime(new Date('2026-05-01T00:00:01Z'))
+    await act(async () => first.resolve({ workflows: [{ ...limited, usedToday: 1 }], agents: [], projects: [] }))
+    expect(api.list).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: /Report flow/ }))
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled()
+    unmount()
+  } finally {
+    vi.useRealTimers()
+  }
 })

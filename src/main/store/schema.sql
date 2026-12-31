@@ -170,6 +170,31 @@ CREATE TABLE IF NOT EXISTS managed_workflows (
 );
 CREATE INDEX IF NOT EXISTS idx_workflows_reviewer ON managed_workflows(reviewer);
 CREATE INDEX IF NOT EXISTS idx_workflows_project ON managed_workflows(project_id);
+-- A governed connection belongs to one workflow. Steps and delivery claims
+-- are written together, before a provider can see a prompt.
+CREATE TABLE IF NOT EXISTS workflow_edges (
+  sub TEXT PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES managed_workflows(id) ON DELETE CASCADE,
+  source INTEGER NOT NULL,
+  target INTEGER NOT NULL,
+  UNIQUE (workflow_id, target, source)
+);
+CREATE TABLE IF NOT EXISTS workflow_steps (
+  workflow_id TEXT NOT NULL REFERENCES managed_workflows(id) ON DELETE CASCADE,
+  root TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  attempt TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  trigger TEXT NOT NULL,
+  run_id TEXT,
+  outcome TEXT,
+  check_at INTEGER,
+  PRIMARY KEY (workflow_id, root, position),
+  UNIQUE (workflow_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_cleanup ON workflow_steps(workflow_id,check_at) WHERE position=0;
+CREATE INDEX IF NOT EXISTS idx_workflow_attempt ON workflow_steps(attempt);
+CREATE INDEX IF NOT EXISTS idx_workflow_start ON workflow_steps(workflow_id, at DESC, root DESC) WHERE position=0;
 CREATE TABLE IF NOT EXISTS workflow_reviews (
   workflow_id TEXT NOT NULL REFERENCES managed_workflows(id) ON DELETE CASCADE,
   root TEXT NOT NULL,
@@ -204,6 +229,11 @@ CREATE TABLE IF NOT EXISTS managed_attempts (
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_agent ON managed_attempts(agent_id);
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_cost ON managed_attempts(run_id) WHERE after_seq = 1 AND outcome = 'completed';
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_pending ON managed_attempts(run_id) WHERE message_seq IS NOT NULL;
+-- Preserve the last known result when a different run evicts an agent attempt.
+CREATE TRIGGER IF NOT EXISTS workflow_attempt_retired BEFORE DELETE ON managed_attempts
+BEGIN
+  UPDATE workflow_steps SET run_id=OLD.run_id, outcome=OLD.outcome WHERE attempt=OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_session ON managed_attempts(run_id) WHERE after_seq IS NOT NULL;
 
 -- Investigation follow-ups always require composer review. Only a failed binding in Scratch

@@ -149,13 +149,15 @@
   padding-inline-start: var(--padding-2xl);
 }
 
-.details summary {
+.details summary,
+.controls summary {
   color: var(--fg-secondary);
   cursor: pointer;
   font-size: var(--type-body-sm-size);
 }
 
-.details details[open] summary {
+.details details[open] summary,
+.controls[open] summary {
   margin-bottom: var(--gap-md);
 }
 
@@ -207,6 +209,21 @@
 .callout {
   display: grid;
   gap: var(--gap-sm);
+}
+
+.controlFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--gap-lg);
+}
+
+.parallel {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  margin-top: var(--gap-lg);
+  color: var(--fg-secondary);
+  font-size: var(--type-body-sm-size);
 }
 
 .callout {

@@ -8,6 +8,23 @@
   border-bottom: var(--border-width-thin) solid var(--border-primary);
 }
 
+/* Beside the rail this row is the title bar. Include the pane's top padding, clear of the rail resize handle. */
+[data-layout='left'] .bar {
+  position: relative;
+}
+
+[data-layout='left'] .bar::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--padding-lg)) 0 0 var(--gap-md);
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+
+[data-layout='left'] .bar button {
+  -webkit-app-region: no-drag;
+}
+
 .anchor {
   position: relative;
   display: flex;

@@ -2,6 +2,7 @@
    (--strip-start). The strip drags the window. */
 .strip {
   --strip-start: calc(var(--padding-6xl) + var(--padding-2xl));
+  position: relative;
   display: grid;
   /* Reserve room for the controls and let the tab strip scroll when space runs short. */
   grid-template-columns: minmax(0, 1fr) auto;
@@ -11,6 +12,27 @@
   padding: 0 var(--padding-2xl) 0 var(--strip-start);
   border-bottom: var(--border-width-thin) solid var(--border-primary);
   -webkit-app-region: drag;
+}
+
+/* Electron counts scrolled-out tabs beyond the list. Restore both margins after the tabs in DOM order. */
+.strip::after,
+.stripRight::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+
+.strip::after {
+  grid-row: 1;
+  left: 0;
+  width: var(--strip-start);
+}
+
+.stripRight::before {
+  right: 0;
+  width: var(--padding-2xl);
 }
 
 .tabs {
@@ -23,6 +45,10 @@
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+/* The list fills the row. Keep the gaps and the space after the last tab draggable. */
+.strip .tab {
   -webkit-app-region: no-drag;
 }
 

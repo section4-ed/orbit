@@ -27,8 +27,13 @@ describe('board cards stay inside their column track', () => {
     expect(rule(board, '.folded')).toMatch(/^\s*width:\s*var\(--size-height-standard-xs\)/m)
   })
 
-  it('reserves room for the scrollbar before side sessions expand', () => {
-    expect(rule(read('../App.module.css'), '.boardScroll:has(> [data-home-board])')).toMatch(/scrollbar-gutter:\s*stable/)
+  it('balances the folded drawer and column gap on the opposite side of Working', () => {
+    expect(rule(board, '.board')).toContain('gap: var(--padding-2xl)')
+    expect(rule(board, '.board:has(> .folded)')).toContain('padding-inline-end: calc(var(--size-height-standard-xs) + var(--padding-2xl))')
+  })
+
+  it('reserves room on both sides for the scrollbar before side sessions expand', () => {
+    expect(rule(read('../App.module.css'), '.boardScroll:has(> [data-home-board])')).toMatch(/scrollbar-gutter:\s*stable both-edges/)
   })
 
   it('keeps a title line within the button or row that holds it (the "Waiting on you in X" line sized at its full text)', () => {

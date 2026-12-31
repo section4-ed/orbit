@@ -109,9 +109,9 @@
   overflow: auto;
 }
 
-/* Expanding a card can bring up a classic scrollbar. Keep the Home columns in place either way. */
+/* Keep Home centered on the composer even when expanding a card brings up a classic scrollbar. */
 .boardScroll:has(> [data-home-board]) {
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 
 .measure {

@@ -20,6 +20,11 @@
   overflow-y: hidden;
 }
 
+/* Mirror the folded strip and its gap so Working sits directly above the composer. */
+.board:has(> .folded) {
+  padding-inline-end: calc(var(--size-height-standard-xs) + var(--padding-2xl));
+}
+
 /* The board scrolls sideways and therefore clips vertically. Leave room for session actions even on a short board. */
 .board:has([aria-haspopup='menu'][aria-expanded='true']) {
   min-height: 260px;

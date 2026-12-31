@@ -1,3 +1,5 @@
+import { realpathSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CODEX_FOLDERS_LATE, CODEX_FOLDERS_NOT_APPLIED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
@@ -92,6 +94,71 @@ function setup(
 }
 
 describe('CodexAdapter', () => {
+  it.each([false, true])('reports Codex launch settings before prompt acknowledgment (fork %s)', async fork => {
+    const home = realpathSync(process.env['ORBIT_HOME']!)
+    const run = cfg({ folder: home, ...(fork && { forkFrom: 'source-thread' }) })
+    const cwd = fork ? join(home, 'provider-cwd-alias') : home
+    if (fork) symlinkSync(home, cwd)
+    const onLaunchEvidence = vi.fn()
+    const model = 'provider-selected-model'
+    const threadId = 'thread-launch'
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set(fork ? 'thread/fork' : 'thread/start', () => ({ thread: { id: threadId }, cwd, model }))
+      s.handlers.set('turn/start', () => HOLD)
+    })
+    const started = adapter.start(run, { ...msg('Check the queue'), onLaunchEvidence })
+    await vi.waitFor(() => expect(server().sent('turn/start')).toHaveLength(1))
+    expect(onLaunchEvidence.mock.calls).toEqual([[{ actualCwd: run.folder, model, cwdEvidence: 'provider' }]])
+    const id = server().sent('turn/start')[0]!['id']
+    server().emitLine({ id, result: { turn: { id: 'turn-launch' } } })
+    await expect(started).resolves.toEqual({ nativeRef: threadId })
+    expect(onLaunchEvidence.mock.calls[1]).toEqual([{ accepted: true }])
+    await adapter.closeForSmoke()
+  })
+
+  it.each(['/tmp/different-project', undefined])('does not dispatch a launch with unverified Codex cwd %s', async cwd => {
+    const onLaunchEvidence = vi.fn()
+    const beforeWrite = vi.fn()
+    const model = 'provider-selected-model'
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/start', () => ({ thread: { id: 'thread-unverified' }, cwd, model }))
+      s.handlers.set('thread/unsubscribe', () => ({}))
+    })
+    await expect(adapter.start(cfg(), { ...msg('Check the queue'), beforeWrite, onLaunchEvidence })).rejects.toBeInstanceOf(MessageNotDispatchedError)
+    expect(server().sent('turn/start')).toEqual([])
+    expect(beforeWrite).not.toHaveBeenCalled()
+    expect(onLaunchEvidence.mock.calls).toEqual([[cwd ? { actualCwd: cwd, model, cwdEvidence: 'provider' } : { model }]])
+    expect(server().sent('thread/unsubscribe')[0]?.['params']).toEqual({ threadId: 'thread-unverified' })
+    await adapter.closeForSmoke()
+  })
+
+  it('checks the first Codex command’s write guard before dispatching it', async () => {
+    const run = cfg()
+    const onLaunchEvidence = vi.fn()
+    const { adapter, server } = setup('simple', {}, s => {
+      s.handlers.set('thread/start', () => ({ thread: { id: 'thread-command' }, cwd: run.folder }))
+    })
+    const beforeWrite = () => { throw new MessageNotDispatchedError('Launch permission changed') }
+    const command = { name: 'compact', args: '' }
+    await expect(adapter.start(run, { ...msg('/compact'), command, beforeWrite, onLaunchEvidence }))
+      .rejects.toThrow('Launch permission changed')
+    expect(server().sent('thread/compact/start')).toEqual([])
+    expect(onLaunchEvidence.mock.calls).toEqual([[{ actualCwd: run.folder, cwdEvidence: 'provider' }]])
+    await adapter.closeForSmoke()
+  })
+
+  it('leaves a refused Codex prompt unaccepted', async () => {
+    const run = cfg()
+    const onLaunchEvidence = vi.fn()
+    const { adapter } = setup('simple', {}, s => {
+      s.handlers.set('thread/start', () => ({ thread: { id: 'thread-refused' }, cwd: run.folder }))
+      s.handlers.set('turn/start', () => new Reject('Prompt refused'))
+    })
+    await expect(adapter.start(run, { ...msg('Check the queue'), onLaunchEvidence })).rejects.toThrow('Prompt refused')
+    expect(onLaunchEvidence.mock.calls).toEqual([[{ actualCwd: run.folder, cwdEvidence: 'provider' }]])
+    await adapter.closeForSmoke()
+  })
+
   it('routes live MCP status to one active item and drops stale, duplicate and interrupted updates', async () => {
     const changed = vi.fn()
     const mcpProgress = new McpProgress(changed)

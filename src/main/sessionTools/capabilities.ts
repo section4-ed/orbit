@@ -8,7 +8,7 @@ import {
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
-import { FIND_RELATED_WORK_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
+import { FIND_RELATED_WORK_TOOL, LAUNCHES_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
 import { isCliProvider } from '../../shared/types'
 import type { CommandCatalog } from '../skills/catalog'
 import type { SitesHub } from '../sites'
@@ -140,6 +140,9 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
           if (inShift(db, runId)) return { access: 'denied', guidance: 'A Shift cannot start an independent parent session.' }
           // Direct intent is checked at execution. Discovery never reads the composer's text.
           return { access: session ? 'unverified' : 'setup' }
+        case LAUNCHES_TOOL:
+          if (!session) return { access: 'setup', guidance: 'Use a live Orbit session.' }
+          break
         case 'start_side_session':
         case 'send_to_session':
           worker ??= isDelegatedWorker(db, runId)

@@ -133,7 +133,7 @@ describe('start_side_session with wait', () => {
     expect(db.prepare('SELECT agent_started FROM runs WHERE id = ?').get(child.id)).toEqual({ agent_started: 1 })
     const reply = `Proposal\n\n${'x'.repeat(5000)}`
     finish(child, reply)
-    const text = await call
+    const text = JSON.parse(await call).message
     expect(text).toMatch(/^Started side session ".+" on codex/)
     expect(text).toContain('finished its turn')
     // Whole, never cut as list_side_sessions cuts it.
@@ -160,7 +160,7 @@ describe('start_side_session with wait', () => {
     await blocked()
     const child = newestRun()
     adapterOf(child).emit(child.id, { type: 'run.failed', message: 'model overloaded' })
-    expect(await call).toMatch(/failed: model overloaded\. It gave no reply\.$/)
+    expect(JSON.parse(await call).message).toMatch(/failed: model overloaded\. It gave no reply\.$/)
   })
 
   it('a child that is stopped ends the wait, with what it said so far', async () => {
@@ -170,7 +170,7 @@ describe('start_side_session with wait', () => {
     const child = newestRun()
     adapterOf(child).emit(child.id, { type: 'message', role: 'assistant', text: 'Half done', final: true })
     await sup.interrupt(child.id)
-    const text = await call
+    const text = JSON.parse(await call).message
     expect(getRun(db, child.id)!.status).toBe('interrupted')
     expect(text).toContain('was stopped before it finished its turn')
     expect(text).toContain('Half done')
@@ -182,7 +182,7 @@ describe('start_side_session with wait', () => {
     await blocked()
     const child = newestRun()
     adapterOf(child).emit(child.id, { type: 'request.opened', kind: 'approval', providerRequestId: 'p1', payload: { tool: 'Bash', input: { command: 'rm -rf build' } } } as never)
-    const text = await call
+    const text = JSON.parse(await call).message
     expect(text).toMatch(/is waiting on the user to approve a tool call, which only the user can give, in Orbit \(orbit:\/\/session\/claude\/[^)]+\)\. Tell the user, and end your turn/)
     expect(text).toContain(linkOf(child))
     expect(text).toContain('wait_for_session')
@@ -193,7 +193,7 @@ describe('start_side_session with wait', () => {
     const call = tools.start(parent.id, { prompt: 'x', wait: true })
     await blocked()
     adapterOf(parent).emit(parent.id, { type: 'turn.completed' })
-    expect(await call).toMatch(/Stopped waiting for ".+": this session's turn ended\.$/)
+    expect(JSON.parse(await call).message).toMatch(/Stopped waiting for ".+": this session's turn ended\.$/)
 
     const parent2 = await session()
     const gone = new AbortController()
@@ -442,6 +442,9 @@ describe('handoffs to an existing session', () => {
     finish(target, 'New reply')
     expect(await reply).toContain('New reply')
     expect(await reply).not.toContain('Old reply')
+    const recovered = await tools.launches!(caller.id, {})
+    expect(JSON.parse(recovered).items[0]).toMatchObject({kind:'send', link:linkOf(target), status:'accepted'})
+    expect(recovered).not.toContain('New reply')
     await expect(send(caller, target)).rejects.toThrow(/neither/)
   })
 
@@ -1699,6 +1702,164 @@ describe('automatic model delegation', () => {
       return run
     }
 
+    const tasks = [{ source: 'missing checkout', prompt: 'Restore the missing checkout' },
+      { source: 'wrong folder', prompt: 'Fix the wrong folder' }]
+
+    const selection = (project: string, source: string | null = null) => ({ source, project, model: null, effort: null })
+    async function batchSource() {
+      const target = join(root, 'example')
+      mkdirSync(target)
+      await session({ folder: target })
+      const caller = await composerSession('There is a missing checkout and a wrong folder.')
+      await say(caller, 'Those are two different bugs. Start separate sessions in Example to fix them.')
+      const run = classifier().mockResolvedValue({ value: { action: 'parent', projects: [selection('Example'), selection('Example')] } })
+      return { caller, run, target: realpathSync(target) }
+    }
+
+    it('claims two independent launches once, recovers after reconnect and isolates receipts from transcripts', async () => {
+      const { caller, run, target } = await batchSource()
+      const before = adapters.claude.sessionsCreated
+      const original = adapters.claude.start.bind(adapters.claude)
+      vi.spyOn(adapters.claude, 'start').mockImplementation(async (cfg, first, signal) => {
+        const result = await original(cfg, first, signal)
+        first.onLaunchEvidence?.({ actualCwd: cfg.folder, cwdEvidence: 'provider', model: cfg.model, accepted: true })
+        return result
+      })
+      const start = () => tools.start(caller.id, {tasks}, undefined, 'parent')
+      const reads = vi.spyOn(StatementSync.prototype, 'all')
+      const conflict = [{...tasks[0], prompt: 'A changed prompt'}, tasks[1]]
+      const [first, second, changed] = await Promise.all([start(), start(), tools.start(caller.id, {tasks: conflict}, undefined, 'parent')])
+      expect(JSON.parse(changed).message).toBe('payload_conflict')
+      expect(reads.mock.contexts.filter(row => (row as StatementSync).sourceSQL.startsWith('SELECT folder, revision, activity FROM recent_folders'))).toHaveLength(1)
+      expect(first).toBe(second)
+      const { requestId, items } = JSON.parse(first)
+      expect(items).toHaveLength(2)
+      expect(items[0].link).not.toBe(items[1].link)
+      for (const [index, item] of items.entries()) {
+        expect(item).toMatchObject({status: 'verified', kind: 'parent', actualCwd: target, provider: 'claude'})
+        expect(db.prepare('SELECT instruction,parent_ref FROM runs WHERE id=?').get(item.runId))
+          .toEqual({ instruction: tasks[index]!.prompt, parent_ref: null })
+      }
+      expect(await tools.start(caller.id, {tasks: tasks.slice().reverse()}, undefined, 'parent')).toBe(first)
+      const restored = sessionToolHandlers(deps, async () => {}, waits)
+      expect(await restored.launches!(caller.id, {})).toBe(first)
+      await expect(restored.launches!(items[0].runId, {requestId})).rejects.toThrow('unavailable')
+      expect(first).not.toContain(tasks[0]!.prompt)
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(adapters.claude.sessionsCreated - before).toBe(2)
+      expect(startProposals(db, caller.id)).toEqual([])
+    })
+
+    it('rechecks a link request arriving while the original interpretation is pending', async () => {
+      const {caller, run} = await batchSource()
+      run.mockImplementationOnce(async () => {
+        const text = 'Can you return the links together?'
+        await sup.continueRun(caller.id, {text, composerRequest:text, images:[]})
+        return {value: {action:'reject', projects:[]}}
+      })
+      const result = JSON.parse(await tools.start(caller.id, {tasks}, undefined, 'parent'))
+      expect(result.items.map((item: {link:string}) => item.link)).toEqual([expect.any(String),expect.any(String)])
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('interprets ordinary steers once and refuses a cancelled request', async () => {
+      const {caller, run} = await batchSource()
+      const message = 'Can you send both links when ready?'
+      await sup.continueRun(caller.id, {text:message, composerRequest:message, images:[]})
+      const start = () => tools.start(caller.id, {tasks}, undefined, 'parent')
+      const before = adapters.claude.sessionsCreated
+      expect(JSON.parse(await start()).items.every((item: {link: string}) => item.link)).toBe(true)
+      expect(JSON.parse(run.mock.calls[0]![1]).amendments).toEqual([message])
+      await say(caller, 'Open another two sessions for the same bugs.')
+      const cancel = 'I changed my mind. Stop.'
+      await sup.continueRun(caller.id, {text:cancel, composerRequest:cancel, images:[]})
+      run.mockResolvedValue({value:{action:'reject',projects:[]}})
+      await expect(start()).rejects.toThrow('could not be verified')
+      expect(adapters.claude.sessionsCreated - before).toBe(2)
+    })
+
+    it('binds explicit choices and rejects a model supplied only by the tool', async () => {
+      const {caller, run} = await batchSource()
+      await say(caller, 'Use Astra 6.3 High to start separate sessions in Example for those two bugs.')
+      const option = {source:null, project: 'Example', model: 'Astra 6.3', effort: 'High'}
+      run.mockResolvedValue({value: {action: 'parent', projects: [option, option]}})
+      const start = (model: string) => tools.start(caller.id, {tasks: tasks.map(task => ({...task,model}))}, undefined, 'parent')
+      await expect(start('Sol')).rejects.toThrow('launch_settings_conflict')
+      const result = JSON.parse(await start(astraHigh.model))
+      for (const item of result.items) expect(getRun(db, item.runId)).toMatchObject(astraHigh)
+    })
+
+    it('selects a worker and its authorized folder from the same request', async () => {
+      configure({ roles: { 'claude-opus-5-5': ['lead'], [sol.model]: ['execute'] } })
+      const target = join(root, 'field-notes')
+      mkdirSync(target)
+      await session({folder: target})
+      const caller = await composerSession('Have someone investigate the export over in Field Notes.')
+      const run = classifier().mockResolvedValue({value: {action:'worker', projects:[selection('Field Notes')]}})
+      const args = {role:'execute', assignment:'export', prompt:'Check the export'}
+      await expect(tools.start(caller.id, {...args, folder})).rejects.toThrow('destination_conflict')
+      const [first, second] = await Promise.all([tools.start(caller.id, args), tools.start(caller.id, args)])
+      const item = JSON.parse(first).items[0]
+      expect(JSON.parse(second).items[0]).toEqual(item)
+      expect(item).toMatchObject({kind:'worker', model:sol.model, resolvedFolder:realpathSync(target)})
+      expect(JSON.parse(await tools.start(caller.id, args)).items[0]).toEqual(item)
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a completed sibling and retries only the unresolved launch', async () => {
+      const { caller, run } = await batchSource()
+      await say(caller, 'Start separate sessions for the wrong folder in Ledger and the missing checkout in Example.')
+      run.mockResolvedValue({ value: { action: 'parent', projects: [selection('Ledger','wrong folder'), selection('Example','missing checkout')] } })
+      const start = (args: Record<string,unknown>) => tools.start(caller.id, args, undefined, 'parent')
+      const {requestId, items} = JSON.parse(await start({tasks}))
+      expect(items[0].link).toBeTruthy()
+      expect(items[1]).toMatchObject({status:'failed', retryable:true})
+      const second = join(root, 'ledger')
+      mkdirSync(second)
+      await session({folder:second})
+      const retry = {requestId, retryItems: [items[1].itemId]}
+      await say(caller, 'The second repo is available now. Please finish the remaining launch.')
+      const result = JSON.parse(await start(retry))
+      expect(result.items[0]).toEqual(items[0])
+      expect(result.items[1]).toMatchObject({itemId:items[1].itemId, resolvedFolder:realpathSync(second)})
+      expect(JSON.parse(await start(retry))).toEqual(result)
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not grant a shorter path than the quoted destination', async () => {
+      const {caller,run} = await batchSource()
+      const shorter = join(root, 'example')
+      await say(caller, `Start two independent sessions in "${shorter}-archive" for those two bugs.`)
+      run.mockResolvedValue({value:{action:'parent', projects:[selection(shorter),selection(shorter)]}})
+      await expect(tools.start(caller.id, {tasks}, undefined, 'parent')).rejects.toThrow('Incomplete launch destination')
+    })
+
+    it('preserves a locally authorized single handoff in the task array format without housekeeping', async () => {
+      const caller = await composerSession('Start a new parent session on Opus. Give it the prompt "Review guide.txt". Return its Orbit link. Do nothing else.')
+      const task = {source:'Review guide.txt', prompt:'Review guide.txt', model:'Opus'}
+      const result = JSON.parse(await tools.start(caller.id, {tasks: [task]}, undefined, 'parent'))
+      expect(result.items[0]).toMatchObject({provider:'claude', link:expect.any(String)})
+    })
+
+    it('checks a named provider even when the worker uses automatic selection', async () => {
+      configure({roles: {'claude-opus-5-5':['lead'], [sol.model]:['execute']}})
+      const caller = await composerSession('Have Claude work on this over in Field Notes.')
+      classifier().mockResolvedValue({value:{action:'worker', projects:[{...selection('Field Notes'), model:'Claude'}]}})
+      await expect(tools.start(caller.id, {role:'execute', prompt:'Check it'})).rejects.toThrow('launch_settings_conflict')
+    })
+
+    it('refuses invented scope, repeated sources, changed counts and destination substitution before creation', async () => {
+      const { caller, run } = await batchSource()
+      const start = (items: object[]) => tools.start(caller.id, {tasks:items}, undefined, 'parent')
+      const before = adapters.claude.sessionsCreated
+      await expect(start([tasks[0]!,tasks[0]!])).rejects.toThrow('distinct')
+      await expect(start([{...tasks[0],source:'unseen'}, tasks[1]!])).rejects.toThrow('excerpt')
+      await expect(start([tasks[0]!])).rejects.toThrow('number')
+      await expect(start([{...tasks[0],folder}, tasks[1]!])).rejects.toThrow('destination_conflict')
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(adapters.claude.sessionsCreated).toBe(before)
+    })
+
     it.each(['Mac', 'iPhone'] as const)('recognizes a direct %s handoff by meaning and consumes it once', async device => {
       const run = classifier()
       const caller = await session()
@@ -1722,25 +1883,27 @@ describe('automatic model delegation', () => {
       const folder = realpathSync(newScratchFolder())
       const caller = await composerSession('Send that other issue to a new session to diagnose and fix.', { folder })
       if (guessed) await say(caller, 'Give the issue its own conversation to inspect /tmp/example.log.')
-      await expect(handoff(caller, guessed ? { folder: project } : {})).resolves.toContain(folder)
+      if (guessed) await expect(handoff(caller, { folder: project })).rejects.toThrow('destination_conflict')
+      await expect(handoff(caller)).resolves.toContain(folder)
       expect(newestRun()).toMatchObject({ folder, permissionProfile: caller.permissionProfile })
       expect(startProposals(db, caller.id)).toEqual([])
       expect(run).toHaveBeenCalledTimes(1)
     })
 
-    it('keeps a direct request in the verified source project when the agent guesses another', async () => {
+    it('refuses an agent-supplied destination instead of silently substituting the source', async () => {
       const run = classifier()
       const guessed = join(root, 'different-project')
       mkdirSync(guessed)
       const caller = await composerSession('Give this defect its own conversation.')
-      await expect(handoff(caller, { folder: guessed })).resolves.toContain(realpathSync(folder))
-      expect(newestRun().folder).toBe(realpathSync(folder))
+      await expect(handoff(caller, { folder: guessed })).rejects.toThrow('destination_conflict')
+      expect(newestRun().id).toBe(caller.id)
+      expect(newestRun().folder).toBe(caller.folder)
       expect(startProposals(db, caller.id)).toEqual([])
       expect(run).toHaveBeenCalledTimes(1)
       const protectedFolder = join(folder, '.github', 'workflows')
       mkdirSync(protectedFolder, { recursive: true })
       const restricted = await composerSession('Give this defect its own conversation.', { folder: protectedFolder })
-      await expect(handoff(restricted, { folder: guessed })).rejects.toThrow('protected location')
+      await expect(handoff(restricted)).rejects.toThrow('protected location')
     })
 
     it('honors a local effort request without housekeeping and still rejects broken worktree arguments', async () => {
@@ -1748,7 +1911,8 @@ describe('automatic model delegation', () => {
       mkdirSync(guessed)
       const caller = await composerSession('Start a new session with high reasoning to review the project.')
       const args = { folder: guessed, effort: 'high' }
-      await expect(handoff(caller, args)).resolves.toContain('Started parent session')
+      await expect(handoff(caller, args)).rejects.toThrow('destination_conflict')
+      await expect(handoff(caller, { effort: 'high' })).resolves.toContain('Started parent session')
       expect(newestRun()).toMatchObject({ folder: realpathSync(folder), effort: 'high' })
       await say(caller, 'Start a new session with high reasoning.')
       writeFileSync(join(guessed, '.git'), 'gitdir: ' + join(root, 'fixture.git', 'worktrees', 'missing') + '\n')
@@ -1938,7 +2102,6 @@ describe('automatic model delegation', () => {
     it('keeps review for different launch settings, longer names and conditional handoffs', async () => {
       const target = await exportProject()
       const caller = await composerSession(correction)
-      await declined(caller.id, handoff(caller))
       await declined(caller.id, handoff(caller, { folder: target, model: 'astra' }))
       await say(caller, 'Yes')
       await expect(handoff(caller, { folder: target })).rejects.toThrow('direct request')
@@ -2039,7 +2202,7 @@ describe('automatic model delegation', () => {
       mkdirSync(project)
       await session({ folder: project })
       await say(caller, 'Start a new parent session in Field Notes to review the export.')
-      await declined(caller.id, handoff(caller))
+      await expect(handoff(caller)).rejects.toThrow('No project')
       await declined(caller.id, handoff(caller, { folder: 'Field Notes' }))
       await say(caller, 'Start a new parent session in "Field Notes" to review the export.')
       await expect(handoff(caller, { folder: 'Field Notes' })).resolves.toContain(realpathSync(project))
@@ -2225,14 +2388,14 @@ describe('automatic model delegation', () => {
     const reads = vi.spyOn(StatementSync.prototype, 'all')
     try {
       await say(caller, 'Create a new parent session.')
-      await expect(handoff(caller, { folder: nested })).resolves.toContain('Started parent session')
-      expect(newestRun().folder).toBe(realpathSync(folder))
+      await expect(handoff(caller, { folder: nested })).rejects.toThrow('destination_conflict')
+      expect(newestRun().id).toBe(caller.id)
       expect(startProposals(db, caller.id)).toEqual([])
       await say(caller, `Start a new parent session in "${nested}" to compare it with "${folder}".`)
-      await declined(caller.id, handoff(caller))
+      await expect(handoff(caller)).resolves.toContain(realpathSync(nested))
       await say(caller, `Hand this off to a new parent session in ${nested}.`)
-      await declined(caller.id, handoff(caller))
-      await expect(handoff(caller, { folder: nested })).resolves.toContain('Started parent session')
+      await expect(handoff(caller)).resolves.toContain(realpathSync(nested))
+      expect(newestRun().folder).toBe(realpathSync(nested))
       expect(reads.mock.contexts.some(statement => /GROUP BY folder/i.test((statement as StatementSync).sourceSQL))).toBe(false)
     } finally {
       reads.mockRestore()
@@ -2367,9 +2530,9 @@ describe('automatic model delegation', () => {
     const lead = await session({ delegation: 'economy', fast: true })
     const prompt = adapters.claude.callsOf('start')[0]!.firstMessage
     expect(prompt).toContain('economy automatic delegation')
-    expect(prompt).toContain('At most 5 concurrent workers and 10 total per request. Each worker can receive 3 follow-ups via send_to_session: redirect or correct a worker that way rather than starting a new one.')
+    expect(prompt).not.toContain('At most 5 concurrent workers and 10 total per request. Each worker can receive 3 follow-ups via send_to_session: redirect or correct a worker that way rather than starting a new one.')
     expect(prompt).not.toContain('two concurrent')
-    expect(prompt).toContain(sol.model)
+    expect(prompt).not.toContain(sol.model)
     expect(prompt).not.toContain('fable')
     expect(withoutDelegation(prompt)).toBe('Placeholder parent ask')
     expect(withoutDelegation(prompt.slice(prompt.indexOf('<orbit_context>')))).toBe('')
@@ -2465,13 +2628,13 @@ describe('automatic model delegation', () => {
     const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra' })
     const plan = adapters.codex.callsOf('start')[0]!.firstMessage
     expect(plan).toContain('Own the main work')
-    expect(plan).toContain('When the user names a model, family or provider for a side session, pass that name as model')
-    expect(plan).toContain('substantial, independent tasks')
-    expect(plan).toContain('wait=false and continue independent work')
-    expect(plan).toContain('wait_for_session when you need a result')
-    expect(plan).toContain('Avoid duplicate investigation')
-    expect(plan).toContain('Use an eligible independent reviewer when it adds value')
-    expect(plan).toContain('Always follow project review requirements')
+    expect(plan.length).toBeLessThan(420)
+    expect(plan).not.toContain(sol.model)
+    expect(plan).toContain('substantial independent tasks')
+    expect(plan).toContain('wait=false')
+    expect(plan).toContain('Verify results')
+    expect(plan).toContain('independent review when useful or required')
+    expect(plan).toContain('Avoid overlapping writes')
     expect(plan).not.toMatch(/first assignment implementation|wait=true|For delegated work use an eligible review worker/)
     await tools.start(lead.id, { ...sol, prompt: 'Read only. Identify the cause.', wait: false })
     const assignment = adapters.codex.callsOf('start').at(-1)!.firstMessage
@@ -2488,7 +2651,7 @@ describe('automatic model delegation', () => {
     await session({ provider: 'codex', model: 'gpt-6.2-astra' })
     const plan = adapters.codex.callsOf('start')[0]!.firstMessage
     expect(plan).toContain('full execution loop')
-    expect(plan).toContain('use an eligible review worker')
+    expect(plan).toContain('Use an independent review worker')
   })
 
   it('checks eligibility again at start and follow-up, including route and role', async () => {
@@ -2535,10 +2698,10 @@ describe('automatic model delegation', () => {
     expect(children()).toHaveLength(11)
   })
 
-  it('takes its worker limits from the delegation settings, and tells the lead them', async () => {
+  it('enforces worker limits without injecting them', async () => {
     configure({ limits: { total: 2, concurrent: 1, followUps: 0 } })
     const lead = await session()
-    expect(adapters.claude.callsOf('start')[0]!.firstMessage).toContain('At most 1 concurrent worker and 2 total per request. Workers take no follow-ups.')
+    expect(adapters.claude.callsOf('start')[0]!.firstMessage).not.toContain('At most 1 concurrent worker and 2 total per request. Workers take no follow-ups.')
     const results = await Promise.allSettled([1, 2].map(() => tools.start(lead.id, sol)))
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { message: expect.stringContaining('A worker is already running') } })
@@ -2780,7 +2943,7 @@ describe('Scratch file handoffs', () => {
     mkdirSync(join(child.folder, 'output/css'))
     writeFileSync(join(child.folder, 'output/css/site.css'), 'styles')
     finish(child, 'See my site')
-    const first = returned(await call)
+    const first = returned(JSON.parse(await call).message)
     expect(first.startsWith(child.folder)).toBe(false)
     expect(readFileSync(join(first, '../css/site.css'), 'utf8')).toBe('styles')
     const target = { session: linkOf(child) }

@@ -247,7 +247,7 @@ describe('Tracker policy', () => {
     db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(source, first)
     const target = { provider: 'codex', nativeRef: 'independent' } as const
     const handoff = fixtureRun(target)
-    db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(handoff.id, source, run.id, 1)
+    db.prepare('INSERT INTO parent_session_starts(run_id, source_key, request_run_id, request_seq) VALUES (?, ?, ?, ?)').run(handoff.id, source, run.id, 1)
     const resumed = fixtureRun(target)
     const guidance = codexTrackerGuidance(db, target.nativeRef, resumed.id)
     expect(guidance).toBe(runTrackerGuidance(db, run.id))
@@ -650,7 +650,7 @@ describe('Standing project approval', () => {
   it('does not grant around an inherited Ask in an independent handoff', async () => {
     saveTrackerPolicy(db, OWN, { rules: { create: 'ask' } })
     const handoff = fixtureRun({ provider: 'codex', nativeRef: 'independent' })
-    db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(handoff.id, sessionRefKey(OWN.provider, OWN.nativeRef), run.id, 1)
+    db.prepare('INSERT INTO parent_session_starts(run_id, source_key, request_run_id, request_seq) VALUES (?, ?, ?, ?)').run(handoff.id, sessionRefKey(OWN.provider, OWN.nativeRef), run.id, 1)
     expect(runTrackerGuidance(db, handoff.id)).toContain('one-time approval for Create tickets')
     const confirm = vi.fn(allow)
     await expect(projectApproval(db, () => true, confirm)(handoff.id, args)).rejects.toThrow(/Settings|per-write/)

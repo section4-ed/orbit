@@ -61,7 +61,13 @@ beforeEach(() => {
   chrome = undefined
   const sup = new RunSupervisor(db, adapters, () => {}, {}, { chrome: () => chrome })
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
-  start = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
+  const launch = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
+  start = async (id, args) => {
+    const result = JSON.parse(await launch(id, args))
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0].runId).toBeTruthy()
+    return result.message
+  }
 })
 afterEach(() => {
   db.close()
@@ -91,7 +97,7 @@ it('points an explicit tracker check only to readable project refusal sources', 
   const key = 'claude:' + source.nativeRef
   const link = sessionLink('claude', source.nativeRef!)
   db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(key, 'project change')
-  db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(target.id, key, source.id, 1)
+  db.prepare('INSERT INTO parent_session_starts(run_id, source_key, request_run_id, request_seq) VALUES (?, ?, ?, ?)').run(target.id, key, source.id, 1)
   saveTrackerPolicy(db, { folder }, { destination: { kind: 'Linear', name: 'Demo' }, rules: {} }, projectIdentity(folder)!)
   setSetting(db, 'tickets.mode', 'automatic')
   const check = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).trackerPolicy!
@@ -100,7 +106,7 @@ it('points an explicit tracker check only to readable project refusal sources', 
   const hidden = await session()
   const hiddenKey = 'claude:' + hidden.nativeRef
   db.prepare('INSERT INTO tracker_provider_refusals VALUES (?, ?)').run(hiddenKey, '|project change')
-  db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(source.id, hiddenKey, hidden.id, 1)
+  db.prepare('INSERT INTO parent_session_starts(run_id, source_key, request_run_id, request_seq) VALUES (?, ?, ?, ?)').run(source.id, hiddenKey, hidden.id, 1)
   db.prepare('UPDATE runs SET folder=? WHERE id=?').run(join(root, 'private'), hidden.id)
   const partial = check(target.id)
   expect(partial).toContain(link)
@@ -377,7 +383,7 @@ describe('start_side_session', () => {
       const settling = Object.create(deps.supervisor) as RunSupervisor
       settling.startRun = async (...a: Parameters<RunSupervisor['startRun']>) => ({ ...(await deps.supervisor.startRun(...a)), ...left })
       const startWhileStopping = sessionToolHandlers({ ...deps, supervisor: settling }, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
-      await expect(startWhileStopping(parent.id, { prompt: 'x' }), JSON.stringify(left)).resolves.toMatch(
+      expect(JSON.parse(await startWhileStopping(parent.id, { prompt: 'x' })).message, JSON.stringify(left)).toMatch(
         /^Started side session .* A Stop was made on it as it started; check list_side_sessions for where it stands\.$/,
       )
     }

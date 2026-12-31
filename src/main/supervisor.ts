@@ -423,6 +423,7 @@ export class RunSupervisor {
   /** Runs whose current turn produced a final assistant message. */
   private finalSeen = new Set<string>()
   /** Committed user turns still waiting for their first live assistant text, by run. */
+  private readonly launchRefs = new Map<string, (ref: string) => void>()
   private readonly awaitingFirstOutput = new Map<string, number>()
   // A watched thread can beat the CLI's record. Keep only committed event keys, never a second transcript.
   private readonly earlyReplies = new Map<string, { user: number; answer: number; nativeRef: string | null; at: number }>()
@@ -1431,6 +1432,7 @@ export class RunSupervisor {
     let ended: TurnEnd | null = null
     let creating = true
     const signal = delivery?.startSignal ? AbortSignal.any([handle.signal, delivery.startSignal]) : handle.signal
+    if (delivery?.onNativeRef) this.launchRefs.set(run.id, delivery.onNativeRef)
     const taskGroupSend = delivery && 'taskGroupSend' in delivery && delivery.taskGroupSend === true
     try {
       const { beforeCreate: guard } = await this.enterFolder(run, 'launch', signal, () => {
@@ -1443,11 +1445,12 @@ export class RunSupervisor {
       const start = (prompt: UserMessage) => {
         const setup = isAcpProvider(run.provider) && delivery?.startSignal
         const request = guard || beforeWrite
-          ? { ...prompt, beforeWrite, beforeCreate: guard, ...(setup && { startSignal: setup }) }
+          ? { ...prompt, beforeWrite, beforeCreate: guard, onLaunchEvidence: delivery?.onLaunchEvidence, ...(setup && { startSignal: setup }) }
           : prompt
         return this.adapters[run.provider].start(cfg, request, signal)
       }
       const { nativeRef } = await (cfg.sessionTools ? this.capabilityUpdates.deliver(this.db, run, outgoing, 'launch', start) : start(outgoing))
+      this.launchRefs.get(run.id)?.(nativeRef)
       await this.syncLaunch(run.id, cfg)
       nativeChange = bindNativeRef(this.db, run.id, nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged)
       const now = this.requireRun(run.id)
@@ -1473,6 +1476,7 @@ export class RunSupervisor {
         throw markRecorded(err)
       }
     } finally {
+      this.launchRefs.delete(run.id)
       creating = false
       handle.done()
     }
@@ -2912,6 +2916,7 @@ export class RunSupervisor {
     // broadcast and the hooks wait for that commit, and are never told of writes it rolls back.
     // A run.started's ref is stored whatever the run's status.
     const { nativeChange, seq, ended } = transaction(this.db, () => {
+      if (e.type === 'run.started') this.launchRefs.get(runId)?.(e.nativeRef)
       const nativeChange = e.type === 'run.started'
         ? bindNativeRef(this.db, runId, e.nativeRef, this.opts.replyDraftChanged, this.opts.notificationsChanged) : undefined
       const seq = appendEvent(this.db, runId, e)

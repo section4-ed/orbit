@@ -5,7 +5,7 @@ import {
 } from '../../../src/shared/capabilities'
 import { CLI_PROVIDERS } from '../../../src/shared/types'
 import { discoveryAnswer, sessionCapabilities, type DiscoverySources } from '../../../src/main/sessionTools/capabilities'
-import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, NATIVE_PROJECT_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, exposedToolNames, FIND_RELATED_WORK_TOOL, LAUNCHES_TOOL, NATIVE_PROJECT_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
@@ -16,7 +16,7 @@ import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
-  findRelatedWork: unexpected, attention: unexpected,
+  findRelatedWork: unexpected, launches: unexpected, attention: unexpected,
   trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected, nativeProject: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
@@ -40,6 +40,31 @@ describe('capability registry', () => {
     }
     expect(capabilityVersion(CAPABILITIES.slice(1))).not.toBe(CAPABILITY_VERSION)
     expect(capabilityVersion(CAPABILITIES.map((c, i) => i ? c : { ...c, revision: c.revision + 1 }))).not.toBe(CAPABILITY_VERSION)
+  })
+
+  it('discovers launch receipts from the binding without reading receipt data or executing a tool', async () => {
+    const db = openDb(':memory:')
+    try {
+      const { id } = createRun(db, { provider: 'codex', nativeRef: 'example', folder: '/fixture', model: 'fixture',
+        instruction: 'test', permissionProfile: 'auto', effort: null })
+      const gets = vi.spyOn(StatementSync.prototype, 'get')
+      const scans = vi.spyOn(StatementSync.prototype, 'all')
+      const capabilities: SessionToolHandlers['capabilities'] = async (runId, args, bound) =>
+        sessionCapabilities(db, runId, args, bound, {})
+      for (const launches of [handlers.launches, undefined]) {
+        const answer = await answerMcp(id, {
+          method: 'tools/call', id: 1, params: { name: 'orbit_capabilities', arguments: { id: LAUNCHES_TOOL } },
+        }, { ...handlers, launches, capabilities }, '0.0.1') as { result: { content: [{ text: string }] } }
+        expect(JSON.parse(answer.result.content[0].text).matches).toMatchObject([{
+          id: LAUNCHES_TOOL, exposure: launches ? 'listed' : 'absent', access: launches ? 'available' : 'setup',
+        }])
+      }
+      expect(findCapabilities('check session launch receipts')[0]?.id).toBe(LAUNCHES_TOOL)
+      expect(gets.mock.calls).toEqual([[id], [id]])
+      expect(scans).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
   })
 
   it('uses the exact same Linear operations for provider names, registry IDs and requirements', () => {
@@ -392,7 +417,7 @@ describe('capability registry', () => {
       const handoff = () => JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, exposed, {})).matches[0]
       expect(handoff()).toMatchObject({
         exposure: 'listed', approval: 'scope', access: 'unverified',
-        limitation: expect.stringContaining('one immediate start without special wording'),
+        limitation: expect.stringContaining('Each task needs direct user authorization'),
       })
       expect(JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, [], {})).matches[0])
         .toMatchObject({ exposure: 'absent', access: 'setup' })

@@ -22,6 +22,7 @@ export type HousekeepingTask =
   | 'organize_plan'
   | 'screen_slack'
   | 'parent_request'
+  | 'launch_scope'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export const PLAN_PASSAGE_SECTIONS = [

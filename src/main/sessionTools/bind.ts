@@ -50,6 +50,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const update = options.updates && orbitUpdateHandler(db, options.updates)
   const { attentionChanged } = options
   const reminder = tools.reminder
+  const launches = tools.launches?.bind(tools)
   const findRelatedWork = tools.findRelatedWork
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
   const requestProject = nativeProjectRequest(db, supervisor)
@@ -59,6 +60,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
       ? discoverConnectors(db, runId, args, (id, provider) => supervisor.connectorSnapshot(id, provider, signal), signal)
       : sessionCapabilities(db, runId, args, exposed, { linear, updater, commands, sites })),
     start: (...args) => ready.then(() => tools.start(...args)),
+    launches: launches && ((runId, args, signal) => ready.then(() => launches(runId, args, signal))),
     send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
     wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
     read: (runId, args) => ready.then(() => tools.read(runId, args)),

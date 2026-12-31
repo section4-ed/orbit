@@ -46,9 +46,11 @@ import { folderHolds, mayRead, parseReadArgs, parseSessionLink, type ReadScope, 
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
-import { assertNotWorker, authorizeWorker, isDelegatedWorker } from './delegation'
+import { assertNotWorker, automaticChoice, authorizeWorker, isDelegatedWorker } from './delegation'
 import { namedHandoff, requestedSession } from './handoff'
-import { currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type ProjectGrant, type UserWords, userWords } from './directedChild'
+import { batchWords, batchTasks, bindSelections, interpretScope } from './launchScope'
+import { claimRetry, digest, failedLaunch, launchBinding, launchItems, lookupLaunch, observeLaunch, ownedRequest, priorLaunch, receipt, reserveLaunch, settleSend, type LaunchItem } from './receipts'
+import { launchEffort, parentRequest, workerDestination, currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type ProjectGrant, type UserWords, userWords } from './directedChild'
 import { waitBudgetMs } from './launch'
 import type { Reminders } from '../reminders'
 import { noticeText, type ShowNotice } from '../notices'
@@ -396,10 +398,10 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
 /** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
 async function startParentSession(
   deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>,
-  failed: (project: ProjectGrant) => void, signal?: AbortSignal,
+  failed: (project: ProjectGrant) => void, signal?: AbortSignal, item?: LaunchItem, resolved?: Map<string, string>,
 ): Promise<string> {
   const { db } = deps
-  if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
+  if (!item && stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
     throw new Error('This request already started a parent session. Check the Orbit board.')
   }
   if (Object.keys(raw).some((key) => !['prompt', 'model', 'provider', 'effort', 'folder'].includes(key))) {
@@ -414,28 +416,43 @@ async function startParentSession(
     assertEffort(choice.model, raw.effort, choice.provider)
     choice.effort = raw.effort
   }
-  const requested = args.folder === undefined ? undefined : resolveChildProject(db, args.folder, deps.home)
+  const destination = args.folder ?? (!item && !words.retryProject ? parentRequest(words.texts[0]!, args.prompt)?.project : undefined)
+  const requested = destination === undefined ? undefined : resolved?.get(destination) ?? resolveChildProject(db, destination, deps.home)
+  if (destination && requested) resolved?.set(destination, requested)
   // Even a full-access session must use a real project for a new independent card.
   const { folder, sameFolder } = await childFolder(caller, choice.provider, requested, deps.home, 'parent')
   assertFolder(folder)
+  await checkWorktree(folder)
   const directed = await directedStart(db, source, choice, words, {
-    folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
+    folder, given: destination, home: deps.home, itemKey: item?.id, scopeProject: item ? destination ?? null : undefined, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
     topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits, onExpired: failed,
-    currentFolder: async () => (await childFolder(caller, choice.provider, undefined, deps.home, 'parent')).folder,
-    checkAccess: words.fromHome ? () => {
+
+    checkAccess: words.fromHome || item ? () => {
       if (deps.providerShown?.(choice.provider) === false ||
-          (choice.provider === 'copilot' && (!words.homeCopilotGrant || deps.homeCopilotGrant?.() !== words.homeCopilotGrant))) {
-        throw new Error('This provider is unavailable to the paired iPhone.')
+          (words.fromHome && choice.provider === 'copilot' && (!words.homeCopilotGrant || deps.homeCopilotGrant?.() !== words.homeCopilotGrant))) {
+        throw new Error(words.fromHome ? 'This provider is unavailable to the paired iPhone.' : 'Provider unavailable.')
       }
     } : undefined,
   }, signal)
-  if (directed.folder !== folder) await checkWorktree(folder)
   await checkWorktree(directed.folder)
   directed.guard()
+  if (item?.identity && (item.identity !== directed.project.identity || item.folder !== folder)) throw new Error('Project identity changed.')
+  if (item) stmt(db, 'UPDATE launch_items SET folder=?, identity=? WHERE id=?').run(folder, directed.project.identity, item.id)
+  let request = item?.request
   const run = await oneDiscoveryPerAction(() => startSession(deps, {
     ...choice, folder: directed.folder, permissionProfile: caller.permissionProfile, text: args.prompt, images: [],
-  }, undefined, directed.claim, signal, directed.guard)).catch((error: unknown) => {
-    directed.releaseBeforeCreate()
+  }, undefined, child => {
+    directed.claim(child)
+    request ??= reserveLaunch(db, caller, words.seq, 'parent', digest(raw), 'parent',
+      [{prompt: args.prompt, folder: directed.folder, provider: choice.provider, model: choice.model, effort: choice.effort ?? undefined}])
+    const slot = item ?? launchItems(db, request)[0]!
+    if (!item) stmt(db, 'UPDATE launch_items SET identity=? WHERE id=?').run(directed.project.identity, slot.id)
+    observeLaunch(db, slot.id, child, directed.guard)
+  }, signal, directed.guard)).catch((error: unknown) => {
+    const released = directed.releaseBeforeCreate()
+    if (released && request && !item) stmt(db, 'DELETE FROM launch_requests WHERE id=?').run(request)
+    else if (released && item) stmt(db, 'UPDATE launch_items SET target=NULL WHERE id=?').run(item.id)
+    else if (request && !item) failedLaunch(db, launchItems(db, request)[0]!.id, 'delivery_unconfirmed')
     if (!signal?.aborted) failed(directed.project)
     throw error
   })
@@ -444,7 +461,91 @@ async function startParentSession(
   if (!link || openDelivery(db, run.id) || run.stopping || run.status === 'interrupted') {
     throw new Error(`The parent session may not have received its task. Check ${link ?? 'the Orbit board'} before trying again.`)
   }
-  return `Started parent session "${runDisplayTitle(run)}" on ${run.provider} (${run.model}) in ${run.folder}. It has its own card in Orbit. Link: ${link}`
+  if (item) return ''
+  return receipt(db, caller, request!, `Started parent session "${runDisplayTitle(run)}" on ${run.provider} (${run.model}) in ${run.folder}. It has its own card in Orbit. Link: ${link}`)
+}
+
+async function launchBatch(deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string },
+  words: UserWords, raw: Record<string, unknown>, signal?: AbortSignal) {
+  const { db } = deps
+  const resolved = new Map<string, string>()
+  const resolveOnce = (name: string) => {
+    const path = resolved.get(name) ?? resolveChildProject(db, name, deps.home)
+    resolved.set(name, path)
+    return realOrSelf(path)
+  }
+  const prior = priorLaunch(db, caller, words.seq, 'parent')
+  let request: string
+  let tasks: LaunchItem[]
+  if (typeof raw.requestId === 'string') {
+    const saved = ownedRequest(db, caller, raw.requestId)
+    const ids = raw.retryItems
+    if (saved.binding !== launchBinding(caller) || saved.source !== caller.id || saved.seq !== words.seq || !Array.isArray(ids) || !ids.length)
+      throw new Error('Retry requires the original request.')
+    request = saved.id
+    const slots = launchItems(db, request)
+    if (saved.scope === null && slots.some(item => item.payload)) {
+      const direct = userWords(db, caller, 'parent')
+      if (!direct || direct.seq !== saved.seq) throw new Error('Retry requires the original request.')
+    } else if (slots.some(item => item.payload) && words.amendments?.length) {
+      const scope = await interpretScope(deps, waits, caller, words, signal)
+      if (scope.action !== 'parent' || scope.projects.length !== slots.length ||
+          saved.scope !== digest(scope.projects)) {
+        for (const item of slots) if (item.phase === 'failed') failedLaunch(db, item.id, 'request_changed', true)
+        return receipt(db, caller, request)
+      }
+    }
+    tasks = slots.filter(item => ids.includes(item.id) && claimRetry(db, item.id))
+    if (tasks.length) stmt(db, 'UPDATE launch_requests SET revision=revision+1 WHERE id=?').run(request)
+  } else {
+    const proposed = batchTasks(deps, caller.id, words, raw.tasks)
+    const hash = digest(proposed.slice().sort((a,b) => a.source.localeCompare(b.source)))
+    if (prior) return receipt(db, caller, prior.id, prior.digest === hash ? undefined : 'payload_conflict')
+    if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id=? AND request_seq=?').get(caller.id, words.seq))
+      throw new Error('This request already started a parent session.')
+    const local = proposed.length === 1 && !words.amendments?.length && parentRequest(words.texts[0]!, proposed[0]!.prompt)
+    const scope = local ? {action: 'parent' as const, projects: [{source: null, project: local.project ?? null,
+      model: local.model ?? null, effort: local.effort ?? null}]} : await interpretScope(deps, waits, caller, words, signal).catch(error => {
+      // A steer suspends an unfinished interpretation. Check the entire amended request before
+      // reserving anything. Never carry a grant into a different turn.
+      signal?.throwIfAborted()
+      const updated = batchWords(deps, caller)
+      if (!updated || updated.turnSeq !== words.turnSeq || updated.revision === words.revision) throw error
+      words = updated
+      return interpretScope(deps, waits, caller, updated, signal)
+    })
+    if (scope.action !== 'parent' || scope.projects.length !== proposed.length)
+      throw new Error('The requested number or kind of sessions could not be verified.')
+    const selections = bindSelections(proposed, scope)
+    const plan = proposed.map(({prompt, folder, model, provider, effort}, i) => {
+      const selection = selections[i]!
+      const { project } = selection
+      const selected = selection.model ? resolveModelName(selection.model, undefined, caller.provider) : undefined
+      if ((provider && provider !== selected?.provider) || (model && (!selected ||
+          resolveModelName(model, selected.provider, caller.provider).id !== selected.id)) ||
+          (effort && effort !== launchEffort(selection.effort))) throw new Error('launch_settings_conflict')
+      if (folder !== undefined && (!project || (folder !== project &&
+        resolveOnce(folder) !== resolveOnce(project))))
+        throw new Error('destination_conflict')
+      if (selected && deps.providerShown?.(selected.provider) === false) throw new Error('Provider unavailable.')
+      const task = selection.source && selections.some(other => other.project !== project)
+        ? [selection.source, prompt].join('\n\n') : prompt
+      return { prompt: task, folder: project ?? undefined, provider: selected?.provider ?? caller.provider,
+        model: selected?.id ?? caller.model, effort: launchEffort(selection.effort) ?? undefined }
+    })
+    request = reserveLaunch(db, caller, words.seq, 'parent', hash, 'parent', plan, digest(scope.projects))
+    tasks = launchItems(db, request)
+  }
+  await Promise.all(tasks.map(async item => {
+    try {
+      await startParentSession(deps, waits, caller, words, JSON.parse(item.payload!), () => {}, signal, item, resolved)
+    } catch {
+      const current = currentComposerRequest(db, getRun(db, caller.id) ?? caller, 'batch')
+      const cancelled = current?.turnSeq !== words.turnSeq
+      failedLaunch(db, item.id, cancelled ? 'request_changed' : item.folder ? 'launch_failed' : 'destination_unavailable', cancelled)
+    }
+  }))
+  return receipt(db, caller, request)
 }
 
 /**
@@ -474,10 +575,44 @@ async function startSideSession(
   const shift = !!stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
   // The user's request this turn, while they began the live turn: naming a model and a project there approves them.
   const words = shift ? undefined : userWords(deps.db, parent)
-  const choice = childChoice(deps.db, parent, args, words)
+  const auto = !args.model && raw.role ? automaticChoice(deps.db, parent, raw.role, deps, args.provider) : undefined
+  const choice = childChoice(deps.db, parent, auto ?? args, words)
   if (choice.provider === 'copilot') throw new Error('Start Copilot interactively in the Mac composer.')
-  const userNamed = !!words && userNamedModel(words, choice)
-  const requested = args.folder === undefined ? undefined : resolveChildProject(deps.db, args.folder, deps.home)
+  let userNamed = !auto && !!words && userNamedModel(words, choice)
+  const current = !shift && raw.role ? currentComposerRequest(deps.db, parent, 'worker') : undefined
+  let named = current && workerDestination(current.text, choice)
+  let interpreted: string | undefined
+  const inferProject = auto && current && !args.folder && current.text.length <= 4000
+  if (current && !args.scratch && !named && deps.handoffJobs?.housekeeper() && (inferProject || args.folder || userNamed)) {
+    const request = batchWords(deps, parent)
+    if (!request) throw new Error('The worker request changed.')
+    const scope = await interpretScope(deps, waits, parent, request, signal)
+    const selected = scope.action === 'worker' && scope.projects.length === 1 ? scope.projects[0] : undefined
+    if (selected?.model) {
+      const explicit = resolveModelName(selected.model, undefined, parent.provider)
+      if (explicit.provider !== choice.provider || explicit.id !== choice.model) throw new Error('launch_settings_conflict')
+    }
+    userNamed = !!(userNamed && selected?.model)
+    if (selected?.project) named = interpreted = selected.project
+    if (scope.action === 'parent') throw new Error('Independent sessions require start_parent_session.')
+  }
+  const destination = args.folder ?? named
+  const requested = destination === undefined ? undefined : resolveChildProject(deps.db, destination, deps.home)
+  if (named && args.folder && named !== args.folder) {
+    let verified: string
+    try { verified = resolveChildProject(deps.db, named, deps.home) }
+    catch { throw new Error('Automatic workers need a direct request naming a unique project.') }
+    if (realOrSelf(verified) !== realOrSelf(requested!)) throw new Error('destination_conflict: use the project in the direct request.')
+  }
+  const assignment = raw.assignment
+  if (assignment !== undefined && (typeof assignment !== 'string' || !assignment.trim() || assignment.length > 512))
+    throw new Error('Invalid assignment.')
+  const action = assignment ? 'assignment:' + digest(assignment) : ''
+  const seq = current?.seq ?? words?.seq ?? (action ? Number(stmt(deps.db,
+    'SELECT coalesce(request_seq,seq) AS seq FROM delegation_turns WHERE run_id=?').get(runId)?.seq ?? 0) : 0)
+  const previous = action && priorLaunch(deps.db, parent, seq, action)
+  if (previous) return receipt(deps.db, parent, previous.id, previous.digest === digest(raw) ? undefined : 'payload_conflict')
+  let request: string | undefined
   const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, args.scratch ? 'scratch' : resolve(requested ?? parent.folder)])
   let requirements = ''
   const child = await withLaunchRecovery(launchFailures, key, signal, async () => {
@@ -486,7 +621,7 @@ async function startSideSession(
     let access: ReturnType<typeof authorizeWorker> = null
     if (userNamed) assertNotWorker(deps.db, parent.id)
     else access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
-    if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
+    if (access && !args.model && !auto) throw new Error('Automatic delegation requires an explicit eligible model.')
     if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
     const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && access ? 'shift' : 'side')
     const checkRequirements = connectorRequirements.length > 0
@@ -506,9 +641,10 @@ async function startSideSession(
       }
     }
     checkTracker()
-    const directed = project?.outsideFence
+    const needsGrant = project && access && (named || !isInside(realOrSelf(parent.folder), realOrSelf(project.folder)))
+    const directed = project && (project.outsideFence || needsGrant)
       ? await directedStart(deps.db, parent, choice, words, {
-        folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent), topLevel: false,
+        folder: project.folder, given: destination, itemKey: action, scopeProject: interpreted, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent), topLevel: false,
       }, signal)
       : undefined
     // Preserve the directed launch hooks and revalidate through provider preparation and first delivery.
@@ -536,6 +672,7 @@ async function startSideSession(
       requirements = await deps.supervisor.checkSideLaunch?.(choice.provider, args.requiredCommands, args.requiredCapabilities) ?? ''
       assertNotStopped(signal)
       const top = topOf(deps.db, parent)
+      const delivery = guard ?? (() => {})
       let started: Promise<Run> | null = null
       // Only the launch shares one skill discovery pass. A wait after it does not.
       return await oneDiscoveryPerAction(async () => {
@@ -552,8 +689,10 @@ async function startSideSession(
             }
             directed?.claim(run)
             scratch?.claim(deps.db, run)
+            request = reserveLaunch(deps.db, parent, seq, action || run.id, digest(raw), access ? 'worker' : 'side', [{folder: destination}])
+            observeLaunch(deps.db, launchItems(deps.db, request)[0]!.id, run, delivery)
             written()
-          }, signal, guard, undefined, connectorRequirements)
+          }, signal, delivery, undefined, connectorRequirements)
           started.then(() => written(), () => written())
         }))
         return started!
@@ -561,6 +700,13 @@ async function startSideSession(
     }
     const launched = await launch().catch((error: unknown) => {
       directed?.releaseBeforeCreate()
+      if (request) {
+        const slot = launchItems(deps.db, request)[0]!
+        failedLaunch(deps.db, slot.id, 'delivery_unconfirmed')
+        // Unguarded side launches historically report the supervisor's recorded failure or Stop.
+        const recorded = !guard && slot.target && getRun(deps.db, slot.target)
+        if (recorded && !access) return recorded
+      }
       throw error
     }).finally(() => scratch?.discard())
     if (launched.status === 'failed') throw new Error(`The side session did not start: ${launched.error ?? 'its CLI failed to start'}`)
@@ -574,8 +720,9 @@ async function startSideSession(
   // Delivered, then stopped (or being stopped) at once: it got its task, but may not be working on it.
   const stopped = child.status === 'interrupted' || child.status === 'starting' || child.stopping ? ` A Stop was made on it as it started; check ${LIST_TOOL} for where it stands.` : ''
   const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}${requirements}`
-  if (!args.wait) return said
-  return `${said}\n\n${await waitedText(deps.db, waits, parent, child, 0, arrived, signal)}`
+  if (!args.wait) return receipt(deps.db, parent, request!, said)
+  const reply = await waitedText(deps.db, waits, parent, child, 0, arrived, signal)
+  return receipt(deps.db, parent, request!, `${said}\n\n${reply}`)
 }
 
 async function withLaunchRecovery(failures: Map<string, string>, key: string, signal: AbortSignal | undefined, launch: () => Promise<Run>): Promise<Run> {
@@ -762,6 +909,7 @@ async function sendToSession(
   // Attribute messages sent outside the caller’s own children. They carry no composer authority.
   const sender = starter ? 'your side session' : 'Orbit session'
   const text = !ownChild ? `From ${sender} ${JSON.stringify(runDisplayTitle(caller))} (${runLink(caller)}), not from the user:\n\n${prompt}` : prompt
+  let handoffRequest: string | undefined
   let afterSeq = 0
   // The send is one action for skill discovery, as Chad's reply is; a wait after it is not.
   await oneDiscoveryPerAction(() =>
@@ -798,7 +946,7 @@ async function sendToSession(
       const guardedWorker = !!access || worker
       const checkHandoff = handoff && ((dispatch = false) => {
         signal?.throwIfAborted()
-        if (waits.handoff(runId, handoff.turn)) throw new Error('Already sent this handoff.')
+        if (waits.handoff(runId, handoff.turn) || priorLaunch(deps.db, caller, handoff.turn, 'send')) throw new Error('Already sent this handoff.')
         handoff.check(dispatch)
       })
       checkHandoff?.()
@@ -823,14 +971,28 @@ async function sendToSession(
       guard.beforeResume = checkHandoff ?? project
       if (handoff && signal) guard.resumeSignal = signal
       guard.existingSessionOnly = !!project || !!handoff
+      let observing = false
+      if (handoff) guard.deliveryResult = (result: Promise<boolean>) => {
+        const id = handoffRequest
+        if (!id) return
+        observing = true
+        void result.catch(() => false).then(accepted => {
+          if (deps.db.isOpen) settleSend(deps.db, id, accepted)
+        })
+      }
       if (handoff) guard.onDispatch = (id: string, seq: number) => {
+        handoffRequest = reserveLaunch(deps.db, caller, handoff.turn, 'send', digest(prompt), 'send', [{}])
+        stmt(deps.db, `UPDATE launch_items SET target=?, native_ref=?, provider=?, configured=?, folder=?,
+          message_seq=?, phase='dispatched' WHERE request=?`).run(id, current.nativeRef, current.provider, current.model, current.folder, seq, handoffRequest)
         waits.handedOff(runId, handoff.turn, id, seq)
         afterSeq = seq - 1
       }
       try {
         await sendInOrbit(deps, current, { text: batch?.text ?? text, images: [] }, guardedWorker || scratch || project || handoff ? guard : undefined)
+        if (handoffRequest && !observing) settleSend(deps.db, handoffRequest, true)
         if (current.provider === 'codex') batch?.deliver?.()
       } catch (err) {
+        if (handoffRequest) settleSend(deps.db, handoffRequest, false)
         if (err instanceof HeldElsewhereError) {
           throw new Error(`${name} cannot take a message from here. ${ELSEWHERE} A message sent from here would go there, and Orbit could not wait for its reply. ${starter || handoff ? instead : 'Start a new side session instead.'}`)
         }
@@ -841,9 +1003,11 @@ async function sendToSession(
     }),
   )
   const sent = `Sent to ${name}${link ? ` (${link})` : ''}.`
+  if (handoffRequest && !wait) return receipt(deps.db, caller, handoffRequest, sent)
   if (handoff && !waits.handoff(runId, handoff.turn)) return sent
   if (!wait) return `${sent} It works on it on its own; call ${WAIT_TOOL} for its reply.`
-  return `${sent}\n\n${await waitedText(deps.db, waits, caller, getRun(deps.db, target.id) ?? target, afterSeq, arrived, signal)}`
+  const reply = `${sent}\n\n${await waitedText(deps.db, waits, caller, getRun(deps.db, target.id) ?? target, afterSeq, arrived, signal)}`
+  return handoffRequest ? receipt(deps.db, caller, handoffRequest, reply) : reply
 }
 
 /** What a side session does when it cannot send to its starter: end its turn, whose final answer reaches it. */
@@ -1102,20 +1266,48 @@ export function sessionToolHandlers(
   const oneAtATime = serialByKey<string>()
   // Reserve while awaiting review. The database claim covers retries after the call ends.
   const startingParents = new Set<string>()
+  const assignments = new Map<string, Promise<string>>()
+  const batches = new Map<string, Promise<string>>()
   // A failed launch is a retry candidate, never approval. The original claim still excludes uncertain starts.
   const failedParents = new Map<string, ProjectGrant & { seq: number }>()
   // Remember the latest failure for a caller and launch target. A later successful start clears it.
   const launchFailures = new Map<string, string>()
   return {
+    async launches(runId, args, signal) {
+      return lookupLaunch(deps.db, callingRun(deps.db, runId), args, signal)
+    },
     async start(runId, args, signal, kind) {
-      if (kind !== 'parent') return startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal)
+      if (kind !== 'parent') {
+        const start = () => startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal)
+        if (!args.assignment) return start()
+        const key = digest([runId, args.assignment])
+        const active = assignments.get(key)
+        if (active) await active
+        const result = start()
+        assignments.set(key, result)
+        try { return await result } finally { assignments.delete(key) }
+      }
       const caller = callingRun(deps.db, runId)
-      const words = userWords(deps.db, caller, 'parent', failedParents.get(runId))
+      const batch = 'tasks' in args || 'requestId' in args
+      const original = typeof args.requestId === 'string' ? ownedRequest(deps.db, caller, args.requestId) : undefined
+      const words = batch ? batchWords(deps, caller, original?.seq) : userWords(deps.db, caller, 'parent', failedParents.get(runId))
       if (!words) throw new Error('A new parent session requires a direct request this turn in the Orbit composer.')
       const key = runId + ':' + words.seq
+      if (!batch && priorLaunch(deps.db, caller, words.seq, 'parent')) throw new Error('This request already started a parent session. Use session_launches.')
+      const running = batches.get(key)
+      if (batch && running) {
+        await running
+        // Recompute the digest for this call, even when it raced the winning batch.
+        return launchBatch(deps, waits, caller, words, args, signal)
+      }
       if (startingParents.has(key)) throw new Error('A parent session start is already pending for this session.')
       startingParents.add(key)
       try {
+        if (batch) {
+          const result = launchBatch(deps, waits, caller, words, args, signal)
+          batches.set(key, result)
+          return await result
+        }
         if (!words.retryProject) failedParents.delete(runId)
         const failed = (project: ProjectGrant) => {
           if (words.retrySeq) return
@@ -1124,6 +1316,7 @@ export function sessionToolHandlers(
         }
         return await startParentSession(deps, waits, caller, words, args, failed, signal)
       } finally {
+        batches.delete(key)
         startingParents.delete(key)
       }
     },

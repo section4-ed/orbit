@@ -1,6 +1,7 @@
 /** Wire names shared by the registry and the local MCP server. Approval is independent. */
 export const START_TOOL = 'start_side_session'
 export const PARENT_TOOL = 'start_parent_session'
+export const LAUNCHES_TOOL = 'session_launches'
 export const LIST_TOOL = 'list_side_sessions'
 export const COST_TOOL = 'session_cost'
 export const SEND_TOOL = 'send_to_session'

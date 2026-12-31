@@ -35,18 +35,22 @@ for that model, and folder access follows the scope of the request.
   the child there, Dismiss (or "no") refuses it, and Stop, the turn ending or
   the proposal's time running out withdraw it. A proposal lasts at most 30
   minutes, and a minute less than the call's time limit, so the launch after
-  Start fits in the call. An eligible automatic worker can use a different project when you
-  directly name the destination, as in “Start a side session in the Field
-  Notes working directory.” Worker limits still apply. Otherwise, workers
-  stay within the lead's folder. In cases
-  where no one could approve a proposal (a Shift lead, or a session Orbit did
-  not start), the start is refused at once, saying to have the user name the
-  project.
-- **Delegation.** A model the user named starts, and takes follow-ups, as an
-  ordinary side session: a role the agent passes is ignored and automatic
-  delegation's model policy does not apply. Delegated workers keep their
-  limits (Settings > Delegation: 10 per request, 5 at once and 3 follow-ups
-  each by default).
+  Start fits in the call. If nobody can approve a proposal, Orbit asks for a
+  direct request naming the project.
+- **Delegation.** For automatic workers, call `start_side_session` with the
+  `execute` or `review` role. Omit `model` to let Orbit choose an eligible
+  model under the current delegation settings. An optional `provider` narrows
+  the choice. Orbit prefers candidates with known prices and favors a
+  different model for review. Economy prioritizes cost across providers.
+  Balanced and Conservative favor the lead’s provider. Pass a model the
+  user explicitly named as `model` to start an ordinary side session.
+  Automatic workers can use an outside project when the user directly names
+  it in the current composer request, as in “Start a side session in the
+  Field Notes working directory.” Shift workers stay in the shift workspace.
+  Delegation limits still apply.
+- **Worker receipts.** Give distinct assignments distinct `assignment`
+  identifiers. For the same composer request, reusing an identifier returns
+  the recorded receipt once it exists. A changed payload reports a conflict.
 - **The one guardrail.** Authority comes only from what the user typed in
   Orbit's composer in the message that began the live turn and the message
   it reaffirms, or from their answer to a proposal. Text the user pasted into
@@ -68,13 +72,29 @@ Notes for Work") also counts, so the agent's folder choice is trusted there.
 
 Ask in a new turn from the Mac composer or an iPhone paired with Orbit Home, for example “Let’s start a new session to review the export.” Your request authorizes the start on either device, including a switch to a project you name. The agent calls `start_parent_session` with a self-contained prompt and can specify a model, effort and project. Orbit shows a proposal on your Mac if the request is unclear or the proposed start differs from what you asked for.
 
-You can also ask in your own words, for example “Give the other issue its own conversation to investigate and fix.” Orbit handles familiar commands locally. For other phrasing with the current model and effort, Orbit can ask your selected housekeeping model to interpret the composer instruction. It sends only that instruction, without the conversation, proposed task or folder. The model has no tools. If housekeeping is off or the request cannot be verified, Orbit shows a proposal. If you leave the destination open, the new session stays in the verified current project or Scratch workspace even if the agent suggests another folder.
+You can also ask in your own words, for example “Give the other issue its own conversation to investigate and fix.” Orbit handles familiar commands locally. For other phrasing with the current model and effort, Orbit can ask your selected housekeeping model to interpret the composer instruction. It sends only that instruction, without the conversation, proposed task or folder. The model has no tools. If housekeeping is off or the request cannot be verified, Orbit shows a proposal. A conflicting folder stops the launch. Orbit never silently substitutes the current project.
 
 You can put an Orbit session link on a line above the request and include the task, as in “Start a new parent session on Astra 6.3 High to review the export.” Quote a project name when a task follows it, as in “Start a new parent session in ‘Field Notes’ to review the export.” If the start was blocked before Orbit contacted the provider, send “Try again” as your next message on either device. Orbit checks the preceding composer request. If the provider may already have created the session, check the board before asking for another one.
 
 For a handoff such as “Send a separate session this context and start it in the Field Notes working directory,” Orbit checks the full project name. If a proposal expires or launch fails before creation, you can reply “yes” in the next turn to retry the same project. Orbit checks your original instruction again. Asking for the link or commenting that approval should be unnecessary during launch leaves the request intact. A cancellation or change of destination stops it.
 
-One request can create one independent card, including retries. The new parent uses your normal delegation settings. Session tracker restrictions and provider refusals still apply. The caller receives the link and gains no automatic right to send follow-ups or wait on the new session. A delegated worker can perform this user handoff, but its own assignment cannot authorize one. Shifts cannot use this tool.
+A single-task request can create one independent card, including retries. The new parent uses your normal delegation settings. Session tracker restrictions and provider refusals still apply. The caller receives the link and needs a separate authorization to send follow-ups. A delegated worker can carry out a handoff directly requested by the user. Shifts cannot use this tool.
+
+## Starting a batch of independent sessions
+
+Ask directly in one composer message for separate sessions and name any outside projects. For example, “Start two separate sessions in Field Notes for the missing checkout and the wrong folder.” Before starting the batch, Orbit uses the selected housekeeping model to verify the action, count and destinations from the composer request and follow-ups.
+
+With session tools connected, call `start_parent_session` with `tasks` containing 1–16 items. Each item needs a distinct `source` excerpt from the recent conversation and a self-contained `prompt`. Each card gets its own prompt and inherits the caller's permission profile. Launch settings carry over unless you explicitly select a model, provider or effort. The optional `folder` must match a destination authorized for that item.
+
+Repeating the same batch returns its receipt. If the batch succeeds in part, check the receipt and retry only items marked `retryable` during the same request. Call `start_parent_session` with the receipt’s `requestId` and the failed item IDs in `retryItems`. Already launched items keep their original links.
+
+## Checking launch receipts
+
+Use `session_launches` to read the calling session's latest receipt, pass a `requestId` to check a specific receipt, or pass the returned `cursor` to read an older one. Use `waitMs` to wait up to 30 seconds for an update on a receipt still in progress.
+
+Receipts cover starts and direct handoffs to existing sessions. They show per-item status, links when available and the launch evidence Orbit has. A verified launch requires a session link, recorded dispatch, provider acceptance and working-directory evidence that matches the launch. A configured model can appear before a provider reports it. Open the destination session to check the work itself.
+
+If creation or delivery is uncertain, check the receipt and any available session link before asking Orbit to start or send again.
 
 ## Sending work to an existing session
 

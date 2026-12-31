@@ -8,11 +8,13 @@ import { resumeCommand, shellWord } from '../../../shared/runs'
 import { withoutDelegation } from '../../../shared/orbitContext'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
 import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '../../../shared/attachments'
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
-import { assertCommandsOnPath, collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
+import { assertCommandsOnPath, collectStderr, EventHub, prepareUntilStopped, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, MessageNotDispatchedError, QUIT_MS, RequestChangedError, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
@@ -1364,12 +1366,39 @@ export class CodexAdapter implements ProviderAdapter {
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
+    const report = firstMessage.onLaunchEvidence
+    if (report) {
+      try {
+        const reportedCwd = typeof res.cwd === 'string' && isAbsolute(res.cwd) ? res.cwd : undefined
+        // A full-access launch can retain the user's original spelling, including symlinks.
+        const canonicalCwd = reportedCwd && (reportedCwd === cfg.folder ? reportedCwd
+          : await prepareUntilStopped(() => realpath(reportedCwd).catch(() => undefined), signal))
+        const actualCwd = canonicalCwd ?? reportedCwd
+        const model = typeof res.model === 'string' && res.model ? res.model : undefined
+        if (actualCwd || model) report({ ...(actualCwd && { actualCwd, cwdEvidence: 'provider' }), ...(model && { model }) })
+        const expected = canonicalCwd === cfg.folder ? cfg.folder
+          : await prepareUntilStopped(() => realpath(cfg.folder).catch(() => undefined), signal)
+        if (!canonicalCwd || canonicalCwd !== expected) {
+          throw new MessageNotDispatchedError(actualCwd
+            ? 'Codex opened the session in a different folder. The first message was not sent.'
+            : 'Codex did not confirm the session folder. The first message was not sent.')
+        }
+      } catch (err) {
+        this.letGoLate(res.thread.id, cfg.runId)
+        throw err
+      }
+    }
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.rootsOwned.add(session.threadId)
     session.rootsSent = reportedExtras(cfg.folder, cfg.extraFolders ?? [], res)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
-    await (command ? this.runCommand(session, command, signal) : this.deliver(session, firstMessage, signal))
+    if (command) {
+      await this.runCommand(session, command, signal, firstMessage.beforeWrite)
+      report?.({ accepted: true })
+    } else {
+      await this.deliver(session, firstMessage, signal)
+    }
     return { nativeRef: session.threadId }
   }
 
@@ -1587,7 +1616,9 @@ export class CodexAdapter implements ProviderAdapter {
       if (message.worktreeReply) await this.checkWorktreeThread(session, signal)
       try {
         const params = { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }
-        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', params, message.onPromptDispatch, undefined, signal))
+        const ack = await this.landing(session.threadId, roots, () =>
+          this.sendPrompt<TurnSteerResponse>(session, 'turn/steer', params, message.onPromptDispatch, undefined, signal))
+        if (ack?.turnId === turnId) message.onLaunchEvidence?.({ accepted: true })
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -3056,6 +3087,7 @@ export class CodexAdapter implements ProviderAdapter {
     if (newExtras) this.rootsGiven(session, newExtras, send)
     // Notifications can outrun this response; never revive a turn that already ended.
     if (turn && !session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
+    if (turn?.id || dispatched.start?.stopConfirmed) message.onLaunchEvidence?.({ accepted: true })
   }
 
   private dropRequests(runId: string, turnId?: string): void {

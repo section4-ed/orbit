@@ -148,6 +148,22 @@ const ALLOWED = { outcome: { outcome: 'selected', optionId: 'allow' } }
 const tempDir = (prefix: string, under = tmpdir()) => realpathSync(mkdtempSync(join(under, prefix)))
 
 describe('GeminiAdapter', () => {
+  it.each(['end_turn', 'refusal', 'cancelled'])('reports Gemini’s selected model and only a confirmed first prompt (%s)', async stopReason => {
+    const model = 'provider-selected-model'
+    const onLaunchEvidence = vi.fn()
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, a => {
+      a.handlers.set('session/set_config_option', () => ({ configOptions: [{ id: 'model', currentValue: model }] }))
+      a.handlers.set('session/prompt', () => HOLD)
+    })
+    await adapter.start(cfg({ permissionProfile: 'full' }), { ...msg('Check the queue'), onLaunchEvidence })
+    expect(onLaunchEvidence.mock.calls).toEqual([[{ model }]])
+    const id = agent().sent('session/prompt')[0]!['id']
+    agent().emitLine({ jsonrpc: '2.0', id, result: { stopReason } })
+    await waitFor(() => types().includes('turn.completed'))
+    expect(onLaunchEvidence.mock.calls.slice(1)).toEqual([[{ accepted: stopReason === 'end_turn' }]])
+    await adapter.stop('run-1')
+  })
+
   it('checks Max against the thinking levels returned after choosing Claude on Antigravity', async () => {
     const model = { id: 'model', type: 'select', options: [{ value: 'claude-opus-5-5' }] }
     const thought = { id: 'thought_level', type: 'select', options: [{ value: 'high' }] }

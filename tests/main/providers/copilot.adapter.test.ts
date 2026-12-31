@@ -208,6 +208,18 @@ const delivery = (id: Packet['id']) => agents[0]!.written.find(p => p.id === id 
 const openRequests = () => events.filter(e => e.type === 'request.opened')
 
 describe('Copilot ACP adapter', () => {
+  it.each(['end_turn', 'refusal', 'cancelled'])('reports Copilot’s selected model and only a confirmed first prompt (%s)', async stopReason => {
+    makeAdapter()
+    const onLaunchEvidence = vi.fn()
+    const deliveryResult = vi.fn()
+    await adapter.start(cfg, { ...message('Check the queue'), onLaunchEvidence, deliveryResult })
+    expect(onLaunchEvidence.mock.calls).toEqual([[{ model: 'fixture-model' }]])
+    const agent = agents[0]!
+    agent.reply(agent.last('session/prompt'), { stopReason })
+    expect(await deliveryResult.mock.calls[0]?.[0]).toBe(stopReason === 'end_turn')
+    expect(onLaunchEvidence.mock.calls.slice(1)).toEqual([[{ accepted: stopReason === 'end_turn' }]])
+  })
+
   it('shares a process, leaves the default model untouched, binds session tools, and streams one turn', async () => {
     const onModels = vi.fn()
     const progress = new McpProgress(vi.fn())

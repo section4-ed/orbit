@@ -23,6 +23,8 @@ export interface DeliveryGuard {
   beforeResume?: () => void
   /** The provider passed the creation guard and is about to create its native session. */
   onNativeCreate?: () => void
+  onNativeRef?: (nativeRef: string) => void
+  onLaunchEvidence?: OutgoingMessage['onLaunchEvidence']
   /** Record which stored prompt this dispatch owns, after the guard accepts it. */
   onDispatch?: (runId: string, messageSeq: number) => void
   /** A provider may queue before confirming a prompt. The guard may also need that confirmation. */
@@ -55,6 +57,8 @@ export interface OutgoingMessage extends UserMessage {
   /** Check authorization before creating a native conversation, separately from dispatching its first message. */
   beforeCreate?: () => void
   beforeWrite?: () => void
+  /** Observe the evidence available for the first prompt as the provider reports it. Updates may be partial. */
+  onLaunchEvidence?: (e: { actualCwd?: string; model?: string; cwdEvidence?: 'provider' | 'process'; accepted?: boolean }) => void
   /** Observe an ordinary Claude or Codex reply just before writing, without imposing an idle-only guard. */
   onPromptDispatch?: () => void
   /** Bind a linked worktree reply to its checked folder, even on a shared thread. */

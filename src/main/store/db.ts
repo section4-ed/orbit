@@ -224,7 +224,12 @@ export function migrate(db: DatabaseSync): void {
       dropEventSourceIndex(db)
       db.exec('DROP INDEX IF EXISTS idx_todo_inputs_pending; ALTER TABLE todo_inputs RENAME TO todo_inputs_unqualified')
     }
+    // Old uniqueness constraints covered a whole request. Preserve their claims as the legacy slot.
+    const oldClaims = ['parent_session_starts', 'directed_child_projects'].filter(table =>
+      hasTable(db, table) && !columnNames(db, table).has('item_key'))
+    for (const table of oldClaims) db.exec(`ALTER TABLE ${table} RENAME TO old_${table}`)
     db.exec(schema)
+    for (const table of oldClaims) db.exec(`INSERT INTO ${table} SELECT *, '' FROM old_${table}; DROP TABLE old_${table}`)
     // Earlier versions stored only open requests. Their original requester is unknown.
     if (upgradeBlockers) db.prepare(`INSERT INTO blocker_records (id, run_id, native_ref, blocker, action, ticket, outcome, updated_at)
       SELECT b.id, b.run_id, r.native_ref, b.blocker, b.action, b.ticket, 'raised', ?

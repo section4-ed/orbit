@@ -204,6 +204,30 @@ describe('sessionScopeFor', () => {
 // The fake CLI runs in-process on setImmediate and a test finishes in well under a second alone, but a full-suite run can
 // starve the event loop; waitFor allows 10s per step, so the test needs more than vitest's 5s default to use it.
 describe('ClaudeAdapter', { timeout: 30_000 }, () => {
+  it.each(['started', 'cancelled'])('reports launch evidence only for Claude’s matching command (%s)', async state => {
+    const { adapter, child } = setup([])
+    const onLaunchEvidence = vi.fn()
+    await adapter.start(cfg(), { ...msg('Check the queue'), onLaunchEvidence })
+    const uuid = child().userMessages[0]!['uuid']
+    expect(uuid).toEqual(expect.any(String))
+    expect(onLaunchEvidence).not.toHaveBeenCalled()
+    child().emitLine({ type: 'command_lifecycle', command_uuid: 'another-command', state: 'started' })
+    child().emitLine({ type: 'system', subtype: 'init', session_id: SESSION, cwd: '/tmp/other-project', model: 'other-model' })
+    child().emitLine({ type: 'result', subtype: 'success', is_error: false, result: 'Other output' })
+    expect(onLaunchEvidence).not.toHaveBeenCalled()
+    child().emitLine({ type: 'command_lifecycle', command_uuid: uuid, state })
+    expect(onLaunchEvidence.mock.calls).toEqual(state === 'started' ? [[{ accepted: true }]] : [])
+    if (state === 'started') {
+      for (const model of ['provider-selected-model', 'later-model']) {
+        child().emitLine({ type: 'system', subtype: 'init', session_id: SESSION, cwd: '/tmp/actual-project', model })
+      }
+      expect(onLaunchEvidence.mock.calls.slice(1)).toEqual([[
+        { actualCwd: '/tmp/actual-project', cwdEvidence: 'provider', model: 'provider-selected-model' },
+      ]])
+    }
+    await adapter.stop('run-1')
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()

@@ -19,6 +19,15 @@ it('keeps parent request classification tool-free, strict and private on failure
   expect(() => parseOutput('parent_request', 'private input')).toThrow(/omitted/)
 })
 
+it('limits launch interpretation to tool-free typed selections', () => {
+  expect(usesConnectors('launch_scope')).toBe(false)
+  const one = {source: null, project: 'Field Notes', model: null, effort: null}
+  expect(validate('launch_scope', {action: 'parent', projects: [one]})).toBe(true)
+  expect(validate('launch_scope', {action: 'worker', projects: [{...one, approved: true}]})).toBe(false)
+  expect(validate('launch_scope', {action: 'parent', projects: Array(17).fill(one)})).toBe(false)
+  expect(() => parseOutput('launch_scope', 'private input')).toThrow(/omitted/)
+})
+
 describe('group_tasks', () => {
   const schema = TASKS.group_tasks.schema as unknown as Schema
 

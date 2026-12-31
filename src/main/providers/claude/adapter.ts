@@ -5,7 +5,7 @@ import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { homedir } from 'node:os'
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from '../../../shared/toolTarget'
 import { errorMessage } from '../../../shared/errors'
@@ -314,6 +314,8 @@ interface Proc {
   unstarted: number
   /** A scheduled turn can start before a guarded reply. Only its matching command confirms the write. */
   pendingPrompt?: { uuid: string; settle(started: boolean): void }
+  /** After the launch's command starts, its next init describes the turn's settings. */
+  launchEvidence?: { uuid?: string; report: NonNullable<OutgoingMessage['onLaunchEvidence']> }
   /** The commands the CLI last reported (initialize's answer, then commands_changed); null before any. */
   commands: ReportedCommand[] | null
   /** The commands its latest system/init lists as working only in the CLI's own terminal; null before the first. */
@@ -570,8 +572,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
     for (const p of byPath) session.sentFiles.add(p)
-    this.write(session, line)
-    await this.untilAnswered(session, session.proc!, true, signal)
+    const proc = session.proc!
+    const report = firstMessage.onLaunchEvidence
+    const uuid = report ? randomUUID() : undefined
+    if (report) proc.launchEvidence = { uuid, report }
+    this.write(session, uuid ? { ...line, uuid } : line)
+    await this.untilAnswered(session, proc, true, signal)
     return { nativeRef }
   }
 
@@ -1193,6 +1199,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private async interruptTurn(session: Session, proc: Proc): Promise<void> {
     proc.pendingPrompt?.settle(false)
+    delete proc.launchEvidence
     session.busy = false
     this.opts.mcpProgress?.clear(session.cfg.runId)
     session.dropping = true
@@ -2152,6 +2159,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private rejectControls(proc: Proc, err: Error): void {
     proc.pendingPrompt?.settle(false)
+    delete proc.launchEvidence
     for (const c of proc.controls.values()) {
       clearTimeout(c.timer)
       c.reject(err)
@@ -2199,6 +2207,13 @@ export class ClaudeAdapter implements ProviderAdapter {
     const runId = session.cfg.runId
     switch (m.type) {
       case 'command_lifecycle': {
+        const launch = proc.launchEvidence
+        if (launch?.uuid && !this.replayingKept && m['command_uuid'] === launch.uuid) {
+          if (m['state'] === 'started') {
+            delete launch.uuid
+            launch.report({ accepted: true })
+          } else if (m['state'] === 'cancelled') delete proc.launchEvidence
+        }
         const pending = proc.pendingPrompt
         if (pending && !this.replayingKept && m['command_uuid'] === pending.uuid) {
           if (m['state'] === 'started') pending.settle(true)
@@ -2219,6 +2234,13 @@ export class ClaudeAdapter implements ProviderAdapter {
         }
         // Each turn starts with system/init, whether Orbit's message began it or the CLI dequeued one.
         if (m['subtype'] === 'init') {
+          const launch = proc.launchEvidence
+          if (launch && !launch.uuid && !this.replayingKept) {
+            delete proc.launchEvidence
+            const actualCwd = typeof m['cwd'] === 'string' && isAbsolute(m['cwd']) ? m['cwd'] : undefined
+            const model = typeof m['model'] === 'string' && m['model'] ? m['model'] : undefined
+            if (actualCwd || model) launch.report({ ...(actualCwd && { actualCwd, cwdEvidence: 'provider' }), ...(model && { model }) })
+          }
           this.opts.mcpProgress?.clear(runId)
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
           proc.unstarted = Math.max(0, proc.unstarted - 1)
@@ -2365,6 +2387,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private onResult(session: Session, proc: Proc, r: Extract<StreamMessage, { type: 'result' }>): void {
     const runId = session.cfg.runId
+    if (proc.launchEvidence && !proc.launchEvidence.uuid) delete proc.launchEvidence
     // A CLI policy can deny a tool without sending Orbit an approval request.
     if (Array.isArray(r.permission_denials)) {
       for (const denial of r.permission_denials) {

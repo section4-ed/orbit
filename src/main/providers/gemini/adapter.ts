@@ -373,6 +373,8 @@ export class GeminiAdapter implements ProviderAdapter {
       setup?.throwIfAborted()
       const session = this.addSession(conn, cfg, res.sessionId, options)
       this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
+      const model = options?.find(option => option.id === 'model')?.currentValue
+      if (typeof model === 'string' && model) firstMessage.onLaunchEvidence?.({ model })
       await this.prompt(session, firstMessage, mark, signal)
       return { nativeRef: res.sessionId }
     } finally {
@@ -898,8 +900,16 @@ export class GeminiAdapter implements ProviderAdapter {
       }))
       request
         .then(
-          result => this.onPromptEnd(session, current, (result as { stopReason?: string } | null)?.stopReason),
-          (err: unknown) => this.onPromptError(session, current, err),
+          result => {
+            const reason = (result as { stopReason?: string } | null)?.stopReason
+            message.onLaunchEvidence?.({ accepted: !current.over &&
+              (reason === 'end_turn' || reason === 'max_tokens' || reason === 'max_turn_requests') })
+            this.onPromptEnd(session, current, reason)
+          },
+          (err: unknown) => {
+            message.onLaunchEvidence?.({ accepted: false })
+            this.onPromptError(session, current, err)
+          },
         )
         .finally(() => this.endIfRetired(session.conn))
     })

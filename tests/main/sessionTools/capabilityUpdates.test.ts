@@ -338,7 +338,7 @@ it.each(['claude', 'codex', 'gemini'] as const)('delivers binding changes indepe
     await sup.continueRun(run.id, { ...msg('Follow up'), ...(run.id === shift.id && { shiftRepair: true as const }) })
     const prompt = adapter.callsOf('send').at(-1)!.text
     if (run === side) expect(prompt).toContain('Never delegate')
-    if (run === shift) expect(prompt).toContain('same shift request and worker budget')
+    if (run === shift) expect(prompt).toContain('Same shift request.')
     expect(prompt).toContain(CAPABILITY_NOTICE)
     expect(withoutDelegation(prompt)).toBe('Follow up')
     expect(seen(run.id)).not.toBe(launched)

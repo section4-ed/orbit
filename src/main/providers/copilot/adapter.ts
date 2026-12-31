@@ -179,6 +179,8 @@ export class CopilotAdapter implements ProviderAdapter {
       if (isAuthError(error)) throw new SignInBeforeStartError(SIGN_IN)
       throw error
     })
+    const model = configOption(session.options, 'model').currentValue
+    if (typeof model === 'string' && model) message.onLaunchEvidence?.({ model })
     await this.send(session.runId, message, signal)
     return { nativeRef: session.id }
   }
@@ -224,6 +226,7 @@ export class CopilotAdapter implements ProviderAdapter {
       if (steering) {
         const injected = await this.steer(session, active, blocks, message, stop)
         if (injected) {
+          message.onLaunchEvidence?.({ accepted: true })
           message.deliveryResult?.(Promise.resolve(true))
           return
         }
@@ -240,6 +243,10 @@ export class CopilotAdapter implements ProviderAdapter {
       this.assertWritable(session, stop)
       const delivered = this.prompt(session, prompt)
       message.deliveryResult?.(delivered)
+      const report = message.onLaunchEvidence
+      if (report) void delivered.then(accepted => {
+        report({ accepted })
+      })
     }).catch((err: unknown) => {
       assertNotStopped(stop)
       throw err

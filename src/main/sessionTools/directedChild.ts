@@ -45,8 +45,9 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
 const PARENT_COMMENT = /^(?:and )?(?:you (?:should(?:n['’]t| not)|don['’]t) need (?:my )?(?:approval|permission)(?: (?:if|when|since|because) i (?:already )?(?:told|asked) you to(?: do (?:it|that))?)?|(?:please )?(?:send|show|return) (?:me )?(?:the|its) (?:session )?link)[.!]?$/iu
 
 /** Only a composer message that began the current turn can authorize a start. */
-export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' | 'worker' = 'mac') {
+export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' | 'worker' | 'batch' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
+  if (scope !== 'mac' && stmt(db, "SELECT 1 FROM outbox WHERE kind='run' AND key=? AND error IS NULL LIMIT 1").get(run.id)) return
   const query = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
       CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
       json_extract(payload, '$.homeCopilotGrant') AS homeCopilotGrant,
@@ -55,16 +56,25 @@ export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' 
       OR (type = 'message' AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL))
     ORDER BY seq DESC LIMIT ?`)
   // Only parent starts may need to read past a steer. Stop at the first turn boundary.
-  const events = (scope === 'parent' ? query.iterate(run.id, -1) : query.all(run.id, 2)) as Iterable<{
+  const events = (scope === 'parent' || scope === 'batch' ? query.iterate(run.id, 18) : query.all(run.id, 2)) as Iterable<{
       seq: number; type: string; request: string | null; homeText: string | null; homeCopilotGrant: string | null
       steer: number | null; replayed: number | null
     }>
+  const amendments: string[] = []
+  let revision: number | undefined
   let start
   let message
   for (const event of events) {
     if (start) {
       message = event
       break
+    }
+    if (scope === 'batch' && event.type === 'message' && event.steer) {
+      const text = event.request ?? event.homeText
+      if (!text || event.replayed) return
+      revision ??= event.seq
+      amendments.unshift(text)
+      continue
     }
     if (scope === 'parent' && event.type === 'message' && event.steer &&
         PARENT_COMMENT.test((event.request ?? event.homeText ?? '').trim())) continue
@@ -73,7 +83,7 @@ export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' 
   }
   const text = message?.request ?? (scope !== 'mac' ? message?.homeText : null)
   if (start && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
-    return { seq: message.seq, turnSeq: start.seq, text, fromHome: message.homeText !== null, homeCopilotGrant: message.homeCopilotGrant }
+    return { amendments, revision, seq: message.seq, turnSeq: start.seq, text, fromHome: message.homeText !== null, homeCopilotGrant: message.homeCopilotGrant }
   }
 }
 
@@ -108,6 +118,8 @@ export interface UserWords {
   fromHome?: boolean
   homeCopilotGrant?: string | null
   /** A parent retry consumes the original request once, but the retry must still be the live message. */
+  amendments?: string[]
+  revision?: number
   retrySeq?: number
   retryProject?: ProjectGrant
   seq: number
@@ -281,7 +293,7 @@ const WRONG_FOLDER = /^(?:we are|we['’]re|i am|i['’]m) in the wrong (?:worki
 const CONTEXT_HANDOFF = /^(?:(?:send|give|pass) a (?:new|separate|independent) session (?:this|the) context|(?:send|pass|hand) (?:this|the) context (?:off )?to a (?:new|separate|independent) session) and (?:start|launch|open) it in (.+)$/iu
 const WORKING_DIRECTORY = /^the (.+) work(?:d)?ing directory$/iu
 
-function parentRequest(text: string, prompt: string): ParentRequest | undefined {
+export function parentRequest(text: string, prompt: string): ParentRequest | undefined {
   if (WITHDRAWN_OR_DEFERRED.test(text)) return
   const sentences = text.trim().replace(WRONG_FOLDER, '').split(/[\r\n\u2028\u2029]|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
   const first = sentences.shift()?.replace(REQUEST_PREFIX, '')
@@ -300,10 +312,12 @@ function parentRequest(text: string, prompt: string): ParentRequest | undefined 
   const [, model, level, project, task] = match
   if (task && (TASK_OVERRIDE.test(task) || START_CONDITION.test(task) || awaitsApproval(task) ||
       DEFERRED_START.test(task) || modelMentions(task).length)) return
-  const effort = level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
+  const effort = launchEffort(level)
   const directory = project && WORKING_DIRECTORY.exec(project)?.[1]
   return { model, effort, project: (directory || project)?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
 }
+
+export const launchEffort = (level?: string | null) => level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
 
 // Reuse only the interpretation for this live composer turn, never the launch grant.
 const interpretations = new WeakMap<AbortSignal, { hk: Housekeeper; request?: ParentRequest }>()
@@ -370,7 +384,7 @@ function matchesRequestedProject(db: DatabaseSync, project: string, folder: stri
 
 // Automatic delegation chooses a model, never an outside project. Require the whole
 // destination in the live instruction. A mention in the task or a prior turn is insufficient.
-function workerDestination(sent: string, choice: AgentChoice) {
+export function workerDestination(sent: string, choice: AgentChoice) {
   const text = ownWords(sent).trim()
   if (WITHDRAWN_OR_DEFERRED.test(text) || awaitsApproval(text) ||
       /\b(?:instead|or|except|but|ask me|check with me|confirm|actually|only|before)\b/iu.test(text)) return
@@ -398,14 +412,14 @@ export async function directedStart(
     folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number
     topLevel: boolean; sameFolder?: boolean; handoffJobs?: SessionsDeps['handoffJobs']; waits?: TurnWaits
     onExpired?: (project: ProjectGrant) => void
-    checkAccess?: () => void; currentFolder?: () => Promise<string>
+    checkAccess?: () => void; itemKey?: string; scopeProject?: string | null
   },
   signal?: AbortSignal,
 ) {
   const { folder, given, home, topLevel } = start
   start.checkAccess?.()
   const kind = topLevel ? 'parent' : 'side'
-  const scope = topLevel ? 'parent' : start.worker ? 'worker' : 'mac'
+  const scope = topLevel && start.scopeProject !== undefined ? 'batch' : topLevel ? 'parent' : start.worker ? 'worker' : 'mac'
   if (topLevel && (!words || inShift(db, parent.id))) {
     throw new Error('Ask the user to request a new parent session in this session’s Orbit composer outside a Shift.')
   }
@@ -415,7 +429,7 @@ export async function directedStart(
   }
   if (start.worker) {
     const current = currentComposerRequest(db, parent, 'worker')
-    const project = current && workerDestination(current.text, choice)
+    const project = current && (start.scopeProject ?? workerDestination(current.text, choice))
     if (!current || !project || !matchesRequestedProject(db, project, folder, undefined, home)) {
       throw new Error('Automatic workers need a direct request naming the outside project. Keep this work in the current folder.')
     }
@@ -438,6 +452,11 @@ export async function directedStart(
     if (!words) return
     if (start.worker) return grant
     if (!topLevel) return userNamedProject(db, words, folder, given, home) ? grant : undefined
+    if (start.scopeProject !== undefined) {
+      const valid = start.scopeProject === null ? start.sameFolder : matchesRequestedProject(db, start.scopeProject, folder, given, home)
+      if (!valid) throw new Error('destination_conflict')
+      return grant
+    }
     const text = words.texts[0]!
     const request = parentRequest(text, start.prompt)
     const effort = request?.effort ?? choiceForModel(choice.model, parent.fast, parent, choice.provider).effort
@@ -459,17 +478,12 @@ export async function directedStart(
     }
     if (start.sameFolder) return grant
     if (words.retryProject) return
-    // The agent guessed a destination. Use the verified source with the same checks as an omitted folder.
-    if (!start.currentFolder) return
-    const source = await start.currentFolder()
-    if (isInside(realOrSelf(orbitHome()), source) && !isScratchWorkspace(source)) return
-    const original = launchDirectory(db, parent.id)
-    if (original && original === projectIdentity(source)) return { folder: source, identity: original }
+    throw new Error('destination_conflict: The requested project differs from the supplied folder.')
   }
   const sameRequest = (live: Run) => {
     start.checkAccess?.()
     const current = currentComposerRequest(db, live, scope)
-    if (!words || current?.turnSeq !== words.turnSeq || current.seq !== (words.retrySeq ?? words.seq)) throw new Error(`The user request changed before the ${kind} session started.`)
+    if (!words || current?.turnSeq !== words.turnSeq || current.revision !== words.revision || current.seq !== (words.retrySeq ?? words.seq)) throw new Error(`The user request changed before the ${kind} session started.`)
   }
   const checkLive = () => {
     const live = getRun(db, parent.id)
@@ -478,7 +492,7 @@ export async function directedStart(
   }
   const began = Date.now()
   const approved = await requested()
-  if (words && approved) return launchGrant(db, parent, approved, words.seq, sameRequest, topLevel, signal)
+  if (words && approved) return launchGrant(db, parent, approved, words.seq, sameRequest, topLevel, signal, start.itemKey)
   signal?.throwIfAborted()
   if (topLevel) checkLive()
   const label = topLevel ? agentLabel(choice.model, choice.fast, choice.effort, choice.provider) : modelLabel(choice.model, choice.provider)
@@ -498,7 +512,7 @@ export async function directedStart(
       ? `The user declined starting a ${label} ${kind} session in ${folder}. Do not ask again unless they bring it up.`
       : `The user did not approve starting a ${label} ${kind} session in ${folder} in time: ask them whether to start it there.`)
   }
-  if (topLevel && words) return launchGrant(db, parent, grant, words.seq, sameRequest, true, signal)
+  if (topLevel && words) return launchGrant(db, parent, grant, words.seq, sameRequest, true, signal, start.itemKey)
   // Each approval is its own request: a value no composer message's sequence number can take.
   return launchGrant(db, parent, grant, -Date.now() * 1000 - (proposalCount++ % 1000), (live) => {
     if (live.stopping) throw new Error('This session stopped before the side session started.')
@@ -512,7 +526,7 @@ let proposalCount = 0
  * (`current`, given the parent as it is now), and the project folder the same one.
  */
 function launchGrant(
-  db: DatabaseSync, parent: Run & { nativeRef: string }, grant: ProjectGrant, requestSeq: number, current: (live: Run) => void, topLevel: boolean, signal?: AbortSignal,
+  db: DatabaseSync, parent: Run & { nativeRef: string }, grant: ProjectGrant, requestSeq: number, current: (live: Run) => void, topLevel: boolean, signal?: AbortSignal, itemKey = '',
 ) {
   let creation: 'pending' | 'creating' | 'cancelled' = 'pending'
   const check = () => {
@@ -539,18 +553,18 @@ function launchGrant(
     guard,
     claim(child: Run) {
       if (topLevel) {
-        const inserted = stmt(db, `INSERT INTO parent_session_starts (run_id, source_key, request_run_id, request_seq)
-          VALUES (?, ?, ?, ?) ON CONFLICT (request_run_id, request_seq) DO NOTHING`)
-          .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, requestSeq)
+        const inserted = stmt(db, `INSERT INTO parent_session_starts (run_id, source_key, request_run_id, request_seq, item_key)
+          VALUES (?, ?, ?, ?, ?) ON CONFLICT (request_run_id, request_seq, item_key) DO NOTHING`)
+          .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, requestSeq, itemKey)
         if (!inserted.changes) throw new Error('This request already started a parent session. Check the Orbit board.')
         reserved = child.id
         return
       }
       // Consume this launch for the requested provider and project even if the provider's delivery is uncertain.
       const inserted = stmt(db, `INSERT INTO directed_child_projects
-        (run_id, parent_key, request_run_id, request_seq, provider, folder, identity) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (request_run_id, request_seq, provider, folder) DO NOTHING`)
-        .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, requestSeq, child.provider, grant.folder, grant.identity)
+        (run_id, parent_key, request_run_id, request_seq, provider, folder, identity, item_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (request_run_id, request_seq, provider, folder, item_key) DO NOTHING`)
+        .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, requestSeq, child.provider, grant.folder, grant.identity, itemKey)
       if (inserted.changes === 0) throw new Error('This request already started a child for this provider and project. Check its session in Orbit.')
       reserved = child.id
     },
@@ -560,7 +574,9 @@ function launchGrant(
         // Aborted provider preparation can still reach its creation hook after the tool call has ended.
         creation = 'cancelled'
         stmt(db, topLevel ? 'DELETE FROM parent_session_starts WHERE run_id = ?' : 'DELETE FROM directed_child_projects WHERE run_id = ?').run(reserved)
+        return true
       }
+      return false
     },
   }
 }

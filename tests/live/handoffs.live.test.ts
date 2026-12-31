@@ -10,7 +10,7 @@
  * Fresh temp folders, the temp data root (tests/live/setup.ts), the cheapest models. Only approvals of Orbit's own
  * tools are allowed; any other request is declined and fails the test.
  */
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -23,6 +23,7 @@ import { GeminiAdapter } from '../../src/main/providers/gemini/adapter'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import type { ProviderAdapter } from '../../src/main/providers/types'
 import { macOSBlocks } from '../../src/main/folderGrant'
+import { createHousekeeper } from '../../src/main/housekeeping'
 import { dbPath } from '../../src/main/paths'
 import { type SessionsDeps, startSession } from '../../src/main/sessions'
 import { SessionToolsServer } from '../../src/main/sessionTools/server'
@@ -37,7 +38,7 @@ import type { CliProvider, NormalizedEvent, Provider, RequestAnswer } from '../.
 
 const noSkills = async () => ({ dir: realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-handoffs-skills-'))), skills: [] })
 /** Orbit's tools as each CLI names them: Claude mcp__orbit__x, agy mcp_orbit_x, Codex orbit.x. */
-const ORBIT_TOOL = /^(?:mcp__orbit__|mcp_orbit_|orbit\.)(?:start_side_session|start_parent_session|send_to_session|wait_for_session|read_session|list_side_sessions)$/
+const ORBIT_TOOL = /^(?:mcp__orbit__|mcp_orbit_|orbit\.)(?:start_side_session|start_parent_session|session_launches|send_to_session|wait_for_session|read_session|list_side_sessions)$/
 
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the real CLIs (live)', () => {
   const own: string[] = []
@@ -293,6 +294,48 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       expect(o.seen.finals(worker.id).at(-1)).toContain(runLink(target))
     } finally {
       if (thread) await codex.call('thread/archive', { threadId: thread }).catch(() => {})
+      await codex.dispose()
+      await stopCodexWatcher()
+      await stopCodexServer()
+      o.close()
+    }
+  })
+
+  it('codex returns two independently verified links for one composer request', { timeout: 360_000 }, async () => {
+    const codex = new CodexAdapter({ injectSkills: noSkills })
+    const o = orbit('codex', codex)
+    const hk = createHousekeeper('codex')!
+    o.deps.handoffJobs = { housekeeper: () => hk, limited: fn => fn() }
+    const destination = join(temp(), 'Sample')
+    mkdirSync(destination)
+    const base = { permissionProfile: 'auto' as const, fast: false, images: [] }
+    const existing = new Set(o.db.prepare("SELECT id FROM runs WHERE provider='codex'").all().map(row => row.id))
+    try {
+      await startSession(o.deps, { ...base, provider: 'claude', model: DEFAULT_MODEL.claude.model,
+        folder: destination, text: 'Seed the sample project' })
+      const caller = await startSession(o.deps, { ...base, provider: 'codex', model: DEFAULT_MODEL.codex.model,
+        folder: project(), text: 'Two sample bugs are duplicate export rows and missing chart labels. Fixes for this exercise are explanations only. Use no files or shell. Just acknowledge for now.' },
+      async (_target, message) => ({ ...message, composerRequest: message.text }))
+      await vi.waitFor(() => expect(o.seen.turnsEnded(caller.id)).toBe(1), { timeout: 120_000, interval: 250 })
+      const text = 'Those are two different bugs. Start separate sessions in Sample to fix them.'
+      await o.deps.supervisor.continueRun(caller.id, {text, composerRequest:text, images:[]})
+      await vi.waitFor(() => expect(o.seen.turnsEnded(caller.id)).toBe(2), { timeout: 180_000, interval: 250 })
+      expect(o.seen.failures(caller.id)).toEqual([])
+      expect(o.seen.unexpected).toEqual([])
+      const tools = sessionToolHandlers(o.deps, async () => {}, o.waits)
+      const {items} = JSON.parse(await tools.launches!(caller.id, {}))
+      expect(items).toHaveLength(2)
+      expect(items[0].link).not.toBe(items[1].link)
+      for (const item of items) {
+        expect(item).toMatchObject({ kind: 'parent', status: 'verified', actualCwd: destination, provider: 'codex' })
+        expect(o.seen.finals(caller.id).at(-1)).toContain(item.link)
+      }
+      expect(o.db.prepare('SELECT count(*) AS n FROM parent_session_starts WHERE request_run_id=?').get(caller.id)?.n).toBe(2)
+    } finally {
+      await hk.dispose?.()
+      for (const row of o.db.prepare("SELECT id,native_ref FROM runs WHERE provider='codex'").all()) {
+        if (!existing.has(row.id) && row.native_ref) await codex.call('thread/archive', {threadId:String(row.native_ref)}).catch(() => {})
+      }
       await codex.dispose()
       await stopCodexWatcher()
       await stopCodexServer()

@@ -2,28 +2,24 @@ import { CODEX_COMMANDS } from '../../shared/commands'
 import type { DatabaseSync } from 'node:sqlite'
 import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, HIDDEN_KEY, parseAgentDefault, parseHidden } from '../../shared/agents'
 import type { UserMessage } from '../../shared/attachments'
-import { DELEGATION_KEY, type DelegationLimits, type DelegationRole, delegationRoles, delegationRunKey, isDelegationStrategy, parseDelegation } from '../../shared/delegation'
+import { DELEGATION_KEY, type DelegationRole, delegationRoles, delegationRunKey, isDelegationStrategy, parseDelegation } from '../../shared/delegation'
 import { catalog, controllable, effectiveModelVisibility, modelKey, modelShown, MODELS_SHOWN_KEY, parseShown } from '../../shared/models'
 import { runLink } from '../../shared/orbitLinks'
 import { DELEGATION_OPENER } from '../../shared/orbitContext'
 import { onUnlessOff } from '../../shared/onOff'
 import { OPENROUTER_SHOWN_KEY } from '../../shared/openrouter'
 import { isActive } from '../../shared/status'
-import { CLI_PROVIDERS, isCliProvider, type AgentChoice, type Provider, type Run } from '../../shared/types'
+import { CLI_PROVIDERS, isCliProvider, type AgentChoice, type CliProvider, type Provider, type Run } from '../../shared/types'
 import { standardRates } from '../cost/prices'
 import { stmt } from '../store/db'
 import { getRun } from '../store/runs'
 import { getSetting } from '../store/settings'
-import { PARENT_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL } from './mcp'
+import { PARENT_TOOL, SEND_TOOL, START_TOOL } from './mcp'
 
 const STRATEGY = {
-  conservative: 'Do most work yourself. Delegate only substantial, independent, clearly specified subtasks where savings outweigh starting a worker.',
-  balanced: [
-    'Own the main work and closely related decisions. Delegate substantial, independent tasks only when that improves quality, saves time or reduces total cost after sharing context and checking results.',
-    `Prefer parallel work. Start workers with wait=false and continue independent work yourself. Avoid duplicate investigation. Use ${WAIT_TOOL} when you need a result to proceed. Collect and verify results before finishing.`,
-    'Use an eligible independent reviewer when it adds value. Always follow project review requirements. Respect the user’s scope and permissions.',
-  ].join(' '),
-  economy: 'Give one lower-cost worker the full execution loop, including tools, tests and fixes. Minimize your own investigation. Intervene for blockers and final verification.',
+  conservative: 'Keep most work local. Delegate substantial independent steps only when worthwhile.',
+  balanced: 'Own the main work. Parallelize substantial independent tasks (wait=false). Verify results. Seek independent review when useful or required.',
+  economy: 'Give a lower-cost worker the full execution loop, including fixes. Step in for blockers and verification.',
 }
 
 type Role = Exclude<DelegationRole, 'lead'>
@@ -62,8 +58,7 @@ function policy(db: DatabaseSync, run: Run, { providerShown, routerAvailable }: 
     if (!isCliProvider(m.provider) || (!settings.crossProvider && m.provider !== run.provider)) return []
     const allowed = roles(m.id, m.provider).filter((role) => role !== 'lead')
     if (!allowed.length) return []
-    const rate = standardRates(m.provider, m.id)
-    return [{ provider: m.provider, model: m.id, roles: allowed, ...(rate && { usdPerMillion: [rate.input, rate.output] }) }]
+    return [{ provider: m.provider, model: m.id, roles: allowed, route: m.route, current: m.current !== false }]
   })
   return { strategy, models, selfReview: roles(run.model, run.provider).includes('review'), limits: settings.limits }
 }
@@ -72,6 +67,37 @@ type Plan = NonNullable<ReturnType<typeof policy>>
 
 function eligible(plan: Plan, choice: Pick<Run, 'provider' | 'model'>, role: Role) {
   return plan.models.some((m) => m.provider === choice.provider && m.model === choice.model && m.roles.includes(role))
+}
+
+/** Pick from current policy. The caller still authorizes the launch against the live request. */
+export function automaticChoice(
+  db: DatabaseSync, lead: Run, role: unknown, availability: Availability, provider?: Provider,
+): { provider: CliProvider; model: string } | undefined {
+  if (role !== 'execute' && role !== 'review') return undefined
+  const plan = policy(db, lead, availability)
+  if (!plan) return undefined
+  const choices = plan.models
+    .filter((model) => model.roles.includes(role) && (provider === undefined || provider === model.provider))
+    .map((model) => {
+      const rates = model.route ? undefined : standardRates(model.provider, model.model)
+      return {
+        ...model, cost: rates && rates.input + rates.output,
+        leadProvider: Number(model.provider === lead.provider),
+        sameModelReview: Number(role === 'review' && model.model === lead.model),
+      }
+    })
+  // Prefer known prices. Economy prioritizes cost across providers; other modes favor the lead's provider.
+  const winner = choices.sort((a, b) =>
+    Number(a.cost === undefined) - Number(b.cost === undefined) ||
+    a.sameModelReview - b.sameModelReview ||
+    (plan.strategy === 'economy' ? 0 : b.leadProvider - a.leadProvider) ||
+    (a.cost ?? 0) - (b.cost ?? 0) ||
+    b.leadProvider - a.leadProvider ||
+    Number(b.current) - Number(a.current) ||
+    CLI_PROVIDERS.indexOf(a.provider) - CLI_PROVIDERS.indexOf(b.provider) ||
+    (a.model < b.model ? -1 : Number(a.model > b.model)),
+  )[0]
+  return winner && { provider: winner.provider, model: winner.model }
 }
 
 // A repair belongs to the original request. Only the lead knows which assignment produced a failure.
@@ -83,9 +109,9 @@ function repairInstructions(db: DatabaseSync, lead: Run, requestSeq: number, pla
       return run && link && run.status === 'idle' && eligible(plan, run, 'execute') ? [link] : []
     })
   const route = executors.length
-    ? `Send the failed check to the executor responsible via ${SEND_TOOL} with wait=true. Eligible original executors: ${executors.join(', ')}. If ownership is unclear or delivery is refused, fix it yourself. If delivery is uncertain, check the worker before editing.`
-    : 'No original executor is available for a correction. Fix the failure yourself.'
-  return `This is the same shift request and worker budget. ${route} Do not start a new executor. Verify the repair before finishing.`
+    ? `Send the failed check to its original executor via ${SEND_TOOL} with wait=true: ${executors.join(', ')}. If ownership is unclear or delivery is refused, fix it yourself. If delivery is uncertain, check the worker before editing.`
+    : 'Fix the failure yourself.'
+  return `Same shift request. ${route} Do not start a new executor. Verify the repair.`
 }
 
 /** Provider commands take their arguments verbatim. A Codex skill is an ordinary prompt. */
@@ -98,8 +124,10 @@ export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessa
   if (providerCommand(run, message)) return message
   const child = worker(db, run.id)
   if (child) return withPolicy(message, [
-    `You are the ${child.role === 'review' ? 'independent reviewer (inspect and report findings, do not change files)' : 'executor'} for a bounded assignment. Do the work yourself. Never delegate or message the lead. End with concise evidence, paths, checks and remaining gaps. The lead receives your answer.`,
-    ...(message.composerRequest || message.homeComposer ? [`When the user asks to start a new independent session or retries that request, use ${PARENT_TOOL} directly and return its link. Their request authorizes this handoff.`] : []),
+    child.role === 'review'
+      ? 'You are the independent reviewer. Inspect and report evidence, paths, checks and gaps. Never edit, delegate or message the lead.'
+      : 'You are the executor. Never delegate or message the lead. Report evidence, paths, checks and gaps.',
+    ...(message.composerRequest || message.homeComposer ? [`For user-requested independent sessions, use ${PARENT_TOOL} and return its link.`] : []),
   ])
   const active = turn(db, run.id)
   const plan = policy(db, run, availability)
@@ -114,36 +142,19 @@ export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessa
   }
   stmt(db, 'INSERT OR REPLACE INTO delegation_turns(run_id, seq, request_seq) VALUES (?, ?, ?)').run(run.id, seq, requestSeq)
   const balanced = plan.strategy === 'balanced' && !message.shiftRepair
-  const models = message.shiftRepair
-    ? plan.models.filter((m) => m.roles.includes('review')).map((m) => ({ ...m, roles: ['review'] }))
-    : plan.models
   return withPolicy(message, [
-    message.shiftRepair ? repairInstructions(db, run, requestSeq, plan) : `The user enabled ${plan.strategy} automatic delegation in Orbit. ${STRATEGY[plan.strategy]}`,
-    ...(session?.shift ? ["Keep workers in this task's folder. Wait for their results and finish review before ending your turn."] : []),
-    `Use only Orbit ${START_TOOL} for delegation, never native subagents. Give automatic workers an exact provider, model and role (execute or review). Supply a self-contained prompt with scope, constraints and checks. Share only necessary context. Never assign overlapping writes.`,
-    ...(!session?.shift && !message.shiftRepair ? ['When the user names a model, family or provider for a side session, pass that name as model and any project they named as folder: their words approve it, and this policy does not apply to it.'] : []),
-    limitsText(plan.limits),
-    ...(message.shiftRepair ? [] : ['Prefer the least costly capable executor.']),
+    message.shiftRepair ? repairInstructions(db, run, requestSeq, plan) : `${plan.strategy} automatic delegation. ${STRATEGY[plan.strategy]}`,
+    ...(session?.shift ? ["Use this task's folder. Wait for workers and finish review."] : []),
+    `Delegate only via ${START_TOOL}. For auto set ${message.shiftRepair ? 'role=review' : 'role=execute or review'}. Share only needed context. Avoid overlapping writes.`,
     ...(balanced ? [] : [
-      'Define acceptance criteria and important edge cases first. Keep trivial, tightly coupled or already cached work local. Avoid duplicating worker context.',
-      `Use wait=true or ${WAIT_TOOL}.`,
-      ...(message.shiftRepair ? [] : [`Return failed checks to the same executor via ${SEND_TOOL}, then resolve or report blockers yourself.`]),
-      plan.selfReview ? 'Independently verify the result against the original request before answering.' : 'For delegated work use an eligible review worker to independently check the result before answering. If none is available, work directly.',
+      ...(message.shiftRepair ? [] : [`Return failed checks to the same executor via ${SEND_TOOL}.`]),
+      plan.selfReview ? 'Verify independently.' : 'Use an independent review worker, or work directly.',
     ]),
-    'Allowed new workers with standard input/output USD per million tokens where known. If none fit, work directly. ' + JSON.stringify(models),
   ])
 }
 
 const times = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 const NO_FOLLOW_UPS = 'Workers take no follow-ups.'
-
-/** The worker limits as the lead reads them. */
-function limitsText({ total, concurrent, followUps }: DelegationLimits): string {
-  const follow = followUps
-    ? `Each worker can receive ${times(followUps, 'follow-up', 'follow-ups')} via ${SEND_TOOL}: redirect or correct a worker that way rather than starting a new one.`
-    : NO_FOLLOW_UPS
-  return `At most ${times(concurrent, 'concurrent worker', 'concurrent workers')} and ${total} total per request. ${follow}`
-}
 
 function withPolicy(message: UserMessage, lines: string[]): UserMessage {
   return { ...message, text: [message.text, DELEGATION_OPENER.trimEnd(), ...lines, '</orbit_context>'].join('\n\n') }

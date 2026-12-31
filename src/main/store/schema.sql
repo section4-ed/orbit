@@ -1100,16 +1100,18 @@ CREATE TABLE IF NOT EXISTS directed_child_projects (
   provider TEXT NOT NULL,
   folder TEXT NOT NULL,
   identity TEXT NOT NULL,
-  UNIQUE (request_run_id, request_seq, provider, folder)
+  item_key TEXT NOT NULL DEFAULT '',
+  UNIQUE (request_run_id, request_seq, provider, folder, item_key)
 );
 
--- One independent handoff per composer request. Keep its source for tracker restrictions only, outside the card tree.
+-- One independent handoff per authorized item. Keep its source for tracker restrictions only, outside the card tree.
 CREATE TABLE IF NOT EXISTS parent_session_starts (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
   source_key TEXT NOT NULL,
   request_run_id TEXT NOT NULL,
   request_seq INTEGER NOT NULL,
-  UNIQUE (request_run_id, request_seq)
+  item_key TEXT NOT NULL DEFAULT '',
+  UNIQUE (request_run_id, request_seq, item_key)
 );
 
 -- An agent-created Scratch child has its own workspace and transfer rules.
@@ -1335,3 +1337,41 @@ CREATE TABLE IF NOT EXISTS work_clues (
 CREATE INDEX IF NOT EXISTS idx_clue_evidence ON work_clues(evidence);
 CREATE INDEX IF NOT EXISTS idx_work_clue ON work_clues(area, project, kind, clue);
 CREATE INDEX IF NOT EXISTS idx_clue_problem ON work_clues(problem, evidence DESC);
+
+-- The caller owns the history. Removing a target must not reopen an already consumed item.
+CREATE TABLE IF NOT EXISTS launch_requests (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  source TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  scope TEXT,
+  binding TEXT,
+  digest TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  UNIQUE(source,seq,action)
+);
+CREATE INDEX IF NOT EXISTS launch_owner ON launch_requests(owner);
+CREATE TABLE IF NOT EXISTS launch_items (
+  id TEXT PRIMARY KEY,
+  request TEXT NOT NULL REFERENCES launch_requests(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT,
+  requested TEXT,
+  folder TEXT,
+  identity TEXT,
+  target TEXT,
+  native_ref TEXT,
+  provider TEXT,
+  configured TEXT,
+  message_seq INTEGER,
+  instance TEXT,
+  phase TEXT NOT NULL DEFAULT 'pending',
+  cwd TEXT,
+  evidence TEXT,
+  model TEXT,
+  accepted INTEGER NOT NULL DEFAULT 0,
+  reason TEXT,
+  UNIQUE(request,position)
+);

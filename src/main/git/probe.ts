@@ -109,7 +109,7 @@ function statusOf(out: string): { headSha: string | null; branch: string | null;
  * branch cut from it with nothing of its own lies there). Walking the ref's first parents down to the commit's history,
  * the commit is on the line exactly when one of them has it as first parent.
  */
-async function mergedThrough(cwd: string, commit: string, ref: BaseRef, options: GitOptions): Promise<boolean> {
+export async function mergedThrough(cwd: string, commit: string, ref: BaseRef, options: GitOptions): Promise<boolean> {
   if (ref.sha === commit) return false
   const walk = await git(cwd, ['rev-list', '--first-parent', '--parents', ref.sha, `^${commit}`], options)
   return !walk.split('\n').some((line) => line.split(' ')[1] === commit)

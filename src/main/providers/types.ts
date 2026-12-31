@@ -57,6 +57,8 @@ export interface OutgoingMessage extends UserMessage {
   beforeWrite?: () => void
   /** Observe an ordinary Claude or Codex reply just before writing, without imposing an idle-only guard. */
   onPromptDispatch?: () => void
+  /** Bind a linked worktree reply to its checked folder, even on a shared thread. */
+  worktreeReply?: boolean
   /** Observe the Gemini prompt boundary for a steer, which may join an active turn. */
   onSteerDispatch?: () => void
   /** An adapter that queues before acceptance supplies its eventual delivery result here. */

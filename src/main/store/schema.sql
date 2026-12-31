@@ -1157,6 +1157,16 @@ CREATE TABLE IF NOT EXISTS tracker_policies (
   revision TEXT NOT NULL
 );
 
+-- A linked checkout can be replaced independently of its repository. Never use this for authorization.
+CREATE TABLE IF NOT EXISTS run_worktrees (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  repository TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  directory TEXT NOT NULL,
+  previous TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_worktree_recovery ON run_worktrees(previous, directory) WHERE previous IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS tracker_run_folders (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
   directory TEXT -- NULL after a confirmed change, distinct from a run started before folder tracking

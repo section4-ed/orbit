@@ -289,6 +289,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot
   and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
+  Worktree replies start no Git process for an unchanged checkout. Concurrent replies share one checkout
+  creation. Count both in `tests/main/git/resumeWorktree.test.ts`.
   Provider update checks share in-flight work and daily metadata, skip hidden providers and reuse versions
   for unchanged files. Count reads and visible checks in `tests/main/cliUpdates.test.ts` and
   `tests/renderer/CliUpdateNotice.test.tsx`.

@@ -78,6 +78,7 @@ import { cancelManagedReview } from './managedRequests'
 import { finishManagedTurn, type SettledTurn } from './store/managedAttempts'
 import { directoryKey, realOrResolved } from './paths'
 import { isMissing } from './fsErrors'
+import { launchWorktree, recordWorktree, resumeWorktree, unverifiedWorktree, worktreeRoot } from './git/resumeWorktree'
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
 import { hasCompletedTurn, retryUserMessages } from './store/retryHistory'
 import { interruptedTaskSendFailures, isLinkedTaskSend, releaseUndispatchedTaskSends, settleTaskSendDispatch, taskSendDispatched } from './store/taskGroups'
@@ -1432,7 +1433,7 @@ export class RunSupervisor {
     const signal = delivery?.startSignal ? AbortSignal.any([handle.signal, delivery.startSignal]) : handle.signal
     const taskGroupSend = delivery && 'taskGroupSend' in delivery && delivery.taskGroupSend === true
     try {
-      const guard = await this.enterFolder(run, 'launch', signal, () => {
+      const { beforeCreate: guard } = await this.enterFolder(run, 'launch', signal, () => {
         beforeCreate?.()
         // Codex preparation can finish after Stop and even after Send again has bound a new session.
         if (!creating || signal.aborted) throw new StoppedBeforeSendError()
@@ -1821,7 +1822,8 @@ export class RunSupervisor {
       this.transition(run, 'running', { error: null, allowTerminal: true })
       if (steer) this.opts.steered?.(runId)
       this.broadcast(runId)
-      const beforeResume = await this.enterFolder(run, 'resume', signal, beforeDelivery?.beforeResume)
+      const resumeSignal = beforeDelivery?.resumeSignal ? AbortSignal.any([signal, beforeDelivery.resumeSignal]) : signal
+      const { beforeCreate: beforeResume, beforeDispatch } = await this.enterFolder(run, 'resume', resumeSignal, beforeDelivery?.beforeResume)
       touched = true
       // A session taken back from another process: a child of Orbit's still holding it never saw what was written
       // there, so it is stopped and the resume reads the session afresh (a takeover waits for its jobs to end).
@@ -1830,7 +1832,6 @@ export class RunSupervisor {
       // dead child an idle run has no live session in the adapter even though the database says idle.
       if (run.nativeRef) {
         const cfg = { ...this.configFor(run), nativeRef: run.nativeRef, ...(message.dotDestination && { dotDestination: message.dotDestination }) }
-        const resumeSignal = beforeDelivery?.resumeSignal ? AbortSignal.any([signal, beforeDelivery.resumeSignal]) : signal
         await adapter.resume(cfg, resumeSignal, beforeResume)
         await this.syncLaunch(run.id, cfg)
       }
@@ -1840,12 +1841,17 @@ export class RunSupervisor {
       const tools = isCliProvider(run.provider) && (this.opts.sessionTools?.() ?? true)
       const send = (prompt: OutgoingMessage) => {
         assertSteerCurrent()
+        if (run.provider === 'codex' && beforeDispatch) prompt = { ...prompt, worktreeReply: true }
         const prepare = () => delegationMessage(this.db, run, prompt, recordedSeq, this.opts)
         const observe = !beforeDelivery && (run.provider === 'claude' || run.provider === 'codex')
-        const onPromptDispatch = () => { dispatched = true }
+        const onPromptDispatch = () => {
+          beforeDispatch?.()
+          dispatched = true
+        }
         if (steer && run.provider === 'codex' && tools) return adapter.send(runId, { ...prompt, onPromptDispatch }, signal, prepare)
         const outgoing = !steer && tools ? prepare() : prompt
         const beforeWrite = () => {
+          beforeDispatch?.()
           beforeDelivery?.(true)
           beforeDelivery?.onDispatch?.(runId, recordedSeq)
           dispatched = true
@@ -2955,8 +2961,8 @@ export class RunSupervisor {
    * assertFolder for a run starting or resuming, then onFolderReached: Orbit got into its folder. A provider that runs
    * nowhere on this Mac (the dot) has no folder to enter.
    */
-  private async enterFolder(run: Run, mode: 'launch' | 'resume', signal: AbortSignal, guard?: () => void): Promise<(() => void) | undefined> {
-    if (!PROVIDER_TRAITS[run.provider].local) return guard
+  private async enterFolder(run: Run, mode: 'launch' | 'resume', signal: AbortSignal, guard?: () => void): Promise<{ beforeCreate?: () => void; beforeDispatch?: () => void }> {
+    if (!PROVIDER_TRAITS[run.provider].local) return { beforeCreate: guard }
     const assertPreparing = () => {
       assertNotStopped(signal)
       if (this.quitting) throw new MessageNotDispatchedError(QUITTING)
@@ -2972,8 +2978,26 @@ export class RunSupervisor {
       throw err
     })
     assertPreparing()
-    if (!info?.isDirectory()) throw new Error(`Folder not found: ${run.folder}`)
-    const directory = directoryKey(info)
+    const root = worktreeRoot(run.folder)
+    const launched = root && mode === 'launch' ? await unlessAborted(launchWorktree(root, real), preparation) : undefined
+    const current = info?.isDirectory() ? directoryKey(info) : undefined
+    const checkRecovery = () => {
+      assertPreparing()
+      guard?.()
+    }
+    const checkout = root && mode === 'resume' ? await resumeWorktree(this.db, run, root, current, preparation, checkRecovery).catch(() => {
+      checkRecovery()
+      throw unverifiedWorktree(run.folder)
+    }) : undefined
+    const directory = checkout?.directory ?? current
+    assertPreparing()
+    if (!directory) throw new Error(`Folder not found: ${run.folder}`)
+    // A live adapter can skip its resume callback. Retire standing access before it sees
+    // any replacement workspace, and check again at the actual prompt write.
+    if (checkout) {
+      this.checkResumeFolder({ runId: run.id, folder: run.folder }, directory)
+      if (checkout.restored) this.noteOnRun(run.id, checkout.restored)
+    }
     // Remember aliases on entry. Retention must never crawl project directories at launch to resolve links.
     if (real !== run.folder) {
       stmt(this.db, `UPDATE side_workspaces SET pinned = 1
@@ -2981,16 +3005,23 @@ export class RunSupervisor {
     }
     this.notify('onFolderReached', run)
     // Recheck after asynchronous provider preparation, immediately before a native session starts.
-    return () => {
+    const registration = checkout ?? launched
+    const verify = () => {
+      registration?.verify()
       if (assertFolder(run.folder) !== directory) throw new Error('The project folder changed during launch.')
+    }
+    const beforeCreate = () => {
+      verify()
       guard?.()
       if (mode === 'launch') {
         // Send again can create a different native session for the same run.
         stmt(this.db, 'INSERT OR REPLACE INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(run.id, directory)
+        if (root) recordWorktree(this.db, run.id, launched, directory)
       } else {
         this.checkResumeFolder({ runId: run.id, folder: run.folder }, directory)
       }
     }
+    return { beforeCreate, beforeDispatch: checkout ? verify : undefined }
   }
 
   /** Tells a hook, after the writes committed; a hook that throws is logged and never reaches the run. */

@@ -134,6 +134,7 @@ export async function filterDrivers(folder: string, options: GitOptions = {}): P
 export const filtersOff = (names: readonly string[]): [string, string][] =>
   names.flatMap((n): [string, string][] => [
     [`filter.${n}.clean`, ''],
+    [`filter.${n}.smudge`, ''],
     [`filter.${n}.process`, ''],
     [`filter.${n}.required`, 'false'],
   ])

@@ -666,6 +666,28 @@ describe('CodexAdapter', () => {
     expect(server().sent('turn/steer')).toHaveLength(1)
   })
 
+  it('binds worktree turns to the verified folder and refuses a steer into another checkout', async () => {
+    const { adapter, server, types, waitFor } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' })
+    const run = cfg({ folder: '/sample/.claude/worktrees/notes' })
+    await adapter.start(run, msg('hi'))
+    await waitFor(() => types().includes('turn.started'))
+    server().handlers.set('thread/read', () => ({ thread: { cwd: run.folder, environments: [{ cwd: '/sample' }] } }))
+    const reply = { ...msg('Review'), worktreeReply: true }
+    await expect(adapter.send(run.runId, reply)).rejects.toThrow('outside this worktree')
+    server().handlers.set('thread/read', () => ({ thread: { environments: [{ cwd: run.folder, runtimeWorkspaceRoots: ['/sample'] }] } }))
+    await expect(adapter.send(run.runId, reply)).rejects.toThrow('outside this worktree')
+    await expect(adapter.send(run.runId, { ...reply, command: { name: 'review', args: '' } })).rejects.toThrow('outside this worktree')
+    expect(server().sent('review/start')).toEqual([])
+    expect(server().sent('turn/steer')).toEqual([])
+    server().release()
+    await waitFor(() => types().includes('turn.completed'))
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
+    await adapter.send(run.runId, reply)
+    expect(server().sent('turn/start')[1]?.['params']).toMatchObject({
+      threadId: fixtureThreadId('simple'), cwd: run.folder, runtimeWorkspaceRoots: [run.folder],
+    })
+  })
+
   describe('prompts typed in the Codex terminal', () => {
     /** A running turn of Orbit's on a thread the Codex TUI in Orbit's terminal joined, and a way to post a prompt into it. */
     async function joinedTurn(joined = true, extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) {

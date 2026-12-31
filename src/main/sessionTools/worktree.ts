@@ -11,16 +11,20 @@ export async function isChildWorktree(parent: string, parts: string[]): Promise<
   if (inside === parts || isProtectedFolder(inside)) return false
   // inside starts with the checkout name, followed by any requested subdirectory.
   const checkout = join(parent, ...parts.slice(0, parts.length - inside.length + 1))
+  return !!await registeredWorktree(parent, checkout)
+}
+
+export async function registeredWorktree(parent: string, checkout: string): Promise<GitPointer | undefined> {
   const [repo, tree] = await Promise.all([readGitPointerAsync(parent), readGitPointerAsync(checkout)])
-  if (repo.refused || !repo.pointer || tree.refused || !tree.pointer?.linked) return false
+  if (repo.refused || !repo.pointer || tree.refused || !tree.pointer?.linked) return
   const { root, commonDir, gitDir } = tree.pointer
-  if (root !== checkout || commonDir !== repo.pointer.commonDir) return false
+  if (root !== checkout || commonDir !== repo.pointer.commonDir) return
   const [backlink, parentCommon, childCommon] = await Promise.all([
     readFile(join(gitDir, 'gitdir'), 'utf8').catch(() => null),
     effectiveCommon(repo.pointer),
     effectiveCommon(tree.pointer),
   ])
-  return !!parentCommon && parentCommon === childCommon && !!backlink && resolve(gitDir, backlink.trimEnd()) === join(root, '.git')
+  if (parentCommon && parentCommon === childCommon && backlink && resolve(gitDir, backlink.trimEnd()) === join(root, '.git')) return tree.pointer
 }
 
 // A worktree's commondir can redirect Git away from the repository its metadata path suggests.

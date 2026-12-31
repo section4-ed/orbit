@@ -1496,7 +1496,18 @@ export class CodexAdapter implements ProviderAdapter {
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     this.assertStillSending(session, signal)
     const command = message.command ? codexCommand(message.command) : null
+    if (command && message.worktreeReply) await this.checkWorktreeThread(session, signal)
     return command ? this.runCommand(session, command, signal, message.onPromptDispatch) : this.deliver(session, message, signal, onNewTurn)
+  }
+
+  // Unlike a new turn, a command or steer cannot set its own working directory.
+  private async checkWorktreeThread(session: Session, signal?: AbortSignal): Promise<void> {
+    const thread = await this.readThread(session.threadId, signal)
+    const environment = thread.environments?.[0]
+    if ((environment?.cwd ?? thread.cwd) !== session.folder ||
+      (environment && !sameFolders(environment.runtimeWorkspaceRoots, rootsFor(session.folder, session.extraFolders)))) {
+      throw new Error('This thread is working outside this worktree. Send a regular reply in Orbit after the active turn finishes.')
+    }
   }
 
   private stopPending(session: Session): boolean {
@@ -1573,6 +1584,7 @@ export class CodexAdapter implements ProviderAdapter {
       const turnId = session.activeTurnId
       if (!turnId) return this.landing(session.threadId, roots, begin)
       if (message.beforeWrite) throw new Error('The worker already has an active turn. Wait for it to finish.')
+      if (message.worktreeReply) await this.checkWorktreeThread(session, signal)
       try {
         const params = { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }
         await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', params, message.onPromptDispatch, undefined, signal))
@@ -2976,9 +2988,11 @@ export class CodexAdapter implements ProviderAdapter {
     // A Stop while the change landed, or the session let go: there is no turn yet for the Stop to end, so none starts.
     this.assertStillSending(session, signal)
     const { nextTier: tier, effort, model } = session
-    // Named only when the run's extra folders changed since the thread last ran: the thread keeps them for later turns.
-    const newExtras = this.changedExtras(session)
+    // Shared threads retain their last cwd and roots. Bind a worktree reply to the
+    // verified checkout even if a terminal changed these since Orbit's last turn.
+    const newExtras = message.worktreeReply ? session.extraFolders : this.changedExtras(session)
     const params: TurnStartParams = {
+      ...(message.worktreeReply && { cwd: session.folder }),
       threadId: session.threadId,
       input,
       approvalsReviewer: session.reviewer,

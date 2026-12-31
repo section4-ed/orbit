@@ -58,7 +58,7 @@
     "electron-builder": "26.18.0",
     "electron-vite": "^6.0.0",
     "es-module-lexer": "2.3.2",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "jsdom": "^26.0.0",
     "lucide-react": "^0.563.0",
     "playwright": "^1.65.1",

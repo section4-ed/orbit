@@ -69,6 +69,8 @@ You can also ask in your own words, for example “Give the other issue its own 
 
 You can put an Orbit session link on a line above the request and include the task, as in “Start a new parent session on Astra 6.3 High to review the export.” Quote a project name when a task follows it, as in “Start a new parent session in ‘Field Notes’ to review the export.” If the start was blocked before Orbit contacted the provider, send “Try again” as your next message on either device. Orbit checks the preceding composer request. If the provider may already have created the session, check the board before asking for another one.
 
+For a handoff such as “Send a separate session this context and start it in the Field Notes working directory,” Orbit checks the full project name. If a proposal expires or launch fails before creation, you can reply “yes” in the next turn to retry the same project. Orbit checks your original instruction again. Asking for the link or commenting that approval should be unnecessary during launch leaves the request intact. A cancellation or change of destination stops it.
+
 One request can create one independent card, including retries. The new parent uses your normal delegation settings. Session tracker restrictions and provider refusals still apply. The caller receives the link and gains no automatic right to send follow-ups or wait on the new session. A delegated worker can perform this user handoff, but its own assignment cannot authorize one. Shifts cannot use this tool.
 
 ## Sending work to an existing session

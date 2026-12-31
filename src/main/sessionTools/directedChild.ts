@@ -40,28 +40,44 @@ export function resolveChildProject(db: DatabaseSync, folder: string, home: stri
     : `No project in session history is named "${folder}". Use the project’s absolute path.`)
 }
 
-/** Only a composer message that began the current turn can authorize a start. A steer supersedes it without
- * granting a new start, since some providers may queue steers or continue on their own. */
+// Only commentary about the approval or the returned link can leave a parent request intact.
+// Never combine a steer with the instruction or let it authorize a different operation.
+const PARENT_COMMENT = /^(?:and )?(?:you (?:should(?:n['’]t| not)|don['’]t) need (?:my )?(?:approval|permission)(?: (?:if|when|since|because) i (?:already )?(?:told|asked) you to(?: do (?:it|that))?)?|(?:please )?(?:send|show|return) (?:me )?(?:the|its) (?:session )?link)[.!]?$/iu
+
+/** Only a composer message that began the current turn can authorize a start. */
 export function currentComposerRequest(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac') {
   if (run.status !== 'running' || run.stopping || !isOrbitDriven(run)) return
-  const events = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
+  const query = stmt(db, `SELECT seq, type, json_extract(payload, '$.composerRequest') AS request,
       CASE WHEN json_extract(payload, '$.homeComposer') THEN json_extract(payload, '$.text') END AS homeText,
       json_extract(payload, '$.homeCopilotGrant') AS homeCopilotGrant,
       json_extract(payload, '$.steer') AS steer, json_extract(payload, '$.replayed') AS replayed FROM events
     WHERE run_id = ? AND (type IN ('turn.started', 'turn.completed', 'run.failed', 'delivery.uncertain')
       OR (type = 'message' AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL))
-    ORDER BY seq DESC LIMIT 2`).all(run.id) as {
+    ORDER BY seq DESC LIMIT ?`)
+  // Only parent starts may need to read past a steer. Stop at the first turn boundary.
+  const events = (scope === 'parent' ? query.iterate(run.id, -1) : query.all(run.id, 2)) as Iterable<{
       seq: number; type: string; request: string | null; homeText: string | null; homeCopilotGrant: string | null
       steer: number | null; replayed: number | null
-    }[]
-  const [start, message] = events
+    }>
+  let start
+  let message
+  for (const event of events) {
+    if (start) {
+      message = event
+      break
+    }
+    if (scope === 'parent' && event.type === 'message' && event.steer &&
+        PARENT_COMMENT.test((event.request ?? event.homeText ?? '').trim())) continue
+    if (event.type !== 'turn.started') return
+    start = event
+  }
   const text = message?.request ?? (scope === 'parent' ? message?.homeText : null)
-  if (start?.type === 'turn.started' && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
+  if (start && !start.replayed && message?.type === 'message' && !message.steer && text?.trim()) {
     return { seq: message.seq, turnSeq: start.seq, text, fromHome: message.homeText !== null, homeCopilotGrant: message.homeCopilotGrant }
   }
 }
 
-interface ProjectGrant {
+export interface ProjectGrant {
   folder: string
   identity: string
 }
@@ -93,6 +109,7 @@ export interface UserWords {
   homeCopilotGrant?: string | null
   /** A parent retry consumes the original request once, but the retry must still be the live message. */
   retrySeq?: number
+  retryProject?: ProjectGrant
   seq: number
   turnSeq: number
   texts: string[]
@@ -136,13 +153,17 @@ function parentInstruction(sent: string) {
   return parseOrbitUrl(url) ? text.slice(end + 1).trimStart() : text
 }
 
-export function userWords(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac'): UserWords | undefined {
+export function userWords(db: DatabaseSync, run: Run, scope: 'mac' | 'parent' = 'mac', failed?: ProjectGrant & { seq: number }): UserWords | undefined {
   const current = currentComposerRequest(db, run, scope)
   if (!current) return
   if (scope === 'parent') {
-    const prior = PARENT_RETRY.test(current.text.trim()) ? previousParentRequest(db, run.id, current.seq) : undefined
+    // A bare yes can retry only the immediately preceding failed attempt. It is never a new instruction.
+    if (PARENT_COMMENT.test(current.text.trim())) return
+    const yes = /^yes[.!]?$/iu.test(current.text.trim())
+    const prior = PARENT_RETRY.test(current.text.trim()) || (yes && failed) ? previousParentRequest(db, run.id, current.seq) : undefined
+    if (yes && (!prior || prior.seq !== failed?.seq)) return
     const text = parentInstruction((prior ?? current).text)
-    return { seq: prior?.seq ?? current.seq, retrySeq: prior && current.seq, turnSeq: current.turnSeq,
+    return { seq: prior?.seq ?? current.seq, retrySeq: prior && current.seq, retryProject: yes ? failed : undefined, turnSeq: current.turnSeq,
       fromHome: current.fromHome, homeCopilotGrant: current.homeCopilotGrant, texts: [text], mentions: [modelMentions(text)] }
   }
   // The message that began the turn and the user's message before it. One the composer did not send (another
@@ -254,11 +275,19 @@ interface ParentRequest {
   project?: string
 }
 
+// A correction of the current location names no destination. Keep the entire destination
+// of a context handoff, including multiword names, and parse no trailing instructions.
+const WRONG_FOLDER = /^(?:we are|we['’]re|i am|i['’]m) in the wrong (?:working directory|folder|project|repo)[,.!]\s+/iu
+const CONTEXT_HANDOFF = /^(?:(?:send|give|pass) a (?:new|separate|independent) session (?:this|the) context|(?:send|pass|hand) (?:this|the) context (?:off )?to a (?:new|separate|independent) session) and (?:start|launch|open) it in (.+)$/iu
+const WORKING_DIRECTORY = /^the (.+) work(?:d)?ing directory$/iu
+
 function parentRequest(text: string, prompt: string): ParentRequest | undefined {
   if (WITHDRAWN_OR_DEFERRED.test(text)) return
-  const sentences = text.trim().split(/[\r\n\u2028\u2029]|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
+  const sentences = text.trim().replace(WRONG_FOLDER, '').split(/[\r\n\u2028\u2029]|[.!?](?:\s|$)/u).map(line => line.trim()).filter(Boolean)
   const first = sentences.shift()?.replace(REQUEST_PREFIX, '')
-  if (!first || !NEW_SESSION.test(first)) return
+  if (!first) return
+  const destination = CONTEXT_HANDOFF.exec(first)?.[1]
+  if (!destination && !NEW_SESSION.test(first)) return
   for (const line of sentences) {
     if (/^(?:return its (?:Orbit )?link|do nothing else)$/iu.test(line)) continue
     const task = /^give it the prompt "([^"]+)"$/iu.exec(line)
@@ -266,13 +295,14 @@ function parentRequest(text: string, prompt: string): ParentRequest | undefined 
   }
   // An unquoted project consumes the whole suffix. "Road to Launch" cannot authorize work in "Road".
   const settings = /^(?: (?:on|using) ([\w.-]+(?: \d+(?:\.\d+)?)?))?(?: (?:with )?((?:very|extra)[ -]high|xhigh|low|medium|high|max|ultra)(?: reasoning| effort)?)?(?: in ("[^"]+"|“[^”]+”|'[^']+'|‘[^’]+’|`[^`]+`|[^"“'‘`].*))?(?: to (.+))?$/iu
-  const match = settings.exec(first.replace(NEW_SESSION, ''))
+  const match = settings.exec(destination ? ' in ' + destination : first.replace(NEW_SESSION, ''))
   if (!match) return
   const [, model, level, project, task] = match
   if (task && (TASK_OVERRIDE.test(task) || START_CONDITION.test(task) || awaitsApproval(task) ||
       DEFERRED_START.test(task) || modelMentions(task).length)) return
   const effort = level?.toLowerCase().replace(/^(?:very|extra)[ -]high$/u, 'xhigh')
-  return { model, effort, project: project?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
+  const directory = project && WORKING_DIRECTORY.exec(project)?.[1]
+  return { model, effort, project: (directory || project)?.replace(/^["“'‘`]|["”'’`]$/gu, '') }
 }
 
 // Reuse only the interpretation for this live composer turn, never the launch grant.
@@ -348,6 +378,7 @@ export async function directedStart(
   start: {
     folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number
     topLevel: boolean; sameFolder?: boolean; handoffJobs?: SessionsDeps['handoffJobs']; waits?: TurnWaits
+    onExpired?: (project: ProjectGrant) => void
     checkAccess?: () => void; currentFolder?: () => Promise<string>
   },
   signal?: AbortSignal,
@@ -372,6 +403,10 @@ export async function directedStart(
     throw new Error('The original project folder could not be verified. Start a new session in the intended project.')
   }
   const grant = { folder, identity }
+  if (words?.retryProject) {
+    if (words.retryProject.folder !== folder) throw new Error('Retry the original project or ask for a new handoff.')
+    checkProject(words.retryProject)
+  }
   const requested = async (): Promise<ProjectGrant | undefined> => {
     if (!words) return
     if (!topLevel) return userNamedProject(db, words, folder, given, home) ? grant : undefined
@@ -385,6 +420,7 @@ export async function directedStart(
     if (request?.project) return matchesParentProject(db, request.project, folder, given, home) ? grant : undefined
     const checkDestination = !request?.model && !request?.effort &&
       /\b(?:project|folder|repo)\b/iu.test(text) && start.handoffJobs?.housekeeper()
+    if (words.retryProject && !request) return
     if (!request || (!request.model && words.mentions[0]!.length) || text.match(PATHS) || checkDestination) {
       if (!start.handoffJobs || !start.waits || request?.model || request?.effort) return
       const intent = await classifyParentRequest(start.handoffJobs, start.waits.parentCheck(parent.id, words.turnSeq),
@@ -394,6 +430,7 @@ export async function directedStart(
       if (intent.project) return matchesParentProject(db, intent.project, folder, undefined, home) ? grant : undefined
     }
     if (start.sameFolder) return grant
+    if (words.retryProject) return
     // The agent guessed a destination. Use the verified source with the same checks as an omitted folder.
     if (!start.currentFolder) return
     const source = await start.currentFolder()
@@ -427,6 +464,7 @@ export async function directedStart(
     ...(topLevel && { topLevel }),
   }, Math.min(PROPOSAL_LIFETIME_MS, Math.max(0, start.lifetimeMs - (Date.now() - began) - LAUNCH_ALLOWANCE_MS)), signal)
   signal?.throwIfAborted()
+  if (outcome === 'expired') start.onExpired?.(grant)
   if (outcome !== 'accepted') {
     throw new Error(outcome === 'dismissed'
       ? `The user declined starting a ${label} ${kind} session in ${folder}. Do not ask again unless they bring it up.`
@@ -469,6 +507,7 @@ function launchGrant(
   })
   return {
     folder: grant.folder,
+    project: grant,
     guard,
     claim(child: Run) {
       if (topLevel) {

@@ -1018,7 +1018,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         menuBar?.changed(event)
       },
       onDeliveryIdle: runId => wakeFollowUps(db, [runId]),
-      steered: (runId) => turnWaits.endParentCheck(runId),
+      steered: (runId) => turnWaits.parentSteered(runId),
       heldChanged: (runId) => {
         wakeFollowUps(db, [runId])
         quitGuard.turnEnded()
@@ -1587,7 +1587,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             mobileOutputSeen: runId => broadcast({ kind: 'sessions', runIds: [runId] }),
             reminderRevision: () => reminderRevision,
             steer: {
-              recorded: runId => turnWaits.endParentCheck(runId),
+              recorded: runId => turnWaits.parentSteered(runId),
               current: (runId, threadId, turnId) => codexAdapter.canSteer(runId, threadId, turnId),
               send: async (runId, params, current) => {
                 const ack = await codexAdapter.steerCurrentTurn(runId, params, current)

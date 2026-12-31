@@ -18,6 +18,7 @@ import { waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { namesTitle, OUT_OF_SCOPE, TRANSCRIPT_CHARS, transcriptPage } from '../../../src/main/sessionTools/read'
 import { addItem, setSession } from '../../../src/main/store/shifts'
 import { TurnWaits } from '../../../src/main/sessionTools/waits'
+import * as reviews from '../../../src/main/managedRequests'
 import { answerStartProposal, cancelManagedReview, startProposals } from '../../../src/main/managedRequests'
 import type { SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
@@ -64,7 +65,7 @@ beforeEach(() => {
   waits = TurnWaits.forSupervisor(db, () => sup)
   // As app.ts wires it: every run change checks the waits, and a turn's end ends its own.
   sup = new RunSupervisor(db, adapters, (id) => waits.changed(id), { onTurnEnded: (run) => waits.turnEnded(run) }, {
-    heldChanged: (id) => waits.changed(id), steered: (id) => waits.endParentCheck(id),
+    heldChanged: (id) => waits.changed(id), steered: (id) => waits.parentSteered(id),
   })
   const source = (provider: 'claude' | 'codex' | 'gemini') =>
     fakeSource(provider, {
@@ -1866,6 +1867,102 @@ describe('automatic model delegation', () => {
       await declined(caller.id, handoff(caller))
       expect(run).toHaveBeenCalledTimes(2)
       expect(newestRun().id).toBe(caller.id)
+    })
+
+    const correction = "We're in the wrong folder. Please give a separate session the context and launch it in the Field Notes workding directory."
+    const comment = "You shouldn't need my permission since I already asked you to."
+    const steer = (run: Run, text: string) => sup.continueRun(run.id, { text, images: [], composerRequest: text })
+
+    async function exportProject() {
+      const target = join(root, 'field-notes')
+      mkdirSync(target)
+      await session({ folder: target })
+      return realpathSync(target)
+    }
+
+    it('uses the complete destination of a context handoff without asking a model or showing a proposal', async () => {
+      const run = classifier()
+      const target = await exportProject()
+      const caller = await composerSession(correction)
+      await expect(handoff(caller, { folder: target })).resolves.toContain(target)
+      await say(caller, 'We are in the wrong working directory, send a new session this context and start it in the Field Notes working directory.')
+      await expect(handoff(caller, { folder: 'Field Notes' })).resolves.toContain(target)
+      expect(run).not.toHaveBeenCalled()
+      expect(startProposals(db, caller.id)).toEqual([])
+    })
+
+    it('retries an expired launch once, keeping the original claim through an approval comment during preparation', async () => {
+      const target = await exportProject()
+      const caller = await composerSession(correction)
+      vi.spyOn(reviews, 'proposeStart').mockResolvedValueOnce('expired')
+      await expect(handoff(caller, { folder: target, effort: 'low' })).rejects.toThrow('in time')
+      await say(caller, 'Yes')
+      const before = adapters.claude.sessionsCreated
+      adapters.claude.checkModel = async () => {
+        await steer(caller, comment)
+        await expect(handoff(caller, { folder: target })).rejects.toThrow('already pending')
+      }
+      await expect(handoff(caller, { folder: target })).resolves.toContain(target)
+      await expect(handoff(caller, { folder: target })).rejects.toThrow('already started')
+      expect(adapters.claude.sessionsCreated).toBe(before + 1)
+      expect(reviews.proposeStart).toHaveBeenCalledTimes(1)
+    })
+
+    it('retains the same interpretation across a link request, without using it for any other action', async () => {
+      const run = classifier()
+      const caller = await composerSession('Give the export its own conversation.')
+      run.mockImplementationOnce(async () => {
+        await steer(caller, 'And please send me the link.')
+        return { value: { direct: true, project: null } }
+      })
+      await expect(handoff(caller)).resolves.toContain('Started parent session')
+      expect(run.mock.calls[0]![3].aborted).toBe(false)
+      expect(run).toHaveBeenCalledTimes(1)
+      await expect(handoff(caller)).rejects.toThrow('already started')
+    })
+
+    it.each(['Cancel it.', 'Use another project.', 'Wait for permission.', 'Change to Astra.', 'Show the link and stop.'])(
+      'cannot skip a conflicting steer even if a harmless one follows it: %s', async text => {
+        const target = await exportProject()
+        const caller = await composerSession(correction)
+        const before = adapters.claude.sessionsCreated
+        adapters.claude.checkModel = async () => {
+          await steer(caller, text)
+          await steer(caller, comment)
+        }
+        await expect(handoff(caller, { folder: target })).rejects.toThrow('user request changed')
+        await expect(handoff(caller, { folder: target })).rejects.toThrow('direct request')
+        expect(adapters.claude.sessionsCreated).toBe(before)
+      })
+
+    it('keeps review for different launch settings, longer names and conditional handoffs', async () => {
+      const target = await exportProject()
+      const caller = await composerSession(correction)
+      await declined(caller.id, handoff(caller))
+      await declined(caller.id, handoff(caller, { folder: target, model: 'astra' }))
+      await say(caller, 'Yes')
+      await expect(handoff(caller, { folder: target })).rejects.toThrow('direct request')
+      for (const message of [correction.replace('Notes', 'Notes Archive'), 'Do not ' + correction,
+        correction + ' Ask me first.', '> ' + correction, correction + ' Actually, stay here.']) {
+        await say(caller, message)
+        await declined(caller.id, handoff(caller, { folder: target }))
+      }
+    })
+
+    it('binds yes to the failed project identity and never reaches across another message', async () => {
+      const target = await exportProject()
+      const caller = await composerSession(correction)
+      adapters.claude.startError = new Error('Offline')
+      await expect(handoff(caller, { folder: target })).rejects.toThrow('Offline')
+      adapters.claude.startError = undefined
+      await say(caller, 'yes')
+      await expect(handoff(caller)).rejects.toThrow('original project')
+      renameSync(target, target + '-moved')
+      mkdirSync(target)
+      await expect(handoff(caller, { folder: target })).rejects.toThrow('project folder changed')
+      await say(caller, 'Discuss the report.')
+      await say(caller, 'Yes.')
+      await expect(handoff(caller, { folder: target })).rejects.toThrow('direct request')
     })
 
     it('stops the pending interpretation when the user steers the same turn', async () => {

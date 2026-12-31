@@ -48,7 +48,7 @@ import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
 import { assertNotWorker, authorizeWorker, isDelegatedWorker } from './delegation'
 import { namedHandoff, requestedSession } from './handoff'
-import { currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type UserWords, userWords } from './directedChild'
+import { currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type ProjectGrant, type UserWords, userWords } from './directedChild'
 import { waitBudgetMs } from './launch'
 import type { Reminders } from '../reminders'
 import { noticeText, type ShowNotice } from '../notices'
@@ -395,7 +395,8 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
 
 /** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
 async function startParentSession(
-  deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>, signal?: AbortSignal,
+  deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>,
+  failed: (project: ProjectGrant) => void, signal?: AbortSignal,
 ): Promise<string> {
   const { db } = deps
   if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
@@ -419,7 +420,7 @@ async function startParentSession(
   assertFolder(folder)
   const directed = await directedStart(db, source, choice, words, {
     folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
-    topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits,
+    topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits, onExpired: failed,
     currentFolder: async () => (await childFolder(caller, choice.provider, undefined, deps.home, 'parent')).folder,
     checkAccess: words.fromHome ? () => {
       if (deps.providerShown?.(choice.provider) === false ||
@@ -435,6 +436,7 @@ async function startParentSession(
     ...choice, folder: directed.folder, permissionProfile: caller.permissionProfile, text: args.prompt, images: [],
   }, undefined, directed.claim, signal, directed.guard)).catch((error: unknown) => {
     directed.releaseBeforeCreate()
+    if (!signal?.aborted) failed(directed.project)
     throw error
   })
   const link = runLink(run)
@@ -1100,19 +1102,27 @@ export function sessionToolHandlers(
   const oneAtATime = serialByKey<string>()
   // Reserve while awaiting review. The database claim covers retries after the call ends.
   const startingParents = new Set<string>()
+  // A failed launch is a retry candidate, never approval. The original claim still excludes uncertain starts.
+  const failedParents = new Map<string, ProjectGrant & { seq: number }>()
   // Remember the latest failure for a caller and launch target. A later successful start clears it.
   const launchFailures = new Map<string, string>()
   return {
     async start(runId, args, signal, kind) {
       if (kind !== 'parent') return startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal)
       const caller = callingRun(deps.db, runId)
-      const words = userWords(deps.db, caller, 'parent')
+      const words = userWords(deps.db, caller, 'parent', failedParents.get(runId))
       if (!words) throw new Error('A new parent session requires a direct request this turn in the Orbit composer.')
       const key = runId + ':' + words.seq
       if (startingParents.has(key)) throw new Error('A parent session start is already pending for this session.')
       startingParents.add(key)
       try {
-        return await startParentSession(deps, waits, caller, words, args, signal)
+        if (!words.retryProject) failedParents.delete(runId)
+        const failed = (project: ProjectGrant) => {
+          if (words.retrySeq) return
+          failedParents.set(runId, { ...project, seq: words.seq })
+          if (failedParents.size > 128) failedParents.delete(failedParents.keys().next().value!)
+        }
+        return await startParentSession(deps, waits, caller, words, args, failed, signal)
       } finally {
         startingParents.delete(key)
       }

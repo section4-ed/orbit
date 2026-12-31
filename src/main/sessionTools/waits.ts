@@ -9,6 +9,7 @@
  * working, rather than be cut off with nothing.
  */
 import type { DatabaseSync } from 'node:sqlite'
+import { currentComposerRequest } from './directedChild'
 import { hasManagedReview } from '../managedRequests'
 import type { RunSupervisor } from '../supervisor'
 import { recordWait } from '../store/agentTurns'
@@ -63,7 +64,14 @@ export class TurnWaits {
     return controller.signal
   }
 
-  endParentCheck(caller: string): void {
+  parentSteered(caller: string): void {
+    const active = this.parentChecks.get(caller)
+    if (!active) return
+    const run = getRun(this.db, caller)
+    if (!run || currentComposerRequest(this.db, run, 'parent')?.turnSeq !== active.turn) this.endParentCheck(caller)
+  }
+
+  private endParentCheck(caller: string): void {
     this.parentChecks.get(caller)?.controller.abort()
     this.parentChecks.delete(caller)
   }

@@ -38,6 +38,7 @@ import { LOCAL } from '../composer/ComposerShell'
 import { useOpensStarted, PROVIDER_LABEL, StartedNavigation } from '../composer/send'
 import { DeliveryActions } from './DeliveryActions'
 import { BlockerCard, PendingCard } from './PendingCard'
+import { WorkflowAttention } from './WorkflowAttention'
 import { SessionCopyActions } from './SessionCopyActions'
 import { useAttended } from '../state/attended'
 import { useAction } from '../state/useAction'
@@ -89,6 +90,8 @@ export interface ThreadViewProps {
   bridge: OrbitBridge
   visit?: Visit
   sessionRef: SessionRef
+  /** The selected run's row has a pending workflow decision. */
+  workflowDecision?: true
   /** The thread actually displayed, including an outside link resolved to a filed run. */
   onVisit?(id: string, link: string | null): void
   onTerminalFocus?: (result: 'focused' | 'no-folder' | 'error') => void
@@ -161,7 +164,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], shift = null }: ThreadViewProps) {
+export function ThreadView({ ticketStart, bridge, visit, sessionRef, workflowDecision, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts ? draftFor(drafts, key) : newDraft(), [drafts, key])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
@@ -529,6 +532,7 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
 
   const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
   const managed = bridge.portable?.managed
+  const workflows = managed?.workflows
   const actions = useResponseActions(bridge, data, setRunError)
   const dock = useRef<HTMLDivElement>(null)
   const placeQuote = useCaretAfter(text => updateDraft(draft, { text }))
@@ -819,6 +823,9 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, onVisit, on
                 <PendingCard key={p.id} pending={p} folder={pathsFolder} onceOnly={copilot} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
             </section>
+          )}
+          {workflowDecision && workflows && sessionRef.type === 'run' && (
+            <WorkflowAttention key={sessionRef.id} runId={sessionRef.id} api={workflows} onChange={bridge.onChange} />
           )}
         </div>
       </div>

@@ -66,7 +66,7 @@
 .results, .empty { display: grid; gap: var(--padding-2xl); min-width: 0; }
 .empty { justify-items: center; gap: var(--gap-lg); padding: var(--padding-3xl); }
 .group { --accent: var(--fg-accent-lilac); }
-.group[data-category='Product'] { --accent: var(--fg-accent-blue); }
+.group[data-category='Product'], .group[data-category='Workflows'] { --accent: var(--fg-accent-blue); }
 .group[data-category='Executive'] { --accent: var(--fg-accent-pink); }
 .group[data-category='Sales'] { --accent: var(--fg-system-success); }
 .group h3 {
@@ -119,6 +119,58 @@
   color: var(--fg-primary);
 }
 .action svg { color: var(--fg-secondary); }
+.workflow { grid-column: 1 / -1; min-width: 0; }
+.workflow .entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--gap-sm) var(--padding-lg);
+  width: 100%;
+}
+.workflow .entry > .action {
+  grid-area: 1 / 2 / 3;
+  align-self: center;
+  margin: 0;
+  padding: 0;
+}
+.workflowDetails {
+  display: grid;
+  gap: var(--padding-lg);
+  margin-top: var(--gap-sm);
+  padding: var(--padding-lg);
+  border: 1px solid var(--border-input-controls-primary-enabled);
+  border-radius: var(--border-radius-xs);
+}
+.workflowDetails :is(p, h4, dl, dd) { margin: 0; }
+.roles {
+  margin: 0;
+  padding-inline-start: 24px;
+}
+.roles li::marker { color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.role {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--gap-md);
+  padding: var(--padding-sm) 0;
+}
+.role > div { flex: 1 1 240px; }
+.roles li + li, .decision, .workflowFooter { border-top: 1px solid var(--border-input-controls-primary-enabled); }
+.decision {
+  display: grid;
+  gap: var(--gap-lg);
+  padding-top: var(--padding-lg);
+}
+.decision dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: var(--padding-md);
+}
+.workflowFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--padding-lg);
+}
 @container (width < 860px) {
   .catalog { grid-template-columns: minmax(0, 1fr); gap: var(--gap-md); }
   .tools { grid-template-columns: minmax(0, 1fr) minmax(0, 40%); }
@@ -134,4 +186,8 @@
   }
   .intro h2 { font-size: var(--type-heading-h3-size); line-height: var(--type-heading-h3-line-height); }
   .entry { scroll-margin-top: 100px; }
+}
+@container (width < 540px) {
+  .workflow .entry { grid-template-columns: minmax(0, 1fr); }
+  .workflow .entry > .action { grid-area: auto; justify-self: end; }
 }

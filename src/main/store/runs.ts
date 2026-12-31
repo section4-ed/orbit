@@ -1111,10 +1111,20 @@ export interface TurnStep {
   turnStartedAt: string | null
 }
 
+export function hasWorkflowReview(db: DatabaseSync, runId: string) {
+  return !!stmt(db, 'SELECT 1 FROM workflow_reviews WHERE run_id=? AND decision IS NULL LIMIT 1').get(runId)
+}
+
+// A verified brief stays on hold while the reviewer has a blocker or queued reply.
+// Read this with the session so clearing the hold exposes the original brief exactly once.
+export const WORKFLOW_HELD = `(EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id=w.run_id)
+  OR EXISTS (SELECT 1 FROM outbox o WHERE o.kind='run' AND o.key=w.run_id))`
+
 /** A run as the board lists it: the run, what it was asked, and what the card needs beyond the Run. */
 export interface BoardRun extends TurnStep {
   run: Run
   startedByManagedAgent?: true
+  workflowDecision?: true
   reportsToAgent?: true
   instruction: string
   /** When Chad marked it done (ISO); null when he has not. */
@@ -1219,6 +1229,9 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     db,
     `SELECT ${RUN_COLUMNS},
        ${REPORTS_TO_AGENT} AS reports_to_agent,
+       CASE WHEN r.started_by_managed_agent THEN EXISTS (
+         SELECT 1 FROM workflow_reviews w WHERE w.run_id = r.id AND w.decision IS NULL AND NOT ${WORKFLOW_HELD}
+       ) END AS workflow_decision,
        approval.id AS approval_id,
        CASE WHEN r.provider IN ('dot', 'codex') THEN approval.prompt END AS approval_prompt,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
@@ -1235,6 +1248,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     done_at: number | null
     done_revision: number
     started_by_managed_agent: number
+    workflow_decision: number | null
     reports_to_agent: number
     approval_id: string | null
     approval_prompt: string | null
@@ -1257,6 +1271,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
       run,
       instruction: r.instruction,
       ...(r.reports_to_agent === 1 ? { reportsToAgent: true as const } : {}),
+      ...(r.workflow_decision === 1 ? { workflowDecision: true as const } : {}),
       ...(r.started_by_managed_agent === 1 ? { startedByManagedAgent: true as const } : {}),
       doneAt: effectiveDoneAt(run, r.done_at),
       doneRevision: r.done_revision,

@@ -842,6 +842,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           >
             {(openJob, ticketStart) => (
               <ThreadView
+                workflowDecision={viewedRow?.workflowDecision}
                 ticketStart={ticketStart}
                 key={viewKey(view)}
                 onOpenJob={openJob}

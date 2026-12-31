@@ -70,6 +70,7 @@ const schema = `
   );
   CREATE INDEX IF NOT EXISTS local_event_due ON local_event_deliveries (due, rowId) WHERE state = 'pending';
   CREATE INDEX IF NOT EXISTS local_event_pending_sub ON local_event_deliveries (sub) WHERE state = 'pending';
+  CREATE INDEX IF NOT EXISTS local_event_claim ON local_event_deliveries (attempt, sub) WHERE state = 'claimed';
   CREATE INDEX IF NOT EXISTS local_event_history ON local_event_deliveries (target, rowId DESC);
   CREATE INDEX IF NOT EXISTS local_event_by_subscription ON local_event_deliveries (sub, rowId DESC);
   CREATE INDEX IF NOT EXISTS local_event_recovery ON local_event_deliveries (sub, reason, retries, rowId)

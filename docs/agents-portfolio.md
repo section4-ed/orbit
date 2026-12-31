@@ -1,7 +1,7 @@
 # Agents portfolio
 
 Open **Agents → Overview** to check saved agents, provider jobs and their sessions. Switch to
-**Templates** to create an agent or **ROI** to review the evidence for this week.
+**Workflows** to connect agents, **Templates** to draft them or **ROI** to review the evidence for this week.
 
 ## Overview
 
@@ -32,6 +32,32 @@ the active session, then the latest linked session. Provider runs open in their 
 For supported external agents or background jobs, **Migrate to Orbit** drafts an interview for a
 paused agent. Check its instructions, project and trigger before approving. Manage the old job in its
 source.
+
+## Managed workflows
+
+In **Agents → Workflows**, choose **New workflow**. Order two to eight approved agents in
+one folder. Optionally link a project to make the workflow visible in its drawer. Review the
+provider and model for each handoff. **Save workflow** connects the agents. Existing schedules
+stay in place. **Run now** starts the first agent. Its schedule can also start a run.
+
+Each connection forwards **every** qualifying final report to the next agent’s provider.
+This includes reports from other uses of the same agent. For a private chain, use dedicated
+agents. Use **Manage triggers** to inspect or revoke connections. Removing a workflow deletes
+its decisions and any triggers it created that no other workflow uses. It preserves the agents,
+existing schedules and independently configured triggers.
+
+Under **Templates**, open **Customer feedback → Product innovation** to draft the five roles.
+Configure and approve each missing agent, then continue to setup and check the matches.
+The team menu in Overview filters workflows by participating agents. Team grouping grants no access.
+
+Open a workflow to see its recent attempts. Select a step to open its conversation. Refresh
+for updates. A missing receipt, missing answer or unavailable history can leave a run incomplete.
+Each agent must allow a final line reading “Run complete.” A strict JSON format prevents that signal.
+Orbit tracks the ten most recent starts. Use **Load earlier decisions** for older trials and decisions.
+Blockers and queued replies hold a verified decision until they clear.
+A final reviewer’s verified answer brings its session to **Needs You**. **Pursue** opens a
+trial record where you can save the result. **Defer** lets you revisit the decision in Agents.
+**Decline** records a final decision. These actions stay local and never contact a customer.
 
 ## Check a run
 

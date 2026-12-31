@@ -1,0 +1,31 @@
+.review {
+  display: grid;
+  min-width: 0;
+  gap: var(--gap-md);
+  padding: var(--padding-lg);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-md);
+  overflow-wrap: anywhere;
+}
+.brief {
+  position: relative;
+  margin: 0;
+  white-space: pre-wrap;
+  max-height: 14em;
+  overflow: auto;
+}
+.review textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-sm);
+  padding: var(--padding-md);
+  min-width: 0;
+  resize: vertical;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-sm);
+}

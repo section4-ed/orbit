@@ -154,7 +154,7 @@ import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
-import { dotRunOf, drivenActiveCount, drivenNow, getRun, keeperStateStore, lastUserTurn, listEventsForRun, listOpenPendingForRun, reportsToAgent, storedItemIds } from './store/runs'
+import { dotRunOf, drivenActiveCount, drivenNow, getRun, hasWorkflowReview, keeperStateStore, lastUserTurn, listEventsForRun, listOpenPendingForRun, reportsToAgent, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog, restartDialog } from './quitGuard'
 import { getSetting, onSendingNotice, setSetting } from './store/settings'
 import { DOT_COLORS, DOT_POINTS, dotBitmap } from './menuBar/dots'
@@ -1020,6 +1020,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onDeliveryIdle: runId => wakeFollowUps(db, [runId]),
       steered: (runId) => turnWaits.parentSteered(runId),
       heldChanged: (runId) => {
+        if (hasWorkflowReview(db, runId)) throttledSessions(runId)
         wakeFollowUps(db, [runId])
         quitGuard.turnEnded()
         turnWaits.changed(runId)

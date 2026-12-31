@@ -9,6 +9,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   patches only those rows. An event with no ids makes every consumer reload its whole list, so each one still sent
   has a comment saying why its rows cannot be known, and `tests/main/layers.test.ts` counts them per file.
   `tests/main/rowChanges.test.ts`.
+  `tests/main/workflowAttention.test.ts` counts pending decision reads in the existing changed-run query.
+  `tests/renderer/WorkflowAttention.test.tsx` checks hidden and unrelated updates. `tests/main/store/workflowRuns.test.ts`
+  counts bounded receipt and answer reads. `tests/main/managedRuns.test.ts` checks paging of deferred decisions. `tests/renderer/ManagedWorkflows.test.tsx` counts targeted history and team picker requests. `tests/renderer/ProjectPanel.test.tsx` counts workflow reads on tab changes.
   “Binds and replaces the first provider ID” in `tests/main/rowChanges.test.ts` counts layout reads with 20,000 unrelated pins.
   Count renderer requests in `tests/renderer/useOrbit.test.tsx` and compare the shared projection in `tests/main/boardProjection.test.ts`.
   “Patches only the flagged session” in `tests/main/sessionTools/attention.test.ts` counts named updates

@@ -5,6 +5,7 @@ import type { AgentTriggers, ManagedConfig, ManagedConversation, ManagedProject,
 import type { AgentDefinition, AgentDraft, DraftList, Host, PlanReview, PortableDefinition, Revision, TestResult } from './portableAgents'
 
 export interface ManagedBridge {
+  workflows?: import('./managedWorkflows').WorkflowBridge
   conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
   requestAgain(runId: string, noticeId: string): Promise<ManagedRequest>
   answer(runId: string, requestId: string, accept: boolean): Promise<void>

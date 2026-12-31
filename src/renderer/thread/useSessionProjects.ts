@@ -10,7 +10,7 @@ import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
 
 export type ProjectBoard = Pick<ReturnType<typeof createBoardProjection>, 'byCard' | 'familyOf' | 'subscribe' | 'revision'>
-export const projectTabs = ['Sessions', 'Tickets', 'Context'] as const
+export const projectTabs = ['Sessions', 'Tickets', 'Workflows', 'Context'] as const
 type ProjectTab = typeof projectTabs[number]
 type Project = SessionProjects['projects'][number] & { url: string }
 type Page = { url: string; id?: string; result: SessionProjects; failed?: boolean }

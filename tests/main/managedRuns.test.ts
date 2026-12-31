@@ -3616,3 +3616,137 @@ it('disconnects the entire window on an upstream revision including the parked c
   expect(eventBus(db).history(target.id)).toMatchObject([{ state: 'failed' }])
   expect(codex.callsOf('start')).toHaveLength(0)
 })
+
+it('follows one exact workflow through restart, human review and a trial without starting another provider', async () => {
+  let queued = false
+  managed = new ManagedRuns(agents, { ...sessions(), waitingFor: () => queued ? [{ text: 'Queued', images: [], shells: [], error: null }] : [] }, onChange, () => quitting, () => clock)
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const steps = [source, reviewer].map(draft => ({ id: draft.id, revision: draft.revision, token: token(draft) }))
+  api.save({ name: 'Review demand', agents: steps })
+  const [workflow] = api.list().workflows
+  expect(workflow.ready).toBe(true)
+  clock++
+  managed.start()
+  await api.run(workflow.id)
+  completeReport(managed.state(source).runId!)
+  await vi.waitFor(() => expect(managed.state(reviewer).runId).toBeTruthy())
+  const id = managed.state(reviewer).runId!
+  expect(api.pending(id)).toEqual([])
+  // A busy source can evict its original attempt while the reviewer is running.
+  db.prepare('DELETE FROM managed_attempts WHERE agent_id=?').run(source.id)
+  queued = true
+  db.prepare("INSERT INTO outbox (kind,key,message,created_at) VALUES ('run',?,'{}',?)").run(id, clock)
+  completeReport(id, 'Recommend a limited trial.\nRun complete.')
+  const restored = service().workflows
+  expect(runsStore.hasWorkflowReview(db, id)).toBe(true)
+  expect(restored.pending(id)).toEqual([])
+  queued = false
+  db.prepare("DELETE FROM outbox WHERE key=?").run(id)
+  expect(restored.pending(id)).toHaveLength(1)
+  db.prepare("INSERT INTO session_blockers (id,run_id,blocker,action,ticket) VALUES ('hold',?,'Test','Test','')").run(id)
+  expect(restored.pending(id)).toEqual([])
+  const held = restored.list().workflows[0].runs[0]
+  expect(held.state).toBe('waiting')
+  expect(() => restored.decide(workflow.id, held.id, 'Decline', '')).toThrow()
+  db.prepare("DELETE FROM session_blockers WHERE id='hold'").run()
+  const [pending] = restored.pending(id)
+  expect(pending?.runs).toMatchObject([{ state: 'review', brief: 'Recommend a limited trial.', steps: [
+    { trigger: 'manual', outcome: 'completed' }, { trigger: 'event', outcome: 'completed' },
+  ] }])
+  const run = pending.runs[0].id
+  const calls = provider.calls.length
+  restored.decide(workflow.id, run, 'Defer', 'Check pricing.')
+  expect(restored.pending(id)).toEqual([])
+  expect(() => restored.decide(workflow.id, run, 'Decline', 'stale')).toThrow(/changed/)
+  restored.decide(workflow.id, run, 'Pursue', 'Two weeks', undefined, 'Defer')
+  expect(() => restored.decide(workflow.id, run, 'Decline', '')).toThrow()
+  restored.decide(workflow.id, run, 'Pursue', '', 'Eight participants', 'Pursue')
+  expect(restored.list().workflows[0].runs[0]).toMatchObject({ outcome: 'Eight participants', note: 'Two weeks' })
+  expect(provider.calls.length).toBe(calls)
+  const insert = db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
+  for (let i = 1; i <= 20; i++) {
+    const item = { ...pending.runs[0], id: 'later-' + i, at: pending.runs[0].at + i, decision: 'Defer' }
+    insert.run(workflow.id, item.id, id, item.decision, JSON.stringify(item))
+  }
+  const first = restored.list().workflows[0]
+  expect(first.moreDecisions).toBe(true)
+  expect(first.runs).toHaveLength(10)
+  const second = restored.earlier(workflow.id, first.runs.at(-1)!.id)
+  expect(second.runs).toHaveLength(10)
+  expect(second.moreDecisions).toBe(true)
+  const last = restored.earlier(workflow.id, second.runs.at(-1)!.id)
+  expect(last.moreDecisions).toBe(false)
+  expect(last.runs.at(-1)?.outcome).toBe('Eight participants')
+  restored.remove(workflow.id)
+  expect(restored.list().workflows).toEqual([])
+  expect(managed.eventTriggers(reviewer).sources.every(s => !s.enabled)).toBe(true)
+})
+
+it('keeps an incomplete reviewer reply out of the decision queue', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const agents = [source, reviewer].map(draft => ({ id: draft.id, revision: draft.revision, token: token(draft) }))
+  api.save({ name: 'Incomplete review', agents })
+  clock++
+  managed.start()
+  await api.run(api.list().workflows[0].id)
+  completeReport(managed.state(source).runId!)
+  await vi.waitFor(() => expect(managed.state(reviewer).runId).toBeTruthy())
+  const id = managed.state(reviewer).runId!
+  completeReport(id, 'Missing permissions')
+  expect(api.pending(id)).toEqual([])
+  expect(api.list().workflows[0].runs[0].state).not.toBe('review')
+})
+
+it('rolls back a workflow cycle, refuses stale approval and preserves independently approved connections', async () => {
+  const a = approve()
+  const b = approve(false, MORNING_BRIEF)
+  const c = approve()
+  const api = managed.workflows
+  const agents = [a,b,c].map(draft => ({ id: draft.id, revision: draft.revision, token: token(draft) }))
+  const input = { name: 'Review demand', agents }
+  managed.setEventTrigger(b, token(b), c, true)
+  expect(() => api.save(input)).toThrow(/cycle/)
+  expect(api.list().workflows).toEqual([])
+  expect(managed.eventTriggers(b).sources.find(s => s.id === a.id)?.enabled).toBe(false)
+  managed.setEventTrigger(b, token(b), c, false)
+  managed.setEventTrigger(b, token(b), a, true)
+  api.save(input)
+  const [{ id }] = api.list().workflows
+  managed.setEventTrigger(c, token(c), b, false)
+  expect(api.list().workflows[0].ready).toBe(false)
+  expect(() => api.run(id)).toThrow(/trigger/)
+  api.remove(id)
+  expect(managed.eventTriggers(b).sources.find(s => s.id === a.id)?.enabled).toBe(true)
+  expect(() => api.save({ name: 'Stale', agents: agents.map(a => ({...a, token: 'old'})) })).toThrow(/changed/)
+})
+
+it('delivers five distinct steps in order and queues one decision only after the final verified answer', async () => {
+  const names = ['Evidence', 'Technical', 'Strategy', 'Prototype', 'Review']
+  const roles = names.map(name => approve(false, { ...PLAN, name }))
+  const api = managed.workflows
+  api.save({ name: 'Product trial', agents: roles.map(draft => ({ ...draft, token: token(draft) })) })
+  const [{ id }] = api.list().workflows
+  managed.start()
+  clock++
+  await api.run(id)
+  for (const [index, role] of roles.entries()) {
+    await vi.waitFor(() => expect(managed.state(role).history[0]?.outcome).toBe('handed_off'))
+    const runId = managed.state(role).runId!
+    expect(api.pending(runId)).toEqual([])
+    clock++
+    completeReport(runId, names[index] + ' evidence\nRun complete.')
+    if (index < 4) expect(api.pending(runId)).toEqual([])
+    else {
+      const reviews = api.pending(runId)
+      expect(reviews).toHaveLength(1)
+      expect(reviews[0].runs[0].steps.map(step => step.runId)).toEqual(roles.map(r => managed.state(r).runId))
+      expect(placement(runId)?.column).toBe('needs_you')
+      api.decide(id, reviews[0].runs[0].id, 'Decline', 'Insufficient demand')
+      expect(placement(runId)?.column).not.toBe('needs_you')
+    }
+  }
+})

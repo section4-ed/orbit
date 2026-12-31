@@ -142,7 +142,8 @@ function partition(cards: OverviewCards, layout: AgentGroup[], membership: Map<s
   return { teams, sections, agents, available }
 }
 
-export function AgentSections({ cards, list, loading, focus }: {
+export function AgentSections({ cards, list, loading, focus, onWorkflows }: {
+  onWorkflows?(ids: string[]): void
   cards: OverviewCards; list: DraftList; loading: boolean; focus?: LandOn | null
 }) {
   const grouping = useAgentGroups(list, loading)
@@ -192,6 +193,8 @@ export function AgentSections({ cards, list, loading, focus }: {
       naming={naming === team.id} onNamed={onNamed} onRename={onRename} onDissolve={onDissolve}
       actions={<>
         {closed && waiting > 0 && <span className={chart.waiting} title={`${waiting} need attention`}><ColumnIcon column="needs_you" />{waiting}</span>}
+        {onWorkflows && team.members.length > 0 && <Button size="xs" hierarchy="ghost"
+          aria-label={`Workflows for ${team.label}`} onClick={() => onWorkflows(team.members)}>Workflows</Button>}
         {available.length > 0 && <Button size="xs" hierarchy="ghost" iconOnly startIcon={<UserRoundPlus />}
           aria-label={`Add agents to ${team.label}`} title="Add agents" onClick={e => { addButton.current = e.currentTarget; edit(team) }} />}
         <Button size="xs" hierarchy="ghost" iconOnly startIcon={closed ? <ChevronRight /> : <ChevronDown />}

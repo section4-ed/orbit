@@ -161,6 +161,27 @@ CREATE TABLE IF NOT EXISTS managed_runs (
 CREATE INDEX IF NOT EXISTS idx_managed_runs_project ON managed_runs(json_extract(binding, '$.folderId'));
 CREATE INDEX IF NOT EXISTS idx_managed_runs_session ON managed_runs(json_extract(binding, '$.runId'));
 
+CREATE TABLE IF NOT EXISTS managed_workflows (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  project_id TEXT,
+  reviewer TEXT NOT NULL,
+  definition TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_reviewer ON managed_workflows(reviewer);
+CREATE INDEX IF NOT EXISTS idx_workflows_project ON managed_workflows(project_id);
+CREATE TABLE IF NOT EXISTS workflow_reviews (
+  workflow_id TEXT NOT NULL REFERENCES managed_workflows(id) ON DELETE CASCADE,
+  root TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  decision TEXT,
+  snapshot TEXT NOT NULL,
+  PRIMARY KEY(workflow_id, root)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_history ON workflow_reviews(workflow_id, json_extract(snapshot,'$.at') DESC, root DESC) WHERE decision IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_workflow_open ON workflow_reviews(workflow_id) WHERE decision IS NULL;
+CREATE INDEX IF NOT EXISTS idx_workflow_review_run ON workflow_reviews(run_id) WHERE decision IS NULL;
+
 -- Recent local attempts only. message_seq is set at dispatch and cleared when the associated turn settles.
 CREATE TABLE IF NOT EXISTS managed_attempts (
   id TEXT PRIMARY KEY,

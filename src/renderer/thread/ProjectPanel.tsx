@@ -11,6 +11,7 @@ import { ProjectTickets, type TicketStartRef } from './ProjectTickets'
 import { rovingFocus } from '../tabs/rovingFocus'
 import { ProjectActivity, sessionRow } from './ProjectActivity'
 import { ProjectContext } from './ProjectContext'
+import { ProjectWorkflows } from './ProjectWorkflows'
 import { ProjectRuns } from './ProjectRuns'
 import { PanelControls, type PanelToggle } from './PanelControls'
 import { projectTabs, type PanelProject } from './useSessionProjects'
@@ -105,6 +106,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
   const now = useNow(30_000, showSessions)
   const [folded, setFolded] = useState(false)
   const { peers, tab, selectTab } = project
+  const workflows = project.bridge.portable?.managed?.workflows
   const prefix = useId()
   const parent = useMemo(() => sessionRow(top.row, top.ownPlacement), [top.row, top.ownPlacement])
   const openParent = useCallback(() => onOpen(null), [onOpen])
@@ -134,7 +136,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
         <PanelControls drawerId={project.selected ? prefix : undefined} toggle={toggle} />
       </ProjectHeader>
       {project.selected && <div role="tablist" aria-label="Project views" className={styles.views} onKeyDown={rovingFocus}>
-        {projectTabs.map(name => <button type="button" role="tab" key={name} className={styles.view}
+        {projectTabs.map(name => (name !== 'Workflows' || workflows) && <button type="button" role="tab" key={name} className={styles.view}
           id={prefix + name} aria-controls={prefix + name + '-panel'} aria-selected={tab === name}
           tabIndex={tab === name ? 0 : -1} onClick={() => selectTab(name)}>
           <Text as="span" variant="body-emphasis-sm" tone="inherit">{name}</Text>
@@ -187,6 +189,11 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
                 : projectAction ? 'Use Project actions to link a Linear project.' : 'No Linear project linked.'}
             </Text>}
         </div>
+        {workflows && <div hidden={tab !== 'Workflows'} role="tabpanel" id={prefix + 'Workflows-panel'}
+          aria-labelledby={prefix + 'Workflows'} className={styles.scroll}>
+          <ProjectWorkflows active={tab === 'Workflows' && project.active} key={project.selected.id}
+            api={workflows} projectId={project.selected.id} onSession={onSession} />
+        </div>}
         <div hidden={tab !== 'Context'} role="tabpanel" id={prefix + 'Context-panel'} aria-labelledby={prefix + 'Context'}
           className={styles.scroll} tabIndex={0}>
           {tab === 'Context' && project.active && <>

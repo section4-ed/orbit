@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom'
 import { Breadcrumb } from '../tabs/Breadcrumb'
 import { rovingFocus } from '../tabs/rovingFocus'
+import { ManagedWorkflows } from './ManagedWorkflows'
 import { AgentTemplates, type TemplatePosition } from './AgentTemplates'
 import type { PortableDefinition } from '../../shared/portableAgents'
 import { useInvestigation, type Investigate } from './FailureDetails'
@@ -35,7 +36,7 @@ import type { RunningJob, managedActivity } from './running'
 import { AgentRow, RunningRow, SourceIcon, type DraftMigration } from './AgentRow'
 import styles from './Agents.module.css'
 
-const views = ['Overview', 'Templates', 'ROI'] as const
+const views = ['Overview', 'Workflows', 'Templates', 'ROI'] as const
 type AgentsView = typeof views[number]
 const orbitMark = <OrbitManagedMark size={20} />
 
@@ -113,6 +114,8 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
   const [view, setView] = useState<AgentsView>('Overview')
+  const workflowApi = bridge?.portable?.managed?.workflows
+  const [workflowSetup, setup] = useState<{initialName?: string; roleNames?: string[]; teamIds?: string[]}>()
   const panelId = useId()
   const exitRef = useRef<(after?: () => void) => void>(null)
   const [selected, select] = useState<{ id: string; attempt?: string } | null>(null)
@@ -129,6 +132,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const changeView = (v: AgentsView) => {
     if (v !== 'Templates') templatePosition.current = undefined
     select(null)
+    setup(undefined)
     setView(v)
     showAssumptions(false)
   }
@@ -182,12 +186,13 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   const { list, editor } = managed
   const active = reveal ? 'Overview' : view
   const showingROI = active === 'ROI'
+  const workflows = active === 'Workflows' && workflowApi
   const templates = active === 'Templates'
   const unavailable = templates && !list.drafts.length && managed.errors.length > 0
   const visible = (provider: Provider) => reveal || (!native && matchesHost(host, provider))
   const agents = editing ? standing?.agents.filter(a => a.key === (focus?.key ?? editorResult)) ?? []
     : templates ? [] : standing?.agents.filter(a => visible(a.provider)) ?? []
-  const sourceErrors = editing || templates ? [] : standing?.problems.map(p => `Couldn't read ${STANDING_SOURCES[p.source].name}: ${p.message}`) ?? []
+  const sourceErrors = editing || templates || workflows ? [] : standing?.problems.map(p => `Couldn't read ${STANDING_SOURCES[p.source].name}: ${p.message}`) ?? []
   // A scoped patch keeps all other draft and snapshot objects. Reuse their summaries
   // until the week, clock, or assumptions change.
   const minute = Math.floor(now / 60000)
@@ -301,7 +306,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
           <VisuallyHidden role="heading" aria-level={1}>Agents</VisuallyHidden>
           <div className={styles.head}>
             {!editing && <div role="tablist" aria-label="Agents view" className={styles.tabs} onKeyDown={rovingFocus}>
-              {views.map(label => (label !== 'Templates' || bridge?.portable) && (
+              {views.map(label => (label !== 'Workflows' || workflowApi) && (label !== 'Templates' || bridge?.portable) && (
                 <button key={label} id={panelId + label} role="tab" className={styles.tab}
                   aria-selected={active === label} aria-controls={panelId} tabIndex={active === label ? 0 : -1}
                   onClick={() => changeView(label)}>
@@ -309,11 +314,11 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
                 </button>
               ))}
             </div>}
-            {(!templates || editing || unavailable) && <HoverTooltip content="Refresh" focusable={false}>
+            {!workflows && (!templates || editing || unavailable) && <HoverTooltip content="Refresh" focusable={false}>
               <Button hierarchy="ghost" size="sm" iconOnly startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
                 aria-label="Refresh agents" aria-busy={refreshing} onClick={() => void refresh()} />
             </HoverTooltip>}
-            {!editing && !templates && <fieldset className={styles.filters} aria-label="Agent filters">
+            {!editing && !templates && !workflows && <fieldset className={styles.filters} aria-label="Agent filters">
               <AgentFilters host={host} managed={native}
                 setManagedOnly={next => { select(null); setNative(next) }}
                 setHost={next => { select(null); setHost(next) }} />
@@ -330,12 +335,19 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
           </Text>}
           {editor}
           {(!editing || templates) && <div id={panelId} role="tabpanel" aria-labelledby={panelId + active} className={styles.content} hidden={editing}>
-            {unavailable ? null : templates ? <AgentTemplates choose={managed.chooseTemplate} manage={managed.edit} calendar={!!bridge?.calendarAgent}
+            {unavailable ? null : workflows ? <ManagedWorkflows api={workflows} onSession={openRun} {...workflowSetup} />
+              : templates ? <AgentTemplates onWorkflow={workflowApi && ((initialName, roleNames) => {
+                changeView('Workflows')
+                setup({ initialName, roleNames })
+              })} choose={managed.chooseTemplate} manage={managed.edit} calendar={!!bridge?.calendarAgent}
               loading={managed.loading} drafts={list.drafts} schedules={list.localSchedules} calendarAgentId={list.calendarAgentId}
               editing={editing} scroll={scroll} position={templatePosition} /> : <>
               {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
                 : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
-              {!showingROI ? <AgentSections focus={focus} cards={cards} list={list} loading={managed.loading} /> : <>
+              {!showingROI ? <AgentSections onWorkflows={workflowApi && (teamIds => {
+                changeView('Workflows')
+                setup({ teamIds })
+              })} focus={focus} cards={cards} list={list} loading={managed.loading} /> : <>
                 {drafts.length > 0 && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length} note="Since Monday">
                   <Scorecard rows={drafts} select={choose} />
                 </Section>}
@@ -362,7 +374,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
           </div>}
         </div>
       </div>
-      {!editing && !templates && (expanded ?
+      {!editing && !templates && !workflows && (expanded ?
         <aside ref={panelRef} className={`${panel.panel} ${styles.panel}`} aria-label={current?.name ?? 'Assumptions'} key={current?.id ?? 'assumptions'}>
           <div className={`${panel.header} ${styles.panelHead}`}>
             {current?.external ? <HostMark provider={current.external.provider} size={16} /> :

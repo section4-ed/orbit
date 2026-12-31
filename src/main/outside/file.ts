@@ -277,6 +277,8 @@ export function runRows(
     const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const managedReview = hasManagedReview(db, run.id)
+    const workflowDecision = turn.workflowDecision
+    const reason = needsYouReason(waitingReason, managedReview && 'approval', workflowDecision && 'question')
     const step = runStep(run, turn)
     const firstMessage = firstLine(instruction)
     const { url, resume } = placementOnly ? { url: null, resume: null } : runOpenWays(sources, run)
@@ -307,8 +309,9 @@ export function runRows(
       processRunning: isObserved(run) ? run.outside.processRunning : isActive(run.status),
       opensIn: url ? run.provider : null,
       resumeCommand: resume,
-      ...waitingFields(run.nativeRef ? approvalFor?.(run.provider, run.nativeRef) : undefined, managedReview ? 'approval' : waitingReason),
+      ...waitingFields(run.nativeRef ? approvalFor?.(run.provider, run.nativeRef) : undefined, reason),
       ...(managedReview ? { managedReview: true as const } : {}),
+      ...(workflowDecision ? { workflowDecision: true as const } : {}),
       ...(run.hasBlockers && { hasBlockers: run.hasBlockers }),
       ...(approvalId ? { approval: { source: 'pending' as const, id: approvalId } } : {}),
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,

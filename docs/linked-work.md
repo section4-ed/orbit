@@ -29,7 +29,8 @@ Orbit uses an associated Linear connection or the linking session’s connector.
 it checks which signed-in accounts match the workspace. If two different accounts match, the tickets
 stay unavailable. Orbit never switches readers to repeat a declined request.
 
-In a project, switch between **Sessions**, **Tickets** and **Context** above the list.
+In a project, switch between **Sessions**, **Tickets**, **Workflows** and **Context** above the list.
+**Workflows** shows [linked workflows](agents-portfolio.md#managed-workflows), their latest steps and open decisions.
 The arrow keys move focus. Press Enter or Space to select a view. Sessions keeps families
 together. Select a session to open it in the main conversation. Context shows the parent
 session’s folder and the family’s sites and artifacts. Drag the drawer’s left edge or focus it

@@ -11,7 +11,9 @@ import { searchTerms } from '../../shared/text'
 import { calendarTemplate } from '../../shared/calendarAgent'
 import { useWorkflowStorage } from '../plan/WorkflowState'
 import library from '../../shared/templates.json'
+import { innovationWorkflow } from '../../shared/innovationWorkflow'
 import { isProfileList, legacyTemplateKey, planTemplates, savedWorkflowTemplate, type AgentTemplate } from '../../shared/workflowTemplates'
+import { InnovationTemplate } from './InnovationTemplate'
 import styles from './AgentTemplates.module.css'
 
 const icons = new Map<string, LucideIcon>([
@@ -26,6 +28,7 @@ function entry(template: AgentTemplate, savedId?: string, summary = template.sum
   const { name, category, scope } = template
   return {
     key: savedId === undefined ? name : 'saved-' + savedId,
+    category,
     Icon: savedId === undefined ? icons.get(name) ?? Layers : Bookmark,
     summary,
     search: [name, summary, category, scope, template.initialScope].join(' ').toLowerCase(),
@@ -34,15 +37,24 @@ function entry(template: AgentTemplate, savedId?: string, summary = template.sum
 }
 
 const bundled = [...library, ...planTemplates].map(template => entry(template))
+const innovationEntry = {
+  key: 'workflow-customer-feedback',
+  category: innovationWorkflow.category,
+  workflow: true,
+  search: [innovationWorkflow.name, innovationWorkflow.category, innovationWorkflow.summary,
+    ...innovationWorkflow.roles.flatMap(({ template }) => [template.name, template.summary, template.scope]),
+    ...innovationWorkflow.decisions.map(({ label }) => label), innovationWorkflow.trial].join(' ').toLowerCase(),
+}
+type CatalogEntry = ReturnType<typeof entry> | typeof innovationEntry
 
 const pageSize = 24
 
-function matchingGroups(entries: typeof bundled, query: string) {
+function matchingGroups(entries: CatalogEntry[], query: string) {
   const terms = searchTerms(query.toLowerCase())
   const groups = new Map<string, typeof entries>()
   let total = 0
   for (const item of entries) {
-    const label = item.template.category
+    const label = item.category
     if (!groups.has(label)) groups.set(label, [])
     if (terms.every(term => item.search.includes(term))) {
       groups.get(label)!.push(item)
@@ -59,6 +71,7 @@ export interface TemplatePosition { key?: string; top: number }
 interface Props {
   choose(template: AgentTemplate, key: string): void
   manage(draft: AgentDraft): void
+  onWorkflow?: (name: string, roleNames: string[]) => void
   drafts: AgentDraft[]
   schedules: DraftList['localSchedules']
   calendarAgentId?: string
@@ -70,7 +83,7 @@ interface Props {
 }
 
 export const AgentTemplates = memo(function AgentTemplates({
-  choose, manage, drafts, schedules, calendarAgentId, calendar, loading, editing, scroll, position,
+  choose, manage, onWorkflow, drafts, schedules, calendarAgentId, calendar, loading, editing, scroll, position,
 }: Props) {
   const installed = useMemo(() => {
     const matches = new Map<string, AgentDraft>()
@@ -85,12 +98,15 @@ export const AgentTemplates = memo(function AgentTemplates({
     return matches
   }, [drafts, schedules, calendarAgentId, calendar])
   const { value: profiles } = useWorkflowStorage('templates', [], isProfileList)
-  const entries = useMemo(() => [
+  const includeWorkflows = !!onWorkflow
+  const entries = useMemo<CatalogEntry[]>(() => [
+    ...(includeWorkflows ? [innovationEntry] : []),
     entry(calendarTemplate, undefined, calendar ? calendarTemplate.summary : calendarTemplate.draftSummary),
     ...bundled, ...profiles.map(profile => entry(savedWorkflowTemplate(profile), profile.id)),
-  ], [profiles, calendar])
+  ], [profiles, calendar, includeWorkflows])
   const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('')
+  const [selectedCategory, setCategory] = useState('')
+  const [workflowOpen, setWorkflowOpen] = useState(false)
   const [page, setPage] = useState(0)
   const search = useRef<HTMLInputElement>(null)
   const results = useRef<HTMLDivElement>(null)
@@ -108,6 +124,7 @@ export const AgentTemplates = memo(function AgentTemplates({
   const { groups, total, filters } = useMemo(() => matchingGroups(entries, query), [entries, query])
   if (editing) return null
   if (loading) return <Text role="status" variant="body-sm" tone="secondary">Checking installed agents…</Text>
+  const category = groups.has(selectedCategory) ? selectedCategory : ''
   const count = category ? groups.get(category)!.length : total
   const start = page * pageSize
   const end = Math.min(start + pageSize, count)
@@ -133,6 +150,9 @@ export const AgentTemplates = memo(function AgentTemplates({
     setPage(0)
     if (scroll.current) scroll.current.scrollTop = 0
   }
+  function remember(key: string) {
+    position.current = { key, top: scroll.current?.scrollTop ?? 0 }
+  }
   return (
     <section className={styles.library} aria-label="Agent templates">
       <header className={styles.intro}>
@@ -140,7 +160,8 @@ export const AgentTemplates = memo(function AgentTemplates({
         <div>
           <Text as="h2" variant="heading-h2">Orbit Managed Agent Templates</Text>
           <Text as="div" variant="body-sm" tone="secondary">
-            Choose a task, customize your agent and review its access. Run it on demand or set a schedule.
+            {includeWorkflows ? 'Set up an agent for a task or arrange agents in a workflow.'
+              : 'Choose a task, customize your agent and review its access. Run it on demand or set a schedule.'}
           </Text>
         </div>
       </header>
@@ -179,11 +200,17 @@ export const AgentTemplates = memo(function AgentTemplates({
             <section key={label} aria-label={label} data-category={label} className={styles.group}>
               <Text as="h3" variant="body-emphasis-md">{label}</Text>
               <div className={styles.grid}>
-                {items.map(({ key, template, summary, Icon }) => {
+                {items.map(item => {
+                  const { key } = item
+                  const returnFocus = position.current?.key === key ? previous : undefined
+                  if ('workflow' in item) return onWorkflow && <InnovationTemplate key={key} drafts={drafts}
+                    open={workflowOpen} toggle={() => setWorkflowOpen(!workflowOpen)} buttonRef={returnFocus}
+                    choose={(template, roleKey) => { remember(key); choose(template, roleKey) }} onWorkflow={onWorkflow} />
+                  const { template, summary, Icon } = item
                   const draft = installed.get(key)
-                  return <button key={key} type="button" className={styles.entry} ref={position.current?.key === key ? previous : undefined}
+                  return <button key={key} type="button" className={styles.entry} ref={returnFocus}
                     onClick={() => {
-                      position.current = { key, top: scroll.current?.scrollTop ?? 0 }
+                      remember(key)
                       if (draft) manage(draft)
                       else choose(template, key)
                     }}>

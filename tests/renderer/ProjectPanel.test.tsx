@@ -656,3 +656,21 @@ it('opens children and parents in the conversation with an inline ticket and dis
   fireEvent.click(screen.getByRole('button', { name: /^Session origin/ }))
   expect(show).toHaveBeenLastCalledWith(null)
 })
+
+it('reads workflows only on the selected project tab and opens the exact step session', async () => {
+  const { View, bridge, visit } = setup(async (_, id) => id ? page([]) : page([entry(winter)]))
+  const project = vi.fn(async () => [{
+    id: 'one', name: 'Product trial', ready: true, agents: [{ id: 'worker', name: 'Evidence scout' }],
+    runs: [{ id: 'first', state: 'running', at: 100, steps: [{ runId: 'discovery', outcome: 'handed_off' }] }],
+  }])
+  bridge.portable = { managed: { workflows: { project } } } as unknown as OrbitBridge['portable']
+  render(<View />)
+  const tab = await screen.findByRole('tab', { name: 'Workflows' })
+  expect(project).not.toHaveBeenCalled()
+  fireEvent.click(tab)
+  fireEvent.click(await screen.findByRole('button', { name: /Evidence scout/ }))
+  expect(project).toHaveBeenCalledExactlyOnceWith(winter.id)
+  expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: 'discovery' })
+  fireEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+  expect(project).toHaveBeenCalledTimes(1)
+})

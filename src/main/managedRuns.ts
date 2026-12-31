@@ -1,3 +1,4 @@
+import { ManagedWorkflows } from './managedWorkflows'
 import { publishCalendarSnapshot } from './automation/calendar'
 import { eventSources, explainDelivery } from './automation/inspection'
 import { PUBLIC_EVENTS, type PublicTopic, type EventIntent, type EventReview } from '../shared/automation'
@@ -192,6 +193,7 @@ function savedSchedule(binding: LocalRun, draft: ManagedDraft) {
 /** Each scheduled slot is claimed before any delivery work. An interrupted claim is never replayed. */
 export class ManagedRuns {
   prepareCalendar?: () => Promise<void>
+  readonly workflows: ManagedWorkflows
   private readonly events: EventDelivery
   private readonly preparing = new Map<string, string>()
   private readonly investigating = new Set<string>()
@@ -216,6 +218,26 @@ export class ManagedRuns {
       agentId => this.changed({ kind: 'managed', agentId, triggers: true }),
       (provider, ref, through) => sessions.supervisor.readHistory(provider, ref, undefined, through), () => this.prepareCalendar?.(),
       sub => this.missedDeadline(sub))
+    this.workflows = new ManagedWorkflows(sessions.db, now, {
+      preparing: this.preparing,
+      agent: id => {
+        const b = this.read(id)
+        if (!b?.folderId) throw new Error('Approve the agent first.')
+        const { name, templateKey } = this.triggerAgent({ id, revision: b.revision }, b)
+        return {
+          folderId: b.folderId,
+          agent: { id, name, templateKey, revision: b.revision, token: b.token, folder: b.folder, provider: b.provider,
+            model: b.model, screened: !!b.slackCheck, scheduled: hasManagedSchedule(b) && b.enabledAt !== null },
+        }
+      },
+      connect: (source, receiver) => this.setEventTrigger(receiver, receiver.token, source, true),
+      disconnect: id => this.unsubscribe(id),
+      run: (agent, guard) => this.runNow(agent, agent.token, guard),
+      changed: (agentIds, runIds) => {
+        for (const agentId of agentIds) this.changed({ kind: 'managed-preference', agentId })
+        if (runIds.length) this.changed({ kind: 'sessions', runIds })
+      },
+    })
   }
 
   start() {
@@ -521,8 +543,7 @@ export class ManagedRuns {
       WHERE agent_id = ? AND json_extract(binding, '$.enabledAt') IS NOT NULL`).run(randomUUID(), id)
   }
 
-  private draft(ref: Revision) {
-    const draft = this.agents.current(ref)
+  private draft(ref: Revision, draft = this.agents.current(ref)) {
     if (draft.definition.schemaVersion === 1 || draft.imported) throw new Error('This draft is for reference only.')
     return draft.definition
   }
@@ -639,11 +660,12 @@ export class ManagedRuns {
   }
 
   private triggerAgent(ref: Revision, binding = this.read(ref.id), inspecting = false) {
-    const plan = this.draft(ref)
+    const draft = this.agents.current(ref)
+    const plan = this.draft(ref, draft)
     if (!binding?.folderId || !approved(binding, ref, plan) || (!inspecting && binding.pausedByFolder) ||
         ref.id === getSetting(this.sessions.db, CALENDAR_KEY) || isCalendarFolder(binding.folder))
       throw new Error('Choose an approved agent in the same project.')
-    return { binding, name: plan.name }
+    return { binding, name: plan.name, templateKey: draft.templateKey }
   }
 
   private links(id: string) {
@@ -1032,7 +1054,8 @@ export class ManagedRuns {
     const calendar = id === getSetting(db, CALENDAR_KEY)
     const auto = binding.autoDone ?? calendar
     const { audience } = turn
-    if (!calendar && !auto && !audience && turn.outcome === 'completed') return
+    const paths = turn.trigger === 'event' && !calendar && turn.outcome === 'completed' ? this.workflows.reviewers(id) : []
+    if (!calendar && !auto && !audience && !paths.length && turn.outcome === 'completed') return
     const run = getRun(db, runId)
     if (!run || isObserved(run) || run.stopping || runWorking(run, this.now()) || lastMessageSeq(db, runId) !== turn.messageSeq) return
     if (turn.outcome === 'failed') {
@@ -1062,9 +1085,15 @@ export class ManagedRuns {
     }
     const confirmed = !turn.unconfirmed && !this.sessions.waitingFor?.(runId).length
     const markDone = confirmed && turn.latest && auto && !pinnedOnBoard(db, sessionCardKey(run.provider, run.nativeRef, runId))
-    if (!calendar && confirmed && (audience || (markDone && canAutoDone(db, runId)))) {
+    // A queued follow-up delays the human decision. Capture the verified turn
+    // before a later prompt can replace its answer, without forwarding it.
+    if (!calendar && !turn.unconfirmed && (paths.length || (confirmed && (audience || (markDone && canAutoDone(db, runId)))))) {
       const answer = finalAnswerSince(db, runId, turn.afterSeq, true)?.trim()
       const marked = answer?.endsWith('\n' + SUCCESS_LINE)
+      if (paths.length && marked && answer && !hasOpenPendingForRun(db, runId)) {
+        this.workflows.complete(paths, turn.id, runId, answer.slice(0, -SUCCESS_LINE.length).trim())
+      }
+      if (!confirmed) return
       if (audience && !marked)
         stmt(db, "UPDATE managed_attempts SET report_gate = 'missing_report_or_marker' WHERE id = ?").run(turn.id)
       if (audience && binding.folderId && marked && answer && !hasOpenPendingForRun(db, runId)) {
@@ -1074,7 +1103,8 @@ export class ManagedRuns {
         const children = active.length ? Object.fromEntries(active.map(child => [child.id, lastEventSeq(db, child.id)])) : undefined
         this.events.bus.publish({
           id: turn.id, scope: binding.folderId, source: id, topic: OUTPUT_READY,
-          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now() }),
+          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now(),
+            startedAt: turn.at, trigger: turn.trigger }),
         }, audience)
       }
       if (turn.latest && (answer !== SUCCESS_LINE && !answer?.endsWith('\n' + SUCCESS_LINE))) return
@@ -1373,7 +1403,8 @@ export class ManagedRuns {
     // Claim the slot and record the attempt together before the first await. Manual runs leave the claim alone.
     const outgoing = this.events.bus.subscriptions(ref.id).filter(s => s.source === ref.id)
     const audience = outgoing.map(({ id, target }) => ({ id, target }))
-    const reportRequested = outgoing.some(s => s.topic === OUTPUT_READY)
+    const reportRequested = outgoing.some(s => s.topic === OUTPUT_READY) ||
+      (event && this.workflows.reviewers(ref.id).length > 0)
     const attempt: LocalRun = { ...binding, ...(trigger && { lastDay: trigger.day, lastTime: trigger.time }), last: { at, state: 'preparing' } }
     transaction(this.sessions.db, () => {
       if (event?.inputs) claimReports(this.sessions.db, event.inputs, attemptId, at)

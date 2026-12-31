@@ -1,0 +1,64 @@
+import { Button, Text } from '@orbit/design-system'
+import { memo, useEffect, useState } from 'react'
+import type { Workflow, WorkflowBridge } from '../../shared/managedWorkflows'
+import type { SessionRef } from '../../shared/thread'
+import { errorMessage } from '../../shared/errors'
+import { StatusIcon } from '../board/status'
+import { OUTCOME } from '../agents/ManagedRunHistory'
+import { WorkflowDecisionForm } from '../agents/WorkflowDecisionForm'
+import styles from './ConversationPanel.module.css'
+
+export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, projectId, onSession }: {
+  active: boolean
+  api: WorkflowBridge; projectId: string; onSession(ref: SessionRef): void
+}) {
+  const [items, setItems] = useState<Workflow[]>()
+  const [error, setError] = useState('')
+  const [version, refresh] = useState(0)
+  useEffect(() => {
+    if (!active) return
+    let current = true
+    setError('')
+    void api.project(projectId).then(value => {
+      if (current) setItems(value)
+    }, err => {
+      if (current) setError(errorMessage(err))
+    })
+    return () => { current = false }
+  }, [active, api, projectId, version])
+  if (!active && !items) return null
+  return <>
+    <div className={styles.header} style={{ paddingInline: 'var(--padding-md)' }}>
+      <Text as="h3" variant="body-emphasis-sm" className={styles.grow}>Project workflows</Text>
+      <Button size="xs" hierarchy="ghost" onClick={() => refresh(v => v + 1)}>Refresh</Button>
+    </div>
+    {error ? <Text role="alert" tone="system-destructive" variant="body-sm">{error}</Text>
+      : !items ? <Text variant="body-sm" tone="secondary">Loading workflows…</Text>
+      : !items.length ? <Text variant="body-sm" tone="secondary">No workflows linked. Choose this project in Agents → Workflows.</Text>
+      : items.map(workflow => {
+        const run = workflow.runs[0]
+        const reviews = workflow.runs.filter(r => r.state === 'review' && !r.decision)
+        return <section className={styles.others} key={workflow.id}>
+          <Text as="h4" variant="body-emphasis-sm">{workflow.name}</Text>
+          <Text variant="body-xs" tone="secondary">{!workflow.ready && 'Check triggers · '}
+            {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : run.state)].join(' · ') : 'No recent runs'}
+          </Text>
+          {workflow.agents.map((agent, i) => {
+            const step = run?.steps[i]
+            const id = step?.runId
+            const status = step?.outcome
+            const label = status ? OUTCOME[status] : 'Not started'
+            return <button key={agent.id} type="button" className={styles.row} disabled={!id}
+              title={label} aria-label={agent.name + ' · ' + label} onClick={() => id && onSession({type: 'run', id})}>
+              <StatusIcon status={!status ? 'ready' : status === 'completed' ? 'done'
+                : status === 'failed' || status === 'interrupted' ? 'needs_you'
+                : status === 'starting' || status === 'handed_off' ? 'working' : 'ready'} />
+              <Text as="span" variant="body-sm" tone="inherit" className={styles.title}>{agent.name}</Text>
+            </button>
+          })}
+          {reviews.map(item => <WorkflowDecisionForm compact={item === run} key={item.id} workflow={workflow} api={api} run={item}
+            refresh={() => refresh(v => v + 1)} />)}
+        </section>
+      })}
+  </>
+})

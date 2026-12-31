@@ -365,6 +365,7 @@ button.heading:hover {
 
 .view {
   composes: tab from '../tabs/NavTabs.module.css';
+  padding-inline: var(--padding-xs);
 }
 
 .sessionPane:not([hidden]) {

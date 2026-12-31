@@ -366,7 +366,7 @@ export interface IpcOptions {
   scanOutside?: () => Promise<unknown>
   sessions: SessionsDeps
   managed: {
-    runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'revise' | 'setAutoDone' | 'eventTriggers' | 'setEventTrigger' | 'schedule' | 'state'>
+    runs: Pick<ManagedRuntime['runs'], 'workflows' | 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'revise' | 'setAutoDone' | 'eventTriggers' | 'setEventTrigger' | 'schedule' | 'state'>
     conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState' | 'requestAgain'>
     portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list' | 'rollbackRevision'>
     retryPlan: ManagedRuntime['retryPlan']
@@ -1285,6 +1285,15 @@ export function registerIpc(
       throw new Error('Review the project folder again.')
     return managed.configure(ref, token, config, { folder: project.folder, folderId: project.folderId }, schedule.enable)
   })
+  handle('orbit:workflows:list', (_e, team) => managed.workflows.list(team))
+  handle('orbit:workflows:picker', () => managed.workflows.list(undefined, true))
+  handle('orbit:workflows:earlier', (_e, id, before) => managed.workflows.earlier(id, before))
+  handle('orbit:workflows:project', (_e, id) => managed.workflows.project(id))
+  handle('orbit:workflows:pending', (_e, runId) => managed.workflows.pending(runId))
+  handle('orbit:workflows:save', (_e, draft) => managed.workflows.save(draft))
+  handle('orbit:workflows:remove', (_e, id) => managed.workflows.remove(id))
+  handle('orbit:workflows:run', (_e, id) => managed.workflows.run(id))
+  handle('orbit:workflows:decide', (_e, id, run, decision, note, outcome, previous) => managed.workflows.decide(id, run, decision, note, outcome, previous))
   handle('orbit:managed:eventTriggers', (_e, ref: Revision) => managed.eventTriggers(ref))
   handle('orbit:managed:setEventTrigger', (_e, ref: Revision, token: unknown, source: Revision, enabled: unknown) =>
     managed.setEventTrigger(ref, token, source, enabled))

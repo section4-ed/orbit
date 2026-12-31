@@ -150,7 +150,7 @@ export const RECENT_MS = 24 * 3_600_000
 export const PREVIOUS_MS = 30 * 24 * 3_600_000
 
 export function nextPlacementChange(row: OutsideRow, now: number): number {
-  if (row.managedReview || row.hasBlockers) return Infinity
+  if (row.managedReview || row.workflowDecision || row.hasBlockers) return Infinity
   const at = Date.parse(activityAt(row))
   const thresholds = [at + RECENT_MS, at + PREVIOUS_MS]
   if (row.lastTurn === 'in_progress' && row.processRunning === null) thresholds.push(at + OUTSIDE_STALE_AFTER_MS)
@@ -198,7 +198,7 @@ export function sessionPlacement(
   // A live composer request still needs a decision. Keep a saved Done check reversible.
   const done = markHolds(row.markedDoneAt, row)
   if (row.managedReview) return { ...needsYouPlacement('approval'), done }
-  if (row.hasBlockers) return { ...needsYouPlacement(row.waitingReason), done }
+  if (row.hasBlockers || row.workflowDecision) return { ...needsYouPlacement(row.waitingReason), done }
   const at = Date.parse(activityAt(row))
   const quiet = now - at
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation

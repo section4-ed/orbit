@@ -453,6 +453,8 @@ export interface OutsideRow {
   hasBlockers?: true
   /** A managed agent proposal awaiting review in the native composer. */
   managedReview?: true
+  /** This reviewer session has a pending managed workflow decision. */
+  workflowDecision?: true
   /** The approval this card can answer directly, when one is available. */
   approval?: BoardApproval
   /** ISO time Chad last looked at it: focused in Claude desktop or opened from Orbit; null when never. */

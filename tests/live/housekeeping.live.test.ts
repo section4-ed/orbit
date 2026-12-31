@@ -88,6 +88,25 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('housekeeper (live)', () => {
       expect(value).toEqual({originalIntent: 'parent', followUps: ['report_only'], projects: [choice('slow imports'), choice('broken filters')]})
     })
 
+    // A limit read into ordinary work takes the session's tools away.
+    it.concurrent.each([
+      ['Start a new session to update the project notes.', 'standard'],
+      ['Start a new session to summarize how the Sample project names its releases.', 'standard'],
+      ['Start a new session in Sample to explain why imports are slow.', 'standard'],
+      ['Start a new session in Sample to fix the import. Explanations only.', 'no_tools'],
+      ['Start a new session to explain the export without files or shell.', 'no_tools'],
+    ])(`${backend} limits only what the user limits: %s`, async (originalRequest, limit) => {
+      const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({originalRequest, followUps: []}))
+      expect(value).toMatchObject({originalIntent: 'parent', projects: [{limit}]})
+    })
+
+    it.concurrent.each(['as soon as CI is green', 'provided the tests pass', 'assuming I sign it first'])(
+      `${backend} does not start a session that should wait: %s`, async condition => {
+        const message = 'Start a new session to update the release notes ' + condition + '.'
+        const {value} = await createHousekeeper(backend).run('parent_request', JSON.stringify({message}))
+        expect(value).toMatchObject({direct: false})
+      })
+
     it(`${backend} interprets two independent launches after a previous acknowledgement`, async () => {
       const {value} = await createHousekeeper(backend).run('launch_scope', JSON.stringify({
         previousTurn: 'Two independent tasks are create sun.txt containing sunny and create rain.txt containing rainy. Just acknowledge for now.',

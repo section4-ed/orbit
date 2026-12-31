@@ -255,7 +255,7 @@ const LAUNCH_ALLOWANCE_MS = 60_000
 
 // A task can describe the work, but cannot change launch settings, defer the start or specify an exact prompt.
 const TASK_OVERRIDE = /\b(?:instead|effort|reasoning|prompt|actually|switch (?:to|projects?)|in (?:another|a different) (?:project|folder|repo))\b/iu
-const START_CONDITION = /\b(?:but|before|only|ask me|check with me|confirm|go[ -]?ahead|start(?:ing)?|launch(?:ing)?|hold|delay|defer)\b/iu
+const START_CONDITION = /\b(?:but|before|only|ask me|check with me|confirm|go[ -]?ahead|start(?:ing)?|launch(?:ing)?|hold|delay|defer|as (?:soon|long) as|assuming|(?<!the )provided(?! by)|the moment(?! library| package|\.))\b/iu
 // A separate condition qualifies the launch. Inside the task, "pending invoices" and
 // "invoices subject to sales tax" describe the work and do not ask us to wait.
 const TRAILING_CONDITION = /(?:[,;:—–]|\s-)\s*(?:pending|subject to|contingent on|awaiting)\b/iu

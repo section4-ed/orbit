@@ -2319,6 +2319,25 @@ describe('automatic model delegation', () => {
       expect(newestRun().id).toBe(caller.id)
     })
 
+    it.each(['as soon as CI is green', 'as long as CI is green', 'provided CI is green', 'provided the tests pass', 'assuming I sign it first', 'the moment CI is green'])(
+      'asks whether to wait when a launch says %s', async condition => {
+        const target = join(root, 'field-notes')
+        mkdirSync(target)
+        await session({ folder: target })
+        const run = classifier().mockResolvedValue({ value: { direct: false, project: null } })
+        const caller = await composerSession('Start a new session to update the release notes ' + condition + '.')
+        await declined(caller.id, handoff(caller))
+        await say(caller, 'Start a new session in "Field Notes" to update the release notes ' + condition + '.')
+        await declined(caller.id, handoff(caller, { folder: 'Field Notes' }))
+        expect(run.mock.calls.map(([task]) => task)).toEqual(['parent_request', 'parent_request'])
+      })
+
+    it.each(['implement the provided design', 'check the data provided by the vendor', 'replace the moment library', 'upgrade the moment.js dependency'])('keeps the settings of a launch to %s', async task => {
+      const caller = await composerSession('Start a new session on Astra 6.3 High to ' + task + '.')
+      await expect(handoff(caller, astraHigh)).resolves.toContain('Started parent session')
+      expect(newestRun()).toMatchObject(astraHigh)
+    })
+
     it('starts a linked composer handoff directly and cannot duplicate it on retry', async () => {
       const caller = await composerSession(linkedRequest)
       const queries = lookups()

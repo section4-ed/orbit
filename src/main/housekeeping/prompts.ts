@@ -37,7 +37,7 @@ export const TASKS: Record<HousekeepingTask, TaskSpec> = {
       'Label each followUp independently, in order. Launch holds, changes and cancellations take priority within each message. Report timing is separate. Quotes, ambiguity or exact-prompt overrides: other. ' +
       'One entry per requested session in order. Copy project, model or provider, effort only from originalRequest. Repeat shared choices. ' +
       'For references, resolve each subject from previousTurn. Copy its distinct verbatim excerpt as source. Keep previous restrictions. Null only if absent. ' +
-      'Separate work from limits. Explanations only or no files/shell means no_tools even for fixes. Other unenforceable limits: unsupported.\n' + input,
+      'Separate work from limits. With no stated limit use standard. A task to explain, review or summarize is standard. Use no_tools only if the user states explanations only or no files/shell, even for fixes. Other unenforceable limits: unsupported.\n' + input,
     schema: strict({
       originalIntent: { type: 'string', enum: launchIntents },
       followUps: { type: 'array', items: { type: 'string', enum: launchEffects }, maxItems: 31 },

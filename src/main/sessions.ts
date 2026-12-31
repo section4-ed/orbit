@@ -1281,7 +1281,7 @@ export async function projectRequests(deps: SessionsDeps, project: string, url: 
     needsYou: runHeader(run, kinds, (deps.now ?? Date.now)()) === WAITING_FOR_YOU && !!runWaitingReason(run, kinds) }
 }
 
-async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean, preview: boolean): Promise<SessionThread> {
+async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const traits = PROVIDER_TRAITS[run.provider]
   const planUpgrade = isPlanUpgradeRun(db, run)
@@ -1313,13 +1313,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   // Folders macOS keeps Orbit's own run out of; none for a session its own app runs (that app was blocked, not Orbit).
   // A refused folder Orbit can read was not macOS's doing (Codex's sandbox says "Operation not permitted" too).
   const named = record?.blockedFolders && !isObserved(run) ? record.blockedFolders : []
-  // Inspection can reuse a successful check but must never prompt for a new grant.
-  const blocked = preview
-    ? named.filter(name => {
-      const root = guardedPath(name, home)
-      return !deps.folderChecks.opened(root, mayTouch('background', root))
-    })
-    : probe && named.length > 0 ? await blockedPromptly(deps, named, key) : []
+  const blocked = probe && named.length > 0 ? await blockedPromptly(deps, named, key) : []
   const access = threadAccess(deps, at, opened)
   const working = isActive(run.status) && !isObserved(run)
   const pending = listOpenPendingForRun(db, run.id)
@@ -1408,13 +1402,13 @@ function outsideContextualReply(deps: SessionsDeps, s: ExternalSession, record: 
  * the run's ref, so the view moves to it. Rejects an unknown session. `opened` when Chad opened the view himself just
  * now (threadAccess); a view restored at launch and every reload are not.
  */
-export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false, probe = true, preview = false }: { opened?: boolean; probe?: boolean; preview?: boolean } = {}): Promise<SessionThread> {
+export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false, probe = true }: { opened?: boolean; probe?: boolean } = {}): Promise<SessionThread> {
   const now = (deps.now ?? Date.now)()
   const resolved = resolveSession(deps.db, ref)
   const shellsKey = shellsKeyOf(deps.db, resolved)
   const shells = deps.shells?.list(shellsKey) ?? []
   if ('run' in resolved) {
-    const view = await runThread(deps, resolved.run, now, shells, shellsKey, opened && !preview, probe, preview)
+    const view = await runThread(deps, resolved.run, now, shells, shellsKey, opened, probe)
     return probe ? withCodexTerminal(deps, view, resolved.run.nativeRef) : view
   }
   const s = resolved.outside

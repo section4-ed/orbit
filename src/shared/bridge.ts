@@ -123,7 +123,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     /** Sends to an existing run, with any attached images; mid-turn messages steer or queue on the same process. */
     /** `command`: the `/` menu command the text calls, when a row completed it; main refuses it if it has gone since. */
     continue(runId: string, text: string, images?: Attachment[], command?: string): Promise<void>
-    interrupt(runId: string, expected?: { nativeRef: string; turnId: string }): Promise<void>
+    interrupt(runId: string): Promise<void>
     /** Turns fast mode on or off for the next messages of a run Orbit drives on a model that offers it. */
     setFast(runId: string, fast: boolean): Promise<void>
     /** Sets the effort of the next messages of a run Orbit drives (one of effortsFor(model)). */
@@ -342,9 +342,9 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * himself just now (a click, a link): only that load may check a guarded folder Orbit holds no grant for, a check
      * that can show a macOS privacy prompt. The view restored at launch and every reload leave it out.
      */
-    thread(ref: SessionRef, opts?: { opened?: boolean; preview?: boolean }): Promise<SessionThread>
+    thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
     /** A live view can ask for only the rows changed since its last read. Null starts with a full snapshot. */
-    threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean; preview?: boolean }): Promise<ThreadUpdate>
+    threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean }): Promise<ThreadUpdate>
     /** Subagents, newest started first. Null on a read failure so the view can keep its last list. */
     subagents(ref: SessionRef): Promise<Subagent[] | null>
     /** A read-only transcript page, oldest first within the page. Null cursor requests the newest page. */
@@ -360,12 +360,12 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     setExtraFolders(ref: SessionRef, folders: string[]): Promise<string[]>
     /** Broadcasts { kind: 'thread', key } while the session's record is written, until unwatch. */
     watch(ref: SessionRef): Promise<void>
-    unwatch(ref: SessionRef, source?: 'preview'): Promise<void>
+    unwatch(ref: SessionRef): Promise<void>
     /**
      * Sends from the thread view: continues the session in place, or into the live process that holds it. Resolves to the
      * ref the view shows next (a run ref once Orbit drives it); rejects with the reason when it may not reply now.
      */
-    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean, expectedNativeRef?: string, draftRevision?: string, source?: 'preview'): Promise<SessionRef & { savedForRetry?: true; clearedRevision?: string }>
+    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean, expectedNativeRef?: string, draftRevision?: string): Promise<SessionRef & { savedForRetry?: true; clearedRevision?: string }>
     /**
      * Runs a shell command (`!cmd`) in the session's folder through Chad's login shell; starts no turn. It shows in the
      * thread as it runs, and his next reply carries it and its output to the agent. Rejects when the folder is unknown.

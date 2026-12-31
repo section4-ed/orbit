@@ -133,15 +133,13 @@ describe('macOSBlocks: which roots a check opened', () => {
     }
     const checks = macOSBlocks((path) => answers[path]!())
     expect(checks.opened('/h/Documents')).toBe(false)
-    expect(checks.opened('/h/Documents', true)).toBe(true)
     const pending = checks.blocks('/h/Documents')
-    expect(checks.opened('/h/Documents', true)).toBe(false)
+    expect(checks.opened('/h/Documents')).toBe(false)
     expect(await pending).toBe(false)
     expect(await checks.blocks('/h/Desktop')).toBe(true)
     expect(await checks.blocks('/h/Downloads')).toBe(false)
     const roots = ['/h/Documents', '/h/Desktop', '/h/Downloads']
     expect(roots.map(root => checks.opened(root))).toEqual([true, false, false])
-    expect(roots.map(root => checks.opened(root, true))).toEqual([true, false, false])
   })
 })
 

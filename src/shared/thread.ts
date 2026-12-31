@@ -361,8 +361,6 @@ export interface SessionThread {
   step?: SessionStep
   /** Orbit can stop its turn (PROVIDER_TRAITS): without it the composer shows no Stop for the turn. */
   stoppable: boolean
-  /** Only a preview whose provider can conditionally stop this exact live turn. */
-  previewStopTurn?: string
   /** Shell commands (`!cmd`, Run on a shell block) run here (PROVIDER_TRAITS). */
   shell: boolean
   /** Null when its record cannot be found or read. Its queue's waiting messages are in `queued`, never here. */

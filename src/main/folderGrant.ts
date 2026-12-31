@@ -52,7 +52,7 @@ export function macOSBlocks(probe: FolderProbe = openFolder, ttlMs = FOLDER_CHEC
       checked.set(root, entry)
       return entry.blocked
     },
-    opened: (root, priorGrant = false) => checked.get(root)?.opened ?? priorGrant,
+    opened: (root) => checked.get(root)?.opened === true,
     pending: (root) => underWay(root) !== undefined,
     whenSettled(root, key, then) {
       const check = underWay(root)
@@ -69,10 +69,9 @@ export interface FolderChecks {
   blocks(root: string): Promise<boolean>
   /**
    * Whether `root`'s latest check opened it: Orbit holds its grant. Not blocked is not that: a root that is not there,
-   * or fails some other way, is no folder Chad can allow. A preview can supply the saved grant before the first
-   * check this launch. An in-flight or failed check always supersedes that grant.
+   * or fails some other way, is no folder Chad can allow.
    */
-  opened(root: string, priorGrant?: boolean): boolean
+  opened(root: string): boolean
   /** Whether `root`'s check is still under way (it can wait on a macOS privacy prompt until Chad answers it). */
   pending(root: string): boolean
   /**

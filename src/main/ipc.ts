@@ -459,8 +459,6 @@ async function currentCheckout(nativeRef: string, start: string, stored: string 
 const projectScans = stoppableByKey<Electron.WebContents>()
 const paletteSearches = stoppableByKey<Electron.WebContents>()
 const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
-// Each window has at most one visible inspection beside the primary transcript.
-const previewUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
 const managedEditorWatches = new WeakMap<Electron.WebContents, Map<string, () => void>>()
 
 /** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
@@ -469,8 +467,6 @@ export function forgetThreadUpdates(contents: Electron.WebContents) {
   paletteSearches.stop(contents)
   threadUpdates.get(contents)?.clear()
   threadUpdates.delete(contents)
-  previewUpdates.get(contents)?.clear()
-  previewUpdates.delete(contents)
   for (const stop of managedEditorWatches.get(contents)?.values() ?? []) stop()
   managedEditorWatches.delete(contents)
 }
@@ -744,15 +740,7 @@ export function registerIpc(
       preparing.done()
     }
   }))
-  handle('orbit:runs:interrupt', async (_e, runId: string, expected: unknown) => {
-    if (expected === undefined) return supervisor.interrupt(runId)
-    if (!isRecord(expected) || typeof expected.nativeRef !== 'string' || typeof expected.turnId !== 'string')
-      throw new Error('Invalid stop request.')
-    const { nativeRef, turnId } = expected
-    const current = () => supervisor.currentStopTurn(runId, nativeRef) === turnId
-    if (!current() || !await supervisor.interruptCurrentTurn(runId, turnId, current))
-      throw new Error('The turn changed. Check the latest session before stopping it.')
-  })
+  handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
   handle('orbit:runs:setFast', (_e, runId: unknown, fast: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
     if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
@@ -1389,23 +1377,13 @@ export function registerIpc(
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (event, raw: unknown, opts: unknown, base: unknown) => {
     const ref = parseSessionRef(raw)
-    const preview = isRecord(opts) && opts.preview === true
-    const opened = !preview && isRecord(opts) && opts.opened === true
-    const load = async () => {
-      if (!preview) return sessionThread(sessions, ref, { opened })
-      const nativeRef = ref.type === 'run' ? getRun(db, ref.id)?.nativeRef : undefined
-      const turn = nativeRef && supervisor.currentStopTurn(ref.id, nativeRef)
-      const view = await sessionThread(sessions, ref, { preview: true })
-      if (turn && view.run?.nativeRef === nativeRef && supervisor.currentStopTurn(ref.id, nativeRef) === turn)
-        return { ...view, previewStopTurn: turn }
-      return view
-    }
+    const opened = isRecord(opts) && opts.opened === true
+    const load = () => sessionThread(sessions, ref, { opened })
     if (base === undefined) return load()
-    const updates = preview ? previewUpdates : threadUpdates
-    let reader = updates.get(event.sender)
+    let reader = threadUpdates.get(event.sender)
     if (!reader) {
       reader = new ThreadUpdates()
-      updates.set(event.sender, reader)
+      threadUpdates.set(event.sender, reader)
     }
     return reader.read(ref, typeof base === 'number' ? base : null, load)
   })
@@ -1420,16 +1398,15 @@ export function registerIpc(
   // Which of a composer's extra folders are gone, so it marks their chips (a refused send names only the first).
   handle('orbit:sessions:goneFolders', (_e, folders: unknown) => goneFolders(folders))
   handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
-  handle('orbit:sessions:unwatch', (event, raw: unknown, source: unknown) => {
+  handle('orbit:sessions:unwatch', (event, raw: unknown) => {
     const ref = parseSessionRef(raw)
-    if (source === 'preview') return previewUpdates.get(event.sender)?.clear(ref)
     threadUpdates.get(event.sender)?.clear(ref)
     watches?.unwatch(ref)
   })
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
   // his words. A slash command carries none: they wait for the next message that is not one.
-  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown, expectedNativeRef: unknown, rawRevision: unknown, source: unknown) => oneDiscoveryPerAction(async () => {
+  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown, expectedNativeRef: unknown, rawRevision: unknown) => oneDiscoveryPerAction(async () => {
     const from = parseSessionRef(ref)
     if (expectedNativeRef !== undefined && (from.type !== 'run' || typeof expectedNativeRef !== 'string')) throw new Error('Invalid reply destination')
     const revision = rawRevision === undefined ? undefined : id(rawRevision, 'draft revision', 64)
@@ -1446,8 +1423,7 @@ export function registerIpc(
         async () => {
           preparing?.check()
           const resolved = from.type === 'outside' ? null : resolveSession(db, from, expectedNativeRef)
-          // Text sent beside another conversation must never approve a newly arrived request.
-          if (source !== 'preview' && await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
+          if (await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
           const reply = await typed({ session: from }, message, picked)
           const send = (carried: ShellRun[]) => {
             preparing?.check()

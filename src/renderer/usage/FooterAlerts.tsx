@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { keptNoticeNumber, type SessionNotification } from '../../shared/notifications'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
+import { ColumnIcon } from '../board/status'
 import { SessionNames } from '../sessionNames'
 import { UNTITLED_SESSION } from '../../shared/runs'
 import { useAction } from '../state/useAction'
@@ -18,9 +19,13 @@ export function FooterAlerts({ bridge, alerts }: { bridge: NoticeBridge; alerts:
   const notice = alerts[index]!
   return (
     <section className={styles.alerts} aria-label="Session alerts" aria-live="polite" aria-atomic="true">
-      <Text variant="body-xs" tone={notice.needsYou ? 'system-warning' : 'secondary'}>
-        {notice.needsYou ? 'Needs you:' : 'Reminder:'}
-      </Text>
+      {notice.needsYou ? (
+        <span className={styles.attention} role="img" aria-label="Needs you" title="Needs you">
+          <ColumnIcon column="needs_you" />
+        </span>
+      ) : (
+        <Text variant="body-sm" tone="secondary">Reminder:</Text>
+      )}
       <SessionTitle key={notice.id} bridge={bridge} notice={notice} />
       {alerts.length > 1 && (
         <Button size="xs" hierarchy="ghost" aria-label={`Next alert, ${index + 1} of ${alerts.length}`}
@@ -52,7 +57,7 @@ function SessionTitle({ bridge, notice }: AlertProps) {
   const link = parseOrbitUrl(notice.link)
   const title = (link && sessionName(link)) || notice.session.trim() || UNTITLED_SESSION
   return <>
-    <Text variant="body-xs" tone="accent-blue" className={styles.title}>
+    <Text variant="body-sm" tone="accent-blue" className={styles.title}>
       {notice.link.startsWith('run:')
         ? <button className={shared.link} title={title} type="button" onClick={open}>{title}</button>
         : <a className={shared.link} title={title} href={notice.link} onClick={event => { event.preventDefault(); open() }}>{title}</a>}

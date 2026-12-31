@@ -71,7 +71,7 @@ export function NavigationSettings({
           </SettingRow>
         </>
       )}
-      <SettingRow label="Session width" hint="Open threads in a reading column or use the full width.">
+      <SettingRow label="Session width" hint="Wide uses up to twice the standard width, depending on available space.">
         <ToggleGroup
           aria-label="Session width"
           items={THREAD_WIDTHS}

@@ -49,12 +49,11 @@
   padding: 0 var(--padding-2xl);
 }
 
-/* Wide: the bar and the thread take the width less a 120px gutter on each side for the left-off label (the 1040px
-   container query below is 800 + 2 x 120), never narrower than the reading measure. The composer keeps the reading
-   measure: the usage corner sits in the gutter beside it (UsageCorner). */
+/* Wide grows to twice the standard column, leaving 120px on each side for the left-off label
+   when it sits in the gutter. The composer stays at its standard width. */
 .view[data-wide] .bar > .measure,
 .view[data-wide] .scroll > .measure {
-  max-width: max(var(--composer-measure), calc(100% - 240px));
+  max-width: clamp(var(--composer-measure), 100% - 240px, 2 * var(--composer-measure));
 }
 
 /* Back to the board, New Child Session and Mark done, above the scrolling thread so they stay in view however long it runs. */

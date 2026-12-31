@@ -7,7 +7,7 @@ export type Layout = 'top' | 'left'
 /** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
 export type NavLabels = 'text' | 'icons'
 
-/** How wide a session's thread reads: the reading measure, or the window's width less a gutter on each side. */
+/** A session's reading column can expand to twice its standard width. */
 export type ThreadWidth = 'standard' | 'wide'
 
 /**

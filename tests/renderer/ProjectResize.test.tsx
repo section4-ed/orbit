@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ProjectResize } from '../../src/renderer/thread/ProjectResize'
+import { PanelControls } from '../../src/renderer/thread/PanelControls'
 
 const STORE = 'orbit.projectDrawer.width'
 const WIDTH = '--session-panel'
@@ -15,11 +15,13 @@ let notify: () => void
 let paneWidth: number
 let defaultWidth: number
 
+const toggle = { wide: { current: false }, name: 'project sessions', buttonRef: vi.fn(), collapse: vi.fn() }
+
 function fixture(open = true) {
   return (
     <div data-panel="open" data-testid="outer-layout">
       <div data-panel={open ? 'open' : 'closed'} data-testid="session-layout" style={{ '--composer-measure': '800px' } as CSSProperties}>
-        {open ? <aside id="drawer" aria-label="Project sessions"><ProjectResize drawerId="drawer" /></aside> : <button>Show project</button>}
+        {open ? <aside id="drawer" aria-label="Project sessions"><PanelControls drawerId="drawer" toggle={toggle} /></aside> : <button>Show project</button>}
       </div>
     </div>
   )
@@ -32,6 +34,7 @@ function pointer(type: string, clientX: number, pointerId = 1, button = 0) {
 }
 
 beforeEach(() => {
+  toggle.wide.current = false
   observe.mockClear()
   disconnect.mockClear()
   paneWidth = 1700
@@ -55,6 +58,28 @@ afterEach(() => {
 })
 
 describe('ProjectResize', () => {
+  it('widens without replacing a saved width, and skips widening at the drag limit', () => {
+    localStorage.setItem(STORE, '430')
+    const save = vi.spyOn(localStorage, 'setItem')
+    const { rerender } = render(fixture())
+    const widen = () => screen.getByRole('button', { name: 'Widen project sessions' })
+    fireEvent.click(widen())
+    expect(width()).toBe('600px')
+    expect(splitter()).toHaveAttribute('aria-valuenow', '600')
+    expect(screen.getByRole('button', { name: 'Hide project sessions' })).toBeVisible()
+    toggle.wide.current = false
+    rerender(fixture(false))
+    rerender(fixture())
+    expect(width()).toBe('430px')
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(widen())
+    fireEvent.keyDown(splitter(), { key: 'ArrowRight' })
+    expect(width()).toBe('584px')
+    expect(widen()).toBeVisible()
+    fireEvent.keyDown(splitter(), { key: 'End' })
+    expect(screen.getByRole('button', { name: 'Hide project sessions' })).toBeVisible()
+  })
+
   it('keeps the responsive default until a captured drag changes the nearest layout, then saves once', () => {
     const save = vi.spyOn(localStorage, 'setItem')
     render(fixture())

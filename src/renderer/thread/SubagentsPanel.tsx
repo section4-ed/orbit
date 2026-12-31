@@ -1,13 +1,14 @@
 import { sideLook } from './sessionLook'
 import { SessionSiteMessages, useSessionSites } from './SessionSites'
 import { ProjectActions } from './ProjectActions'
+import { PanelControls } from './PanelControls'
 import { ProjectPanel } from './ProjectPanel'
 import { sessionRow } from './ProjectActivity'
 import { useSessionProjects, type ProjectBoard } from './useSessionProjects'
 import { SearchButton } from '../search/SearchButton'
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
-import { Folder, PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Folder, PanelRightOpen, Split } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
 import { subagentsOfJob, SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
@@ -245,9 +246,17 @@ export function SessionSubagents({
     if (sideId !== activeSideId) onShowSession?.(sideId)
   }
   const shown = any && (sidebarOpen ?? (hasContext || hasSides || open !== undefined || autoOpen))
-  // Move focus to the replacement button only after an explicit toggle.
+  // A site or project can replace the panel header while the same session stays open.
+  const wide = useRef(false)
+  const previousButton = useRef<HTMLButtonElement | null>(null)
   const toggled = useRef(false)
+  useLayoutEffect(() => {
+    if (!shown) wide.current = false
+    if (!any) toggled.current = false
+  }, [shown, any])
   const toggleRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button && previousButton.current === document.activeElement) toggled.current = true
+    previousButton.current = button
     if (button && toggled.current) {
       toggled.current = false
       button.focus({ preventScroll: true })
@@ -260,10 +269,7 @@ export function SessionSubagents({
   const selected = open?.id ?? (activeSideId !== null ? SIDE + activeSideId : null)
   const name = project.selected ? 'Project sessions' : outputs.section ? 'Session details' : panelName(hasSides, hasAgents)
   const named = name.toLowerCase()
-  const close = (
-    <Button hierarchy="ghost" size="xs" startIcon={<PanelRightClose />} iconOnly
-      aria-label={`Hide ${named}`} title={`Hide ${named}`} ref={toggleRef} onClick={toggle} />
-  )
+  const panelToggle = { wide, name: named, buttonRef: toggleRef, collapse: toggle }
   // A subagent open goes one level further: the session it opened over closes it.
   const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { ...breadcrumb.levels.at(-1)!, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
@@ -285,7 +291,7 @@ export function SessionSubagents({
       </div>
       {shown && hasContext && topSession && onProjectSession ? (
         <ProjectPanel ticketStart={ticketStart} project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
-          onSession={onProjectSession} openExternal={bridge.openExternal} projectAction={projectAction} close={close} />
+          onSession={onProjectSession} openExternal={bridge.openExternal} projectAction={projectAction} toggle={panelToggle} />
       ) : shown ? (
         <SubagentsList
           key={familyKey}
@@ -303,14 +309,14 @@ export function SessionSubagents({
                 open: onOpen,
               }} />
               {projectAction}
-              {close}
+              <PanelControls toggle={panelToggle} />
             </>
           }
         />
       ) : (
         (any || projectAction) && (
           <div className={styles.rail}>
-            {any && <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} ref={toggleRef} onClick={toggle} />}
+            {any && <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} title={`Show ${named}`} ref={toggleRef} onClick={toggle} />}
             {projectAction}
             {any && <nav aria-label={name} className={styles.icons}>
               {topSession && (

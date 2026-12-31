@@ -31,6 +31,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   (`src/renderer/state/shareRows.ts`) and the actions the app shell hands down are stable, so one changed session
   renders one card and nothing renders for a session that is not on screen. `tests/renderer/Board.test.tsx`,
   `tests/renderer/quietUpdates.test.tsx`, `tests/renderer/useOrbit.test.tsx`.
+  “Cycles the same control through both widths” in `tests/renderer/SubagentsPanel.test.tsx` counts thread
+  renders and subagent reads while widening the panel and resizing the window.
   The bell and footer share one bounded notification read per change. Both open local targets by notice ID
   without listing sessions. Count notification and session reads in
   `tests/renderer/NotificationBell.test.tsx`. Count launch checks and retained batches in
@@ -55,6 +57,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count indexed relationship lookups, session ID replacements and on-demand reads in
   `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
+  “Keeps the wider view and keyboard focus” in `tests/renderer/ProjectPanel.test.tsx` counts resize
+  callbacks and width writes behind Settings and on return.
   “Reads linked tickets only while visible” in `tests/renderer/ProjectPanel.test.tsx` counts connector loads across
   disclosure, navigation and visibility changes. “Keeps drawer navigation local” counts ticket and artifact reads
   across inactive tabs and project switches. “Counts each family member once” and “Opens a peer directly” in that

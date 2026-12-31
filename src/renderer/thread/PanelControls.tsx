@@ -1,11 +1,16 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type MutableRefObject, type RefCallback } from 'react'
+import { Button, useRefs } from '@orbit/design-system'
+import { PanelRightClose, PanelRightOpen } from 'lucide-react'
+import { useCovered } from '../state/covered'
+import { useDocumentVisible } from '../state/attended'
 import styles from './ProjectResize.module.css'
 
 const STORE = 'orbit.projectDrawer.width'
 const PANEL_WIDTH = '--session-panel'
 const OVER_DOCK = 'data-project-drawer-over-dock'
 const MIN_WIDTH = 260
-const MAX_WIDTH = 600
+const PROJECT_MAX_WIDTH = 600
+const WIDE_WIDTH = 720
 const MAX_SHARE = 0.45
 const STEP = 16
 
@@ -13,6 +18,8 @@ type Size = { min: number; max: number; width: number }
 type Drag = { pointerId: number; x: number; start: number; requested: number | null }
 type Resize = {
   size: Size | null
+  observe(): () => void
+  widen(): void
   preview(width: number): void
   finish(cancel: boolean, start: number): void
   save(width: number | null): void
@@ -21,32 +28,46 @@ type Resize = {
 function savedWidth(): number | null {
   try {
     const width = Number(localStorage.getItem(STORE))
-    if (Number.isFinite(width) && width > 0) return Math.min(MAX_WIDTH, Math.round(width))
+    if (Number.isFinite(width) && width > 0) return Math.min(PROJECT_MAX_WIDTH, Math.round(width))
   } catch {
     // The control still works when local storage is unavailable.
   }
   return null
 }
 
-/** The leading edge of the native project drawer, sharing its width with the session thread. */
-export function ProjectResize({ drawerId }: { drawerId: string }) {
-  const handle = useRef<HTMLDivElement>(null)
+export interface PanelToggle {
+  name: string
+  wide: MutableRefObject<boolean>
+  buttonRef: RefCallback<HTMLButtonElement>
+  collapse(): void
+}
+
+/** Both panels share the width with the thread. Only a project has a draggable edge and a saved width. */
+export function PanelControls({ drawerId, toggle }: { drawerId?: string; toggle: PanelToggle }) {
+  const { wide } = toggle
+  const visible = useDocumentVisible()
+  const covered = useCovered()
+  const button = useRef<HTMLButtonElement | null>(null)
   const resize = useRef<Resize | null>(null)
   const drag = useRef<Drag | null>(null)
+  const [canWiden, setCanWiden] = useState(false)
   const [size, setSize] = useState<Size | null>(null)
 
   useLayoutEffect(() => {
-    const drawer = handle.current?.parentElement
-    const layout = handle.current?.closest<HTMLElement>('[data-panel]')
+    const drawer = button.current?.closest('aside')
+    const layout = drawer?.closest<HTMLElement>('[data-panel]')
     if (!drawer || !layout) return
 
-    let saved = savedWidth()
+    let saved = drawerId ? savedWidth() : null
     let room = 0
     let applied: number | null = null
     const measure = Number.parseFloat(getComputedStyle(layout).getPropertyValue('--composer-measure'))
+    // Leave the full reading measure beside the second step. A narrow pane temporarily uses its first step.
+    const hasRoom = () => room >= measure + PROJECT_MAX_WIDTH
+    const preferred = () => wide.current && hasRoom() ? Math.min(room - measure, WIDE_WIDTH) : saved
     const draw = (requested: number | null) => {
       if (!room) return
-      const max = Math.floor(Math.min(MAX_WIDTH, room * MAX_SHARE))
+      const max = Math.floor(Math.min(drawerId ? PROJECT_MAX_WIDTH : WIDE_WIDTH, room * MAX_SHARE))
       const min = Math.min(MIN_WIDTH, max)
       // The responsive default can already exceed the cap. Dragging wider from
       // there should leave the default alone, even after reversing direction.
@@ -60,6 +81,8 @@ export function ProjectResize({ drawerId }: { drawerId: string }) {
       }
       layout.toggleAttribute(OVER_DOCK, width !== null && (!Number.isFinite(measure) || 2 * width + measure > room))
 
+      setCanWiden(hasRoom() && !wide.current && width !== max)
+      if (!drawerId) return
       const visible = width ?? drawer.offsetWidth
       const next = { min: Math.min(min, visible), max: Math.max(max, visible), width: visible }
       const current = control.size
@@ -70,13 +93,26 @@ export function ProjectResize({ drawerId }: { drawerId: string }) {
 
     const control: Resize = {
       size: null,
+      observe() {
+        settledLayout()
+        const observer = new ResizeObserver(settledLayout)
+        observer.observe(layout)
+        // Linking a project can change the default width without resizing the window.
+        if (drawerId) observer.observe(drawer)
+        return () => observer.disconnect()
+      },
+      widen() {
+        wide.current = true
+        draw(preferred())
+      },
       preview: draw,
       finish(cancel, start) {
         const width = control.size?.width
         if (!cancel && width !== undefined && width !== start) control.save(width)
-        else draw(saved)
+        else draw(preferred())
       },
       save(width) {
+        wide.current = false
         if (width !== saved) {
           saved = width
           try {
@@ -94,23 +130,22 @@ export function ProjectResize({ drawerId }: { drawerId: string }) {
       const width = layout.clientWidth
       if (!width) return
       room = width
-      draw(drag.current?.requested ?? saved)
+      draw(drag.current?.requested ?? preferred())
     }
 
     resize.current = control
-    settledLayout()
-    const observer = new ResizeObserver(settledLayout)
-    observer.observe(layout)
-    // The responsive default can change when a linked project replaces an unlinked one in the same pane.
-    observer.observe(drawer)
     return () => {
-      observer.disconnect()
       drag.current = null
       resize.current = null
       if (applied !== null) layout.style.removeProperty(PANEL_WIDTH)
       layout.removeAttribute(OVER_DOCK)
     }
-  }, [])
+  }, [drawerId, wide])
+
+  // Keep the last width while covered and measure once on return.
+  useLayoutEffect(() => {
+    if (visible && !covered) return resize.current?.observe()
+  }, [visible, covered, drawerId, wide])
 
   const start = (event: PointerEvent<HTMLDivElement>) => {
     const width = resize.current?.size?.width
@@ -154,9 +189,9 @@ export function ProjectResize({ drawerId }: { drawerId: string }) {
     if (next !== width) control.save(next)
   }
 
-  return (
-    <div
-      ref={handle}
+  const label = `${canWiden ? 'Widen' : 'Hide'} ${toggle.name}`
+  return <>
+    {drawerId && <div
       className={styles.edge}
       hidden={!size}
       role="separator"
@@ -177,6 +212,9 @@ export function ProjectResize({ drawerId }: { drawerId: string }) {
       onLostPointerCapture={event => finish(event, true)}
       onKeyDown={keyDown}
       onDoubleClick={() => { if (!drag.current) resize.current?.save(null) }}
-    />
-  )
+    />}
+    <Button hierarchy="ghost" size="xs" iconOnly startIcon={canWiden ? <PanelRightOpen /> : <PanelRightClose />}
+      aria-label={label} title={label} ref={useRefs(button, toggle.buttonRef)}
+      onClick={canWiden ? () => resize.current?.widen() : toggle.collapse} />
+  </>
 }

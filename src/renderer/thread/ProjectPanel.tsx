@@ -12,7 +12,7 @@ import { rovingFocus } from '../tabs/rovingFocus'
 import { ProjectActivity, sessionRow } from './ProjectActivity'
 import { ProjectContext } from './ProjectContext'
 import { ProjectRuns } from './ProjectRuns'
-import { ProjectResize } from './ProjectResize'
+import { PanelControls, type PanelToggle } from './PanelControls'
 import { projectTabs, type PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 
@@ -88,7 +88,7 @@ function WorkflowHistory({ project, onSession }: { project: PanelProject; onSess
   </details>
 }
 
-export function ProjectPanel({ ticketStart, project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, close }: {
+export function ProjectPanel({ ticketStart, project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, toggle }: {
   ticketStart: TicketStartRef
   project: PanelProject
   outputs: ReactNode
@@ -99,7 +99,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
   onSession(ref: SessionRef): void
   openExternal(url: string): Promise<void>
   projectAction?: ReactNode
-  close: ReactNode
+  toggle: PanelToggle
 }) {
   const showSessions = project.active && project.tab === 'Sessions'
   const now = useNow(30_000, showSessions)
@@ -121,7 +121,6 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
 
   return (
     <aside id={prefix} className={`${styles.panel} ${styles.project}`} aria-label={project.selected ? 'Project sessions' : 'Session details'}>
-      {project.selected && <ProjectResize drawerId={prefix} />}
       <ProjectHeader project={project} action={projectAction} openExternal={openExternal}>
         {tab === 'Sessions' && <SearchButton scope={{
           project: project.selected?.name,
@@ -132,7 +131,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
             onOpen(id)
           },
         }} />}
-        {close}
+        <PanelControls drawerId={project.selected ? prefix : undefined} toggle={toggle} />
       </ProjectHeader>
       {project.selected && <div role="tablist" aria-label="Project views" className={styles.views} onKeyDown={rovingFocus}>
         {projectTabs.map(name => <button type="button" role="tab" key={name} className={styles.view}

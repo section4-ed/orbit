@@ -13,6 +13,7 @@ import { TaskList, type JobOpener } from '../../src/renderer/thread/TaskList'
 import { useCovered } from '../../src/renderer/state/covered'
 import type { Placement } from '../../src/shared/outside'
 import { outsideRow } from './helpers'
+import { sessionPaneWidth } from './sessionPaneWidth'
 import { tooltipOf } from './tooltip'
 
 const SESSION: SessionRef = { type: 'outside', id: 'o1' }
@@ -525,6 +526,44 @@ describe('SessionSubagents', () => {
       expect(within(panel).getByRole('button', { name: /^Just started/ })).toHaveAttribute('aria-current', 'true')
       rerender(view([side('c9', 'Just started', place('working'))]))
       expect(within(panel).getAllByRole('button', { name: /^Just started/ })).toHaveLength(1)
+    })
+
+    it('cycles the same control through both widths and the rail without rereading or rendering the thread on resize', async () => {
+      const resize = sessionPaneWidth(2560)
+      const { bridge } = bridgeWith(() => [])
+      const thread = vi.fn(SessionView(JOB))
+      render(<SessionSubagents initialOpen={false} bridge={bridge} session={SESSION} provider="claude" sides={SIDES}>
+        {thread}
+      </SessionSubagents>)
+      const button = (action: string) => screen.getByRole('button', { name: action + ' side sessions' })
+      fireEvent.click(button('Show'))
+      const widen = await screen.findByRole('button', { name: 'Widen side sessions' })
+      const layout = widen.closest<HTMLElement>('[data-panel]')!
+      const panelWidth = () => layout.style.getPropertyValue('--session-panel')
+      expect(widen).toHaveFocus()
+      expect(panelWidth()).toBe('')
+      thread.mockClear()
+      fireEvent.click(widen)
+      expect(panelWidth()).toBe('720px')
+      expect(button('Hide')).toHaveFocus()
+      expect(button('Hide')).toBe(widen)
+      resize(1080)
+      expect(panelWidth()).toBe('')
+      expect(button('Hide')).toHaveFocus()
+      resize(1400)
+      expect(panelWidth()).toBe('600px')
+      expect(layout).toHaveAttribute('data-project-drawer-over-dock')
+      expect(thread).not.toHaveBeenCalled()
+      expect(bridge.sessions.subagents).toHaveBeenCalledTimes(1)
+      fireEvent.click(button('Hide'))
+      expect(button('Show')).toHaveFocus()
+      expect(panelWidth()).toBe('')
+      fireEvent.click(button('Show'))
+      expect(button('Widen')).toHaveFocus()
+      expect(panelWidth()).toBe('')
+      resize(1080)
+      fireEvent.click(button('Hide'))
+      expect(button('Show')).toHaveFocus()
     })
 
     it('keeps the parent and every side session on the collapsed panel as their states change', async () => {

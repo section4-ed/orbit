@@ -10,6 +10,7 @@ import type { NativeProject, ProjectEdit, SessionProjects } from '../../src/shar
 import { sessionLink } from '../../src/shared/orbitLinks'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import { mockClipboard, outsideRow } from './helpers'
+import { sessionPaneWidth } from './sessionPaneWidth'
 
 const link = (id: string) => sessionLink('claude', id)
 const page = (projects: SessionProjects['projects'], urls: string[] = [], more = false): SessionProjects => ({ projects, urls, more })
@@ -183,6 +184,31 @@ it('discards a late project page and pages the selected project without duplicat
   expect(screen.getAllByText('Session second')).toHaveLength(1)
 })
 
+
+it('keeps the wider view and keyboard focus when a site arrives and pauses measurements behind Settings', async () => {
+  const resize = sessionPaneWidth(2560)
+  const { View, bridge, notify } = setup(async () => page([]))
+  const outputs = vi.fn().mockResolvedValue([])
+  bridge.sites = { outputs } as unknown as OrbitBridge['sites']
+  const { rerender } = render(<View />)
+  await waitFor(() => expect(outputs).toHaveBeenCalledTimes(1))
+  const widen = screen.getByRole('button', { name: 'Widen side sessions' })
+  const layout = widen.closest<HTMLElement>('[data-panel]')!
+  widen.focus()
+  fireEvent.click(widen)
+  outputs.mockResolvedValue([{ title: 'Guide', url: 'https://demo.chatgpt.site/', source: link('worker') }])
+  notify({ kind: 'sites' })
+  expect(await screen.findByRole('button', { name: 'Hide session details' })).toHaveFocus()
+  expect(layout.style.getPropertyValue('--session-panel')).toBe('720px')
+  rerender(<View hidden />)
+  const write = vi.spyOn(layout.style, 'setProperty')
+  expect(resize(1440)).toBe(0)
+  expect(resize(1400)).toBe(0)
+  expect(write).not.toHaveBeenCalled()
+  rerender(<View />)
+  expect(write).toHaveBeenCalledExactlyOnceWith('--session-panel', '600px')
+  write.mockRestore()
+})
 
 it('opens sites separately from source messages without a project and counts hidden refreshes', async () => {
   const { View, bridge, visit, notify } = setup(async () => page([]))

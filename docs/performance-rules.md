@@ -236,6 +236,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/mobile/alerts.test.ts`. Count foreground deliveries and replays in `tests/main/mobile/SmartAlertsTests.swift`.
   The iPhone shutter counts down only on request. `checkShutterCountdown` in
   `tests/main/mobile/ReceiptTests.swift` counts ticks and waits through capture and cancellation.
+  A draft keeps each clip’s finished frame when the screen is rebuilt. `checkClipPosters` in the same file counts frame reads.
   iPhone card clocks update only visible labels and fills. `checkHomeCardClock` in
   `tests/main/mobile/ReceiptTests.swift` counts tint changes, first-hour boundaries and covered ticks.
   “Compiles a phone plan review once” in `tests/main/managedRuns.test.ts` counts plan compilations and full copies across Home,

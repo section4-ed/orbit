@@ -287,17 +287,16 @@ struct AttachmentReview: View {
 
 struct MediaThumbnail: View {
     let item: MobileDraft.Item
-    @State private var poster: (CGImage, Double)?
 
     var body: some View {
         HStack(spacing: 4) {
-            if let image = item.preview ?? poster?.0 {
+            if let image = item.preview ?? item.poster?.0 {
                 Image(uiImage: UIImage(cgImage: image)).resizable().scaledToFill()
                     .frame(width: 38, height: 38).clipped().cornerRadius(6)
             }
             if !item.file.isInlineImage {
                 Image(systemName: "play.fill")
-                if let poster {
+                if let poster = item.poster {
                     Text(Duration.seconds(poster.1).formatted(.time(pattern: .minuteSecond)))
                         .monospacedDigit().font(.caption)
                 }
@@ -306,10 +305,11 @@ struct MediaThumbnail: View {
         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         .accessibilityLabel("Preview \(item.file.name)")
         .task {
-            guard !item.file.isInlineImage, poster == nil,
-                  let clip = try? await DraftMovie.copy(of: item.file) else { return }
-            defer { withExtendedLifetime(clip) {} }
-            poster = try? await OrbitMovie.poster(clip.url)
+            await item.loadPoster { file in
+                let clip = try await DraftMovie.copy(of: file)
+                defer { withExtendedLifetime(clip) {} }
+                return try await OrbitMovie.poster(clip.url)
+            }
         }
     }
 }

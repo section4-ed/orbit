@@ -25,14 +25,22 @@ extension CharacterSet {
         }
     }
 
-    final class Item: Identifiable {
+    @MainActor @Observable final class Item: Identifiable {
         let id = UUID()
         let file: MobileAttachment
+        // A clip's first frame and length. Views come and go each time Orbit leaves the foreground.
+        private(set) var poster: (CGImage, Double)?
         #if os(iOS)
-        private(set) lazy var preview = file.isInlineImage ? thumbnail(file.data) : nil
+        @ObservationIgnored private(set) lazy var preview = file.isInlineImage ? thumbnail(file.data) : nil
         #endif
 
         init(file: MobileAttachment) { self.file = file }
+
+        // Keep only a finished frame, so the next appearance retries a failed or cancelled one.
+        func loadPoster(_ read: @MainActor (MobileAttachment) async throws -> (CGImage, Double)) async {
+            guard !file.isInlineImage, poster == nil, let frame = try? await read(file) else { return }
+            poster = frame
+        }
     }
 
     fileprivate let isTask: Bool

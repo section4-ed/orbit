@@ -63,6 +63,7 @@ import SwiftUI
         try checkPhotoAttachment()
         try await checkConversationImages()
         try checkMediaReplacement(file)
+        try await checkClipPosters()
         try await checkShutterCountdown()
         checkDraftValidation(file)
         let draft = MobileDraft(text: "Check this", items: [.init(file: file)])
@@ -582,9 +583,6 @@ import SwiftUI
         let first = MobileDraft.Item(file: existing)
         let draft = MobileDraft(text: "Check the recording", items: [first])
         let budget = draft.remainingBytes
-        func clip(_ bytes: Int) -> MobileAttachment {
-            MobileAttachment(mediaType: "video/mp4", name: "Video.mp4", data: Data(count: bytes))
-        }
         try draft.attach(clip(budget))
         let original = draft.items[1]
         let before = draft.version
@@ -604,6 +602,40 @@ import SwiftUI
             preconditionFailure("A stale editor resurrected a removed clip")
         } catch is CancellationError {}
         precondition(draft.items.count == 1 && draft.items[0] === first)
+    }
+
+    private static func clip(_ bytes: Int) -> MobileAttachment {
+        MobileAttachment(mediaType: "video/mp4", name: "Video.mp4", data: Data(count: bytes))
+    }
+
+    @MainActor private static func checkClipPosters() async throws {
+        let frame = ImageRenderer(content: Color.black.frame(width: 4, height: 4)).cgImage!
+        var reads: [Int] = []
+        func read(_ file: MobileAttachment) -> (CGImage, Double) {
+            reads.append(file.data.count)
+            return (frame, Double(file.data.count))
+        }
+        let draft = MobileDraft()
+        try draft.attach(clip(12))
+        let original = draft.items[0]
+        await original.loadPoster { _ in throw AttachmentReadError.unreadable }
+        let cancelled = Task { await original.loadPoster { file in try Task.checkCancellation(); return read(file) } }
+        cancelled.cancel()
+        await cancelled.value
+        precondition(original.poster == nil && reads.isEmpty, "A failed or cancelled frame must be tried again")
+        // A cancelled view can finish after its replacement. Its failure must not erase the finished frame.
+        await original.loadPoster { _ in
+            await original.loadPoster { read($0) }
+            throw CancellationError()
+        }
+        for _ in 0..<2 { await original.loadPoster { read($0) } }
+        precondition(reads == [12] && original.poster?.1 == 12, "Returning to Orbit must reuse the clip's frame")
+        try draft.attach(clip(24), replacing: original)
+        await draft.items[0].loadPoster { read($0) }
+        precondition(reads == [12, 24] && draft.items[0].poster?.1 == 24, "A replaced clip needs its own frame")
+        let photo = MobileDraft.Item(file: MobileAttachment(mediaType: "image/png", name: "Photo", data: Data(count: 8)))
+        await photo.loadPoster { read($0) }
+        precondition(reads == [12, 24] && photo.poster == nil)
     }
 
     private static func checkPhotoAttachment() throws {

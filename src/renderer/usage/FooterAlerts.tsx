@@ -8,7 +8,6 @@ import { SessionNames } from '../sessionNames'
 import { UNTITLED_SESSION } from '../../shared/runs'
 import { useAction } from '../state/useAction'
 import { openSessionNotice, type NoticeBridge } from '../state/useNotifications'
-import shared from '../shared.module.css'
 import styles from './FooterAlerts.module.css'
 
 /** Show the newest arrival first. Paging never acknowledges a message. */
@@ -57,10 +56,10 @@ function SessionTitle({ bridge, notice }: AlertProps) {
   const link = parseOrbitUrl(notice.link)
   const title = (link && sessionName(link)) || notice.session.trim() || UNTITLED_SESSION
   return <>
-    <Text variant="body-sm" tone="accent-blue" className={styles.title}>
+    <Text variant="body-sm" tone="primary" className={styles.title}>
       {notice.link.startsWith('run:')
-        ? <button className={shared.link} title={title} type="button" onClick={open}>{title}</button>
-        : <a className={shared.link} title={title} href={notice.link} onClick={event => { event.preventDefault(); open() }}>{title}</a>}
+        ? <button title={title} type="button" onClick={open}>{title}</button>
+        : <a title={title} href={notice.link} onClick={event => { event.preventDefault(); open() }}>{title}</a>}
     </Text>
     {action.error && <Text variant="body-xs" tone="system-destructive" role="alert">{action.error}</Text>}
   </>

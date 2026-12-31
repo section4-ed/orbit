@@ -34,7 +34,7 @@
   padding: var(--padding-sm) var(--padding-md);
 }
 
-/* A thread's row holds two lines (title, latest line): its icon sits by the first. */
+/* Align the icon with the title even when a subagent has a second line. */
 .row {
   align-items: flex-start;
 }
@@ -246,8 +246,12 @@ button.heading:hover {
 }
 
 .pinned .title,
-.peer > .rows:first-child .title {
+.peer .thread:first-child .title {
   font-weight: 600;
+}
+
+.peer .thread + .thread {
+  margin-inline-start: var(--padding-lg);
 }
 
 .pinned .thread:has(> .row[aria-current]) {
@@ -274,10 +278,6 @@ button.heading:hover {
 
 .disclosure:hover {
   background: var(--bg-interactive-ghost-hover);
-}
-
-.needs {
-  color: var(--status-needs-you);
 }
 
 .outputs {
@@ -378,14 +378,12 @@ button.heading:hover {
   composes: scroll others;
 }
 
-.thread[data-inspectable] {
-  flex-direction: row;
-  align-items: center;
-}
-
-.thread[data-inspectable] > .row {
-  min-width: 0;
-  flex: 1;
+.sessionTicket {
+  flex: none;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .activity {

@@ -31,7 +31,7 @@ stay unavailable. Orbit never switches readers to repeat a declined request.
 
 In a project, switch between **Sessions**, **Tickets** and **Context** above the list.
 The arrow keys move focus. Press Enter or Space to select a view. Sessions keeps families
-together and shows the provider and current step when available. Context shows the parent
+together. Select a session to open it in the main conversation. Context shows the parent
 session’s folder and the family’s sites and artifacts. Drag the drawer’s left edge or focus it
 and use the arrow keys to resize. Double-click the edge or press Enter to reset the saved width.
 
@@ -39,12 +39,9 @@ and use the arrow keys to resize. Double-click the edge or press Enter to reset 
 means another page can load. **Partial** means some links couldn't be resolved. Expand the attention
 count to jump to a session with a request, plan review or failure. Unread output alone never requests review.
 
-Use **Inspect** beside a session in Sessions or Tickets to read it alongside your draft. **Back** returns
-to the list. **Open in conversation** switches to the full session. Where supported, the preview lets
-you reply or answer an open request. Check the recipient first. Each preview has its own draft.
-Stop requires confirmation and a provider that can identify the exact running turn. For Claude,
-use the full conversation to stop. Use the main conversation for its own controls, managed proposals
-and any access checks. Typing a reply in a preview never approves a managed proposal.
+Each session has a status icon. A dot inside the circle means unread output. Hover over the
+row or focus it with the keyboard for details. Collapse status groups such as **Idle** and **Working** to shorten the list.
+Expand a ticket to see its linked sessions. Select one to open it in the main conversation.
 
 In **Context**, saved project links and their sources are separate from the current family's outputs.
 Linked agents can show instructions and schedules. A visible link says nothing about an agent's

@@ -2,16 +2,18 @@ import { Text } from '@orbit/design-system'
 import { ChevronRight } from 'lucide-react'
 import { memo, useMemo } from 'react'
 import { rowUrl } from '../../shared/board'
-import { familyMembers, rowTitle, type Placement, type SessionFamily } from '../../shared/outside'
+import { activityAt, familyMembers, isLive, rowTitle, type Placement, type SessionFamily } from '../../shared/outside'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import type { SessionRef } from '../../shared/thread'
 import type { OutsideRow } from '../../shared/types'
-import type { PanelGroup } from './ConversationPanel'
+import { sideLook } from './sessionLook'
+import { stepLine } from './toolViews'
+import type { PanelGroup, PanelRow } from './ConversationPanel'
 import type { PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 
 // Unseen output alone is not evidence of a review request.
-export function projectState(row: OutsideRow, placement: Placement) {
+function projectState(row: OutsideRow, placement: Placement) {
   if (row.managedReview) return { label: 'Review plan', attention: true }
   if (placement.column === 'needs_you') return {
     label: placement.reason ? NEEDS_YOU_LABEL[placement.reason] : 'Needs you', attention: true,
@@ -21,6 +23,18 @@ export function projectState(row: OutsideRow, placement: Placement) {
   if (row.lastTurn === 'interrupted') return { label: 'Interrupted', attention: false }
   if (placement.done) return { label: 'Done', attention: false }
   return { label: placement.unseen ? 'Unread' : 'Idle', attention: false }
+}
+
+export function sessionRow(row: OutsideRow, placement: Placement, context: 'ticket' | 'list' = 'list'): PanelRow {
+  const state = projectState(row, placement)
+  return {
+    id: row.id, session: row, title: rowTitle(row), look: sideLook(placement),
+    status: state.label ?? 'Working',
+    attention: state.attention ? state.label ?? undefined : undefined,
+    ticket: context === 'ticket' || row.provider === 'dot' ? undefined : row.tickets?.find(t => t.url)?.id,
+    lastActivityAt: context === 'ticket' ? null : activityAt(row),
+    latestLine: isLive(placement) ? (stepLine(row.provider, row.step ?? null, true)?.line ?? null) : null,
+  }
 }
 
 export const ProjectActivity = memo(function ProjectActivity({ top, groups, project, onSession }: {

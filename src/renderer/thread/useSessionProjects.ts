@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HIDDEN_KEY } from '../../shared/agents'
 import { compareBoardRows, rowUrl, sessionCardKey } from '../../shared/board'
 import type { SessionProjects } from '../../shared/linkedWork'
@@ -134,7 +134,6 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   const root = parent?.id
   // Keep the parent’s project in view across workers unless the user chooses another saved project.
   const selected = projects.find(p => choice?.root === root && p.id === choice?.id) ?? projects[0]
-  const [inspection, setInspection] = useState<{ projectId: string; root?: string; source?: string; tracker?: string; row: OutsideRow; trigger: HTMLButtonElement }>()
   const [view, setView] = useState<{ id: string; tab: ProjectTab }>()
   const tab = selected && view?.id === selected.id ? view.tab : 'Sessions'
   const selectTab = (tab: ProjectTab) => { if (selected) setView({ id: selected.id, tab }) }
@@ -143,13 +142,6 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
     setChoice({ root, id })
   }
   const currentUrl = current ? rowUrl(current) ?? undefined : undefined
-  const tracker = tab === 'Tickets' ? selected?.native?.linearUrl ?? undefined : undefined
-  const inspecting = inspection && inspection.root === root && inspection.projectId === selected?.id &&
-    inspection.source === currentUrl && inspection.tracker === tracker && expanded ? inspection : undefined
-  if (inspection && !inspecting) setInspection(undefined)
-  const inspect = useCallback((row: OutsideRow, trigger: HTMLButtonElement) => {
-    if (selected) setInspection({ projectId: selected.id, root, source: currentUrl, tracker, row, trigger })
-  }, [selected?.id, root, currentUrl, tracker])
   const target = current && currentUrl ? { url: currentUrl, title: rowTitle(current) } : undefined
   // The name reads identify direct memberships. The displayed family can include other sessions.
   const belongsToChild = child?.result.projects.some(p => p.id === selected?.id && p.native)
@@ -158,22 +150,14 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   const membership = selected?.native && member && memberUrl
     ? { project: selected.native, url: memberUrl, title: rowTitle(member) } : undefined
   const active = visible && expanded
-  const paused = tab !== 'Sessions' || !!inspecting
+  const paused = tab !== 'Sessions'
   const page = usePage(bridge, active, selected?.url, selected?.id, paused)
   const peers = usePeers(active ? board : undefined, page?.result.urls ?? empty.urls, parent?.id, paused)
-  const [folds, setFolds] = useState(new Map<string, boolean>())
-  const id = selected?.id
-  const isOpen = (row: string) => folds.get(id + ':' + row) ?? (row === root)
-  const toggle = useCallback((row: string) => {
-    const key = id + ':' + row
-    setFolds(last => new Map(last).set(key, !(last.get(key) ?? (row === root))))
-  }, [id, root])
   const ticket = current && current.provider !== 'dot'
     ? current.tickets?.find(t => t.url)?.id : undefined
   return {
-    active, tab, selectTab, board, bridge, ticket, isOpen, toggle, projects, selected, choose, target, membership,
+    active, tab, selectTab, board, bridge, ticket, projects, selected, choose, target, membership,
     peers, more: page?.more, failed: page?.failed, memberPage: page?.result,
-    inspecting, inspect, back: () => setInspection(undefined),
   }
 }
 

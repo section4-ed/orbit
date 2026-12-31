@@ -42,10 +42,9 @@ function setup(read: NonNullable<OrbitBridge['links']>['projectTickets']) {
   const bridge = { links: { projectTickets: read }, openExternal, sessions: { start: launch, reply }, onChange: () => () => {} } as unknown as OrbitBridge
   const start = { current: vi.fn<(draft: ProjectTicketStart) => void>() }
   const visit = vi.fn()
-  const inspect = vi.fn()
   const view = (shown = true) => <ProjectTickets bridge={bridge} board={board} active shown={shown} projectId={projectId}
-    projectUrl={projectUrl} member={member} activeSession={activeSession} linearUrl={linearUrl} start={start} onSession={visit} onInspect={inspect} />
-  return { view, start, launch, reply, openExternal, visit, inspect, worker, removeWorker: () => act(() => put([lead, other])) }
+    projectUrl={projectUrl} member={member} activeSession={activeSession} linearUrl={linearUrl} start={start} onSession={visit} />
+  return { view, start, launch, reply, openExternal, visit, removeWorker: () => act(() => put([lead, other])) }
 }
 
 it('filters the verified ticket pages, retains parent IDs and uses the exact local session or draft target', async () => {
@@ -59,7 +58,7 @@ it('filters the verified ticket pages, retains parent IDs and uses the exact loc
   const secondPage = [parent, removed, issue(6, 'Get seeds', 'Done'), issue(7, 'Measure pathways', 'Backlog')]
   const read = vi.fn().mockResolvedValueOnce(page([...firstPage, ...secondPage]))
     .mockResolvedValueOnce(page([...firstPage, parent, { ...removed, sessions: [] }, ...secondPage.slice(2)]))
-  const { view, start, launch, reply, openExternal, visit, inspect, worker, removeWorker } = setup(read)
+  const { view, start, launch, reply, openExternal, visit, removeWorker } = setup(read)
   const { rerender } = render(view(false))
   expect(read).not.toHaveBeenCalled()
   rerender(view())
@@ -105,9 +104,8 @@ it('filters the verified ticket pages, retains parent IDs and uses the exact loc
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } })
   const linked = await expand('GDN-1')
   const reopen = linked.getByRole('button', { name: /^Check the seedlings/ })
-  const inspectTrigger = linked.getByRole('button', { name: 'Inspect Check the seedlings' })
-  fireEvent.click(inspectTrigger)
-  expect(inspect).toHaveBeenCalledExactlyOnceWith(worker, inspectTrigger)
+  expect(linked.queryByRole('button', { name: /^Inspect / })).toBeNull()
+  expect(reopen).not.toHaveTextContent(/Claude|ChatGPT|Copilot|Gemini/)
   expect(visit).not.toHaveBeenCalled()
   expect(reopen).toHaveAttribute('aria-current', 'true')
   fireEvent.click(reopen)

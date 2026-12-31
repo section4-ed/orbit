@@ -151,8 +151,8 @@ function MemberFiles({ bridge, board, member, projectId, current }: Pick<PanelPr
 }
 
 export function ProjectFiles({ project, parent }: { project: PanelProject; parent?: boolean }) {
-  const { active, tab, inspecting, selected, bridge, board, target } = project
-  if (!active || tab !== 'Context' || inspecting || !selected?.native) return null
+  const { active, tab, selected, bridge, board, target } = project
+  if (!active || tab !== 'Context' || !selected?.native) return null
   const title = parent ? 'Parent session' : 'Session files'
   return <section className={styles.files} aria-label={title}>
     <Text as="h3" variant="body-emphasis-sm">{title}</Text>

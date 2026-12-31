@@ -2,14 +2,12 @@ import { Button, Input, Text } from '@orbit/design-system'
 import { ChevronRight, ExternalLink, RefreshCw } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { HIDDEN_KEY } from '../../shared/agents'
-import { PROVIDER_NAME } from '../../shared/providerNames'
 import { rowUrl } from '../../shared/board'
 import type { ProjectReader, ProjectTicket, ProjectTicketStart } from '../../shared/linkedWork'
-import { familyMembers, rowTitle } from '../../shared/outside'
+import { familyMembers } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
-import type { OutsideRow } from '../../shared/types'
 import { Row } from './ConversationPanel'
-import { sideLook } from './sessionLook'
+import { sessionRow } from './ProjectActivity'
 import { usePeers, type PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 import ticketStyles from './ProjectTickets.module.css'
@@ -20,14 +18,13 @@ const sessionCount = (count: number) => count === 1 ? '1 session' : `${count} se
 const issueCount = (count: number) => count === 1 ? '1 issue' : `${count} issues`
 
 export const ProjectTickets = memo(function ProjectTickets({ bridge, board, active, shown, projectId, member, activeSession,
-  projectUrl, linearUrl, start, onSession, onInspect }: Pick<PanelProject, 'bridge' | 'board' | 'active'> & {
+  projectUrl, linearUrl, start, onSession }: Pick<PanelProject, 'bridge' | 'board' | 'active'> & {
   shown: boolean; projectId: string; member: string; activeSession: string; projectUrl: string; linearUrl: string
   start: TicketStartRef; onSession(ref: SessionRef): void
-  onInspect?(row: OutsideRow, trigger: HTMLButtonElement): void
 }) {
   const scroller = useRef<HTMLElement>(null)
   const position = useRef(0)
-  const expanded = useRef(new Set<string>())
+  const [expanded, setExpanded] = useState(() => new Set<string>())
   const [denied, setDenied] = useState(false)
   const [reader, setReader] = useState<ProjectReader>()
   const [page, setPage] = useState<ProjectTicket[] | null>()
@@ -164,10 +161,16 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
         const summary = unavailable
           ? `${linked.length ? `${sessionCount(linked.length)} · ` : ''}${sessionCount(unavailable)} unavailable`
           : linked.length ? sessionCount(linked.length) : 'Unlinked'
-        return <details key={uuid} className={styles.ticket} open={expanded.current.has(uuid)}
+        return <details key={uuid} className={styles.ticket} open={expanded.has(uuid)}
           onToggle={event => {
-            if (event.currentTarget.open) expanded.current.add(uuid)
-            else expanded.current.delete(uuid)
+            const open = event.currentTarget.open
+            setExpanded(previous => {
+              if (previous.has(uuid) === open) return previous
+              const next = new Set(previous)
+              if (open) next.add(uuid)
+              else next.delete(uuid)
+              return next
+            })
           }}>
           <summary title={title}>
             <ChevronRight size={14} aria-hidden />
@@ -179,11 +182,10 @@ export const ProjectTickets = memo(function ProjectTickets({ bridge, board, acti
             <Text as="span" variant="body-sm" tone="inherit" className={styles.ticketTitle}>{title}</Text>
           </summary>
           {parent && <Text variant="body-xs" tone="secondary">{parents.has(parent) ? `Subticket of ${parents.get(parent)}` : 'Parent issue unavailable'}</Text>}
-          {!!linked.length && <ul className={styles.rows}>
-            {linked.map(({ row, placement }) => <Row key={row.id} row={{
-              id: row.id, title: rowTitle(row), look: sideLook({ ...placement, unseen: false }), latestLine: PROVIDER_NAME[row.provider], lastActivityAt: null,
-            }} open={activeSession === rowUrl(row)} now={0} onOpen={() => onSession({ type: row.kind, id: row.id })}
-              onInspect={onInspect && (trigger => onInspect(row, trigger))} />)}
+          {expanded.has(uuid) && !!linked.length && <ul className={styles.rows}>
+            {linked.map(({ row, placement }) => <Row key={row.id}
+              row={sessionRow(row, placement, 'ticket')}
+              open={activeSession === rowUrl(row)} now={0} onOpen={() => onSession({ type: row.kind, id: row.id })} />)}
           </ul>}
           <div className={styles.projectDetail}>
             <Button size="xs" hierarchy="ghost" startIcon={<ExternalLink />} onClick={() => {

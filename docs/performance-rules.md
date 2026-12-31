@@ -57,8 +57,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
   “Reads linked tickets only while visible” in `tests/renderer/ProjectPanel.test.tsx` counts connector loads across
   disclosure, navigation and visibility changes. “Keeps drawer navigation local” counts ticket and artifact reads
-  across inactive tabs and project switches. “Counts each family member once” and “Inspects a peer” in that
-  file guard unique counts, preview reads and cleanup across providers. “Filters the verified ticket pages”
+  across inactive tabs and project switches. “Counts each family member once” and “Opens a peer directly” in that
+  file guard unique counts, one navigation and zero drawer transcript reads across providers.
+  “Skips unchanged session buttons” counts row reads on clock ticks. “Keeps unchanged peer buttons stable”
+  counts icon renders across family updates. “Filters the verified ticket pages”
   in `tests/renderer/ProjectTickets.test.tsx` counts connector reads. “Reads only the visible project” in
   `tests/renderer/ProjectContext.test.tsx` and “Drops invalidated managed evidence” and “Reads only while visible”
   in `tests/renderer/ProjectRuns.test.tsx` count project, link and history reads across navigation and removal.

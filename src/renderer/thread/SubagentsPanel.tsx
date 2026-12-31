@@ -1,7 +1,8 @@
 import { sideLook } from './sessionLook'
 import { SessionSiteMessages, useSessionSites } from './SessionSites'
 import { ProjectActions } from './ProjectActions'
-import { ProjectPanel, sessionRow } from './ProjectPanel'
+import { ProjectPanel } from './ProjectPanel'
+import { sessionRow } from './ProjectActivity'
 import { useSessionProjects, type ProjectBoard } from './useSessionProjects'
 import { SearchButton } from '../search/SearchButton'
 import { Button, Text, useHoverTooltip } from '@orbit/design-system'
@@ -49,7 +50,6 @@ const SIDE = 'side:'
 /** A side session as a panel row: its status, name, age and, while its turn runs, its latest step; marked as a side session. */
 const sideRow = ({ row, placement }: SessionFamily['children'][number]): PanelRow => ({
   ...sessionRow(row, placement),
-  look: sideLook(placement),
   id: SIDE + row.id,
   mark: SIDE_MARK,
 })

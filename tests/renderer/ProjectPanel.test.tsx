@@ -1,16 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, it, vi } from 'vitest'
-import { deferred } from '../deferred'
-import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import type { SessionThread } from '../../src/shared/thread'
+import * as icons from '../../src/renderer/board/status'
 import { createBoardProjection } from '../../src/renderer/board/boardProjection'
 import { Covered } from '../../src/renderer/state/covered'
+import { Row, type PanelRow } from '../../src/renderer/thread/ConversationPanel'
 import { SessionSubagents } from '../../src/renderer/thread/SubagentsPanel'
 import type { NativeProject, ProjectEdit, SessionProjects } from '../../src/shared/linkedWork'
 import { sessionLink } from '../../src/shared/orbitLinks'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
-import { mockClipboard, outsideRow, run } from './helpers'
+import { mockClipboard, outsideRow } from './helpers'
 
 const link = (id: string) => sessionLink('claude', id)
 const page = (projects: SessionProjects['projects'], urls: string[] = [], more = false): SessionProjects => ({ projects, urls, more })
@@ -48,18 +47,19 @@ function setup(read: (url: string, id?: string, offset?: number) => Promise<Sess
     for (const listener of listeners) listener({ kind: 'sessionProjects', url, projectIds: [id], members: [{ url, role: 'member' }] })
   })
   const visit = vi.fn()
+  const show = vi.fn()
   function View({ id = 'origin', hidden = false, closed = false }) {
     const [open, setOpen] = useState<boolean | null>(closed ? false : null)
     const family = board.familyOf(id)!
     return <Covered.Provider value={hidden}>
       <SessionSubagents bridge={bridge} session={{ type: 'outside', id }} provider="claude"
         sidebarOpen={open} onSidebarOpenChange={setOpen} topSession={family} sides={family.children}
-        activeSideId={family.row.id === id ? null : id} projectBoard={board} onProjectSession={visit}>
+        activeSideId={family.row.id === id ? null : id} projectBoard={board} onProjectSession={visit} onShowSession={show}>
         {() => <textarea aria-label="Draft" />}
       </SessionSubagents>
     </Covered.Provider>
   }
-  return { View, projects, visit, emit, board, rows, bridge, notify: (event: ChangeEvent) => act(() => {
+  return { View, projects, visit, show, emit, board, rows, bridge, notify: (event: ChangeEvent) => act(() => {
     for (const listener of listeners) listener(event)
   }) }
 }
@@ -92,7 +92,7 @@ it('keeps the parent project across workers, ignores topic updates and switches 
   expect(screen.getByText(winter.name)).toBeVisible()
 })
 
-it('groups peer families once, keeps titles and drafts in place, and toggles each family independently', async () => {
+it('groups peer families once, keeps titles and drafts in place, and folds status groups independently', async () => {
   const { View, visit, board, rows, projects } = setup(async (_, id) => id
     ? page([], ['origin', 'worker', 'second', 'one', 'second', 'third', 'unknown'].map(link))
     : page([audit]))
@@ -103,8 +103,8 @@ it('groups peer families once, keeps titles and drafts in place, and toggles eac
   expect(panel.getAllByText('Session worker')).toHaveLength(1)
   expect(panel.getByRole('button', { name: /Other project sessions 2/ })).toBeVisible()
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'My draft' } })
-  for (const id of ['second', 'third']) fireEvent.click(panel.getByRole('button', { name: new RegExp('Expand Session ' + id) }))
-  fireEvent.click(panel.getByRole('button', { name: /Collapse Session origin/ }))
+  expect(panel.queryByRole('button', { name: /Expand Session|Collapse Session/ })).toBeNull()
+  fireEvent.click(panel.getByRole('button', { name: 'Idle 1' }))
   expect(panel.queryByText('Session worker')).toBeNull()
   expect(panel.getByText('Session one')).toBeVisible()
   fireEvent.click(panel.getByText('Session two'))
@@ -129,7 +129,7 @@ it('groups peer families once, keeps titles and drafts in place, and toggles eac
 it('resolves a matching worker to its parent once without duplicating the open family', async () => {
   const { View } = setup(async (_, id) => id ? page([], [link('worker'), link('one'), link('one')]) : page([audit]))
   render(<View />)
-  fireEvent.click(await screen.findByRole('button', { name: /Expand Session second/ }))
+  await screen.findByText('Session one')
   expect(screen.getAllByText('Session one')).toHaveLength(1)
   expect(screen.getAllByText('Session origin')).toHaveLength(1)
   expect(screen.queryByText('Session third')).toBeNull()
@@ -440,8 +440,9 @@ it('reads linked tickets only while visible, expands exact sessions and leaves u
   const first = await screen.findByText('WIN-1')
   expect(read).toHaveBeenCalledTimes(1)
   expect(screen.getByText(/via Codex/)).toBeVisible()
+  expect(screen.queryByText('Session second')).toBeNull()
   fireEvent.click(first)
-  fireEvent.click(screen.getByText('Session second'))
+  fireEvent.click(await screen.findByText('Session second'))
   expect(visit).toHaveBeenCalledWith({ type: 'outside', id: 'second' })
   fireEvent.click(screen.getByText('WIN-2'))
   expect(screen.getByText('Unlinked')).toBeVisible()
@@ -470,7 +471,7 @@ it('keeps drawer navigation local, loads only the requested sources and resets o
   const tickets = screen.getByRole('tab', { name: 'Tickets' })
   const context = screen.getByRole('tab', { name: 'Context' })
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } })
-  fireEvent.click(screen.getByRole('button', { name: /Collapse Session origin/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Idle 1' }))
   sessions.focus()
   fireEvent.keyDown(sessions, { key: 'ArrowRight' })
   expect(tickets).toHaveFocus()
@@ -501,7 +502,7 @@ it('keeps drawer navigation local, loads only the requested sources and resets o
   expect(read).toHaveBeenCalledTimes(1)
   fireEvent.click(sessions)
   await waitFor(() => expect(projects).toHaveBeenCalledTimes(memberReads + 1))
-  expect(screen.getByRole('button', { name: /Expand Session origin/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Idle 1' })).toHaveAttribute('aria-expanded', 'false')
   fireEvent.click(context)
   fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: atlas.id } })
   expect(sessions).toHaveAttribute('aria-selected', 'true')
@@ -534,21 +535,14 @@ it('counts each family member once across pages and opens the exact request with
   expect(activity.getAllByRole('button')).toHaveLength(2)
 })
 
-async function previewThread(id: string, provider: SessionThread['provider'] = 'claude'): Promise<SessionThread> {
-  const fixture = createFixtureBridge({ runs: [run({ id, provider })] })
-  const data = await fixture.sessions.thread({ type: 'run', id })
-  return { ...data, provider, ref: { type: 'outside', id }, run: null, title: 'Preview ' + id,
-    sessionLink: sessionLink(provider, id),
-    thread: { items: [{ id: 'answer', kind: 'assistant', text: 'Evidence from ' + id, at: null }] } }
-}
-
-it.each(['claude', 'codex', 'copilot', 'gemini'] as const)('inspects a %s peer without replacing the draft or acknowledging messages', async provider => {
+it.each(['claude', 'codex', 'copilot', 'gemini'] as const)('opens a %s peer directly without loading a drawer preview', async provider => {
   const peer = sessionLink(provider, 'second')
   const { View, board, rows, bridge, notify, visit } = setup(async (_, id) => id ? page([], [peer]) : page([entry(winter)]))
   const changed = rows.map(row => row.id === 'second' ? { ...row, provider, cardKey: provider + ':second' } : row)
   board.updateRows('outside', changed, new Set(['second']), Date.now())
-  const read = vi.fn().mockResolvedValue(await previewThread('second', provider))
+  const read = vi.fn()
   bridge.sessions.thread = read
+  bridge.sessions.threadUpdate = read
   const unwatch = vi.fn(async () => {})
   bridge.sessions.unwatch = unwatch
   const mark = vi.fn()
@@ -556,47 +550,83 @@ it.each(['claude', 'codex', 'copilot', 'gemini'] as const)('inspects a %s peer w
   render(<View />)
   const draft = screen.getByRole('textbox', { name: 'Draft' })
   fireEvent.change(draft, { target: { value: 'Still here' } })
-  const inspect = await screen.findByRole('button', { name: 'Inspect Session second' })
-  expect(read).not.toHaveBeenCalled()
-  fireEvent.click(inspect)
-  expect(await screen.findByText('Evidence from second')).toBeVisible()
-  const back = screen.getByRole('button', { name: 'Back' })
-  expect(back).toHaveFocus()
-  expect(visit).not.toHaveBeenCalled()
-  expect(mark).not.toHaveBeenCalled()
-  notify({ kind: 'outside', outsideIds: ['elsewhere'] })
-  notify({ kind: 'thread', key: 'outside:elsewhere' })
-  expect(read).toHaveBeenCalledTimes(1)
-  notify({ kind: 'thread', key: 'outside:second' })
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
-  fireEvent.click(back)
-  expect(unwatch).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'second' }, 'preview')
-  expect(inspect).toHaveFocus()
-  expect(draft).toHaveValue('Still here')
-  notify({ kind: 'thread', key: 'outside:second' })
-  expect(read).toHaveBeenCalledTimes(2)
-  fireEvent.click(inspect)
-  fireEvent.click(await screen.findByRole('button', { name: 'Open in conversation' }))
+  const button = await screen.findByRole('button', { name: /^Session second/ })
+  expect(screen.queryByRole('button', { name: /^Inspect / })).toBeNull()
+  expect(button).not.toHaveAttribute('aria-expanded')
+  expect(button).not.toHaveTextContent(/Claude|ChatGPT|Gemini|Copilot/)
+  expect(button.closest('li')?.querySelectorAll('button')).toHaveLength(1)
+  fireEvent.click(button)
   expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'second' })
+  notify({ kind: 'thread', key: 'outside:second' })
+  notify({ kind: 'outside', outsideIds: ['elsewhere'] })
+  await act(async () => {})
+  expect(read).not.toHaveBeenCalled()
+  expect(unwatch).not.toHaveBeenCalled()
+  expect(mark).not.toHaveBeenCalled()
+  expect(draft).toHaveValue('Still here')
+  expect(screen.queryByRole('region', { name: 'Session inspection' })).toBeNull()
 })
 
-it('retires an outstanding preview when the user returns or a thread moves', async () => {
-  const { View, bridge, notify } = setup(async (_, id) => id ? page([], [link('second'), link('third')]) : page([entry(winter)]))
-  const late = deferred<SessionThread>()
-  const first = await previewThread('second')
-  const second = await previewThread('third')
-  const read = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce(second)
-  bridge.sessions.thread = read
-  render(<View />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Inspect Session second' }))
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Inspect Session third' }))
-  await screen.findByText('Evidence from third')
-  await act(async () => late.resolve(first))
-  expect(screen.queryByText('Evidence from second')).toBeNull()
-  notify({ kind: 'thread', key: 'outside:third', movedTo: { type: 'run', id: 'new' } })
-  expect(screen.queryByText('Evidence from third')).toBeNull()
-  expect(screen.getByText(/no longer available/)).toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Open in conversation' })).toBeNull()
+it('keeps unchanged peer buttons stable when a member of another family updates', async () => {
+  const { View, board, rows, visit } = setup(async (_, id) => id ? page([], [link('second'), link('third')]) : page([entry(winter)]))
+  const before = rows.map(row => row.id === 'one' ? { ...row, seenAt: row.lastActivityAt } : row)
+  board.updateRows('outside', before, new Set(['one']), Date.now())
+  const iconsRendered = vi.spyOn(icons, 'StatusIcon')
+  try {
+    render(<View />)
+    const idle = await screen.findByRole('button', { name: /^Session one .*Idle/ })
+    const idleRenders = () => iconsRendered.mock.calls.filter(([props]) => props.status === 'ready').length
+    expect(idleRenders()).toBeGreaterThan(0)
+    iconsRendered.mockClear()
+    const after = before.map(row => row.id === 'two' ? { ...row, title: 'Recheck totals' } : row)
+    act(() => board.updateRows('outside', after, new Set(['two']), Date.now()))
+    expect(screen.getByText('Recheck totals')).toBeVisible()
+    expect(idleRenders()).toBe(0)
+    fireEvent.click(idle)
+    expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'one' })
+  } finally {
+    iconsRendered.mockRestore()
+  }
+})
+
+it('skips unchanged session buttons on age ticks and updates the changed label', () => {
+  const title = vi.fn(() => 'Review totals')
+  const row: PanelRow = { id: 'one', get title() { return title() }, look: 'ready', lastActivityAt: new Date(0).toISOString(), latestLine: null }
+  const onOpen = vi.fn()
+  const list = (now: number) => <ul><Row row={row} open={false} now={now} onOpen={onOpen} /></ul>
+  const { rerender } = render(list(60_000))
+  expect(screen.getByText('1m ago')).toBeVisible()
+  title.mockClear()
+  rerender(list(90_000))
+  expect(title).not.toHaveBeenCalled()
+  rerender(list(120_000))
+  expect(screen.getByText('2m ago')).toBeVisible()
+  const working: PanelRow = { ...row, session: outsideRow({ id: 'one' }), look: 'working', status: 'Working', latestLine: 'Checking totals' }
+  rerender(<ul><Row row={working} open={false} now={120_000} onOpen={onOpen} /></ul>)
+  expect(screen.getByRole('button', { name: /Review totals Working/ })).toHaveAccessibleDescription('Checking totals')
+})
+
+it('opens children and parents in the conversation with an inline ticket and distinct unread and idle icons', async () => {
+  const { View, show, board, rows } = setup(async (_, id) => id ? page([]) : page([entry(winter)]))
+  const ticket = { id: 'WIN-1', url: 'https://linear.app/example/issue/WIN-1', title: 'Review', description: null,
+    status: null, statusType: null, updatedAt: null }
+  const changed = rows.map(row => row.id === 'worker' ? { ...row, tickets: [ticket] } : row)
+  board.updateRows('outside', changed, new Set(['worker']), Date.now())
+  const { rerender } = render(<View />)
+  await screen.findByRole('tab', { name: 'Sessions' })
+  const worker = () => screen.getByRole('button', { name: /^Session worker/ })
+  expect(worker()).toHaveTextContent('WIN-1')
+  expect(worker()).toHaveAccessibleName(/Unread/)
+  expect(worker().querySelector('svg')).toHaveClass('lucide-circle-dot')
+  fireEvent.click(worker())
+  expect(show).toHaveBeenCalledExactlyOnceWith('worker')
+  rerender(<View id="worker" />)
+  expect(worker()).toHaveAttribute('aria-current', 'true')
+  act(() => board.updateRows('outside', changed.map(row => row.id === 'worker'
+    ? { ...row, seenAt: row.lastActivityAt } : row), new Set(['worker']), Date.now()))
+  rerender(<View id="worker" />)
+  expect(worker()).toHaveAccessibleName(/Idle/)
+  expect(worker().querySelector('svg')).toHaveClass('lucide-circle')
+  fireEvent.click(screen.getByRole('button', { name: /^Session origin/ }))
+  expect(show).toHaveBeenLastCalledWith(null)
 })

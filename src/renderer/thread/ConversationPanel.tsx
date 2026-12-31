@@ -1,8 +1,8 @@
-import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
-import { ChevronRight, Eye, MessageSquare } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { HoverTooltip, Text, useHoverTooltip, VisuallyHidden } from '@orbit/design-system'
+import { ChevronRight, MessageSquare } from 'lucide-react'
+import { memo, useState, type ReactNode } from 'react'
 import type { OutsideRow, StatusKind } from '../../shared/types'
-import { formatAgo } from '../../shared/status'
+import { formatAgo, sameAge } from '../../shared/status'
 import { StatusIcon } from '../board/status'
 import sideStyles from '../board/sideSessions.module.css'
 import styles from './ConversationPanel.module.css'
@@ -20,7 +20,8 @@ export interface PanelRow {
   mark?: { icon: ReactNode; label: string }
   /** Show only a status icon in a project, keeping the kind available to assistive technology. */
   kindLabel?: string
-  sourceLabel?: string
+  status?: string
+  ticket?: string
   session?: OutsideRow
   attention?: string
 }
@@ -93,9 +94,8 @@ export function Group({
   openId,
   now,
   onOpen,
-  onInspect,
 }: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & {
-  group: PanelGroup; onInspect?(row: OutsideRow, trigger: HTMLButtonElement): void
+  group: PanelGroup
 }) {
   // Reveal a newly selected search result, while allowing a deliberate collapse
   // even when the current session is in this group.
@@ -121,8 +121,7 @@ export function Group({
       {open && (
         <ul className={styles.rows}>
           {group.rows.map((r) => (
-            <Row key={r.id} row={r} open={r.id === openId} now={now} onOpen={onOpen}
-              onInspect={r.session && onInspect ? trigger => onInspect(r.session!, trigger) : undefined} />
+            <Row key={r.id} row={r} open={r.id === openId} now={now} onOpen={onOpen} />
           ))}
         </ul>
       )}
@@ -130,15 +129,18 @@ export function Group({
   )
 }
 
-export function Row({ row, open, now, onOpen, onInspect }: {
-  row: PanelRow; open: boolean; onInspect?(trigger: HTMLButtonElement): void
-} & Pick<ConversationPanelProps, 'now' | 'onOpen'>) {
-  const subtitle = row.mark || !row.sourceLabel ? row.latestLine : [row.sourceLabel, row.latestLine].filter(Boolean).join(' · ')
+type RowProps = { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'onOpen' | 'now'>
+
+export const Row = memo(function Row({ row, open, onOpen, now }: RowProps) {
+  const compact = row.session && !row.mark
+  const title = [row.title, row.kindLabel, compact && row.status, compact && row.latestLine].filter(Boolean).join(' · ')
+  const { trigger, tooltip } = useHoverTooltip<HTMLButtonElement>(title, { placement: 'left', describes: false, hoverDelayMs: 500 })
   return (
-    <li className={styles.thread} data-inspectable={onInspect ? true : undefined}>
-      <button type="button" className={styles.row} title={row.kindLabel ? row.title + " · " + row.kindLabel : row.title} aria-current={open || undefined} onClick={() => onOpen(row.id)}>
+    <li className={styles.thread}>
+      <button {...trigger} type="button" className={styles.row} aria-current={open || undefined}
+        aria-description={compact ? row.latestLine ?? undefined : undefined} onClick={() => onOpen(row.id)}>
         <span className={styles.rowIcon}>
-          <StatusIcon status={row.look} />
+          <StatusIcon status={compact && row.attention ? 'needs_you' : row.look} />
         </span>
         <span className={styles.rowText}>
           <span className={styles.rowTop}>
@@ -146,6 +148,8 @@ export function Row({ row, open, now, onOpen, onInspect }: {
               {row.title}
             </Text>
             {row.kindLabel && <VisuallyHidden>{row.kindLabel}</VisuallyHidden>}
+            {compact && <VisuallyHidden>{row.status}</VisuallyHidden>}
+            {compact && row.ticket && <Text variant="body-xs" as="span" tone="secondary" className={styles.sessionTicket}>{row.ticket}</Text>}
             {row.mark && <RowMark {...row.mark} />}
             {row.lastActivityAt && (
               <Text variant="body-xs" as="span" tone="tertiary" className={styles.age}>
@@ -153,16 +157,15 @@ export function Row({ row, open, now, onOpen, onInspect }: {
               </Text>
             )}
           </span>
-          {subtitle && (
+          {!compact && row.latestLine && (
             <Text variant="body-xs" as="span" tone="tertiary" className={styles.latest}>
-              {subtitle}
+              {row.latestLine}
             </Text>
           )}
         </span>
+        {tooltip}
       </button>
-      {onInspect && <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Eye />}
-        title="Inspect session" aria-label={'Inspect ' + row.title} data-inspect-id={row.id}
-        onClick={event => onInspect(event.currentTarget)} />}
     </li>
   )
-}
+}, (a, b) => a.row === b.row && a.open === b.open && a.onOpen === b.onOpen &&
+  (a.now === b.now || !b.row.lastActivityAt || sameAge(b.row.lastActivityAt, a.now, b.now)))

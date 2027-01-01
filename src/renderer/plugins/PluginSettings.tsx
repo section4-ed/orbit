@@ -8,7 +8,7 @@ import css from './PluginSettings.module.css'
 import { errorMessage } from '../../shared/errors'
 import { keychainUnavailable, needsUpdateApproval, pluginKey, type InstalledPlugin, type PluginPreview, type PluginTrustMode } from '../../shared/plugins/install'
 import { pluginDiscoveryState, rankPluginPurposes, type PluginDiscoveryState, type PluginPurposeMatch } from '../../shared/plugins/discovery'
-import { ORBIT_PLUGIN_API_VERSION, type PluginManifest } from '../../shared/plugins/manifest'
+import { hasPluginAction, ORBIT_PLUGIN_API_VERSION, type PluginManifest } from '../../shared/plugins/manifest'
 import type { OrbitBridge } from '../../shared/types'
 import { SettingsError } from '../settings/HousekeepingPicker'
 import { FeatureQuery } from '../settings/FeatureQuery'
@@ -18,10 +18,26 @@ import { sameData } from '../state/shareRows'
 import { latestRead } from '../state/useBridgeRead'
 import { visibleReads } from '../state/visibleReads'
 
-function connectorAccess({ connector }: PluginManifest) {
-  if (!connector) return
-  const providers = connector.claude ? 'Codex and Claude Code' : 'Codex'
-  return `Read ${connector.name} through ${providers}. Discover and select workspaces and users.`
+function requestedConnector({ grants, connector }: PluginManifest) {
+  return grants?.includes('connectors.read:provider-reads') ? connector : undefined
+}
+
+function pluginAccess(manifest: PluginManifest) {
+  const { grants } = manifest
+  const permissions: string[] = []
+  if (grants?.includes('sessions.cardData')) {
+    permissions.push('Read session cards, including titles derived from prompts, commands, folders, costs and ticket information.')
+  }
+  if (grants?.includes('sessions.interactive')) {
+    permissions.push('Save links and preferences, publish labels and open conversations.')
+    if (manifest.connector) permissions.push('Prepare drafts. Only you can send.')
+  }
+  const connector = requestedConnector(manifest)
+  if (connector) {
+    const providers = connector.claude ? 'Codex and Claude Code' : 'Codex'
+    permissions.push(`Read ${connector.name} through ${providers} using a workspace and user verified by Orbit.`)
+  }
+  return permissions.length ? permissions.join(' ') : 'Runs a local view with the Orbit theme and a temporary shortcut reference.'
 }
 
 const purposeStatus: Record<PluginDiscoveryState, string> = {
@@ -126,10 +142,11 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
   const needsTrust = state === 'setup' || trust?.status === 'required' || trust?.status === 'revoked'
   const lockedKeychain = trust?.changes.includes(keychainUnavailable)
   const status = state === 'installed' || state === 'enabled' ? 'Enabled' : purposeStatus[state]
-  const access = connectorAccess(plugin.manifest)
   const update = release && gt(release.version, version) ? release : null
   return <div id={`${cardId}-${key}`} className={css.card}><PluginRow name={name} official={!!official}
-    summary={details?.summary ?? `Adds the ${contributes.tabs[0].label} tab and ${contributes['home.sessionActions'][0].label} on Home.`}
+    summary={details?.summary ?? (hasPluginAction(plugin.manifest)
+      ? `Adds the ${contributes.tabs[0].label} tab and ${contributes['home.sessionActions'][0].label} on Home.`
+      : `Adds the ${contributes.tabs[0].label} tab.`)}
     status={<Text variant="body-sm" tone="secondary">
       {version} · {status}
       {trust?.changes.map(message => <span key={message}> · {message}</span>)}
@@ -151,14 +168,12 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
       <Text as="dt" variant="body-sm" tone="secondary">Source</Text>
       <Text as="dd" variant="body-sm">{plugin.repository} · {plugin.manifest.id} · v{version}</Text>
       <Text as="dt" variant="body-sm" tone="secondary">Access</Text>
-      <Text as="dd" variant="body-sm">{outdated ? 'Update this plugin to review its connector permissions.' : access
-        ? `${access} Read session cards, save links, open conversations and prepare drafts.`
-        : 'Runs a local view with the Orbit theme and a temporary shortcut reference.'}</Text>
+      <Text as="dd" variant="body-sm">{outdated ? 'Update this plugin to review its permissions.' : pluginAccess(plugin.manifest)}</Text>
       {trust && <>
         <Text as="dt" variant="body-sm" tone="secondary">Approval</Text>
         <Text as="dd" variant="body-sm">{trust.status === 'local' ? 'Trusted on this Mac'
           : trust.status === 'signed' ? 'Signed approval'
-            : trust.status === 'revoked' ? 'Trust revoked' : 'Connector approval required'}</Text>
+            : trust.status === 'revoked' ? 'Trust revoked' : 'Access approval required'}</Text>
       </>}
     </dl>
     {releaseCheckFailed && !useCli && <>
@@ -182,7 +197,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
         }>Roll back to {plugin.rollbackVersion}</Button>
       )}
       <Button size="xs" hierarchy="secondary" className={css.remove} disabled={locked} onClick={() =>
-        plugin.manifest.grants || plugin.hasSavedConnectorData
+        plugin.hasSavedConnectorData || plugin.manifest.grants?.includes('sessions.interactive')
           ? setRemoving(key) : change(key, () => api.remove(key))
       }>Remove</Button>
     </HStack>
@@ -323,10 +338,8 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
   const updating = review?.action === 'update'
   const choosingTrust = !!review?.manifest.grants && (review.action === 'install' || review.action === 'review'
     || (updating && needsUpdateApproval(review.trust)))
-  const reviewAccess = review && connectorAccess(review.manifest)
-  const permissions = reviewAccess
-    ? `${reviewAccess} Read session cards, including commands, folders and titles derived from prompts. Save links, open conversations and prepare drafts. Only you can send.`
-    : 'Runs a local view and receives the Orbit theme and a temporary shortcut reference.'
+  const reviewConnector = review && requestedConnector(review.manifest)
+  const permissions = review && pluginAccess(review.manifest)
   const compactReview = updating && !choosingTrust
 
   const locked = !!busy || !!review
@@ -383,7 +396,7 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
           {updating && review.manifest.grants && (
             review.trust?.status === 'revoked' ? <Text as="p" variant="body-sm">Access stays revoked after this update.</Text>
               : review.trust?.status === 'local' || review.trust?.status === 'signed'
-                ? <Text as="p" variant="body-sm">Permissions are unchanged. Your approval carries over.</Text>
+                ? <Text as="p" variant="body-sm">Your approval carries over.</Text>
                 : null
           )}
           {review.trust?.changes.map(message => <Text key={message} as="p" variant="body-sm">{message}</Text>)}
@@ -392,18 +405,18 @@ export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge:
             <summary>Release details and permissions</summary>
             <Text as="p" variant="body-sm" tone="secondary">Plugin ID {review.manifest.id}</Text>
             <Text as="p" variant="body-sm" tone="secondary">{review.url}</Text>
-            <Text as="p" variant="body-sm">Tab {review.manifest.contributes.tabs[0].label} · Home action {review.manifest.contributes['home.sessionActions'][0].label}</Text>
+            <Text as="p" variant="body-sm">Tab {review.manifest.contributes.tabs[0].label}{hasPluginAction(review.manifest) && ` · Home action ${review.manifest.contributes['home.sessionActions'][0].label}`}</Text>
             {compactReview && <Text as="p" variant="body-sm">{permissions}</Text>}
-            {review.manifest.connector && (
+            {reviewConnector && (
               <details>
-                <summary>Review allowed reads and links to {review.manifest.connector.origin}</summary>
-                <pre>{JSON.stringify(review.manifest.connector, null, 2)}</pre>
+                <summary>Review allowed reads and links to {reviewConnector.origin}</summary>
+                <pre>{JSON.stringify(reviewConnector, null, 2)}</pre>
               </details>
             )}
           </details>
           {choosingTrust && (
             <Text as="p" variant="body-sm" tone="secondary">
-              Updates keep this approval while the publisher, repository, permissions and Orbit’s connector policy stay the same.
+              This approval covers the access shown here. It can carry over to future releases from this publisher and repository.
             </Text>
           )}
           {review.action === 'installed' && <Text as="p" variant="body-sm">This release is already installed.</Text>}

@@ -1,4 +1,5 @@
 import { Button, HStack } from '@orbit/design-system'
+import { hasPluginAction } from '../../shared/plugins/manifest'
 import { pluginKey, type InstalledPlugin, type PluginAccess } from '../../shared/plugins/install'
 import type { HomeDestination, HomeReference } from '../../shared/plugins/projects'
 import type { OutsideRow } from '../../shared/types'
@@ -15,7 +16,7 @@ export function createSessionExtensions(
   openReference: (reference: HomeReference) => void,
 ) {
   if (!plugins?.length) return
-  const actions = plugins.map(plugin => ({
+  const actions = plugins.filter(plugin => hasPluginAction(plugin.manifest)).map(plugin => ({
     plugin, key: pluginKey(plugin.source), label: plugin.manifest.contributes['home.sessionActions'][0].label,
   }))
   const byCard = new Map<string, (HomeDestination & PluginAccess)[]>()

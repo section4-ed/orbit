@@ -50,7 +50,7 @@ if (process.isMainFrame) {
     for (const type of ['click','keydown'] as const) window.addEventListener(type, event => {
       if (event.isTrusted) gesture = Date.now() + 15000
     }, true)
-    api.extensions = {
+    if (process.argv.includes('--orbit-plugin-actions')) api.extensions = {
       setLabels: labels => ipcRenderer.invoke('orbit-plugin:projects', 'labels', { format: 'session', labels }),
     }
     const call = pluginProjectCalls((method, input) => ipcRenderer.invoke('orbit-plugin:projects', method, input))

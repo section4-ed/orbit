@@ -1,7 +1,7 @@
 import { satisfies } from 'semver'
 import { officialPlugins } from './catalog'
 import { pluginKey, type InstalledPlugin, type PluginReleaseInfo, type PluginTrustStatus } from './install'
-import { hasOutdatedPluginGrants, ORBIT_PLUGIN_API_VERSION, type PluginManifest, type PluginSource } from './manifest'
+import { hasPluginAction, hasOutdatedPluginGrants, ORBIT_PLUGIN_API_VERSION, type PluginManifest, type PluginSource } from './manifest'
 
 export type PluginDiscoveryState = 'available' | 'installed' | 'disabled' | 'incompatible' | 'enabled' | 'setup' | 'revoked'
 
@@ -9,7 +9,7 @@ export type PluginDiscoveryState = 'available' | 'installed' | 'disabled' | 'inc
 export function pluginInstallationState(manifest: PluginManifest, enabled: boolean,
   trust: () => PluginTrustStatus['status'] | undefined): PluginDiscoveryState {
   if (hasOutdatedPluginGrants(manifest.grants) || !satisfies(ORBIT_PLUGIN_API_VERSION, manifest.orbitApi) ||
-      !!manifest.grants !== !!manifest.connector) return 'incompatible'
+      !!manifest.grants?.includes('connectors.read:provider-reads') !== !!manifest.connector) return 'incompatible'
   if (!enabled) return 'disabled'
   if (!manifest.grants) return 'installed'
   const status = trust()
@@ -78,6 +78,8 @@ export function rankPluginPurposes(query: string, installations: readonly Instal
     const state = pluginDiscoveryState(installation)
     const active = state === 'enabled' || state === 'installed'
     for (const { relevance, kind, label, summary } of scored) {
+      if (installation && kind !== 'tab' && !hasPluginAction(installation.manifest)) continue
+      if (installation && kind === 'reviewed-context' && !installation.manifest.connector) continue
       matches.push({ match: { source: { ...source }, kind, label, summary, official, state }, relevance, active })
     }
   }

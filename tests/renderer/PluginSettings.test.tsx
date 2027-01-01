@@ -214,17 +214,44 @@ describe('Settings → Plugins', () => {
   })
 })
 
-describe('connector repository approval', () => {
+describe('plugin repository approval', () => {
   const connector = {
     ...initial,
     manifest: { ...initial.manifest, name: 'Sample for Orbit', connector: profile, grants: PROJECT_GRANTS },
     trust: { status: 'required' as const, changes: [] },
   }
 
-  it.each([false, true])('shows only requested providers during install and after approval (Claude %s)', async managed => {
+  const [cards, interactive, reads] = PROJECT_GRANTS
+  const cardManifest = { ...initial.manifest, name: connector.manifest.name, grants: [cards] as const }
+
+  it.each([
+    { grants: [cards], managed: false },
+    { grants: [cards, interactive], managed: false },
+    { grants: [reads], managed: false },
+    { grants: [cards, reads], managed: false },
+    { grants: PROJECT_GRANTS, managed: false },
+    { grants: PROJECT_GRANTS, managed: true },
+  ] as const)('shows requested access $grants (Claude $managed) during install and after approval', async ({ grants, managed }) => {
     const claude = { endpoint: 'https://example.org/mcp', tool: 'GetSelf', user: 'self', workspace: 'team', args: {} }
-    const manifest = { ...connector.manifest, connector: { ...profile, ...(managed && { claude }) } }
-    const access = `Read sample through ${managed ? 'Codex and Claude Code' : 'Codex'}. Discover and select workspaces and users.`
+    const requested = new Set<typeof PROJECT_GRANTS[number]>(grants)
+    const manifest: PluginPreview['manifest'] = {
+      ...cardManifest, grants, ...(requested.has(reads) && { connector: { ...profile, ...(managed && { claude }) } }),
+    }
+    const expectAccess = (container: HTMLElement) => {
+      const access = within(container).getByText(/^(Read session cards|Read sample through)/)
+      expect(access).toBeVisible()
+      for (const [grant, copy] of [
+        [cards, 'titles derived from prompts, commands, folders, costs and ticket information'],
+        [interactive, 'open conversations.'],
+        [reads, `Read sample through ${managed ? 'Codex and Claude Code' : 'Codex'} using a workspace and user verified by Orbit.`],
+      ] as const) {
+        if (requested.has(grant)) expect(access).toHaveTextContent(copy)
+        else expect(access).not.toHaveTextContent(copy)
+      }
+      if (requested.has(interactive) && requested.has(reads)) expect(access).toHaveTextContent('Prepare drafts. Only you can send.')
+      else expect(access).not.toHaveTextContent('Prepare drafts')
+      if (!managed) expect(access).not.toHaveTextContent('Claude Code')
+    }
     const { plugins } = setup()
     vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...connector, manifest, action: 'install', token: 'connector-install' })
     vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...installed, ...connector, manifest, trust: { status: 'local', changes: [] } }])
@@ -233,13 +260,16 @@ describe('connector repository approval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     const review = await screen.findByRole('region', { name: 'Release review' })
     expect(within(review).getByText('Trust Sample for Orbit on this Mac?')).toBeVisible()
-    expect(within(review).getByText(text => text.startsWith(`${access} Read session cards`))).toBeVisible()
+    expectAccess(review)
+    const profileDisclosure = within(review).queryByText(/Review allowed reads and links/)
+    if (requested.has(reads)) expect(profileDisclosure).toBeVisible()
+    else expect(profileDisclosure).toBeNull()
     expect(within(review).getByRole('button', { name: 'Install with signed approval' })).toBeEnabled()
     const approve = within(review).getByRole('button', { name: 'Trust and install' })
     expect(approve).toBeEnabled()
     fireEvent.click(approve)
-    fireEvent.click(await screen.findByRole('button', { name: /^Sample for Orbit/ }))
-    expect(screen.getByText(text => text.startsWith(`${access} Read session cards`))).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name: /Sample for Orbit.*Enabled/ }))
+    expectAccess(screen.getByRole('region', { name: 'Sample for Orbit' }))
     await waitFor(() => expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('connector-install', 'local'))
   })
 
@@ -250,7 +280,7 @@ describe('connector repository approval', () => {
       manifest: { ...connector.manifest, grants: outdated as unknown as typeof PROJECT_GRANTS },
     }])
     fireEvent.click(await screen.findByRole('button', { name: /Sample for Orbit.*Update required/ }))
-    expect(screen.getByText('Update this plugin to review its connector permissions.')).toBeVisible()
+    expect(screen.getByText('Update this plugin to review its permissions.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Enable' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Trust on this Mac' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Roll back/ })).not.toBeInTheDocument()
@@ -262,12 +292,14 @@ describe('connector repository approval', () => {
     await waitFor(() => expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(pluginKey(connector.source), true))
   })
 
-  function updateReview(trust: NonNullable<PluginPreview['trust']>) {
-    const entry = { ...installed, ...connector, trust }
+  function updateReview(trust: NonNullable<PluginPreview['trust']>,
+    manifest: PluginPreview['manifest'] = connector.manifest,
+    current: Pick<InstalledPlugin, 'manifest' | 'trust'> = { manifest: connector.manifest, trust }) {
+    const entry = { ...installed, ...connector, ...current }
     const key = pluginKey(entry.source)
     const { plugins } = setup([entry], { releases: { [key]: { version: '1.1.0', url: version2.url } }, failed: [] })
     vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({
-      ...entry, manifest: { ...entry.manifest, version: '1.1.0' }, action: 'update', token: 'new-release',
+      ...entry, manifest: { ...manifest, version: '1.1.0' }, trust, action: 'update', token: 'new-release',
     })
     return plugins
   }
@@ -283,14 +315,29 @@ describe('connector repository approval', () => {
     expect(plugins.reviewInstalled).not.toHaveBeenCalled()
   })
 
+  it('shows narrower card-only access without another approval', async () => {
+    const plugins = updateReview({ status: 'local', changes: [] }, cardManifest)
+    fireEvent.click(await screen.findByRole('button', { name: /Update available/ }))
+    const review = within(await screen.findByRole('region', { name: 'Release review' }))
+    expect(review.getByText('Your approval carries over.')).toBeVisible()
+    fireEvent.click(review.getByText('Release details and permissions'))
+    expect(review.getByText(/Read session cards/)).toBeVisible()
+    expect(review.queryByText(/Read sample|prepare drafts|Permissions are unchanged/)).toBeNull()
+    expect(review.queryByRole('button', { name: 'Trust and update' })).toBeNull()
+    fireEvent.click(review.getByRole('button', { name: 'Confirm update' }))
+    expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('new-release')
+  })
+
   it.each([
     ['Trust and update', 'local'],
     ['Update with signed approval', 'signed'],
     ['Update without trusting', undefined],
   ] as const)('offers %s in one review from a collapsed card', async (label, mode) => {
-    const plugins = updateReview({ status: 'required', changes: ['Orbit connector policy changed.'] })
-    expect(await screen.findByRole('button', { name: 'Trust on this Mac' })).toBeVisible()
-    expect(screen.getByRole('button', { name: /^Sample for Orbit/ })).toHaveAttribute('aria-expanded', 'false')
+    const plugins = updateReview({ status: 'required', changes: ['Plugin permissions changed.'] }, connector.manifest, {
+      manifest: cardManifest, trust: { status: 'local', changes: [] },
+    })
+    expect(await screen.findByRole('button', { name: /^Sample for Orbit/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: 'Trust on this Mac' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Update available/ }))
     const review = await screen.findByRole('region', { name: 'Release review' })
     expect(within(review).getByText(/Read session cards/)).toBeVisible()
@@ -309,21 +356,30 @@ describe('connector repository approval', () => {
     expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('new-release')
   })
 
-  it('reviews and reapproves an installed plugin, then can revoke it', async () => {
-    const entry = { ...installed, ...connector,
-      trust: { status: 'required' as const, changes: ['Orbit connector policy changed.'] } }
+  it('reviews and reapproves installed card-only access, then can revoke it', async () => {
+    const entry = { ...installed, ...connector, manifest: cardManifest, trust: { status: 'required' as const, changes: [] } }
     const { plugins } = setup([entry])
     vi.mocked(plugins.reviewInstalled).mockResolvedValueOnce({ ...entry, action: 'review', token: 'installed-review' })
     vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...entry, trust: { status: 'signed', changes: [] } }])
     fireEvent.click(await screen.findByRole('button', { name: /^Sample for Orbit/ }))
+    expect(screen.getByText('Access approval required', { selector: 'dd' })).toBeVisible()
     fireEvent.click(await screen.findByRole('button', { name: 'Trust on this Mac' }))
     const review = await screen.findByRole('region', { name: 'Release review' })
-    expect(within(review).getByText('Orbit connector policy changed.')).toBeVisible()
+    expect(within(review).getByText(/Read session cards/)).toBeVisible()
+    expect(within(review).queryByText(/Review allowed reads and links|connector/)).toBeNull()
     fireEvent.click(within(review).getByRole('button', { name: 'Use signed approval' }))
     const revoke = await screen.findByRole('button', { name: 'Revoke trust' })
     expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('installed-review', 'signed')
     fireEvent.click(revoke)
     await waitFor(() => expect(plugins.revokeTrust).toHaveBeenCalledExactlyOnceWith(pluginKey(entry.source)))
+  })
+
+  it('removes a card-only plugin without offering to retain links or preferences', async () => {
+    const { plugins } = setup([{ ...installed, manifest: cardManifest, trust: { status: 'local', changes: [] } }])
+    fireEvent.click(await screen.findByRole('button', { name: /^Sample for Orbit/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await screen.findByText('No plugins installed.')
+    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(pluginKey(installed.source))
   })
 
   it('retries the saved approval after unlocking Keychain', async () => {

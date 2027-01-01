@@ -63,7 +63,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
   const viewCache = createViewCache()
   const references = new Map<string, ReturnType<typeof homePublications>>()
   const observed = new WeakSet<WebContents>()
-  function publisher(profile: ConnectorProfile, source: string, sender: WebContents, current: () => boolean) {
+  function publisher(profile: ConnectorProfile | undefined, source: string, sender: WebContents, current: () => boolean) {
     if (!host) throw new Error('denied')
     if (!observed.has(sender)) {
       observed.add(sender)
@@ -73,7 +73,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     }
     let publications = references.get(source)
     if (!publications) {
-      publications = homePublications(host.references ?? referenceAdapter(host, profile, source, () => { requireApproval(host.db, source) }), (session, cardKey) => exists(session) &&
+      publications = homePublications(profile ? host.references ?? referenceAdapter(host, profile, source, () => { requireApproval(host.db, source) }) : undefined, (session, cardKey) => exists(session) &&
         host.rows().some(row => !row.dotTask && row.cardKey === cardKey && row.kind === session.type && row.id === session.id),
       (owner, access) => sendToTrustedRenderer(owner, 'orbit:projects', { kind: 'revoked', ...access }))
       references.set(source, publications)
@@ -124,11 +124,11 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
       if (find(sender, requestId) !== activation || pluginKey(bundle.source) !== plugin) {
         throw new Error('The plugin selection changed')
       }
-      if (bundle.projects && (!host || !bundle.connector)) throw new Error('denied')
-      const channel = bundle.projects && host && bundle.connector ? projectActivation(host, plugin, session, notice => {
+      if (bundle.projects && (!host || !bundle.grants)) throw new Error('denied')
+      const channel = bundle.projects && host ? projectActivation(host, plugin, session, notice => {
         if (find(sender, requestId) !== activation) return
         sendToTrustedRenderer(sender, 'orbit:projects', notice)
-      }, navigation, publisher(bundle.connector, plugin, sender, activation.current), bundle.connector, sender, activation.current, {
+      }, navigation, publisher(bundle.connector, plugin, sender, activation.current), bundle, sender, activation.current, {
         async choose(choices) {
           if (find(sender, requestId) !== activation || window.isDestroyed()) throw new Error('denied')
           const buttons = choices.map(({ provider, identity }) =>

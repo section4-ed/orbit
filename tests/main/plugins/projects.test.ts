@@ -10,6 +10,7 @@ import { cardPatch, cardViewVisibility, pluginCardEvents, pluginCardRows } from 
 import { projectActivation, type ProjectHost, type ProjectNavigation } from '../../../src/main/plugins/projects'
 import { redeemDraft } from '../../../src/main/plugins/drafts'
 import { createViewCache } from '../../../src/main/plugins/viewCache'
+import { PROJECT_GRANTS, type PluginGrant } from '../../../src/shared/plugins/manifest'
 import { parseConnector } from '../../../src/shared/plugins/connector'
 import type { ProjectNotice } from '../../../src/shared/plugins/projects'
 import type { SessionRef } from '../../../src/shared/thread'
@@ -96,12 +97,87 @@ function fixture(claude?: ProjectHost['claude'], onChange?: ProjectHost['onChang
   const home = homePublications(undefined, () => true, () => {})
   const notices: ProjectNotice[] = []
   const viewCache = createViewCache()
-  const activate = ({ action = null, current = () => true, key = source, window = owner }: {
-    action?: SessionRef | null; current?: () => boolean; key?: string; window?: WebContents
+  const activate = ({ action = null, current = () => true, key = source, window = owner, grants = PROJECT_GRANTS }: {
+    action?: SessionRef | null; current?: () => boolean; key?: string; window?: WebContents; grants?: readonly PluginGrant[]
   } = {}) => projectActivation(host, key, action, notice => notices.push(notice),
-    navigation, home.activate(window, current), profile, window, current, { choose, reload }, viewCache, wait)
+    navigation, home.activate(window, current), { grants, connector: grants.includes('connectors.read:provider-reads') ? profile : undefined },
+    window, current, { choose, reload }, viewCache, wait)
   return { db, activate, install, notices, owner, choose, reload, rows, binary }
 }
+
+const [cards, actions, reads] = PROJECT_GRANTS
+
+it('projects local cards and handles actions without ever opening a connector', async () => {
+  const { db, activate, binary, notices, rows } = fixture()
+  try {
+    const view = activate({ grants: [cards] })
+    const first = await view.call('connect', undefined) as Connection
+    expect(Object.keys(first).sort()).toEqual(['capabilities', 'identity', 'sessions'])
+    const ref = first.sessions.families[0]!.root
+    expect(await view.call('snapshot', undefined)).toMatchObject({ families: [{ root: ref }] })
+    expect(rows).toHaveBeenCalledTimes(2)
+    view.dispose()
+    const local = activate({ grants: [cards, actions] })
+    await local.call('connect', undefined)
+    await local.call('open', { ref })
+    expect(notices.at(-1)).toMatchObject({ kind: 'open', session: { id: 'conversation' } })
+    await expect(local.call('read', { operation: 'get_name', args: {} })).rejects.toThrow('denied')
+    expect(binary).not.toHaveBeenCalled()
+    expect(rpc).not.toHaveBeenCalled()
+    local.dispose()
+  } finally { db.close() }
+})
+
+it('keeps connector-only activations independent of cards, saved data, navigation and listeners', async () => {
+  const listen = vi.fn(() => () => {})
+  const { db, activate, rows } = fixture(undefined, listen)
+  try {
+    const full = activate()
+    const first = await full.call('connect', undefined) as Connection
+    const ref = first.sessions.families[0]!.root
+    await full.call('cache', { key: 'sample', value: 'session-specific' })
+    await full.call('open', { ref, returnKey: 'previous session' })
+    full.dispose()
+    rows.mockClear()
+    listen.mockClear()
+    expect(() => activate({ grants: [reads], action: { type: 'run', id: 'conversation' } })).toThrow('denied')
+    const view = activate({ grants: [reads] })
+    const connected = { identity: account, provider: 'codex', capabilities: ['connections.change'] }
+    expect(await view.call('connect', undefined)).toStrictEqual(connected)
+    const result = await view.call('read', { operation: 'get_name', args: {} })
+    expect(result).toEqual({ name: 'Harbor' })
+    expect(await view.call('connect', undefined)).toStrictEqual(connected)
+    expect(rows).not.toHaveBeenCalled()
+    expect(listen).not.toHaveBeenCalled()
+    view.dispose()
+  } finally { db.close() }
+})
+
+it('denies undeclared methods on direct calls, including when access is reduced', async () => {
+  const { db, activate, rows, binary, notices } = fixture()
+  try {
+    const mutations = ['save', 'open', 'labels', 'external', 'compose', 'beginContext', 'contextRead', 'close', 'cache']
+    for (const grants of [[reads], [cards], [cards, reads]]) {
+      const blocked = [...mutations, 'unknown']
+      if (!grants.includes(cards)) blocked.push('snapshot', 'waitCards', 'cardChanges')
+      if (!grants.includes(reads)) blocked.push('read', 'changeConnection')
+      for (const method of blocked) {
+        const view = activate({ grants })
+        await view.call('connect', undefined)
+        rows.mockClear()
+        binary.mockClear()
+        rpc.mockClear()
+        notices.length = 0
+        await expect(view.call(method, {})).rejects.toThrow('denied')
+        expect(notices.every(notice => notice.kind === 'revoked')).toBe(true)
+        expect(rows).not.toHaveBeenCalled()
+        expect(binary).not.toHaveBeenCalled()
+        expect(rpc).not.toHaveBeenCalled()
+        view.dispose()
+      }
+    }
+  } finally { db.close() }
+})
 
 it.each(['userId', 'workspaceId', 'unchanged'])('returns a navigation key once, scoped to the verified account (%s)', async change => {
   const { db, activate } = fixture()

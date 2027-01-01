@@ -28,7 +28,7 @@ export async function verifyStored(store: PluginStore, bundle: VerifiedBundle) {
   if (!isDeepStrictEqual(manifest, bundle.manifest) || manifest.id !== bundle.source.pluginId) {
     throw new Error('Stored plugin manifest changed')
   }
-  return { source: bundle.source, name: manifest.name, code, preview, ...(manifest.grants && { projects: true, connector: manifest.connector }) }
+  return { source: bundle.source, name: manifest.name, code, preview, ...(manifest.grants && { projects: true, grants: manifest.grants, connector: manifest.connector }) }
 }
 
 export async function recoverInstallations(store: PluginStore): Promise<void> {
@@ -55,6 +55,11 @@ export async function recoverInstallations(store: PluginStore): Promise<void> {
 
 export function withRelease(prior: PluginInstallation | undefined, active: VerifiedBundle): PluginInstallation {
   const enabled = prior?.enabled ?? true
+  // An update awaiting approval has never run. Keep the last trusted fallback across more updates.
+  if (active.manifest.grants && prior?.approval?.kind === 'required' && prior.approval.rollback &&
+      prior.previous?.digest === prior.approval.rollback.digest) {
+    return { active, previous: prior.previous, approval: prior.approval, enabled, working: enabled }
+  }
   return {
     ...releaseApproval(prior, active),
     active, previous: prior?.working ? prior.active : prior?.previous ?? null, enabled, working: enabled,
@@ -62,7 +67,9 @@ export function withRelease(prior: PluginInstallation | undefined, active: Verif
 }
 
 export function rollbackRelease(row: PluginInstallation, active: VerifiedBundle): PluginInstallation {
-  return { ...row, ...releaseApproval(row, active), active, previous: null, working: true }
+  const saved = row.approval?.kind === 'required' && row.approval.rollback
+  const decision = saved && saved.digest === active.digest ? { approval: saved.approval } : releaseApproval(row, active)
+  return { ...row, ...decision, active, previous: null, working: true }
 }
 
 function releaseApproval(prior: PluginInstallation | undefined, active: VerifiedBundle): Pick<PluginInstallation, 'approval'> {

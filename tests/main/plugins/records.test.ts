@@ -50,7 +50,7 @@ it('restores retained records only for the approved source and rekeys while unin
     active: { source:{repositoryId:'123',ownerId,pluginId:'plugin'}, publisher:'demo', repository:'demo/plugin',
       tag:'v1.0.0', digest:'a'.repeat(64), url:'https://github.com/demo/plugin',
       manifest:parseManifest({...sample, id:'plugin',connector, grants: PROJECT_GRANTS},'0.0.2') },
-    previous:null, enabled:true, working:true,
+    previous:null, enabled:true, working:true, approval:{kind:'signed'},
   })
   install('456')
   const records = projectRecords(db,source,{workspaceId:'w', userId:'u'})

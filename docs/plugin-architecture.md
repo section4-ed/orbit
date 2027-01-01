@@ -47,7 +47,9 @@ provider plugin, MCP server or scheduled managed agent. Keep Orbit usable with z
    [Runtime](../src/main/plugins/runtime.ts) uses a fresh sandboxed partition and serves only the generated
    document and verified script. Expose the minimum through [guest preload](../src/preload/plugin.ts).
    Check the sender, frame and activation around asynchronous work. Dispose on replacement and revoke stale access.
-3. **Read.** [Projects](../src/main/plugins/projects.ts) checks approval and delegates identity and reads to the
+3. **Read.** The verified manifest follows the view into the host. Check method access before discovery,
+   reading rows or registering a listener. Connector-only activation returns early without card or saved session state.
+   Card-only activation uses a local scope without provider discovery. [Projects](../src/main/plugins/projects.ts) checks approval and delegates identity and reads to the
    [connector](../src/main/plugins/connector.ts). [Connection selection](../src/main/plugins/connections.ts)
    binds the provider and verified account to a source. Check the saved revision throughout reference and draft
    replay. Never rediscover a provider during Send. Keep managed server verification in the

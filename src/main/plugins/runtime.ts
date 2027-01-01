@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { session, WebContentsView, type BrowserWindow, type WebFrameMain } from 'electron'
 import { parsePluginEntry, PLUGIN_ENTRY, PLUGIN_READY } from '../../shared/plugins/bridge'
 import { samePluginSource } from '../../shared/plugins/install'
-import type { PluginSource, PluginViewEntry } from '../../shared/plugins/manifest'
+import type { PluginGrant, PluginSource, PluginViewEntry } from '../../shared/plugins/manifest'
 import { PLUGIN_SCHEME, pluginProtocol } from './protocol'
 
 /** The installer must supply the verified entry bytes for this activation. */
@@ -11,6 +11,7 @@ export interface VerifiedPluginView {
   source: PluginSource
   name: string
   projects?: boolean
+  grants?: readonly PluginGrant[]
   code: Uint8Array
 }
 
@@ -25,7 +26,7 @@ export function invalidatePluginViews(source: PluginSource): void {
 }
 
 /** One activation. Frame identity, permissions and pending entries expire with this object. */
-export function openPluginView(owner: BrowserWindow, { source, name, code, projects }: VerifiedPluginView,
+export function openPluginView(owner: BrowserWindow, { source, name, code, projects, grants }: VerifiedPluginView,
   channel?: { checkApproval(): void; check(): void; call(method: string, input: unknown): Promise<unknown>; dispose(): void }) {
   if (!code.byteLength || code.byteLength > MAX_VIEW_BYTES) throw new Error('Invalid plugin view size')
 
@@ -42,7 +43,9 @@ export function openPluginView(owner: BrowserWindow, { source, name, code, proje
   const view = new WebContentsView({
     webPreferences: {
       session: partition,
-      additionalArguments: projects && channel ? ['--orbit-projects-guest'] : [],
+      additionalArguments: projects && channel
+        ? ['--orbit-projects-guest', ...(grants?.includes('sessions.interactive') ? ['--orbit-plugin-actions'] : [])]
+        : [],
       preload: join(__dirname, '../preload/plugin.js'),
       sandbox: true,
       contextIsolation: true,

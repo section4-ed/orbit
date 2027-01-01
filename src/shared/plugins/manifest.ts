@@ -6,9 +6,20 @@ import type { SessionLabel } from './projects'
 export const ORBIT_PLUGIN_API_VERSION = '0.0.2'
 export const PROJECT_GRANTS = ['sessions.cardData', 'sessions.interactive', 'connectors.read:provider-reads'] as const
 
-export function matchPluginGrants(input: unknown) {
-  if (Array.isArray(input) && input.length === PROJECT_GRANTS.length &&
-      PROJECT_GRANTS.every((grant, index) => input[index] === grant)) return PROJECT_GRANTS
+export type PluginGrant = typeof PROJECT_GRANTS[number]
+
+/** Require canonical order and reject duplicate, sparse and unknown entries. */
+export function matchPluginGrants(input: unknown): readonly PluginGrant[] | undefined {
+  if (!Array.isArray(input) || !input.length || input.length > PROJECT_GRANTS.length) return
+  const grants = PROJECT_GRANTS.filter(grant => input.includes(grant))
+  if (grants.length !== input.length || grants.some((grant, i) => input[i] !== grant)) return
+  if (grants.includes('sessions.interactive') && !grants.includes('sessions.cardData')) return
+  return grants
+}
+
+export function hasPluginAction(manifest: Pick<PluginManifest, 'grants'>) {
+  // Basic views receive only an opaque return token, never the selected card.
+  return !manifest.grants || manifest.grants.includes('sessions.interactive')
 }
 
 export function hasOutdatedPluginGrants(grants: unknown): boolean {
@@ -48,7 +59,7 @@ export interface PluginApi {
 type Contribution = { id: string; label: string }
 export type PluginManifest = {
   connector?: ConnectorProfile
-  grants?: typeof PROJECT_GRANTS
+  grants?: readonly PluginGrant[]
   id: string
   name: string
   version: string
@@ -86,9 +97,13 @@ function requireContribution(value: unknown, field: string): Contribution {
 
 export function parseManifest(input: unknown, apiVersion: string): PluginManifest {
   const granted = isRecord(input) && Object.hasOwn(input, 'grants')
-  const manifest = requireFields(input, ['id', 'name', 'version', 'orbitApi', 'view', 'contributes', ...(granted ? ['grants', 'connector'] : [])], 'manifest')
+  const hasConnector = isRecord(input) && Object.hasOwn(input, 'connector')
+  const manifest = requireFields(input, ['id', 'name', 'version', 'orbitApi', 'view', 'contributes',
+    ...(granted ? ['grants'] : []), ...(hasConnector ? ['connector'] : [])], 'manifest')
   const grants = granted ? matchPluginGrants(manifest.grants) : undefined
-  if (granted && !grants) throw new Error('Unsupported plugin grants')
+  if ((granted && !grants) || hasConnector !== !!grants?.includes('connectors.read:provider-reads')) {
+    throw new Error('Unsupported plugin grants')
+  }
   const { version, orbitApi, view } = manifest
   if (typeof version !== 'string' || !STABLE_VERSION.test(version) || valid(version) !== version) {
     throw new Error('Expected a stable plugin version')
@@ -107,7 +122,8 @@ export function parseManifest(input: unknown, apiVersion: string): PluginManifes
   if (tab.id === action.id) throw new Error('Duplicate plugin contribution ID')
 
   return {
-    ...(grants && { grants, connector: parseConnector(manifest.connector) }),
+    ...(grants && { grants }),
+    ...(hasConnector && { connector: parseConnector(manifest.connector) }),
     id: requireId(manifest.id, 'manifest'),
     name: requireLabel(manifest.name, 'name'),
     version,

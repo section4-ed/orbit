@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { gt } from 'semver'
 import { type InstalledPlugin, type PluginPreview, type PluginTrustMode, type PluginTrustStatus, needsUpdateApproval, pluginKey, samePluginSource } from '../../shared/plugins/install'
 import { serialByKey } from '../serial'
-import { installationRevision, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
+import { installationRevision, carryPluginApproval, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
 import { readPluginArchive } from './archive'
 import { GitHubPlugins, type GitHubRelease } from './github'
 import { listInstallations, recoverInstallations, releaseInfo, rollbackRelease, verifyStored, withRelease } from './lifecycle'
-import { approvalStatus, connectorPermissionsChanged, forgetApproval, restoreApproval, sealApproval, verifySignedApproval } from './repositoryTrust'
+import { approvalStatus, pluginPermissionsChanged, forgetApproval, restoreApproval, sealApproval, verifySignedApproval } from './repositoryTrust'
 
 const repositoryTrust = { approvalStatus, forgetApproval, restoreApproval, sealApproval, verifySignedApproval }
 type InstallationSnapshot = { row: PluginInstallation | undefined; revision: number }
@@ -51,7 +51,7 @@ export class PluginInstaller {
     this.checkCurrent(current)
     this.verifySnapshot(id, prior)
     if (!seal) return
-    const upgraded = { ...row, approval: { kind: 'local' as const, seal } }
+    const upgraded = { ...row, approval: { ...row.approval, seal } }
     try {
       this.save(upgraded, row)
     } catch {
@@ -100,11 +100,11 @@ export class PluginInstaller {
   }
 
   private displayTrust(bundle: VerifiedBundle, prior?: PluginInstallation): PluginTrustStatus | undefined {
-    if (!bundle.manifest.grants && !prior?.active.manifest.grants) return undefined
+    if (!bundle.manifest.grants) return undefined
     if (!prior) return { status: 'required', changes: [] }
-    const candidate = withRelease(prior, bundle)
+    const candidate = carryPluginApproval(withRelease(prior, bundle), prior)
     if (!isDeepStrictEqual(prior.active.manifest.grants, bundle.manifest.grants) && candidate.approval?.kind === 'revoked') {
-      return { status: 'revoked', changes: [connectorPermissionsChanged] }
+      return { status: 'revoked', changes: [pluginPermissionsChanged] }
     }
     return this.trust.approvalStatus(this.store.db, candidate)
   }
@@ -179,7 +179,7 @@ export class PluginInstaller {
     try {
       await this.ready()
       const row = this.require(id)
-      if (!row.active.manifest.grants) throw new Error('This plugin does not request connector access')
+      if (!row.active.manifest.grants) throw new Error('This plugin does not request additional access')
       const prior = this.snapshot(id, row)
       await verifyStored(this.store, row.active)
       review.controller.signal.throwIfAborted()
@@ -210,14 +210,14 @@ export class PluginInstaller {
         && needsUpdateApproval(preview.display.trust)
       const approves = requiresApproval || approvesUpdate
       if (approves ? mode !== 'local' && mode !== 'signed' : mode !== undefined) {
-        throw new Error(approves ? 'Choose a connector approval method' : 'Unexpected connector approval method')
+        throw new Error(approves ? 'Choose a plugin approval method' : 'Unexpected plugin approval method')
       }
       const verifyReview = () => {
         signal.throwIfAborted()
         if (!current() || !review.current() || preview.expires <= Date.now()) throw new Error('The plugin review expired')
         this.verifySnapshot(id, prior)
         if (action === 'update' && !isDeepStrictEqual(preview.display.trust, this.displayTrust(bundle, prior.row))) {
-          throw new Error('Connector approval changed. Review the release again')
+          throw new Error('Plugin approval changed. Review the release again')
         }
       }
       verifyReview()
@@ -265,9 +265,9 @@ export class PluginInstaller {
   }
 
   private save(next: PluginInstallation, prior?: PluginInstallation): void {
-    this.store.save(next)
+    const { approval } = this.store.save(next)
     if (prior?.approval?.kind === 'local' &&
-        (next.approval?.kind !== 'local' || next.approval.seal !== prior.approval.seal)) {
+        (approval?.kind !== 'local' || approval.seal !== prior.approval.seal)) {
       this.trust.forgetApproval(this.store.db, prior)
     }
   }
@@ -277,7 +277,7 @@ export class PluginInstaller {
     await this.ready()
     const row = this.require(id)
     this.checkCurrent(current)
-    if (!row.active.manifest.grants && !row.approval) throw new Error('This plugin does not request connector access')
+    if (!row.active.manifest.grants && !row.approval) throw new Error('This plugin does not request additional access')
     this.save({ ...row, approval: { kind: 'revoked' } }, row)
     return this.afterChange(row.active.source, false)
   }
@@ -317,7 +317,10 @@ export class PluginInstaller {
       this.checkCurrent(current)
       this.verifySnapshot(id, prior)
       // One rollback target. An incompatible or dormant candidate does not become a working fallback.
-      this.save(rollbackRelease(row, row.previous), row)
+      const next = rollbackRelease(row, row.previous)
+      this.save(next, row)
+      // After commit the decision belongs to the installation, independent of the requesting window.
+      if (row.approval?.kind === 'required') await this.restore(next, () => true)
       return this.afterChange(row.active.source)
     })
   }
@@ -353,7 +356,7 @@ export class PluginInstaller {
     this.verifySnapshot(id, prior)
     if (view.projects) {
       const { status } = this.trust.approvalStatus(this.store.db, row)
-      if (status !== 'local' && status !== 'signed') throw new Error('Review connector access in Plugins before opening this plugin')
+      if (status !== 'local' && status !== 'signed') throw new Error('Review plugin access in Plugins before opening this plugin')
     }
     return view
   }

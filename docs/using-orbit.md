@@ -159,6 +159,10 @@ available version. To add a plugin directly, choose **Add from GitHub** and past
 `orbit-plugin.zip` asset. Choose **Review release** for public downloads or **Review with GitHub CLI** for a
 private release you can access. Check the publisher, repository, plugin ID, version, tab and Home action.
 
+Review a plugin’s requested permissions together. Switching between approved features requires no extra prompt.
+A plugin can read cards offline or use a connector without seeing your sessions. New access needs a fresh review.
+Read-only plugins open in their tab.
+
 On Home, open a session’s **⋮** menu to use a plugin action such as **Link to Linear**. For a grouped
 session or side session, expand the group or parent and use the menu on that session’s row. Linked issues
 and project labels stay visible on the card.

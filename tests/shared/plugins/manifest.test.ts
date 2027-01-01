@@ -22,6 +22,19 @@ describe('plugin manifests', () => {
     expect(parse({ ...sample, connector, grants })).toMatchObject({ grants, connector })
   })
 
+  it('accepts only the canonical subsets and their matching profiles', () => {
+    const [cards, actions, reads] = PROJECT_GRANTS
+    for (const grants of [[cards], [cards, actions], [reads], [cards, reads], [...PROJECT_GRANTS]]) {
+      const declaration = { ...sample, grants, ...(grants.includes(reads) && { connector }) }
+      expect(parse(declaration)).toEqual(declaration)
+      const mismatch = grants.includes(reads) ? { ...sample, grants } : { ...sample, grants, connector }
+      expect(() => parse(mismatch)).toThrow('Unsupported plugin grants')
+    }
+    for (const grants of [[], [actions], [actions, reads], [cards, cards], [reads, cards]]) {
+      expect(() => parse({ ...sample, grants, ...(grants.includes(reads) && { connector }) })).toThrow('Unsupported plugin grants')
+    }
+  })
+
   it.each([
     ['incomplete', PROJECT_GRANTS.slice(0, 2)],
     ['reordered', [...PROJECT_GRANTS].reverse()],

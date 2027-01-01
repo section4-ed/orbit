@@ -5,9 +5,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, isRecord } from '../../shared/guards'
 import { keychainUnavailable, pluginKey, type PluginTrustStatus } from '../../shared/plugins/install'
-import { matchPluginGrants } from '../../shared/plugins/manifest'
 import { orbitHome } from '../paths'
-import { pluginApprovalRevision, type PluginInstallation, type VerifiedBundle } from '../store/plugins'
+import { pluginApprovalRevision, pluginApprovalScope, pluginGrantScope, type PluginGrantScope, type PluginInstallation, type VerifiedBundle } from '../store/plugins'
 import { legacyPolicies, localPolicy } from './localPolicy'
 import { profilePayload } from './profilePayload'
 import { verifyProfileTrust } from './profileTrust'
@@ -32,10 +31,9 @@ type SealedApproval = {
   profile: string
 }
 type Restored = { record?: SealedApproval; keychainUnavailable?: boolean }
-export const connectorPermissionsChanged = 'Connector permissions changed.'
+export const pluginPermissionsChanged = 'Plugin permissions changed.'
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
-const supportedGrants = (bundle: VerifiedBundle) => bundle.manifest.connector && matchPluginGrants(bundle.manifest.grants)
 const denied = () => new Error('denied')
 
 function readInstallation(db: DatabaseSync, id: string): PluginInstallation | undefined {
@@ -56,11 +54,12 @@ function decode(text: string): SealedApproval {
 
 export function createRepositoryTrust({ profileIdentity, policyPayload, verifySigned, storage }: TrustDependencies) {
   const approvals = new WeakMap<DatabaseSync, Map<string, Restored>>()
-  // Object key order is immaterial to the local decision, just as it is to
-  // withRelease. Independently signed and legacy payloads keep their exact bytes.
-  const policy = (bundle: VerifiedBundle) => sha256(policyPayload === localPolicy
-    ? canonicalJson([policyPayload, pluginKey(bundle.source), bundle.manifest.grants, bundle.manifest.connector])
-    : payload(policyPayload, bundle))
+  // Local decisions ignore object key order. Independently signed and legacy
+  // decisions keep the exact original payload bytes.
+  const currentLocalPolicy = policyPayload === localPolicy
+  const policy = (source: string, scope: PluginGrantScope) => sha256(currentLocalPolicy
+    ? canonicalJson(policyInput(policyPayload, source, scope))
+    : JSON.stringify(policyInput(policyPayload, source, scope)))
   const fingerprint = () => {
     const { uid, path, fileId, birthTime } = profileIdentity()
     return sha256(JSON.stringify([uid, path, fileId, birthTime]))
@@ -69,9 +68,10 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
 
   /** Seal only. A failed or canceled installation must never populate the runtime cache. */
   async function sealApproval(bundle: VerifiedBundle): Promise<string> {
-    const grants = supportedGrants(bundle)
-    if (!grants) throw new Error('Unsupported plugin grants')
-    const record: SealedApproval = { version: 1, source: pluginKey(bundle.source), grants, policy: policy(bundle), profile: fingerprint() }
+    const scope = pluginGrantScope(bundle.manifest)
+    if (!scope) throw new Error('Unsupported plugin grants')
+    const source = pluginKey(bundle.source)
+    const record: SealedApproval = { version: 1, source, grants: scope.grants, policy: policy(source, scope), profile: fingerprint() }
     if (!await available()) throw new Error(keychainUnavailable)
     try {
       const encrypted = await storage.encrypt(JSON.stringify(record))
@@ -107,16 +107,20 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
         const record = decode(await storage.decrypt(bytes))
         if (cache.get(seal) !== restored || !matches()) return
         restored.record = record
-        if (policyPayload !== localPolicy) return
-        const currentPolicy = policy(row.active)
+        if (!currentLocalPolicy) return
+        const scope = pluginApprovalScope(row)
+        if (!scope) return
+        const currentPolicy = policy(source, scope)
         if (record.policy === currentPolicy) return
 
         // Earlier updaters could retain a decision across a key reorder. Use
         // the original key order only for an identical source and access scope.
-        const matchesLegacy = (bundle: VerifiedBundle) =>
-          legacyPolicies.some(previous => record.policy === sha256(payload(previous, bundle)))
-        if (!matchesLegacy(row.active) && !(row.previous &&
-            policy(row.previous) === currentPolicy && matchesLegacy(row.previous))) return
+        const matchesLegacy = (candidate: PluginGrantScope) =>
+          legacyPolicies.some(previous => record.policy === sha256(JSON.stringify(policyInput(previous, source, candidate))))
+        const previousScope = row.approval.legacy ??
+          (row.previous && pluginKey(row.previous.source) === source && pluginGrantScope(row.previous.manifest))
+        if (!matchesLegacy(scope) && !(previousScope &&
+            policy(source, previousScope) === currentPolicy && matchesLegacy(previousScope))) return
 
         // Upgrade only the policy encoding of a verified decision. Preserve the
         // original profile binding. A failed rewrap can retry on the next start.
@@ -142,10 +146,12 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
     const proof = approvals.get(db)?.get(seal)
     if (!proof?.record) return [proof?.keychainUnavailable ? keychainUnavailable : 'Local approval could not be verified.']
     const { source, grants, profile } = proof.record
+    const activeSource = pluginKey(row.active.source)
+    const scope = pluginApprovalScope(row)
     const changes: string[] = []
-    if (source !== pluginKey(row.active.source)) changes.push('Plugin source changed.')
-    if (!supportedGrants(row.active) || !isDeepStrictEqual(grants, row.active.manifest.grants)) changes.push(connectorPermissionsChanged)
-    else if (proof.record.policy !== policy(row.active)) changes.push('Orbit connector policy changed.')
+    if (source !== activeSource) changes.push('Plugin source changed.')
+    if (!scope || !isDeepStrictEqual(grants, scope.grants)) changes.push(pluginPermissionsChanged)
+    else if (proof.record.policy !== policy(activeSource, scope)) changes.push('Orbit connector policy changed.')
     if (profile !== fingerprint()) changes.push('Orbit profile changed.')
     return changes
   }
@@ -155,7 +161,7 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
     const { active, approval } = row
     if (approval?.kind === 'revoked') return { status: 'revoked', changes: [] }
     if (approval?.kind === 'required' && approval.reason === 'grants-changed') {
-      return { status: 'required', changes: [connectorPermissionsChanged] }
+      return { status: 'required', changes: [pluginPermissionsChanged] }
     }
     try {
       if (approval?.kind === 'local') {
@@ -163,8 +169,9 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
         return { status: changes.length ? 'required' : 'local', changes }
       }
       if (approval?.kind === 'signed') {
-        if (!supportedGrants(active)) return { status: 'required', changes: [] }
-        verifySigned(active)
+        const scope = pluginApprovalScope(row)
+        if (!scope) return { status: 'required', changes: [] }
+        verifySigned(approval.narrowed ? { ...active, manifest: { ...active.manifest, ...scope } } : active)
         return { status: 'signed', changes: [] }
       }
     } catch { /* Approval could not be checked. */ }
@@ -174,7 +181,7 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
   function requireApproval(db: DatabaseSync, source: string): string {
     try {
       const row = readInstallation(db, source)
-      if (row?.enabled === true && row.active.digest && pluginKey(row.active.source) === source && supportedGrants(row.active)) {
+      if (row?.enabled === true && row.active.digest && pluginKey(row.active.source) === source) {
         const { status } = approvalStatus(db, row)
         if (status === 'local' || status === 'signed') {
           return pluginApprovalRevision(db, row.active)
@@ -201,12 +208,15 @@ async function keychain() {
   return safeStorage
 }
 
-function payload(policy: string, bundle: VerifiedBundle) {
-  return JSON.stringify([policy, pluginKey(bundle.source), bundle.manifest.grants, bundle.manifest.connector])
+function policyInput(policy: string, source: string, scope: PluginGrantScope) {
+  return [policy, source, scope.grants, scope.connector]
 }
 
-export const verifySignedApproval = (bundle: VerifiedBundle) =>
-  verifyProfileTrust(join(orbitHome(), 'connector-trust'), payload(profilePayload, bundle))
+export function verifySignedApproval(bundle: VerifiedBundle): void {
+  const scope = pluginGrantScope(bundle.manifest)
+  if (!scope) throw denied()
+  verifyProfileTrust(join(orbitHome(), 'connector-trust'), JSON.stringify(policyInput(profilePayload, pluginKey(bundle.source), scope)))
+}
 
 export const { approvalStatus, forgetApproval, requireApproval, restoreApproval, sealApproval } = createRepositoryTrust({
   profileIdentity,

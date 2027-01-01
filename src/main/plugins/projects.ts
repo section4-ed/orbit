@@ -10,11 +10,11 @@ import type { OutsideRow } from '../../shared/types'
 import type { Identity } from './cards'
 import { cardProjection } from './cardProjection'
 import { cardPatch, cardUpdates, reconciledOrder, type CardRowIds } from './cardUpdates'
-import { ContextReadError, type Connector, type createConnector } from './connector'
+import { ContextReadError, type createConnector } from './connector'
 import { referenceEvidence, type HomePublisher, type ReferenceAdapter } from './homeReferences'
 import { draftBuilder } from './drafts'
 import type { WebContents } from 'electron'
-import type { ConnectorProfile } from '../../shared/plugins/connector'
+import { matchPluginGrants, type PluginManifest } from '../../shared/plugins/manifest'
 import { projectRecords } from './records'
 import { discover, savedConnectionRevision, type Binding, type ProviderAccess } from './connections'
 import { requireApproval } from './repositoryTrust'
@@ -38,13 +38,19 @@ export type ProjectNavigation = Map<string, Scope & { approvalRevision: string; 
 
 export function projectActivation(host: ProjectHost, source: string, action: SessionRef | null,
   notify: (notice: ProjectNotice) => void, navigation: ProjectNavigation, home: HomePublisher,
-  profile: ConnectorProfile, owner: WebContents, current: () => boolean, providers: ProviderAccess, viewCache: ViewCache, waitForCards?: (signal: AbortSignal) => Promise<void> | undefined) {
+  access: { grants?: PluginManifest['grants']; connector?: PluginManifest['connector'] }, owner: WebContents, current: () => boolean, providers: ProviderAccess, viewCache: ViewCache, waitForCards?: (signal: AbortSignal) => Promise<void> | undefined) {
+  const grants = matchPluginGrants(access.grants)
+  const profile = access.connector
+  if (!grants || grants.includes('connectors.read:provider-reads') !== !!profile) throw new Error('denied')
+  const cardsAllowed = grants.includes('sessions.cardData')
+  const interactive = grants.includes('sessions.interactive')
+  if (action && !interactive) throw new Error('denied')
+
   const { db } = host
   const approvalRevision = requireApproval(db, source)
   const controller = new AbortController()
   const { signal } = controller
   let binding: Binding | undefined
-  let connector: Connector
   let readSequence = 0
   let publicationSequence = 0
   let contextSequence = 0
@@ -75,6 +81,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
   // Scope discovery to the visible guest. Reference checks and draft replay
   // keep their original host and saved route, independent of the tab's layout.
   function discoverInView(changing: boolean) {
+    if (!profile) throw new Error('denied')
     if (!waitForCards) return discover(host, providers, source, profile, signal, check, changing)
     const prior = savedConnectionRevision(db, source)
     const visible = async () => {
@@ -112,7 +119,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
           wait = waitForCards?.(signal)
         }
         validate()
-        await connector.verify()
+        await binding?.connector.verify()
         validate()
         lastCheck = Date.now()
         wait = waitForCards?.(signal)
@@ -121,7 +128,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
   }
   function begin(identity: Identity) {
     const records = projectRecords(db, source, identity)
-    const drafts = draftBuilder(owner, current, host, profile, source, approvalRevision, identity)
+    const drafts = profile && interactive ? draftBuilder(owner, current, host, profile, source, approvalRevision, identity) : undefined
     const projection = cardProjection(source, identity)
     const actionProjection = cardProjection(source, identity)
     // A receipt is written in the same transaction as its run. Reuse it only while
@@ -238,7 +245,24 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
   }
 
   async function invoke(method: string, input: unknown) {
-    if (method === 'changeConnection' && binding && state && !action && !connecting) {
+    // Check the verified manifest before any work, even for direct bridge calls.
+    switch (method) {
+      case 'connect': break
+      case 'changeConnection': case 'read':
+        if (!profile) throw new Error('denied')
+        break
+      case 'snapshot': case 'waitCards': case 'cardChanges':
+        if (!cardsAllowed) throw new Error('denied')
+        break
+      case 'open': case 'close': case 'labels': case 'save':
+        if (!interactive) throw new Error('denied')
+        break
+      case 'beginContext': case 'contextRead': case 'compose': case 'external': case 'cache':
+        if (!interactive || !profile) throw new Error('denied')
+        break
+      default: throw new Error('denied')
+    }
+    if (method === 'changeConnection' && binding && !action && !connecting) {
       connecting = true
       try {
         const next = await discoverInView(true)
@@ -262,38 +286,52 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
           await wait
           check()
         }
-        if (!binding) {
+        if (!profile) {
+          // A local view has no provider account. Real account IDs are UUIDs.
+          identity = { workspaceId: 'local', userId: 'local', workspaceSlug: null }
+        } else if (!binding) {
           connectionRevision = savedConnectionRevision(db, source)
           const selected = await discoverInView(false)
           if (!selected) throw new Error('cancelled')
           binding = selected
-          connector = selected.connector
           identity = selected.identity
-        } else identity = await connector.connect()
+        } else identity = await binding.connector.connect()
         const pending = prepareCards()
         if (pending) await pending
       } finally { connecting = false }
       check()
-      connectionRevision = savedConnectionRevision(db, source)
-      if (connectionRevision === undefined) throw new Error('denied')
-      cacheScope = { ...identity, provider: binding.provider, approvalRevision, connectionRevision }
-      const cached = viewCache.connect(source, cacheScope, !action)
+      lastCheck = Date.now()
+      const capabilities = binding && !action ? ['connections.change'] : []
+      // A connector-only guest never attaches a row listener or opens a link book,
+      // including any data saved by an earlier release with wider permissions.
+      if (!cardsAllowed) return { identity, provider: binding?.provider, capabilities }
+      if (binding && interactive) {
+        connectionRevision = savedConnectionRevision(db, source)
+        if (connectionRevision === undefined) throw new Error('denied')
+        cacheScope = { ...identity, provider: binding.provider, approvalRevision, connectionRevision }
+      }
+      const cached = cacheScope && viewCache.connect(source, cacheScope, !action)
       if (host.onChange) {
         updates ??= cardUpdates(host.onChange, signal)
         updates.consumed()
       }
       const { sessions, activation } = begin(identity)
       state = activation
+      if (updates) capabilities.push(privateEvents['plugin.cards.changed'].consumer)
+      if (binding && interactive && home.adapter) capabilities.push('home.sessionReferences')
+      if (cacheScope && !action) capabilities.push('view.cache')
+      const result = { identity, sessions, capabilities, ...(binding && { provider: binding.provider }) }
+      if (!interactive) return result
       home.connect({ source, approvalRevision }, { workspaceId: identity.workspaceId, userId: identity.userId }, !!action)
-      lastCheck = Date.now()
       const prior = navigation.get(source)
       const returnKey = prior?.approvalRevision === approvalRevision &&
         prior.workspaceId === identity.workspaceId && prior.userId === identity.userId ? prior.key : undefined
       navigation.delete(source)
-      return { identity, sessions, sessionRef: state.sessionRef, returnKey,
-        ...state.records.current(), provider: binding.provider,
-        ...(cached && { viewCache: cached }),
-        capabilities: [...(updates ? [privateEvents['plugin.cards.changed'].consumer] : []), ...(home.adapter ? ['home.sessionReferences'] : []), ...(!action ? ['connections.change', 'view.cache'] : [])] }
+      return { ...result, sessionRef: state.sessionRef, returnKey,
+        ...state.records.current(), ...(cached && { viewCache: cached }) }
+    }
+    if (method === 'read' && !cardsAllowed && binding) {
+      return binding.connector.read(input)
     }
     if (method === 'cache') {
       if (action || !state || !cacheScope || connecting) return false
@@ -303,13 +341,14 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
     const activation = state
     const { records, drafts, evidence, identity, sessionRef } = activation
     const scope = { workspaceId:identity.workspaceId, userId:identity.userId }
-    if (method === 'beginContext') {
+    if (method === 'beginContext' && drafts && binding) {
       contextSequence++
-      return drafts.begin(connector.contextReader())
+      return drafts.begin(binding.connector.contextReader())
     }
     if (method === 'read' || method === 'contextRead') {
+      if (!binding || (method === 'contextRead' && !drafts)) throw new Error('denied')
       const sequence = ++readSequence
-      const answer = await (method === 'contextRead' ? drafts.read(input) : connector.read(input))
+      const answer = await (method === 'contextRead' && drafts ? drafts.read(input) : binding.connector.read(input))
       check()
       if (activation !== state) throw new Error('missing')
       evidence.remember(home.adapter?.fromRead?.(answer, identity) ?? [], sequence)
@@ -362,7 +401,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
     if (method === 'open' || method === 'save' || method === 'labels') {
       await prepareCards(activation, true)
     } else {
-      await connector.verify()
+      await binding?.connector.verify()
       lastCheck = Date.now()
     }
     check()
@@ -407,7 +446,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
         return notify({ source,approvalRevision,kind:'open',session:selected.session,retained:family.members.map(m => targets.get(m.ref)!.cardKey) })
       }
       case 'compose':
-        if (context !== contextSequence) throw new Error('missing')
+        if (!drafts || context !== contextSequence) throw new Error('missing')
         return notify({source,approvalRevision,kind:'compose',...drafts.finish(input)})
       case 'external': {
         const url = input.url

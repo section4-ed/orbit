@@ -104,6 +104,23 @@ describe('locally sealed repository approval', () => {
       expect(() => afterChange.requireApproval(db, source)).toThrow(/^denied$/)
     })
 
+  it('upgrades a legacy seal on a narrowed release without recovering wider access', async () => {
+    trust = createTrust(legacyPolicies[0])
+    const { db, store, approved } = await approve()
+    const active = { ...bundle, digest: 'b'.repeat(64), manifest: parseManifest({
+      ...sample, id: 'connector', grants: ['sessions.cardData'],
+    }, '0.0.2') }
+    const narrowed = store.save({ ...approved, active, approval: { kind: 'required', reason: 'grants-changed' } })
+    expect(narrowed.approval).toMatchObject({ kind: 'local', narrowed: { grants: ['sessions.cardData'] } })
+
+    const restarted = createTrust(localPolicy)
+    const seal = await restarted.restoreApproval(db, narrowed)
+    expect(seal).toBeTruthy()
+    expect(restarted.requireApproval(db, source)).toBe(active.digest + ':2')
+    store.save({ ...narrowed, active: bundle })
+    expect(() => restarted.requireApproval(db, source)).toThrow('denied')
+  })
+
   it('only publishes after a committed save, restores on restart and authorizes verified updates without decrypting on runtime checks', async () => {
     const seal = await trust.sealApproval(bundle)
     expect(seal).toBe(Buffer.from(seal, 'base64').toString('base64'))
@@ -167,7 +184,7 @@ describe('locally sealed repository approval', () => {
     const newGrants = { ...approved, active: { ...bundle, manifest: { ...bundle.manifest, grants: undefined } } }
     store.save(newGrants)
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
-    expect(trust.approvalStatus(db, newGrants)).toMatchObject({ status: 'required', changes: ['Connector permissions changed.'] })
+    expect(trust.approvalStatus(db, newGrants)).toMatchObject({ status: 'required', changes: ['Plugin permissions changed.'] })
     expect(verifySigned).not.toHaveBeenCalled()
   })
 
@@ -179,7 +196,7 @@ describe('locally sealed repository approval', () => {
     const codexOnly = { ...approved, active: { ...bundle, manifest: { ...bundle.manifest, grants } } }
     db.prepare('UPDATE plugin_installations SET state=? WHERE plugin_id=?').run(JSON.stringify(codexOnly), source)
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
-    expect(trust.approvalStatus(db, store.get(source)!)).toEqual({ status: 'required', changes: ['Connector permissions changed.'] })
+    expect(trust.approvalStatus(db, store.get(source)!)).toEqual({ status: 'required', changes: ['Plugin permissions changed.'] })
   })
 
   it('checks enabled state, the stored source and exact seal on each access', async () => {
@@ -289,6 +306,51 @@ it('checks real signatures independently for sibling sources and changed policie
       ...active.manifest, connector: { ...connector, origin: 'https://changed.example.org' },
     } } })
     expect(() => requireApproval(db, second.key)).toThrow('denied')
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('keeps signed narrowing tied to the original exact proof and never re-expands from it', () => {
+  const home = mkdtempSync(join(tmpdir(), 'orbit-signed-reduction-'))
+  vi.stubEnv('ORBIT_HOME', home)
+  try {
+    const directory = join(home, 'connector-trust')
+    mkdirSync(directory, { mode: 0o700 })
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    writeFileSync(join(directory, 'reviewer.pem'), publicKey.export({ type: 'spki', format: 'pem' }))
+    const { db, store } = database({ ...row, approval: { kind: 'signed' } })
+    const signature = (active: VerifiedBundle) => {
+      const payload = JSON.stringify([profilePayload, source, active.manifest.grants, active.manifest.connector])
+      const file = join(directory, createHash('sha256').update(payload).digest('hex') + '.sig')
+      writeFileSync(file, sign(null, Buffer.from(payload), privateKey))
+      return file
+    }
+    const active = { ...bundle, digest: 'b'.repeat(64), manifest: parseManifest({
+      ...sample, id: 'connector', grants: ['sessions.cardData'],
+    }, '0.0.2') }
+    const signed = signature(bundle)
+    const transition = { kind: 'required', reason: 'grants-changed' } as const
+    const narrowed = store.save({ ...row, active, approval: transition })
+    expect(requireApproval(db, source)).toBe(active.digest + ':2')
+
+    const narrowerSignature = signature(active)
+    unlinkSync(signed)
+    // An independent proof cannot replace the saved decision without review.
+    expect(() => requireApproval(db, source)).toThrow('denied')
+    unlinkSync(narrowerSignature)
+    signature(bundle)
+    expect(requireApproval(db, source)).toBe(active.digest + ':2')
+    store.save({ ...narrowed, active: bundle })
+    expect(() => requireApproval(db, source)).toThrow('denied')
+    store.save(narrowed)
+    expect(store.save({ ...row, approval: transition }).approval).toEqual(transition)
+    expect(() => requireApproval(db, source)).toThrow('denied')
+
+    signature(active)
+    store.save({ ...row, active, approval: { kind: 'signed' } })
+    expect(requireApproval(db, source)).toBeTruthy()
   } finally {
     vi.unstubAllEnvs()
     rmSync(home, { recursive: true, force: true })

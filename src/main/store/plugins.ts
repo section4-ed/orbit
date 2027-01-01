@@ -5,17 +5,22 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { pluginKey, type PluginReleaseInfo } from '../../shared/plugins/install'
-import type { PluginSource } from '../../shared/plugins/manifest'
+import { isDeepStrictEqual } from 'node:util'
+import { pluginKey, samePluginSource, type PluginReleaseInfo } from '../../shared/plugins/install'
+import { matchPluginGrants, type PluginManifest, type PluginSource } from '../../shared/plugins/manifest'
 import { markRefsCurrent } from './pluginReferences'
 import { digestOf, MAX_ARCHIVE_BYTES } from '../plugins/github'
 
 export type VerifiedBundle = PluginReleaseInfo & { tag: string; digest: string }
+export type PluginGrantScope = Pick<PluginManifest, 'connector'> & { grants: NonNullable<PluginManifest['grants']> }
+type NarrowedApproval = { narrowed?: { grants: PluginGrantScope['grants']; proof: PluginGrantScope } }
+type GrantedApproval =
+  | ({ kind: 'local'; seal: string; legacy?: PluginGrantScope } & NarrowedApproval)
+  | ({ kind: 'signed' } & NarrowedApproval)
 export type PluginApproval =
-  | { kind: 'local'; seal: string }
-  | { kind: 'signed' }
+  | GrantedApproval
   | { kind: 'revoked' }
-  | { kind: 'required'; reason: 'grants-changed' }
+  | { kind: 'required'; reason: 'grants-changed'; rollback?: { digest: string; approval: GrantedApproval } }
 export type PluginInstallation = {
   active: VerifiedBundle
   previous: VerifiedBundle | null
@@ -23,6 +28,52 @@ export type PluginInstallation = {
   enabled: boolean
   /** Disabled updates stay dormant until enabled and retain the last working rollback. */
   working: boolean
+}
+
+export function pluginGrantScope(manifest: Pick<PluginManifest, 'grants' | 'connector'>): PluginGrantScope | undefined {
+  const grants = matchPluginGrants(manifest.grants)
+  if (!grants || !isDeepStrictEqual(grants, manifest.grants)) return
+  const { connector } = manifest
+  if (grants.includes('connectors.read:provider-reads') ? !connector : connector !== undefined) return
+  return { grants, connector }
+}
+
+function isReduction(before: PluginGrantScope, after: PluginGrantScope): boolean {
+  return after.grants.length < before.grants.length && after.grants.every(grant => before.grants.includes(grant)) &&
+    (!after.connector || isDeepStrictEqual(before.connector, after.connector))
+}
+
+/** A carried decision still verifies the original seal or signature, with the new grants as its limit. */
+export function pluginApprovalScope(row: PluginInstallation): PluginGrantScope | undefined {
+  const current = pluginGrantScope(row.active.manifest)
+  const { approval } = row
+  if (!current || (approval?.kind !== 'local' && approval?.kind !== 'signed')) return
+  if (!Object.hasOwn(approval, 'narrowed')) return current
+  const narrowed = approval.narrowed
+  if (!narrowed?.proof || !isDeepStrictEqual(narrowed.grants, current.grants)) return
+  const proof = pluginGrantScope(narrowed.proof)
+  if (proof && isReduction(proof, current)) return proof
+}
+
+export function carryPluginApproval(next: PluginInstallation, prior?: PluginInstallation): PluginInstallation {
+  const approval = prior?.approval
+  if (next.approval?.kind !== 'required' || !prior || (approval?.kind !== 'local' && approval?.kind !== 'signed') ||
+      !samePluginSource(prior.active.source, next.active.source)) return next
+  const before = pluginGrantScope(prior.active.manifest)
+  const after = pluginGrantScope(next.active.manifest)
+  const proof = pluginApprovalScope(prior)
+  if (!before || !after || !proof) return next
+  // A legacy seal may depend on the original key order, even when Keychain is locked during this update.
+  const previous = prior.previous && samePluginSource(prior.active.source, prior.previous.source)
+    ? pluginGrantScope(prior.previous.manifest) : undefined
+  const saved = approval.kind === 'local' && !approval.legacy && isDeepStrictEqual(previous, proof) &&
+    JSON.stringify(previous) !== JSON.stringify(proof) ? { ...approval, legacy: previous } : approval
+  if (isReduction(before, after)) {
+    return { ...next, approval: { ...saved, narrowed: { grants: after.grants, proof } } }
+  }
+  // A skipped expansion cannot use this decision. Only its exact rollback target can.
+  if (next.previous?.digest !== prior.active.digest) return next
+  return { ...next, approval: { ...next.approval, rollback: { digest: prior.active.digest, approval: saved } } }
 }
 
 const DIGEST = /^[a-f0-9]{64}$/
@@ -157,22 +208,26 @@ export class PluginStore {
     }
   }
 
-  save(installation: PluginInstallation): void {
+  save(installation: PluginInstallation): PluginInstallation {
     const { source, manifest } = installation.active
+    const key = pluginKey(source)
     this.transaction(() => {
+      // Startup recovery and explicit release changes use the same persisted approval transition.
+      if (installation.approval?.kind === 'required') installation = carryPluginApproval(installation, this.get(key))
       this.db.prepare('INSERT INTO plugin_installations(plugin_id, state) VALUES (?, ?) ON CONFLICT(plugin_id) DO UPDATE SET state=excluded.state').run(
-        pluginKey(source), JSON.stringify(installation),
+        key, JSON.stringify(installation),
       )
-      if (!manifest.grants) return
+      if (!pluginApprovalScope(installation) || !manifest.grants?.includes('sessions.interactive')) return
       for (const table of ['records', 'launches']) {
         this.db.prepare('UPDATE plugin_retained_' + table + ' SET plugin_id=source WHERE source=? AND plugin_id<>source')
-          .run(pluginKey(source))
-        this.db.prepare(`INSERT INTO plugin_${table} SELECT * FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
-        this.db.prepare(`DELETE FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
+          .run(key)
+        this.db.prepare(`INSERT INTO plugin_${table} SELECT * FROM plugin_retained_${table} WHERE source=?`).run(key)
+        this.db.prepare(`DELETE FROM plugin_retained_${table} WHERE source=?`).run(key)
       }
-      markRefsCurrent(this.db, pluginKey(source))
+      markRefsCurrent(this.db, key)
     })
-    invalidate(this.db, pluginKey(source))
+    invalidate(this.db, key)
+    return installation
   }
 
   remove(id: string, retain = false): void {

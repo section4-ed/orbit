@@ -60,13 +60,25 @@ Register a callback with `window.orbitPlugin.views.onOpen`. A tab receives `{ ki
 
 ## Optional access to session cards and connector reads
 
-Omit both `grants` and `connector` for a basic view. The experimental API also supports a single opt-in permission set. List all three grants in order.
+Omit both `grants` and `connector` for a basic view. For more access, list just the requested grants in the order below, without duplicates. Include a connector profile exactly when requesting connector reads. Interactive actions require card access. Older hosts that only support the full set reject partial manifests. Keep existing full-set declarations unchanged.
 
 | Grant | Access |
 | --- | --- |
 | `sessions.cardData` | Projected session families, including titles, activity, commands, folders, costs and displayed ticket information |
 | `sessions.interactive` | Save account-scoped links and preferences, publish labels, open sessions and propose context for a new session |
 | `connectors.read:provider-reads` | Approved reads through Codex or a managed Claude.ai connector with a verified workspace and user |
+
+Orbit reviews these permissions together and remembers one decision for the plugin. Moving between approved features does not prompt again. A reduction limits the saved approval. Expanding access again, including on rollback, needs a new review. If you update without trusting new permissions, the plugin stays blocked. You can roll back to the last approved release and use its saved decision. Source and connector profile checks still apply.
+
+| Requested access | Available methods after `connect` |
+| --- | --- |
+| Card data | `snapshot`, `waitCards`, `cardChanges` |
+| Card data and interactive actions | Also `save`, `open`, plain `labels` and `close` for a Home action |
+| Connector reads | `read` and `changeConnection` from a tab |
+| Cards and connector reads | Both read interfaces, without actions |
+| All three | Also `external`, reference labels, `beginContext`, `contextRead`, `compose` and tab `cache` |
+
+A local organizer can use `"grants": ["sessions.cardData"]` without a connector. Its connection includes a local identity and sessions. A connector-only reader uses `"grants": ["connectors.read:provider-reads"]` and a reviewed profile. It gets only identity, selected provider and capabilities. Orbit opens read-only plugins from their tab. Home actions are available to interactive plugins and basic zero-grant shortcuts. The host checks each method independently of the guest interface.
 
 Review the [profile schema](../src/shared/plugins/connector.ts) and [synthetic profile](../tests/main/plugins/sampleConnector.ts). The manifest specifies the connector name, HTTPS origin, resource path, workspace and self probes, item lookup and read operations. Orbit prefixes operation names with the connector name. Every tool must advertise read-only, non-destructive access on the same connection.
 
@@ -76,7 +88,7 @@ For a Claude Code connection, add a `claude` identity definition with the exact 
 
 For the reviewed Linear profile, Orbit can use the same declared reads on Codex when the entire legacy tool set is absent. It checks the complete profile, the read-only catalog and one connection before choosing a mapping. Partial catalogs and refusals never trigger a mapping switch. The plugin still needs normal approval, and the provider stays Codex.
 
-On first use Orbit checks the supported providers. It uses the only verified account automatically, preferring Codex when both report the same identity. Different accounts require a choice in Orbit. Later opens start with the saved provider. Changing accounts requires confirmation. A denial stops discovery. Show setup steps and retry for an unavailable connection, let the user retry after cancellation and discard stale data on denial.
+For connector access, Orbit checks the supported providers on first use. It uses the only verified account automatically, preferring Codex when both report the same identity. Different accounts require a choice in Orbit. Later opens start with the saved provider. Changing accounts requires confirmation. A denial stops discovery. Show setup steps and retry for an unavailable connection, let the user retry after cancellation and discard stale data on denial.
 
 API `0.0.2` replaces the previous connector grant. Update Orbit first, then update the plugin under **Settings → Plugins**, review access and enable it. Orbit keeps incompatible connector installations disabled so the user can update or remove them. Saved pins and links remain scoped to the workspace and user.
 
@@ -94,7 +106,7 @@ For signed approval, keep the pinned Ed25519 public key in `connector-trust/revi
 ## Working with an approved view
 
 Use `window.orbitPlugin.projects.call(method, input)`. The [portable declarations](../examples/orbit-projects-v0.0.2.d.ts)
-type requests and describe the minimum reply shapes. Replies are `unknown` until validated. Treat session
+describe full access. The [subset declarations](../examples/orbit-plugin-subsets-v0.0.2.d.ts) describe narrower views. Replies are `unknown` until validated. Treat session
 references as opaque and keep every cache scoped to the active source, workspace and user. Never log card data.
 For an end-to-end example, open the public `orbit-plugins` repository under the same GitHub owner as Orbit.
 In `plugins/linear/src/orbit/`, see `reader.ts` for bounded reads, `records.ts` for serialized saves,
@@ -102,7 +114,7 @@ In `plugins/linear/src/orbit/`, see `reader.ts` for bounded reads, `records.ts` 
 
 | Call | Request and result |
 | --- | --- |
-| `connect` | No input. Returns `provider` (`codex` or `claude`), identity, sessions, record revision, book, optional preferences and anchor, and capabilities. A tab with `view.cache` receives `viewCache`. A Home action supplies `sessionRef`. A return from a session can supply a one-use `returnKey`. |
+| `connect` | No input. Returns only the fields allowed above. With all three grants this includes `provider` (`codex` or `claude`), identity, sessions, record revision, book, optional preferences and anchor, and capabilities. A tab with `view.cache` receives `viewCache`. A Home action supplies `sessionRef`. A return from a session can supply a one-use `returnKey`. |
 | `changeConnection` | No input. Call from a user gesture in the tab when `connections.change` is advertised. Orbit owns the chooser. Results are `unchanged`, `unavailable` or `changed`. A change replaces the view. |
 | `cache` | With `view.cache`, pass `{ key, value }` to upsert a serialized string or delete the key with `null`. Returns `true` for an accepted write or delete and `false` for an invalid or oversized entry. |
 | `waitCards` | With `sessions.changes`, leave one call pending while visible. It resolves to `true` on a board change, a placement deadline or a periodic account check. An installation with records from multiple accounts wakes on a fixed schedule so activity times stay private. No session data is returned. |

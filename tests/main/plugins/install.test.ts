@@ -57,6 +57,10 @@ function connectorRelease(version: string, overrides: Record<string, unknown> = 
   return fixture.put(version, zipFiles(sampleFiles(version, { connector, grants: PROJECT_GRANTS, ...overrides })))
 }
 
+function cardRelease(version: string) {
+  return fixture.put(version, zipFiles(sampleFiles(version, { grants: ['sessions.cardData'] })))
+}
+
 function row() {
   return store.list()[0]!
 }
@@ -494,11 +498,144 @@ describe('connector repository trust in Settings', () => {
     await apply('1.0.0')
     signed = true
     const preview = await installer.inspect(owner, url('1.1.0'))
-    const expected = { status: 'required', changes: ['Connector permissions changed.'] }
+    const expected = { status: 'required', changes: ['Plugin permissions changed.'] }
     expect(preview.trust).toEqual(expected)
     expect((await installer.confirm(owner, preview.token, current))[0]?.trust).toEqual(expected)
     connectorRelease('1.2.0', { grants: ['connectors.write'] })
     await expect(installer.inspect(owner, url('1.2.0'))).rejects.toThrow('Unsupported plugin grants')
+  })
+
+  it('installs and opens approved card access without a connector and honors revocation', async () => {
+    cardRelease('1.0.0')
+    const preview = await installer.inspect(owner, url('1.0.0'))
+    expect(preview).toMatchObject({ trust: { status: 'required' }, manifest: { grants: ['sessions.cardData'] } })
+    expect(preview.manifest.connector).toBeUndefined()
+    await expect(installer.confirm(owner, preview.token, current)).rejects.toThrow('approval method')
+    await local()
+    restart()
+    expect(await installer.view(ID)).toMatchObject({ projects: true })
+    expect((await installer.view(ID)).connector).toBeUndefined()
+    expect(trust.requireApproval(db!, ID)).toBeTruthy()
+    await installer.revokeTrust(ID, current)
+    restart()
+    expect((await installer.list())[0]?.trust?.status).toBe('revoked')
+    await expect(installer.view(ID)).rejects.toThrow('Review plugin access')
+    expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
+  })
+
+  it.each(['update', 'rollback'] as const)('requires review after a %s re-expands a narrowed approval', async transition => {
+    trust = testTrust(localPolicy)
+    restart()
+    await local()
+    const original = row().approval
+    cardRelease('1.1.0')
+    const preview = await installer.inspect(owner, url('1.1.0'), ID)
+    expect(preview.trust).toEqual({ status: 'local', changes: [] })
+    await expect(installer.confirm(owner, preview.token, current, 'signed')).rejects.toThrow('approval method')
+    await apply('1.1.0')
+    restart()
+    const narrowed = row().approval
+    expect(narrowed).toMatchObject({ ...original, narrowed: { grants: ['sessions.cardData'] } })
+    expect((await installer.list())[0]?.trust?.status).toBe('local')
+    expect(await installer.view(ID)).toMatchObject({ projects: true })
+    expect(encrypt).toHaveBeenCalledTimes(1)
+
+    connectorRelease('1.2.0')
+    const [expanded] = transition === 'update' ? await apply('1.2.0') : await installer.rollback(ID, current)
+    expect(expanded?.trust).toEqual({ status: 'required', changes: ['Plugin permissions changed.'] })
+    expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
+    await expect(installer.view(ID)).rejects.toThrow('Review plugin access')
+    expect(row().approval).toEqual({ kind: 'required', reason: 'grants-changed',
+      ...(transition === 'update' && { rollback: { digest: row().previous!.digest, approval: narrowed } }) })
+  })
+
+  it.each(['rollback', 'recovery', 'revoke'] as const)('preserves only the approved rollback target through %s', async transition => {
+    cardRelease('1.0.0')
+    await local()
+    const approved = row().approval
+    await apply('1.1.0')
+    expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
+    if (transition === 'revoke') await installer.revokeTrust(ID, current)
+    if (transition === 'recovery') writeFileSync(join(directory(), row().active.digest + '.zip'), 'corrupt')
+    restart()
+    const restored = transition === 'recovery' ? await installer.list() : await installer.rollback(ID, current)
+    expect(restored).toMatchObject([{ manifest: { version: '1.0.0' },
+      trust: { status: transition === 'revoke' ? 'revoked' : 'local' } }])
+    expect(row().approval).toEqual(transition === 'revoke' ? { kind: 'revoked' } : approved)
+    expect(encrypt).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the last approved fallback and notifies other views if Settings closes during restore', async () => {
+    cardRelease('1.0.0')
+    await local()
+    await apply('1.1.0')
+    connectorRelease('1.2.0', { connector: { ...connector, path: 'other' } })
+    expect(await apply('1.2.0')).toMatchObject([{ rollbackVersion: '1.0.0', trust: { status: 'required' } }])
+    restart()
+    changed.mockClear()
+    let open = true
+    decrypt.mockImplementationOnce(async bytes => {
+      open = false
+      return bytes.toString()
+    })
+    expect(await installer.rollback(ID, () => open)).toMatchObject([{ manifest: { version: '1.0.0' }, trust: { status: 'local' } }])
+    expect(open).toBe(false)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the narrower approval when recovering a corrupt release', async () => {
+    cardRelease('1.0.0')
+    await local()
+    await apply('1.1.0')
+    const review = await installedReview()
+    await installer.confirm(owner, review.token, current, 'local')
+    writeFileSync(join(directory(), row().active.digest + '.zip'), 'corrupt')
+    restart()
+    expect(await installer.list()).toMatchObject([{ manifest: { version: '1.0.0' }, trust: { status: 'local' } }])
+    expect(row().approval).toMatchObject({ kind: 'local', narrowed: { grants: ['sessions.cardData'] } })
+    expect(trust.requireApproval(db!, ID)).toBeTruthy()
+    expect(encrypt).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps narrowed access through a locked Keychain and verifies the same decision after unlocking', async () => {
+    await local()
+    cardRelease('1.1.0')
+    locked = true
+    restart()
+    const [updated] = await apply('1.1.0')
+    expect(updated?.trust).toEqual({ status: 'required', changes: ['Unlock Keychain and try again.'] })
+    expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
+    locked = false
+    expect(await installer.retryTrust(ID, current)).toMatchObject([{ trust: { status: 'local' } }])
+    expect(encrypt).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires review for a changed connector even when other grants are removed', async () => {
+    await local()
+    connectorRelease('1.1.0', {
+      connector: { ...connector, path: 'other' }, grants: ['sessions.cardData', 'connectors.read:provider-reads'],
+    })
+    expect(await apply('1.1.0')).toMatchObject([{ trust: { status: 'required', changes: ['Plugin permissions changed.'] } }])
+    expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
+  })
+
+  it('keeps retained account data dormant for card-only access and restores it for interactive access', async () => {
+    await local()
+    const records = projectRecords(db!, ID, { workspaceId: 'test', userId: 'first' })
+    const otherAccount = projectRecords(db!, ID, { workspaceId: 'test', userId: 'second' })
+    records.save({ revision: 0, book: { entries: {} }, preferences: { pinned: true } }, new Set(), new Map())
+    await installer.remove(ID, current, true)
+    cardRelease('1.0.0')
+    expect(await local()).toMatchObject([{ hasSavedConnectorData: true }])
+    expect(records.current().revision).toBe(0)
+    expect(await apply('1.1.0')).toMatchObject([{ trust: { status: 'required' } }])
+    expect(records.current().revision).toBe(0)
+    await installer.rollback(ID, current)
+    expect(records.current().revision).toBe(0)
+    const preview = await installer.inspect(owner, url('1.1.0'), ID)
+    await installer.confirm(owner, preview.token, current, 'local')
+    expect(records.current()).toMatchObject({ revision: 1, preferences: { pinned: true } })
+    expect(otherAccount.current().revision).toBe(0)
   })
 
   it('upgrades a prior local decision once and keeps it through a reordered manifest and restarts', async () => {
@@ -533,6 +670,32 @@ describe('connector repository trust in Settings', () => {
     trust = testTrust(localPolicy)
     restart()
     expect((await installer.list())[0]?.trust?.status).toBe('local')
+    expect(trust.requireApproval(db!, ID)).toBeTruthy()
+    expect(encrypt).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['reduction', 'rollback'])('keeps the original connector key order on %s with Keychain locked', async transition => {
+    trust = testTrust(legacyPolicies[0]!)
+    restart()
+    await local()
+    connectorRelease('1.1.0', { connector: Object.fromEntries(Object.entries(connector).reverse()) })
+    await apply('1.1.0')
+    trust = testTrust(localPolicy)
+    locked = true
+    restart()
+    if (transition === 'rollback') {
+      connectorRelease('1.2.0', { connector: { ...connector, path: 'other' } })
+      await apply('1.2.0')
+      await installer.rollback(ID, current)
+    } else {
+      cardRelease('1.2.0')
+      await apply('1.2.0')
+    }
+    expect(await installer.list()).toMatchObject([{ trust: { status: 'required', changes: ['Unlock Keychain and try again.'] } }])
+    locked = false
+    expect(await installer.retryTrust(ID, current)).toMatchObject([{ trust: { status: 'local' } }])
+    restart()
+    expect(await installer.list()).toMatchObject([{ trust: { status: 'local' } }])
     expect(trust.requireApproval(db!, ID)).toBeTruthy()
     expect(encrypt).toHaveBeenCalledTimes(2)
   })
@@ -651,8 +814,8 @@ describe('connector repository trust in Settings', () => {
     const otherWindow = {}
     const updateOnly = await installer.inspect(otherWindow, url('1.1.0'), ID)
     signed = true
-    await expect(installer.confirm(otherWindow, updateOnly.token, current)).rejects.toThrow('Connector approval changed')
-    await expect(installer.confirm(owner, preview.token, current, 'local')).rejects.toThrow('Connector approval changed')
+    await expect(installer.confirm(otherWindow, updateOnly.token, current)).rejects.toThrow('Plugin approval changed')
+    await expect(installer.confirm(owner, preview.token, current, 'local')).rejects.toThrow('Plugin approval changed')
     expect(row().active.manifest.version).toBe('1.0.0')
     expect((await apply('1.1.0'))[0]?.trust?.status).toBe('signed')
     expect(encrypt).not.toHaveBeenCalled()
@@ -685,7 +848,7 @@ describe('connector repository trust in Settings', () => {
     decrypt.mockClear()
     restart()
 
-    const required = { status: 'required', changes: ['Connector permissions changed.'] }
+    const required = { status: 'required', changes: ['Plugin permissions changed.'] }
     const [dormant] = await installer.list()
     expect(dormant).toMatchObject({ enabled: false, rollbackVersion: null, hasSavedConnectorData: true, trust: required,
       manifest: { version: '1.1.0' } })
@@ -707,7 +870,7 @@ describe('connector repository trust in Settings', () => {
     ])
     await installer.setEnabled(ID, true, current)
     expect(() => trust.requireApproval(db!, ID)).toThrow('denied')
-    await expect(installer.view(ID)).rejects.toThrow('Review connector access')
+    await expect(installer.view(ID)).rejects.toThrow('Review plugin access')
     const approval = await installedReview()
     expect(await installer.confirm(owner, approval.token, current, 'local')).toMatchObject([{ trust: { status: 'local' } }])
     expect(trust.requireApproval(db!, ID)).toBeTruthy()

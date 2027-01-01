@@ -148,6 +148,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Workday and hour edits update the ratio without scanning sessions. A time zone change can move the week boundary
   (`tests/main/hours.test.ts`, `tests/renderer/useBridgeRead.test.tsx`,
   `tests/renderer/RatioChip.test.tsx`).
+  Card-only views start no provider. Connector-only views read no session rows and register no card listener.
+  Count these in `tests/main/plugins/projects.test.ts`.
   Reopening a plugin checks its saved provider first. Count probes and closed sessions in
   `tests/main/plugins/connections.test.ts`.
   Plugin card subscriptions wake on changes without reading rows while waiting. Count projected families,

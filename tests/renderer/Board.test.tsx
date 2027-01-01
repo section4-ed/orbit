@@ -1432,8 +1432,8 @@ describe('Board folds Previous work away', () => {
     outsideRow({ id: 'dm', title: 'Data migration', lastTurn: 'in_progress', processRunning: true }),
   ]
   // The shell holds the fold (usePreviousFold) and hands it to the board; this stands in for the shell.
-  function Folding({ settings, tasks }: { settings: ReturnType<typeof memorySettings>; tasks?: BoardProps['tasks'] }) {
-    return <BoardOf outside={rows} fold={usePreviousFold(settings)} tasks={tasks} />
+  function Folding({ settings, drawer }: { settings: ReturnType<typeof memorySettings>; drawer?: BoardProps['drawer'] }) {
+    return <BoardOf outside={rows} fold={usePreviousFold(settings)} drawer={drawer} />
   }
 
   it('shares the column without another read, closes a task in place and opens either view from the strip', async () => {
@@ -1522,26 +1522,26 @@ describe('Board folds Previous work away', () => {
 
   it('reveals a filtered previous card targeted while Tasks is selected', () => {
     const select = vi.fn()
-    const tasks = { selected: true, select, count: 0, content: null }
-    const { rerender } = render(<BoardOf outside={rows} tasks={tasks} />)
+    const tasks = { selected: 'tasks' as const, select, count: 0, tasks: null, projects: null }
+    const { rerender } = render(<BoardOf outside={rows} drawer={tasks} />)
     const orbit = screen.getByRole('button', { name: 'Managed by Orbit' })
     fireEvent.click(orbit)
     expect(orbit).toHaveAttribute('aria-pressed', 'true')
     const focus = { cardKey: rows[0]!.cardKey }
-    rerender(<BoardOf outside={rows} tasks={tasks} focus={focus} />)
-    expect(select).toHaveBeenCalledWith(false)
+    rerender(<BoardOf outside={rows} drawer={tasks} focus={focus} />)
+    expect(select).toHaveBeenCalledWith('previous')
     expect(orbit).toHaveAttribute('aria-pressed', 'false')
-    rerender(<BoardOf outside={rows} tasks={{ ...tasks, selected: false }} focus={focus} />)
+    rerender(<BoardOf outside={rows} drawer={{ ...tasks, selected: 'previous' }} focus={focus} />)
     expect(within(previous()).getByRole('listitem', { name: 'Pricing archive' })).toHaveAttribute('data-flash')
   })
 
   it('reveals a previous card targeted while Tasks is selected', () => {
     const select = vi.fn()
-    const tasks = { selected: true, select, count: 0, content: null }
+    const tasks = { selected: 'tasks' as const, select, count: 0, tasks: null, projects: null }
     const focus = { cardKey: rows[0]!.cardKey }
-    const { rerender } = render(<BoardOf outside={rows} tasks={tasks} focus={focus} />)
-    expect(select).toHaveBeenCalledWith(false)
-    rerender(<BoardOf outside={rows} tasks={{ ...tasks, selected: false }} focus={focus} />)
+    const { rerender } = render(<BoardOf outside={rows} drawer={tasks} focus={focus} />)
+    expect(select).toHaveBeenCalledWith('previous')
+    rerender(<BoardOf outside={rows} drawer={{ ...tasks, selected: 'previous' }} focus={focus} />)
     expect(within(previous()).getByRole('listitem', { name: 'Pricing archive' })).toHaveAttribute('data-flash')
   })
 
@@ -1656,8 +1656,8 @@ describe('Board folds Previous work away', () => {
     const settings = memorySettings(expanding ? { 'ui.board.previousCollapsed': '1' } : {})
     let fail!: (error: Error) => void
     settings.set.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject }))
-    const tasks = { selected: expanding, select: vi.fn(), count: 1, content: null }
-    render(<><Folding settings={settings} tasks={tasks} /><button>Elsewhere</button></>)
+    const tasks: BoardProps['drawer'] = { selected: expanding ? 'tasks' : 'previous', select: vi.fn(), count: 1, tasks: null, projects: null }
+    render(<><Folding settings={settings} drawer={tasks} /><button>Elsewhere</button></>)
     fireEvent.click(await screen.findByRole('button', { name: action }))
     expect(screen.getByRole('button', { name: expanding ? 'Collapse Tasks' : 'Expand Previous work' })).toHaveFocus()
     const focused = screen.getByRole('button', { name: target })

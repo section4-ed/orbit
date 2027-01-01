@@ -5,11 +5,12 @@ import type { SessionProjects } from '../../shared/linkedWork'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
+import { changesBetween } from '../board/boardFamilies'
 import type { createBoardProjection } from '../board/boardProjection'
 import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
 
-export type ProjectBoard = Pick<ReturnType<typeof createBoardProjection>, 'byCard' | 'familyOf' | 'subscribe' | 'revision'>
+export type ProjectBoard = Pick<ReturnType<typeof createBoardProjection>, 'byCard' | 'familyOf' | 'subscribe' | 'revision'> & { readonly families?: SessionFamily[] }
 export const projectTabs = ['Sessions', 'Tickets', 'Workflows', 'Context'] as const
 type ProjectTab = typeof projectTabs[number]
 type Project = SessionProjects['projects'][number] & { url: string }
@@ -94,15 +95,29 @@ export function usePeers(board: ProjectBoard | undefined, urls: string[], curren
       if (link) keys.add(sessionCardKey(link.provider, link.ref))
     }
     let last = none
+    let previous: SessionFamily[] | undefined
     let revision = -1
     return (freeze = false) => {
       if (freeze || !board || revision === board.revision()) return last
       revision = board.revision()
+      const next = board.families
+      if (next && next === previous) return last
+      const changes = previous && next && changesBetween(previous, next)
+      previous = next
       const found = new Set<SessionFamily>()
-      for (const key of keys) {
-        const row = board.byCard.get(key)
-        const family = row && board.familyOf(row.id)
-        if (family && family.row.id !== currentId) found.add(family)
+      if (changes) {
+        // Only new families can gain a linked child. Removed families cover every old parent.
+        const added = changes.added.filter(family => family.row.id !== currentId &&
+          (keys.has(family.row.cardKey) || family.children.some(child => keys.has(child.row.cardKey))))
+        if (!added.length && !last.some(family => changes.removed.has(family))) return last
+        for (const family of last) if (!changes.removed.has(family)) found.add(family)
+        for (const family of added) found.add(family)
+      } else {
+        for (const key of keys) {
+          const row = board.byCard.get(key)
+          const family = row && board.familyOf(row.id)
+          if (family && family.row.id !== currentId) found.add(family)
+        }
       }
       if (found.size === last.length && last.every(family => found.has(family))) return last
       const families = [...found]
@@ -118,7 +133,7 @@ export function usePeers(board: ProjectBoard | undefined, urls: string[], curren
 }
 
 export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | undefined,
-  parent: OutsideRow | undefined, side: OutsideRow | undefined, current: OutsideRow | undefined, expanded: boolean) {
+  parent: OutsideRow | undefined, side: OutsideRow | undefined, current: OutsideRow | undefined, expanded: boolean, initialProjectId?: string) {
   const shown = useDocumentVisible()
   const covered = useCovered()
   const visible = shown && !covered && !!board
@@ -133,7 +148,9 @@ export function useSessionProjects(bridge: OrbitBridge, board: ProjectBoard | un
   }
   const root = parent?.id
   // Keep the parent’s project in view across workers unless the user chooses another saved project.
-  const selected = projects.find(p => choice?.root === root && p.id === choice?.id) ?? projects[0]
+  const preferred = choice && choice.root === root ? choice.id : initialProjectId
+  const awaitingNames = preferred && ((!top && parent && rowUrl(parent)) || (!child && side && rowUrl(side)))
+  const selected = projects.find(p => p.id === preferred) ?? (awaitingNames ? undefined : projects[0])
   const [view, setView] = useState<{ id: string; tab: ProjectTab }>()
   const tab = selected && view?.id === selected.id ? view.tab : 'Sessions'
   const selectTab = (tab: ProjectTab) => { if (selected) setView({ id: selected.id, tab }) }

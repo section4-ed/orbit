@@ -1,6 +1,7 @@
 import { viewFromKey, viewKey, type View } from '../views'
 
 export interface Visit {
+  projectId?: string
   key: string
   /** Pixel position when reading older messages. At the end, follow new output instead. */
   scroll?: number
@@ -23,10 +24,10 @@ export function moveVisits(history: History, from: string, to: string): History 
   return { ...history, entries: history.entries.map((v) => v.key === from ? { ...v, key: to } : v) }
 }
 
-export function visit(history: History, key: string): History {
+export function visit(history: History, key: string, projectId?: string): History {
   const { entries, at } = history
   if (entries[at].key === key) return history
-  const next = [...entries.slice(0, at + 1), { key }].slice(-100)
+  const next = [...entries.slice(0, at + 1), projectId ? { key, projectId } : { key }].slice(-100)
   return { entries: next, at: next.length - 1 }
 }
 

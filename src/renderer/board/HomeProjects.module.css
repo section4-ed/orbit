@@ -1,0 +1,76 @@
+.drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  color: var(--fg-secondary);
+  font-size: var(--type-body-sm-size);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.drawer h2, .drawer h3, .drawer p {
+  margin: 0;
+  font-size: inherit;
+}
+
+.drawer h2, .drawer strong {
+  color: var(--fg-primary);
+  font-weight: 550;
+}
+
+.drawer h2 { font-size: var(--type-body-title-lg-size); }
+.drawer h3, .drawer button.other { margin-top: var(--padding-sm); font-weight: 550; }
+.drawer h3 span { color: var(--fg-tertiary); font-weight: 400; }
+
+.drawer > button, .top button, .expand, .search {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  background: none;
+  border: none;
+  padding: var(--padding-xs) 0;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+}
+
+.drawer button:hover { color: var(--fg-primary); }
+.drawer button:focus-visible, .search:focus-within {
+  outline: 2px solid var(--border-input-controls-primary-focus);
+  outline-offset: 1px;
+}
+
+.search, .family {
+  border: 1px solid var(--border-cards);
+  border-radius: var(--border-radius-sm);
+}
+.search { padding: var(--padding-sm) var(--padding-md); cursor: text; }
+.search input {
+  min-width: 0;
+  flex: 1;
+  outline: none;
+  border: none;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+}
+
+.drawer .project {
+  padding-bottom: var(--padding-md);
+  border-bottom: 1px solid var(--border-primary);
+}
+.drawer .project:hover { background: var(--bg-interactive-ghost-focus); }
+.project > svg, .search svg { flex: none; color: var(--fg-tertiary); }
+.body { flex: 1; min-width: 0; font-size: var(--type-body-xs-size); }
+.top { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-xs); flex-wrap: wrap; }
+.body .top { margin-bottom: var(--padding-xs); }
+.body strong { font-size: var(--type-body-sm-size); }
+.busy, .alert { display: inline-flex; align-items: center; gap: var(--gap-xs); }
+.busy { color: var(--status-working); }
+.alert { color: var(--status-needs-you); }
+
+.family, .family ul, .related { margin: 0; list-style: none; padding: 0; }
+.family ul { padding-left: var(--padding-md); }
+.family .expand, .parent { padding: var(--padding-sm); font-size: var(--type-body-xs-size); }
+.related { display: grid; gap: var(--gap-sm); }

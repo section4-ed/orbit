@@ -301,7 +301,7 @@ export function FoldedColumn({
 }: {
   icon: ReactNode
   label: string
-  count: number
+  count?: number
   buttonRef?: Ref<HTMLButtonElement>
   onExpand: MouseEventHandler<HTMLButtonElement>
 }) {
@@ -314,16 +314,16 @@ export function FoldedColumn({
           type="button"
           className={styles.stripButton}
           aria-label={expand}
-          aria-describedby={countId}
+          aria-describedby={count === undefined ? undefined : countId}
           aria-expanded={false}
           ref={buttonRef}
           onClick={onExpand}
         >
           <PanelLeftOpen size={14} aria-hidden />
           {icon}
-          <Text variant="body-sm" tone="tertiary" as="span" id={countId}>
+          {count !== undefined && <Text variant="body-sm" tone="tertiary" as="span" id={countId}>
             {count}
-          </Text>
+          </Text>}
           <Text variant="body-emphasis-sm" as="span" className={styles.stripLabel}>
             {label}
           </Text>

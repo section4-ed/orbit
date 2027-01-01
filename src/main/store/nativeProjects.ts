@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { HIDDEN_KEY, isHiddenProvider, parseHidden } from '../../shared/agents'
-import type { LinkedWorkSource, NativeProject, ProjectEdit, SessionProjects, WorkRelation } from '../../shared/linkedWork'
-import { orbitUrl, parseOrbitTarget, parseOrbitUrl, sessionLink } from '../../shared/orbitLinks'
+import type { HomeProject, LinkedWorkSource, NativeProject, ProjectEdit, SessionProjects, WorkRelation } from '../../shared/linkedWork'
+import { OPAQUE_ID, orbitUrl, parseOrbitTarget, parseOrbitUrl, sessionLink } from '../../shared/orbitLinks'
 import type { ChangeEvent } from '../../shared/types'
 import { linearKey, projectName } from '../projectInputs'
 import { isDismissedSessionLink, resolveLink } from '../deepLink'
@@ -184,36 +184,86 @@ export function editProject(db: DatabaseSync, url: string, input: ProjectEdit, s
   })
 }
 
-/** A session–project edge added through Related work also changes the sidebar. */
+/** Publish drawer changes when Related work edits a project's session or task links. */
 export function changeProjectLink(db: DatabaseSync, from: string, to: string, action: 'link' | 'unlink') {
   for (const [url, other] of [[from, to], [to, from]] as const) {
     const target = typeof url === 'string' && parseOrbitTarget(url)
     if (!target || target.kind !== 'project') continue
     const match = nativeProject(db, url)
     if (!match && action === 'link') throw new Error('Orbit project not found on this Mac.')
-    if (match && typeof other === 'string' && parseOrbitUrl(other)) {
-      if (action === 'link' && !availableProjectSession(db, other)) throw new Error('Session no longer available')
-      const changed = action === 'link' ? linkWork(db, url, other, 'manual') : unlinkWork(db, url, other)
-      if (changed) membershipChanged(db, other, match, action === 'link')
-      return changed
+    const endpoint = typeof other === 'string' && parseOrbitTarget(other)
+    if (!match || !endpoint || (endpoint.kind !== 'session' && endpoint.kind !== 'task')) continue
+    if (endpoint.kind === 'session' && action === 'link' && !availableProjectSession(db, other))
+      throw new Error('Session no longer available')
+    const changed = action === 'link' ? linkWork(db, url, other, 'manual') : unlinkWork(db, url, other)
+    if (changed) {
+      if (endpoint.kind === 'session') membershipChanged(db, other, match, action === 'link')
+      else afterCommit(db, () => listeners.get(db)?.({
+        kind: 'sessionProjects', url: orbitUrl(endpoint)!, projectIds: [match.id],
+      }))
     }
+    return changed
   }
   return action === 'link' ? linkWork(db, from, to, 'manual') : unlinkWork(db, from, to)
 }
 
-// Decode only this project's session edges, then seek sessions by provider
-// and native ref. Related work can include tasks and sites too.
-const members = `WITH edges AS (
-    SELECT second_url AS url, substr(second_url, length('orbit://session/') + 1) AS path
-    FROM linked_work WHERE first_url = ?1 AND dismissed = 0 AND second_url GLOB 'orbit://session/*'
-  ), parts AS (
-    SELECT url, substr(path, 1, instr(path,'/') - 1) AS provider,
+// Decode only the selected session edges, then seek dismissals by provider and native ref.
+const visibleSessions = `parts AS (
+    SELECT *, substr(path, 1, instr(path,'/') - 1) AS provider,
       substr(path, instr(path,'/') + 1) AS ref FROM edges
   ), visible AS (
     SELECT * FROM parts p WHERE p.provider NOT IN (SELECT value FROM json_each(?2))
     AND NOT EXISTS (SELECT 1 FROM external_sessions x
       WHERE x.provider = p.provider AND x.native_ref = p.ref AND x.state = 'dismissed')
   )`
+
+const members = `WITH edges AS (
+    SELECT second_url AS url, substr(second_url, length('orbit://session/') + 1) AS path
+    FROM linked_work WHERE first_url = ?1 AND dismissed = 0 AND second_url GLOB 'orbit://session/*'
+  ), ${visibleSessions}`
+
+const homeMembership = `WITH selected AS (
+    SELECT value AS id, '${PREFIX}' || value AS address FROM json_each(?1)
+  ), edges AS (
+    SELECT p.id, l.second_url AS url, substr(l.second_url, length('orbit://session/') + 1) AS path
+    FROM selected p CROSS JOIN linked_work l ON l.first_url = p.address
+      AND l.dismissed = 0 AND l.second_url GLOB 'orbit://session/*'
+  ), ${visibleSessions}
+  SELECT id, url, NULL AS task_key FROM visible
+  UNION ALL
+  SELECT p.id, l.second_url, o.object_key
+    FROM selected p CROSS JOIN linked_work l ON l.first_url = p.address
+      AND l.dismissed = 0 AND l.second_url GLOB 'orbit://task/*'
+    LEFT JOIN orbit_object_ids o ON o.kind = 'task' AND o.id = substr(l.second_url, length('orbit://task/') + 1)`
+
+/** Home resolves availability and status from its board and Tasks projections. */
+export function homeProjects(db: DatabaseSync, ids?: unknown): HomeProject[] {
+  if (ids !== undefined && (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')))
+    throw new Error('Invalid project IDs')
+  if (ids?.length === 0) return []
+  const stored = (ids === undefined
+    ? stmt(db, 'SELECT id, name, linear_url FROM native_projects').all()
+    : stmt(db, `SELECT p.id, p.name, p.linear_url FROM json_each(?) ids
+        CROSS JOIN native_projects p ON p.id = ids.value`).all(JSON.stringify([...new Set(ids)]))) as Stored[]
+  if (!stored.length) return []
+
+  const projects = new Map<string, HomeProject>(stored.map(row => [row.id, { ...project(row), sessions: [], taskIds: [] }]))
+  const hidden = parseHidden(getSetting(db, HIDDEN_KEY))
+  const links = stmt(db, homeMembership).all(JSON.stringify([...projects.keys()]), JSON.stringify(hidden)) as {
+    id: string; url: string; task_key: string | null
+  }[]
+  for (const { id, url, task_key } of links) {
+    const target = parseOrbitTarget(url)
+    if (!target || orbitUrl(target) !== url) continue
+    const entry = projects.get(id)!
+    if (target.kind === 'session') entry.sessions.push(url)
+    if (target.kind === 'task') {
+      const key = OPAQUE_ID.test(target.id) ? task_key : target.id
+      if (key !== null) entry.taskIds.push(key)
+    }
+  }
+  return [...projects.values()]
+}
 
 export function panelProjects(db: DatabaseSync, url: string, id?: string, offset = 0): SessionProjects {
   if (id !== undefined) return panelMembers(db, url, id, offset) ?? { projects: [], urls: [], more: false }

@@ -70,7 +70,7 @@ import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
 import { panelSites } from './panelSites'
 import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
-import { changeProjectLink, delegatedProjectLinks, editProject, nativeProject, onProjectChange, panelProjects, projectForSession, projectList } from './store/nativeProjects'
+import { changeProjectLink, delegatedProjectLinks, editProject, homeProjects, nativeProject, onProjectChange, panelProjects, projectForSession, projectList } from './store/nativeProjects'
 import { delegationRelations, dismissTopic, workTopics } from './store/workTopics'
 import { workRelations } from './store/workRelations'
 import { objectUrl, objectKey, linkedWork, projectSources } from './store/linkedWork'
@@ -574,6 +574,7 @@ export function registerIpc(
   handle('orbit:links:stopProjectTickets', (e, token) => ticketPanel.stop(e.sender, token))
   handle('orbit:links:project', (_e, url: string) => nativeProject(db, url))
   handle('orbit:links:projectList', (_e, query: string) => projectList(db, query))
+  handle('orbit:links:homeProjects', (_e, ids?: unknown) => homeProjects(db, ids))
   handle('orbit:links:editProject', (_e, url: string, edit: ProjectEdit) => editProject(db, url, edit))
   handle('orbit:links:projectSources', (_e, project: string) => projectSources(db, project))
   handle('orbit:links:projectActivity', (_e, member: string, project: string, offset: number) => projectActivity(db, member, project, offset))

@@ -89,6 +89,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   and verifies that a mismatched project stops before the first issue page.
   “Inherits the linking session’s reader” and “Compares only identities” in
   `tests/main/store/nativeProjects.test.ts` count provider starts and identity-only reads across session switches.
+  The Home Projects drawer reads compact membership keys on entry and catch-up. Count fixed SQL calls and named patches in
+  `tests/main/store/nativeProjects.test.ts`. Count visible bridge reads, covered updates, unrelated card lookups and paged rows in
+  `tests/renderer/HomeProjects.test.tsx`. Count starts across navigation and drafts in `tests/renderer/HomeProjectsNavigation.test.tsx`.
   The native project store seeks membership through Related work edges. Count page reads in
   `tests/main/store/nativeProjects.test.ts`, project searches, changed family lookups and the 100-member dialog update in
   `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/ProjectPanel.test.tsx`, and writes across repeated

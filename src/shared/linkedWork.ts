@@ -32,6 +32,8 @@ export interface NativeProject {
   linearUrl?: string
 }
 
+export type HomeProject = NativeProject & { sessions: string[]; taskIds: string[] }
+
 export type ProjectEdit =
   | { action: 'create'; name: string; linearUrl?: string }
   | { action: 'join'; projectUrl: string }

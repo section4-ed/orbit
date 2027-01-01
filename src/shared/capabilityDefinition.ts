@@ -1,5 +1,5 @@
 export type CapabilityDestination =
-  | 'plan' | 'agents' | 'tasks' | 'sites' | 'shift-queue' | 'session-terminal' | 'thread' | 'pins'
+  | 'home-projects' | 'plan' | 'agents' | 'tasks' | 'sites' | 'shift-queue' | 'session-terminal' | 'thread' | 'pins'
   | 'general' | 'behavior' | 'mobile' | 'appearance' | 'voice' | 'providers' | 'approvals'
   | 'delegation' | 'for-you' | 'shifts' | 'plugins' | 'experimental' | 'export' | 'releases'
 type Owner = 'Orbit' | 'Orbit tool' | 'Orbit plugin' | 'Provider' | 'Local skill'

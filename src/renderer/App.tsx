@@ -12,7 +12,7 @@ import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, t
 import { errorMessage } from '../shared/errors'
 import { TicketChip } from './board/TicketChip'
 import { SideVisits } from './board/sideVisits'
-import { Board, useBoardOrder, usePreviousFold, type BoardProps } from './board/Board'
+import { Board, useBoardOrder, usePreviousFold, type BoardProps, type HomeDrawer } from './board/Board'
 import { PreviousPosition } from './board/PreviousWork'
 import { OrbitSky } from './OrbitSky'
 import { useHostFilter } from './board/HostFilter'
@@ -37,6 +37,8 @@ import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
 import { TaskCleanup } from './foryou/TaskCleanup'
+import { memberPlacement } from './board/homeProjectIndex'
+import { HomeProjects, ProjectVisit } from './board/HomeProjects'
 import { HomeTasks } from './board/HomeTasks'
 import { ForYou } from './foryou/ForYou'
 import { submittedDefinition, useManagedList } from './agents/ManagedAgents'
@@ -388,7 +390,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     settings: bridge.settings,
   } satisfies ComposerMode), [startSession, folders, chooseFolder, bridge.settings])
   const taskCounts = useMemo(() => openTaskCounts(orbit.todos, today), [orbit.todos, today])
-  const [showHomeTasks, setShowHomeTasks] = useState(false)
+  const [homeDrawer, setHomeDrawer] = useState<HomeDrawer>('previous')
+  const [projectVisit] = useState(() => new ProjectVisit())
   const { projection, boardRevision } = orbit
   const { rows: boardRows, families, now, byRun, nameRevision } = projection
   // Each link looks up its card. Streamed steps leave the link-name context alone.
@@ -676,6 +679,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     leaveAgents(() => {
       setLanding(null)
       setSettingsSection(null)
+      if (target.kind === 'projects') {
+        setHomeDrawer('projects')
+        if (previousFold.collapsed) previousFold.onChange(false)
+      }
       if (target.kind === 'pins') return openPins.current?.()
       if (target.kind === 'thread' && view.kind === 'session') {
         mainRef.current?.querySelector<HTMLElement>('[aria-label="Session transcript"]')?.focus({ preventScroll: true })
@@ -690,7 +697,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       setCapabilityLanding(next)
       void select(next)
     })
-  }, [leaveAgents, select, view])
+  }, [leaveAgents, select, view, previousFold])
   const terminalTarget = typeof capabilityLanding === 'object' && capabilityLanding?.kind === 'session'
   const finishTerminalFocus = useCallback((result: 'focused' | 'no-folder' | 'error') => {
     setCapabilityLanding(result === 'no-folder' ? BOARD : null)
@@ -721,6 +728,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }, [select])
   const openAgent = useCallback((key: string) => showTarget({ view: 'agents', key }), [showTarget])
   const openTask = useCallback((key: string) => showTarget({ view: 'for-you', key }), [showTarget])
+  const openProjectSession = useCallback((row: OutsideRow, projectId: string) => {
+    void select(sessionView({ type: row.kind, id: row.id }), { projectId })
+  }, [select])
+  const homeTasks = { todos: orbit.todos, groups: orbit.taskGroups, today, onOpen: openTask,
+    draft: homeDraft, onStart: startHomeTask, onClose: orbit.closeTodo }
   const landOn = (target: SearchTarget) => leaveAgents(() => {
     // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
     if (target.provider && host !== null && target.provider !== host) setHost(null)
@@ -830,8 +842,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             visit={orbit.openedVisit}
             breadcrumb={{ levels: sessionLevels(), into: sessionCrumbs }}
             projectBoard={projection}
+            initialProjectId={orbit.currentVisit?.projectId}
             onProjectSession={viewSession}
-            topSession={family}
+            topSession={family ?? (orbit.currentVisit?.projectId && viewedRow
+              ? { row: viewedRow, ownPlacement: memberPlacement(projection, viewedRow) } : null)}
             sides={family?.children}
             pending={pending}
             activeSideId={family && viewedId !== family.row.id ? (viewedId ?? null) : null}
@@ -1268,22 +1282,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         clockAt={projection.clockAt}
                         victoryLap={orbit.intent?.victoryLap}
                         fold={previousFold}
-                        tasks={{
-                          selected: showHomeTasks,
-                          select: setShowHomeTasks,
+                        drawer={{
+                          selected: homeDrawer,
+                          select: setHomeDrawer,
                           count: taskCounts.yours + taskCounts.agent + taskCounts.check,
-                          content: (
-                            <HomeTasks
-                              counts={taskCounts}
-                              todos={orbit.todos}
-                              groups={orbit.taskGroups}
-                              today={today}
-                              onOpen={openTask}
-                              draft={homeDraft}
-                              onStart={startHomeTask}
-                              onClose={orbit.closeTodo}
-                            />
-                          ),
+                          tasks: <HomeTasks {...homeTasks} counts={taskCounts} />,
+                          projects: <HomeProjects {...homeTasks} bridge={bridge} board={projection} visit={projectVisit}
+                            onSession={openProjectSession} />,
                         }}
                         previousPosition={previousPosition}
                         sideVisits={sideVisits}

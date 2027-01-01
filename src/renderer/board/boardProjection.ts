@@ -42,12 +42,14 @@ export function createBoardProjection(now: number, visible: boolean) {
   let retainedCache: { id: string; pins: string[]; examined: Set<string>; family: SessionFamily | null } | undefined
   const listeners = new Set<() => void>()
 
+  const cardListeners = new Set<(keys: ReadonlySet<string>) => void>()
+
   const publish = () => {
     revision++
     for (const listener of listeners) listener()
   }
 
-  function refresh(at: number, changed: Set<string>) {
+  function refresh(at: number, changed: Set<string>, oldKeys?: Set<string>) {
     // A backward clock adjustment can bring a previously expired placement or job back.
     if (at < now) for (const id of rows.byId.keys()) changed.add(id)
     now = at
@@ -81,6 +83,14 @@ export function createBoardProjection(now: number, visible: boolean) {
     }
     deadlines = patchOrder(deadlines, removed, added, byDeadline)
     families.update(placements)
+    if (cardListeners.size && changed.size) {
+      const keys = oldKeys ?? new Set<string>()
+      for (const id of changed) {
+        const row = rows.byId.get(id)
+        if (row) keys.add(row.cardKey)
+      }
+      for (const listener of cardListeners) listener(keys)
+    }
   }
 
   return {
@@ -88,6 +98,11 @@ export function createBoardProjection(now: number, visible: boolean) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
+    subscribeCards(listener: (keys: ReadonlySet<string>) => void) {
+      cardListeners.add(listener)
+      return () => { cardListeners.delete(listener) }
+    },
+    placementOf: families.placementOf,
     revision: () => revision,
     get now() { return now },
     get clockAt() { return clockAt },
@@ -167,7 +182,8 @@ export function createBoardProjection(now: number, visible: boolean) {
         if (rows.byId.get(id)?.managedReview) reviewIds.add(id)
         else reviewIds.delete(id)
       }
-      if (changed.size) refresh(at, changed)
+      if (changed.size) refresh(at, changed, cardListeners.size
+        ? new Set(changes.flatMap(({ before }) => before ? [before.cardKey] : [])) : undefined)
       publish()
     },
     updateLayout(next: BoardLayout, at: number) {

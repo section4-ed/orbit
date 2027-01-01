@@ -1,5 +1,5 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
-import { History, ListTodo } from 'lucide-react'
+import { FolderKanban, History, ListTodo } from 'lucide-react'
 import { HoverTooltip, Text } from '@orbit/design-system'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, groupCardKey } from '../../shared/board'
@@ -25,6 +25,8 @@ import type { OnMarked } from './useFamilyDone'
 import { cardSelector, partitionCards, recentSection } from './boardCards'
 import { useVictoryLap, type VictoryLap } from './useVictoryLap'
 
+export type HomeDrawer = 'previous' | 'tasks' | 'projects'
+
 export interface BoardProps {
   /**
    * Sessions (started outside Orbit, or runs Orbit drives) as sessionFamilies folds them, kept by the layout's pins; each
@@ -49,7 +51,7 @@ export interface BoardProps {
    * nor flashes). Without it the column cannot fold. */
   fold?: PreviousFold
   /** The shell keeps the drawer selection when opening a task and returning to Home. */
-  tasks?: { selected: boolean; select(value: boolean): void; count: number; content: ReactNode }
+  drawer?: { selected: HomeDrawer; select(value: HomeDrawer): void; count: number; tasks: ReactNode; projects: ReactNode }
   /** The order each host filter last showed its cards in (useBoardOrder, kept by the shell so it outlives the board).
    * Without it the board keeps its own, lost when it unmounts. */
   order?: BoardOrder
@@ -138,7 +140,7 @@ export function Board({
   sessionExtensions,
   onViewShift,
   fold,
-  tasks,
+  drawer,
   order,
   previousPosition,
   sideVisits,
@@ -153,7 +155,8 @@ export function Board({
   const pageRef = useRef<HTMLDivElement>(null)
   const previousFolded = fold?.collapsed === true
   const [position] = useState(() => previousPosition ?? new PreviousPosition())
-  const otherDrawer = previousFolded || !!tasks?.selected
+  const selected = drawer?.selected ?? 'previous'
+  const otherDrawer = previousFolded || selected === 'tasks'
   useLayoutEffect(() => {
     const root = pageRef.current?.parentElement
     if (!root || !otherDrawer) return
@@ -173,9 +176,9 @@ export function Board({
     }
     foldButton.current = button
   }, [])
-  const toggleFold = (event: MouseEvent<HTMLButtonElement>, showTasks = false) => {
+  const toggleFold = (event: MouseEvent<HTMLButtonElement>, choice: HomeDrawer = 'previous') => {
     refocus.current = event.detail === 0
-    if (previousFolded) tasks?.select(showTasks)
+    if (previousFolded) drawer?.select(choice)
     fold?.onChange(!previousFolded)
   }
   // Filter whole families before grouping, using the same ownership mark as the session card.
@@ -247,7 +250,7 @@ export function Board({
   useLayoutEffect(() => {
     if (inViewed) setViewedOpen(true)
   }, [inViewed, focus, naming])
-  const focusShown = !!focused && (!inViewed || viewedOpen) && !(focused.column === 'previous' && (previousFolded || tasks?.selected))
+  const focusShown = !!focused && (!inViewed || viewedOpen) && !(focused.column === 'previous' && (previousFolded || selected !== 'previous'))
   useEffect(() => {
     if (!focus || focusShown) return
     const card = focused ?? (!filtered ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
@@ -257,7 +260,7 @@ export function Board({
       if (managed) setManagedOnly(false)
     }
     if (card.column === 'previous') {
-      if (tasks?.selected) tasks.select(false)
+      if (selected !== 'previous') drawer?.select('previous')
       if (previousFolded) fold?.onChange(false)
     }
   }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -332,15 +335,21 @@ export function Board({
         {BOARD_COLUMNS.map((col, i) => {
           const inColumn = index.columns[col.column]
           const previous = col.column === 'previous'
-          const drawer = previous ? tasks : undefined
-          const label = drawer?.selected ? 'Tasks' : col.label
+          const choices = previous ? [
+            { key: 'previous', label: col.label, icon: <History size={14} />, count: inColumn.length },
+            ...(drawer ? [
+              { key: 'tasks', label: 'Tasks', icon: <ListTodo size={14} />, count: drawer.count },
+              { key: 'projects', label: 'Projects', icon: <FolderKanban size={14} /> },
+            ] as const : []),
+          ] as const : []
+          const label = choices.find(c => c.key === selected)?.label ?? col.label
           if (previous && previousFolded) {
             return (
               <div key={col.column} className={styles.folded}>
-                <FoldedColumn icon={<ColumnIcon column="previous" />} label={col.label} count={inColumn.length}
-                  buttonRef={drawer?.selected ? undefined : foldRef} onExpand={toggleFold} />
-                {drawer && <FoldedColumn icon={<ListTodo size={14} aria-hidden />} label="Tasks" count={drawer.count}
-                  buttonRef={drawer.selected ? foldRef : undefined} onExpand={(event) => toggleFold(event, true)} />}
+                {choices.map(({ key, ...choice }) => (
+                  <FoldedColumn key={key} {...choice} buttonRef={selected === key ? foldRef : undefined}
+                    onExpand={event => toggleFold(event, key)} />
+                ))}
               </div>
             )
           }
@@ -354,13 +363,12 @@ export function Board({
             ) : undefined
           return (
             <section key={col.column} aria-label={label} className={styles.column}>
-              {drawer ? (
+              {previous && drawer ? (
                 <div className={`${styles.columnHead} ${styles.drawerHead}`}>
                   <div role="group" data-drawer-switch="" aria-label="Home drawer" className={styles.switcher}>
-                    <DrawerChoice label={col.label} icon={<History size={14} />} count={inColumn.length}
-                      selected={!drawer.selected} onClick={() => drawer.select(false)} />
-                    <DrawerChoice label="Tasks" icon={<ListTodo size={14} />} count={drawer.count}
-                      selected={drawer.selected} onClick={() => drawer.select(true)} />
+                    {choices.map(({ key, ...choice }) => (
+                      <DrawerChoice key={key} {...choice} selected={selected === key} onClick={() => drawer.select(key)} />
+                    ))}
                   </div>
                   {action}
                 </div>
@@ -372,7 +380,7 @@ export function Board({
                   action={action}
                 />
               )}
-              {drawer?.selected ? drawer.content : previous ? (
+              {previous && drawer && selected !== 'previous' ? drawer[selected] : previous ? (
                 <PreviousWork key={orderKey} listProps={listProps} filter={orderKey} visit={position} cards={inColumn}
                   releaseCompletion={releaseCompletion}
                   completion={completion?.column === 'previous' && completion.done ? completion : undefined}
@@ -395,17 +403,17 @@ export function Board({
 function DrawerChoice({ label, icon, count, selected, onClick }: {
   label: string
   icon: ReactNode
-  count: number
+  count?: number
   selected: boolean
   onClick(): void
 }) {
   const countId = useId()
   return (
     <HoverTooltip content={label} focusable={false}>
-      <button type="button" aria-label={`Show ${label}`} aria-describedby={selected ? countId : undefined} aria-pressed={selected} onClick={onClick}>
+      <button type="button" aria-label={`Show ${label}`} aria-describedby={selected && count !== undefined ? countId : undefined} aria-pressed={selected} onClick={onClick}>
         {icon}
         <span>{label}</span>
-        {selected && <span id={countId}>{count}</span>}
+        {selected && count !== undefined && <span id={countId}>{count}</span>}
       </button>
     </HoverTooltip>
   )

@@ -438,3 +438,12 @@ button.heading:hover {
   padding: var(--padding-md);
   cursor: pointer;
 }
+
+/* Home has room for a second line, including at the minimum board width. */
+.row[data-status-line] .rowText { gap: var(--gap-xs); }
+.row[data-status-line] .title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}

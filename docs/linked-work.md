@@ -4,6 +4,14 @@ On a session card, choose **⋮ → Related work**. Search by name or paste an O
 select **+** beside a result. For example, connect a task to the session where you discussed it.
 You can now open the task from the session or return to the conversation from the task.
 
+## Browse projects on Home
+
+Choose **Projects** beside **Previous work** and **Tasks**. **In flight** includes projects with a request, failure, working session, unfinished Recent session or directly linked open personal task. Expand **Other projects** or search to find a quiet project. These are saved projects on this Mac, across providers. A project stays saved when its last session leaves.
+
+Open a project to see its linked sessions and tasks. Expand a family and choose a side session to open that conversation directly. If only the child belongs, the parent label gives context. **Partial** means Orbit could not resolve every session. Use **Related work** to add or remove links. Back returns to the project. The arrow beside **Projects** returns to the list.
+
+**Open tasks** counts your directly linked follow-ups. **From linked sessions** shows other open follow-ups created in or sent to a member session. They stay separate even when a session belongs to several projects. Choose a task to see it in Tasks. Play adds its text to the Home draft for review. Only Send starts a session. Open a member session for tracker tickets, workflows and context.
+
 ## Follow a project from a session
 
 Use the folder button in a session to **Create project** or **Join project**. Creating

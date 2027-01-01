@@ -102,6 +102,7 @@ export interface SessionSubagentsProps {
   visit?: object | null
   familyKey?: string
   projectBoard?: ProjectBoard
+  initialProjectId?: string
   onProjectSession?(ref: SessionRef, message?: SessionHit['message']): void
   /** The shared preference. Null follows this family's automatic display rules. */
   sidebarOpen: boolean | null
@@ -150,6 +151,7 @@ export function SessionSubagents({
   visit,
   familyKey,
   projectBoard,
+  initialProjectId,
   onProjectSession,
   sidebarOpen,
   onSidebarOpenChange,
@@ -211,7 +213,7 @@ export function SessionSubagents({
   const current = activeSideId === null ? topSession?.row : sideSession
   const ticketStart = useRef<import('./ProjectTickets').TicketStartRef['current']>(null)
   const thread = useMemo(() => children(onJobs, ticketStart), [children, onJobs])
-  const project = useSessionProjects(bridge, projectBoard, topSession?.row, sideSession, current, sidebarOpen !== false)
+  const project = useSessionProjects(bridge, projectBoard, topSession?.row, sideSession, current, sidebarOpen !== false, initialProjectId)
   const editProject = bridge.links?.editProject
   const projectTarget = editProject && project.target
   const [projectsOpenFor, setProjectsOpenFor] = useState<string>()

@@ -701,7 +701,7 @@
 }
 
 .folded {
-  /* Keep both counts out of the grid's width calculation, even when another digit appears. */
+  /* Keep counts out of the grid's width calculation, even when another digit appears. */
   width: var(--size-height-standard-xs);
   display: flex;
   flex-direction: column;
@@ -749,7 +749,11 @@
 .switcher svg { flex: none; }
 .switcher span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-@container (max-width: 252px) {
+@container (max-width: 360px) {
+  .switcher button { padding-inline: var(--padding-xs); gap: var(--gap-xs); font-size: var(--type-body-xs-size); }
+}
+
+@container (max-width: 312px) {
   .switcher button { padding-inline: var(--padding-xs); }
   .switcher button[aria-pressed=false] span { display: none; }
 }

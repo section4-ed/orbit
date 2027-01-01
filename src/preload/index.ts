@@ -9,6 +9,7 @@ const orbit: OrbitBridge = {
   links: {
     project: url => ipcRenderer.invoke('orbit:links:project', url),
     projectList: query => ipcRenderer.invoke('orbit:links:projectList', query),
+    homeProjects: ids => ipcRenderer.invoke('orbit:links:homeProjects', ids),
     editProject: (url, edit) => ipcRenderer.invoke('orbit:links:editProject', url, edit),
     ticketProject: (member, id) => ipcRenderer.invoke('orbit:links:ticketProject', member, id),
     projectTickets: (...args) => ipcRenderer.invoke('orbit:links:projectTickets', ...args),

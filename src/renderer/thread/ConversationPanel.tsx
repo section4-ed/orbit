@@ -146,15 +146,15 @@ export function PanelSection({ label, count, folded, selected, children }: {
   )
 }
 
-type RowProps = { row: PanelRow; open: boolean } & Pick<ConversationPanelProps, 'onOpen' | 'now'>
+type RowProps = { row: PanelRow; open: boolean; showStatus?: boolean } & Pick<ConversationPanelProps, 'onOpen' | 'now'>
 
-export const Row = memo(function Row({ row, open, onOpen, now }: RowProps) {
+export const Row = memo(function Row({ row, open, onOpen, now, showStatus }: RowProps) {
   const compact = row.session && !row.mark
   const title = [row.title, row.kindLabel, compact && row.status, compact && row.latestLine].filter(Boolean).join(' · ')
   const { trigger, tooltip } = useHoverTooltip<HTMLButtonElement>(title, { placement: 'left', describes: false, hoverDelayMs: 500 })
   return (
     <li className={styles.thread}>
-      <button {...trigger} type="button" className={styles.row} aria-current={open || undefined}
+      <button {...trigger} type="button" className={styles.row} data-return={showStatus ? row.id : undefined} data-status-line={showStatus || undefined} aria-current={open || undefined}
         aria-description={compact ? row.latestLine ?? undefined : undefined} onClick={() => onOpen(row.id)}>
         <span className={styles.rowIcon}>
           <StatusIcon status={compact && row.attention ? 'needs_you' : row.look} />
@@ -165,15 +165,18 @@ export const Row = memo(function Row({ row, open, onOpen, now }: RowProps) {
               {row.title}
             </Text>
             {row.kindLabel && <VisuallyHidden>{row.kindLabel}</VisuallyHidden>}
-            {compact && <VisuallyHidden>{row.status}</VisuallyHidden>}
-            {compact && row.ticket && <Text variant="body-xs" as="span" tone="secondary" className={styles.sessionTicket}>{row.ticket}</Text>}
+            {compact && !showStatus && <VisuallyHidden>{row.status}</VisuallyHidden>}
+            {compact && !showStatus && row.ticket && <Text variant="body-xs" as="span" tone="secondary" className={styles.sessionTicket}>{row.ticket}</Text>}
             {row.mark && <RowMark {...row.mark} />}
-            {row.lastActivityAt && (
+            {!showStatus && row.lastActivityAt && (
               <Text variant="body-xs" as="span" tone="tertiary" className={styles.age}>
                 {formatAgo(row.lastActivityAt, now)}
               </Text>
             )}
           </span>
+          {showStatus && <Text variant="body-xs" as="span" tone="secondary">
+            {row.status}{row.lastActivityAt && ' · ' + formatAgo(row.lastActivityAt, now)}
+          </Text>}
           {!compact && row.latestLine && (
             <Text variant="body-xs" as="span" tone="tertiary" className={styles.latest}>
               {row.latestLine}
@@ -184,5 +187,5 @@ export const Row = memo(function Row({ row, open, onOpen, now }: RowProps) {
       </button>
     </li>
   )
-}, (a, b) => a.row === b.row && a.open === b.open && a.onOpen === b.onOpen &&
+}, (a, b) => a.showStatus === b.showStatus && a.row === b.row && a.open === b.open && a.onOpen === b.onOpen &&
   (a.now === b.now || !b.row.lastActivityAt || sameAge(b.row.lastActivityAt, a.now, b.now)))

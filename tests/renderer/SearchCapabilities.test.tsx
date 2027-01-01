@@ -226,3 +226,14 @@ it('ranks once per visible query and uses only the existing debounced search', a
     visibility.mockRestore()
   }
 })
+
+it('opens Projects on Home without starting work', async () => {
+  const { start } = setup('plan')
+  await screen.findByRole('tab', { name: 'Home' })
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  const input = typeSearch('Browse Orbit projects')
+  expect(group().getAllByRole('option')[0]).toHaveTextContent('Browse Orbit projects')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(await screen.findByRole('button', { name: 'Show Projects' })).toHaveAttribute('aria-pressed', 'true')
+  expect(start).not.toHaveBeenCalled()
+})

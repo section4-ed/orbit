@@ -11,7 +11,7 @@ import { useAction } from '../state/useAction'
 import { DoneCheck } from './status'
 import styles from './Board.module.css'
 
-interface HomeTasksProps {
+export interface HomeTasksProps {
   counts: ReturnType<typeof openTaskCounts>
   todos: Todo[]
   groups: TaskGroup[]
@@ -77,7 +77,7 @@ export const HomeTasks = memo(function HomeTasks({ counts, todos, groups, today,
   )
 })
 
-const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onStart, onClose }: Pick<HomeTasksProps, 'today' | 'onOpen' | 'onClose'> & {
+export const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onStart, onClose }: Pick<HomeTasksProps, 'today' | 'onOpen' | 'onClose'> & {
   onStart?: HomeTasksProps['onStart']
   todo: Todo
   group: string | undefined
@@ -117,6 +117,7 @@ const HomeTask = memo(function HomeTask({ todo, group, today, onOpen, onStart, o
       <button
         type="button"
         className={styles.open}
+        data-return={'task:' + todo.id}
         aria-label={`Open task ${todo.text}`}
         aria-describedby={[todo.dueOn && dateId, context && contextId].filter(Boolean).join(' ') || undefined}
         onClick={() => onOpen(todo.id)}

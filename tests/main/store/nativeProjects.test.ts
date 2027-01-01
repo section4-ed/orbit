@@ -15,8 +15,8 @@ import { pluginKey } from '../../../src/shared/plugins/install'
 import { HIDDEN_KEY } from '../../../src/shared/agents'
 import { sessionLink } from '../../../src/shared/orbitLinks'
 import { openDb } from '../../../src/main/store/db'
-import { linkedWork, objectKey } from '../../../src/main/store/linkedWork'
-import { changeProjectLink, delegatedProjectLinks, editProject, nativeProject, onProjectChange, panelProjects, projectForSession, projectList } from '../../../src/main/store/nativeProjects'
+import { linkedWork, linkWork, objectKey, objectUrl } from '../../../src/main/store/linkedWork'
+import { changeProjectLink, delegatedProjectLinks, editProject, homeProjects, nativeProject, onProjectChange, panelProjects, projectForSession, projectList } from '../../../src/main/store/nativeProjects'
 import { setNativeRef } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
 import { transaction } from '../../../src/main/store/sqlite'
@@ -83,6 +83,104 @@ it('keeps same-name efforts separate, rejects conflicting Linear identities and 
   })).toThrow('fixture rollback')
   expect(changed).not.toHaveBeenCalled()
   expect(projectList(db, 'Rollback')).toEqual([])
+})
+
+it('reads all Home projects and membership keys in fixed SQL calls and seeks only named projects for patches', () => {
+  const p = editProject(db, lead, create)
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  expect(homeProjects(db)).toEqual([{ ...p, sessions: [lead], taskIds: [] }])
+  expect(all).toHaveBeenCalledTimes(2)
+  expect(get).toHaveBeenCalledOnce()
+  all.mockRestore()
+  get.mockRestore()
+
+  const empty = editProject(db, peer, { action: 'create', name: create.name })
+  editProject(db, peer, { action: 'leave', projectUrl: empty.url })
+  for (let i = 0; i < 41; i++) {
+    editProject(db, peer, { action: 'create', name: `Project ${i}` })
+    session(`member-${i}`)
+    editProject(db, sessionLink('claude', `member-${i}`), { action: 'join', projectUrl: p.url })
+  }
+
+  const reads = vi.spyOn(StatementSync.prototype, 'all')
+  const single = vi.spyOn(StatementSync.prototype, 'get')
+  const full = homeProjects(db)
+  expect(full).toHaveLength(43)
+  const populated = full.find(project => project.id === p.id)!
+  expect(populated.sessions).toHaveLength(42)
+  expect(full.find(project => project.id === empty.id)).toEqual({ ...empty, sessions: [], taskIds: [] })
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(single).toHaveBeenCalledOnce()
+
+  reads.mockClear()
+  single.mockClear()
+  expect(homeProjects(db, [])).toEqual([])
+  expect(() => homeProjects(db, [42])).toThrow(/Invalid project IDs/)
+  expect(reads).not.toHaveBeenCalled()
+  expect(single).not.toHaveBeenCalled()
+  expect(homeProjects(db, [p.id, p.id, 'missing', create.name])).toEqual([populated])
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(single).toHaveBeenCalledOnce()
+  expect(reads.mock.results.map(result => result.value.length)).toEqual([1, 42])
+
+  const plans = reads.mock.calls.slice().map((args, i) => {
+    const sql = (reads.mock.contexts[i] as StatementSync).sourceSQL
+    expect(sql).not.toMatch(/\b(?:runs|events|message_search|todos|work_topics)\b/)
+    return db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map(row => String(row.detail))
+  })
+  expect(plans[0]).toContainEqual(expect.stringMatching(/SEARCH p .*\(id=\?\)/))
+  expect(plans[1]!.filter(detail => /SEARCH l .*\(first_url=\? AND second_url>\? AND second_url<\?\)/.test(detail))).toHaveLength(2)
+  expect(plans[1]).toContainEqual(expect.stringMatching(/SEARCH x .*\(provider=\? AND native_ref=\?\)/))
+  expect(plans[1]).toContainEqual(expect.stringMatching(/SEARCH o .*\(kind=\? AND id=\?\)/))
+})
+
+it('returns only confirmed visible session links and exact direct task keys on Home', () => {
+  const p = editProject(db, lead, create)
+  const available = sessionLink('codex', 'outside')
+  const dismissed = sessionLink('codex', 'dismissed')
+  const unavailable = sessionLink('codex', 'unavailable')
+  const insertOutside = db.prepare(`INSERT INTO external_sessions
+    (id, provider, native_ref, first_message, last_activity_at, state, created_at) VALUES (?, 'codex', ?, '', 1, ?, 1)`)
+  insertOutside.run('outside-card', 'outside', 'new')
+  insertOutside.run('dismissed-card', 'dismissed', 'dismissed')
+  session('dismissed', 'codex')
+  for (const url of [peer, available, dismissed, unavailable]) linkWork(db, p.url, url, 'agent')
+  session('removed', 'codex')
+  const removed = sessionLink('codex', 'removed')
+  editProject(db, removed, { action: 'join', projectUrl: p.url })
+  editProject(db, removed, { action: 'leave', projectUrl: p.url })
+  session('worker', 'codex')
+  db.exec("INSERT INTO delegation_workers(run_id,lead_id,seq,role) VALUES ('worker','lead',1,'execute')")
+
+  const taskIds = ['T-1', 'owner/Task 2', 'local_00000000-0000-4000-8000-000000000001']
+  for (const id of taskIds) linkWork(db, p.url, objectUrl(db, 'task', id), 'manual')
+  linkWork(db, lead, objectUrl(db, 'task', 'indirect'), 'manual')
+  linkWork(db, p.url, objectUrl(db, 'site', 'https://example.com/site'), 'manual')
+  linkWork(db, p.url, 'orbit://task/local_00000000-0000-4000-8000-000000000002', 'manual')
+  linkWork(db, p.url, 'orbit://task/removed', 'manual')
+  changeProjectLink(db, p.url, 'orbit://task/removed', 'unlink')
+  setSetting(db, HIDDEN_KEY, '["claude"]')
+
+  const [entry] = homeProjects(db)
+  expect(entry).toEqual({ ...p, sessions: expect.any(Array), taskIds: expect.any(Array) })
+  expect(entry!.sessions.toSorted()).toEqual([lead, available, unavailable].sort())
+  expect(entry!.taskIds.toSorted()).toEqual(taskIds.sort())
+})
+
+it('invalidates only the named Home project when a directly linked task changes', () => {
+  const p = editProject(db, lead, create)
+  const task = objectUrl(db, 'task', 'task-1')
+  const notify = vi.fn()
+  onProjectChange(db, notify)
+  expect(changeProjectLink(db, task, p.url, 'link')).toBe(true)
+  expect(changeProjectLink(db, task, p.url, 'link')).toBe(false)
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'sessionProjects', url: task, projectIds: [p.id] })
+  expect(homeProjects(db, [p.id])[0]?.taskIds).toEqual(['task-1'])
+  notify.mockClear()
+  expect(changeProjectLink(db, p.url, task, 'unlink')).toBe(true)
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'sessionProjects', url: task, projectIds: [p.id] })
+  expect(homeProjects(db, [p.id])[0]?.taskIds).toEqual([])
 })
 
 it('rejects malformed input and stale or hidden sessions without writing', () => {

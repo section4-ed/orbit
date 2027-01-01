@@ -4,12 +4,13 @@ import { AGENTS, FOR_YOU, PLAN, SHIFTS, SITES, type View } from '../views'
 
 type FeatureTarget =
   | { kind: 'view'; view: View; label: string; setup?: SettingsSection }
-  | { kind: 'terminal' | 'thread' | 'pins'; label: string; setup?: never }
+  | { kind: 'projects' | 'terminal' | 'thread' | 'pins'; label: string; setup?: never }
   | { kind: 'settings'; label: string; setup: SettingsSection }
 
 /** Search navigates. The provider finder offers setup even when the primary destination is a view. */
 export function featureTarget(destination: CapabilityDestination): FeatureTarget {
   switch (destination) {
+    case 'home-projects': return { kind: 'projects', label: 'Home' }
     case 'agents': return { kind: 'view', view: AGENTS, label: 'Agents' }
     case 'plan': return { kind: 'view', view: PLAN, label: 'Plan' }
     case 'tasks': return { kind: 'view', view: FOR_YOU, label: 'Tasks', setup: 'for-you' }

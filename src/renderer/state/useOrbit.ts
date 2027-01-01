@@ -27,6 +27,7 @@ import type { SettingKey } from '../../shared/settingKeys'
 
 /** Something to do once on arriving at a view. */
 interface ViewIntent {
+  projectId?: string
   focusDraft?: boolean
   searchMessage?: SessionHit['message']
   voice?: VoiceStart
@@ -555,7 +556,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         }
         setHistory((old) => {
           if (typeof source === 'number') return { ...old, at: source }
-          return source === 'replace' ? replaceVisit(old, key) : visit(old, key)
+          return source === 'replace' ? replaceVisit(old, key) : visit(old, key, withIntent?.projectId)
         })
       }
       selected.current = key

@@ -13,7 +13,7 @@ import type { PanelProject } from './useSessionProjects'
 import styles from './ConversationPanel.module.css'
 
 // Unseen output alone is not evidence of a review request.
-function projectState(row: OutsideRow, placement: Placement) {
+export function projectState(row: OutsideRow, placement: Placement) {
   if (row.managedReview) return { label: 'Review plan', attention: true }
   if (placement.column === 'needs_you') return {
     label: placement.reason ? NEEDS_YOU_LABEL[placement.reason] : 'Needs you', attention: true,

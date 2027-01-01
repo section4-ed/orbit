@@ -44,15 +44,15 @@ function viewport(root: HTMLElement) {
 
 it('keeps the count, draws only the nearest batches and skips a distant edit', () => {
   const signalsRendered = vi.spyOn(signals, 'CardSignals')
-  const tasks = { selected: false, count: 0, select: vi.fn(), content: null }
-  const view = render(board({ tasks }))
+  const drawer: BoardProps['drawer'] = { selected: 'previous', count: 0, select: vi.fn(), tasks: null, projects: null }
+  const view = render(board({ drawer }))
   expect(view.getByRole('button', { name: 'Show Previous work' })).toHaveTextContent('370')
   expect(keys()).toEqual(expected(0, 20))
   expect(signalsRendered).toHaveBeenCalledTimes(20)
   signalsRendered.mockClear()
   const edited = rows.slice()
   edited[369] = { ...rows[369]!, title: 'Oldest renamed' }
-  view.rerender(board({ tasks, families: sessionFamilies(edited, now) }))
+  view.rerender(board({ drawer, families: sessionFamilies(edited, now) }))
   expect(signalsRendered).not.toHaveBeenCalled()
   const { scroll } = viewport(view.container)
   scroll(1150)
@@ -65,7 +65,7 @@ it('keeps the count, draws only the nearest batches and skips a distant edit', (
   expect(view.getByText('Oldest renamed')).toBeInTheDocument()
   scroll(0)
   expect(keys()).toEqual(expected(0, 20))
-  view.rerender(board({ tasks: { ...tasks, selected: true } }))
+  view.rerender(board({ drawer: { ...drawer, selected: 'tasks' } }))
   expect(mounted()).toHaveLength(0)
   view.rerender(board({ fold: { collapsed: true, error: null, onChange: vi.fn() } }))
   expect(mounted()).toHaveLength(0)

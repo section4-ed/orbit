@@ -49,13 +49,13 @@ function setup(read: (url: string, id?: string, offset?: number) => Promise<Sess
   })
   const visit = vi.fn()
   const show = vi.fn()
-  function View({ id = 'origin', hidden = false, closed = false }) {
+  function View({ id = 'origin', hidden = false, closed = false, initialProjectId = '' }) {
     const [open, setOpen] = useState<boolean | null>(closed ? false : null)
     const family = board.familyOf(id)!
     return <Covered.Provider value={hidden}>
       <SessionSubagents bridge={bridge} session={{ type: 'outside', id }} provider="claude"
         sidebarOpen={open} onSidebarOpenChange={setOpen} topSession={family} sides={family.children}
-        activeSideId={family.row.id === id ? null : id} projectBoard={board} onProjectSession={visit} onShowSession={show}>
+        activeSideId={family.row.id === id ? null : id} initialProjectId={initialProjectId} projectBoard={board} onProjectSession={visit} onShowSession={show}>
         {() => <textarea aria-label="Draft" />}
       </SessionSubagents>
     </Covered.Provider>
@@ -673,4 +673,20 @@ it('reads workflows only on the selected project tab and opens the exact step se
   expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: 'discovery' })
   fireEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
   expect(project).toHaveBeenCalledTimes(1)
+})
+
+it('opens the chosen Home project only when the parent or child actually belongs', async () => {
+  const { View, projects } = setup(async (url, id) => id ? page([]) :
+    page([entry(url === link('origin') ? winter : atlas)]))
+  const view = render(<View id="worker" initialProjectId={atlas.id} />)
+  const picker = await screen.findByRole('combobox', { name: 'Project' })
+  expect(picker).toHaveValue(atlas.id)
+  await waitFor(() => expect(projects).toHaveBeenCalledTimes(3))
+  expect(projects.mock.calls.filter(([, id]) => id).map(([url, id]) => [url, id])).toEqual([[link('worker'), atlas.id]])
+  fireEvent.change(picker, { target: { value: winter.id } })
+  expect(picker).toHaveValue(winter.id)
+  view.unmount()
+  render(<View id="worker" initialProjectId={audit.id} />)
+  expect(await screen.findByRole('combobox', { name: 'Project' })).toHaveValue(winter.id)
+  expect(projects.mock.calls.some(([, id]) => id === audit.id)).toBe(false)
 })

@@ -20,7 +20,7 @@ export type WorkflowDecision = 'Pursue' | 'Defer' | 'Decline'
 export interface WorkflowRun {
   id: string
   at: number
-  steps: (ManagedAttempt & { position?: number })[]
+  steps: (Omit<ManagedAttempt, 'sessionLink'> & { position?: number })[]
   state: 'running' | 'waiting' | 'failed' | 'incomplete' | 'review'
   decision?: WorkflowDecision
   decisions?: { at?: number; choice: WorkflowDecision; note: string }[]

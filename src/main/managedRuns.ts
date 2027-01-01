@@ -1122,8 +1122,7 @@ export class ManagedRuns {
         const children = active.length ? Object.fromEntries(active.map(child => [child.id, lastEventSeq(db, child.id)])) : undefined
         this.events.bus.publish({
           id: turn.id, scope: binding.folderId, source: id, topic: OUTPUT_READY,
-          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now(),
-            startedAt: turn.at, trigger: turn.trigger }),
+          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now() }),
         }, audience)
       }
       if (turn.latest && (answer !== SUCCESS_LINE && !answer?.endsWith('\n' + SUCCESS_LINE))) return

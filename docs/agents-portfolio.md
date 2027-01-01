@@ -44,32 +44,31 @@ one folder. Optionally link a project to make the workflow visible in its drawer
 provider and model for each handoff. **Save workflow** connects the agents. Existing schedules
 stay in place. **Run now** starts the first agent. Its schedule can also start a run.
 
-By default each connection forwards **every** qualifying final report to the next agent’s provider.
-This includes reports from other uses of the same agent. For a private chain, use dedicated
-agents. Use **Manage triggers** to inspect or revoke connections. Removing a workflow deletes
-its decisions and any triggers it created that no other workflow uses. It preserves the agents,
-existing schedules and independently configured triggers.
+Saving creates connections dedicated to the workflow. Each one passes a final report to the next
+agent’s provider only within a run of that workflow. A separate run of a later agent stays outside
+the chain. Two agents that already have a trigger in the same order cannot join a workflow in that
+order until you remove the trigger. Use **Manage triggers** to inspect or revoke connections.
+Revoking one prevents further handoffs in that workflow. Removing a workflow deletes its decisions
+and connections, including a trigger an earlier workflow took over. It preserves the agents and their schedules.
 
 Open **Workflow controls** before saving to restrict starts to **Run now** on this workflow
 or to scheduled checks of the first agent. Leave the start condition unchanged to accept any
-run of the first agent. An optional daily limit counts admitted starts, including failed attempts,
-and resets at 00:00 UTC. When the limit is reached, the workflow stops admitting new runs.
-The limit does not cap spending or stop the agent's own schedule or separate connections.
+run of the first agent, including its schedule and its own **Run now**. An optional daily limit
+counts admitted starts, including failed attempts, and resets at 00:00 UTC. When the limit is
+reached, the workflow stops admitting new runs. The limit does not cap spending or stop the
+agent's own schedule or separate connections.
 
 With four or more agents, choose **Run middle agents in parallel**. The first report goes
 to each middle agent. The last agent starts once all of them have supplied successful reports
 for the same start. Early reports wait up to 24 hours. A missing report leaves the review
 incomplete. Use separate working locations if the branches write files.
 
-These controls require new, dedicated connections. Existing triggers keep their original
-scope. Revoking one required connection prevents further handoffs in that workflow.
-
 Under **Templates**, open **Customer feedback → Product innovation** to draft the five roles.
 Configure and approve each missing agent, then continue to setup and check the matches.
 The team menu in Overview filters workflows by participating agents. Team grouping grants no access.
 
 Open a workflow to see its recent attempts. Select a step to open its conversation. Refresh
-for updates. A missing receipt, missing answer or unavailable history can leave a run incomplete.
+for updates. A missing report or a missing answer can leave a run incomplete.
 Each agent must allow a final line reading “Run complete.” A strict JSON format prevents that signal.
 Orbit tracks the ten most recent starts. Use **Load earlier decisions** for older trials and decisions.
 Blockers and queued replies hold a verified decision until they clear.

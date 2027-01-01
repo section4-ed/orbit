@@ -2,11 +2,13 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Delivery } from '../../../packages/events'
 import type { ManagedAttempt } from '../../shared/managedRuns'
 import type { WorkflowPolicy, WorkflowRun } from '../../shared/managedWorkflows'
+import { liveBackgroundJobs } from '../../shared/status'
 import { eventBus } from '../automation/dispatch'
+import { liveJobs, RUN_SESSION_JOIN } from './external'
 import { attemptOutcome } from './managedAttempts'
 import { hasManagedReview } from '../managedRequests'
 import { nextPrompt, WORKFLOW_WAITING } from './workflowRuns'
-import { groupBy, stmt } from './sqlite'
+import { groupBy, iso, stmt } from './sqlite'
 
 const DAY = 86_400_000
 const WAIT = 'Waiting for parallel reports.'
@@ -116,10 +118,13 @@ export function claimHandoff(db: DatabaseSync, handoff: Handoff, attempt: string
   recordStep(db, handoff, attempt, at, 'event')
 }
 
-type Row = Omit<ManagedAttempt, 'sessionLink'> & { root: string; position: number; pending: number; failed: number; waiting: number; currentTurn: number }
+type Row = Omit<ManagedAttempt, 'sessionLink'> & {
+  root: string; position: number; pending: number; failed: number; waiting: number; currentTurn: number
+  jobs: string | null; jobActivity: number | null
+}
 
-// Use the same indexed claims for the last ten starts and for the exact
-// reviewer settling now. Published receipts outlive the recent attempt list.
+// Use the same indexed steps for the last ten starts and for the exact
+// reviewer settling now. A recorded step outlives the recent attempt list and the report's receipts.
 export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[], preparing: ReadonlyMap<string, string>,
   reviewer?: string): WorkflowRun[] {
   const roots = reviewer
@@ -130,24 +135,30 @@ export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[],
       r.id AS runId, coalesce(a.outcome,s.outcome,'interrupted') AS outcome,
       -- after_seq survives settlement, including questions detected after turn.completed.
       a.after_seq IS NOT NULL AND NOT EXISTS (${nextPrompt('a.run_id', 'a.after_seq')}) AS currentTurn,
-      ${WORKFLOW_WAITING} AS waiting,
+      ${WORKFLOW_WAITING} AS waiting, es.background_job_list AS jobs, es.record_activity_at AS jobActivity,
       max(d.state='pending') AS pending, max(d.state='failed') AS failed
     FROM roots roots_page CROSS JOIN workflow_steps s ON s.root=roots_page.root AND s.workflow_id=?
     LEFT JOIN managed_attempts a ON a.id=s.attempt
     LEFT JOIN runs r ON r.id=coalesce(a.run_id,s.run_id)
+    LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
     LEFT JOIN local_event_deliveries d ON d.event=s.attempt AND d.sub IN
       (SELECT sub FROM workflow_edges WHERE workflow_id=s.workflow_id AND source=s.position)
     GROUP BY s.root,s.position ORDER BY s.position`).all(id, ...(reviewer ? [reviewer, agents.length - 1] : []), id) as unknown as Row[]
+  const now = Date.now()
   return Array.from(groupBy(rows, r => r.root).values(), group => {
     const first = group[0]!
+    const last = group.at(-1)!
     const steps = group.map(({ id, position, trigger, at, runId, outcome }) => ({
-      id, position, trigger, at, runId, sessionLink: null,
+      id, position, trigger, at, runId,
       outcome: attemptOutcome(id, outcome, preparing.get(agents[position]!.id)),
     }))
     const state = group.some(r => r.failed) || steps.some(s => s.outcome === 'failed' || s.outcome === 'interrupted') ? 'failed'
       : group.some(r => r.currentTurn && (r.waiting || (r.runId && hasManagedReview(db, r.runId)))) ? 'waiting'
       : steps.some((s, i) => s.outcome === 'starting' || (s.outcome === 'handed_off' && group[i].currentTurn)) ? 'running'
-      : group.some(r => r.pending) ? 'waiting' : 'incomplete'
+      : group.some(r => r.pending) ? 'waiting'
+      // The last step's turn can end while the work it started in the background goes on.
+      : last.currentTurn && liveBackgroundJobs(liveJobs(last.jobs, null), iso(last.jobActivity), now).length ? 'running'
+      : 'incomplete'
     return { id: first.root, at: first.at, state, steps }
   })
 }

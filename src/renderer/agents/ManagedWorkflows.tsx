@@ -364,14 +364,17 @@ function RunDetails({ workflow, run, api, onSession, refresh }: {
   </div>
 }
 
-function WorkflowPolicySummary({ policy }: { policy: WorkflowPolicy }) {
+// A workflow saved with no rules starts on any successful run of its first agent.
+function WorkflowPolicySummary({ policy }: { policy?: WorkflowPolicy }) {
+  const start = policy?.start ?? 'any'
   return <div className={styles.reviewFacts}>
-    <Text variant="body-sm" tone="secondary"><b>First agent’s report</b>{' · '}{START_LABEL[policy.start]}</Text>
-    {policy.parallel && <Text variant="body-sm" tone="secondary">
+    <Text variant="body-sm" tone="secondary"><b>First agent’s report</b>{' · '}{START_LABEL[start]}
+      {start === 'any' && ', including scheduled, manual and triggered runs'}</Text>
+    {policy?.parallel && <Text variant="body-sm" tone="secondary">
       The first agent’s report goes to each middle agent independently. The last agent waits for successful reports
       from all middle agents in the same workflow run. Use independent tasks that can finish within 24 hours of the first branch report.
     </Text>}
-    {policy.dailyLimit !== undefined && <Text variant="body-sm" tone="secondary">
+    {policy?.dailyLimit !== undefined && <Text variant="body-sm" tone="secondary">
       <b>Daily start limit</b>{` · ${policy.dailyLimit} per UTC day. Only starts of this workflow count toward this limit. Failed starts count too.`}
     </Text>}
   </div>
@@ -420,7 +423,7 @@ function RemoveConfirmation({ workflow, api, onRemoved, restoreFocus }: {
       }}>
       <Dialog.Title asChild><Text as="h2" variant="heading-h3">Remove {workflow.name}?</Text></Dialog.Title>
       <Dialog.Description asChild><Text variant="body-sm" tone="secondary">
-        This deletes the workflow’s decision history and removes its unshared triggers. Preexisting triggers and agent schedules stay in place.
+        This deletes the workflow’s decision history and removes its connections. Agents and their schedules stay in place.
       </Text></Dialog.Description>
       {action.error && <Text role="alert" variant="body-sm" tone="system-destructive">{action.error}</Text>}
       <div className={styles.footer}>
@@ -539,15 +542,13 @@ function NewWorkflow({ page, initialName, roleNames, api, opener, close, refresh
           <ol className={styles.agentOrder} aria-label="Review step order">
             {review.agents.map(agent => <li key={agent.id}><AgentLabel agent={agent} /></li>)}
           </ol>
-          {review.draft.policy && <WorkflowPolicySummary policy={review.draft.policy} />}
+          <WorkflowPolicySummary policy={review.draft.policy} />
           <div className={styles.callout}>
             <Text variant="body-emphasis-sm" tone="system-warning">
-              {review.draft.policy ? 'Matching final answers are shared with receiving providers' : 'Final answers are shared with the next provider'}
+              Matching final answers are shared with receiving providers
             </Text>
             <Text variant="body-sm" tone="primary">
-              {review.draft.policy
-                ? 'Saving creates new connections dedicated to this workflow. These connections pass only matching reports.'
-                : 'All future successful reports from each source agent will share their final answer with the next agent’s provider. This includes scheduled, manual, and unrelated runs.'}
+              Saving creates new connections dedicated to this workflow. These connections pass only matching reports.
               {' '}Existing agent schedules stay active. Each agent must allow “Run complete.” on its own final line. Strict formats such as JSON only
               prevent handoffs and the final decision.
             </Text>

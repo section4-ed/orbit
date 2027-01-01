@@ -200,6 +200,86 @@ function dropShiftsV1(db: DatabaseSync): void {
   })
 }
 
+/**
+ * A workflow saved without rules before every workflow owned its connections traced its runs through delivery
+ * receipts. Each one adopts the subscriptions it names as its own connections, in its saved order, and from then on
+ * records its steps. It keeps its ID, name, project, agents and decisions. Where two of them name one subscription the
+ * older keeps it and the other stays unavailable. One statement reads only workflows with neither rules nor a
+ * connection and no run history, so a converted database has nothing left to adopt. The runs an adopted workflow had
+ * under way are recorded with it, in the same transaction.
+ */
+function adoptWorkflowConnections(db: DatabaseSync): void {
+  transaction(db, () => {
+    const { changes, lastInsertRowid } = db.prepare(`INSERT OR IGNORE INTO workflow_edges (sub, workflow_id, source, target)
+      SELECT edge.value, w.id, edge.key, edge.key + 1
+      FROM managed_workflows w, json_each(w.definition, '$.subscriptions') edge
+      WHERE json_extract(w.definition, '$.policy') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM workflow_edges WHERE workflow_id = w.id)
+      ORDER BY json_extract(w.definition, '$.createdAt'), w.rowid, edge.key`).run()
+    // Each new row takes the next row ID, so the connections adopted now are the rows past those already there.
+    if (changes && hasTable(db, 'local_event_deliveries')) recordAdoptedRuns(db, Number(lastInsertRowid) - Number(changes))
+  })
+}
+
+const reported = (event: string, key: string) =>
+  `CASE WHEN json_valid(${event}.resultRef) THEN json_extract(${event}.resultRef, '$.${key}') END`
+// An attempt row vouches for its own start. Once it is gone, only the report it published names that start.
+const verifiedStart = (attempt: string, report: string, agent: string) => `CASE WHEN ${attempt}.id IS NULL
+  THEN typeof(${reported(report, 'startedAt')}) = 'integer' AND ${reported(report, 'startedAt')} > p.since
+    AND typeof(${reported(report, 'trigger')}) = 'text' AND typeof(${reported(report, 'runId')}) = 'text'
+  ELSE ${attempt}.agent_id = ${agent} AND ${attempt}.folder = p.folder AND ${attempt}.folder_id = p.scope
+    AND ${attempt}.at > p.since END`
+// A step holds its own run and result only once its attempt row is gone, as an evicted attempt leaves them.
+const recordedStart = (attempt: string, report: string) => `coalesce(${attempt}.at, ${reported(report, 'startedAt')}),
+  coalesce(${attempt}.trigger, ${reported(report, 'trigger')}),
+  CASE WHEN ${attempt}.id IS NULL THEN ${reported(report, 'runId')} END, CASE WHEN ${attempt}.id IS NULL THEN 'completed' END`
+
+/**
+ * The runs an adopted workflow had under way were traced through receipts and have no recorded steps, so their next
+ * handoff or decision would find no start. Record, once, the steps those receipts still verify, as the receipt trace
+ * read them: each start of the first agent that reported on the first connection or is still working, then each
+ * attempt that claimed the previous step's report. An attempt reached more than once stays out. This reads only the
+ * receipts of the adopted connections and the recent attempts of their agents.
+ */
+function recordAdoptedRuns(db: DatabaseSync, after: number): void {
+  db.prepare(`WITH RECURSIVE
+    path AS MATERIALIZED (
+      SELECT x.workflow_id AS id, x.sub, x.source AS position,
+        json_extract(w.definition, '$.agents[' || x.source || '].id') AS source,
+        json_extract(w.definition, '$.agents[' || x.target || '].id') AS target,
+        json_extract(w.definition, '$.folderId') AS scope, json_extract(w.definition, '$.agents[0].folder') AS folder,
+        coalesce(json_extract(w.definition, '$.createdAt'), 0) AS since
+      FROM workflow_edges x JOIN managed_workflows w ON w.id = x.workflow_id WHERE x.rowid > ?
+    ),
+    step(id, root, position, attempt, at, trigger, run_id, outcome) AS (
+      SELECT p.id, e.id, 0, e.id, ${recordedStart('a', 'e')}
+      FROM path p
+      JOIN local_event_deliveries d ON d.sub = p.sub AND d.target = p.target
+      JOIN local_events e ON e.id = d.event AND e.source = p.source AND e.scope = p.scope AND e.topic = 'agent.output.ready'
+      LEFT JOIN managed_attempts a ON a.id = e.id
+      WHERE p.position = 0 AND ${verifiedStart('a', 'e', 'p.source')}
+      UNION ALL
+      SELECT p.id, a.id, 0, a.id, a.at, a.trigger, NULL, NULL
+      FROM path p JOIN managed_attempts a ON a.agent_id = p.source
+      WHERE p.position = 0 AND (a.outcome IN ('starting', 'handed_off') OR a.message_seq IS NOT NULL)
+        AND a.folder = p.folder AND a.folder_id = p.scope AND a.at > p.since
+        AND NOT EXISTS (SELECT 1 FROM local_event_deliveries WHERE event = a.id AND sub = p.sub)
+      UNION ALL
+      SELECT s.id, s.root, s.position + 1, d.attempt, ${recordedStart('b', 'own')}
+      FROM step s
+      JOIN path p ON p.id = s.id AND p.position = s.position
+      JOIN local_event_deliveries d ON d.event = s.attempt AND d.sub = p.sub AND d.target = p.target AND d.state = 'claimed'
+      JOIN local_events e ON e.id = d.event AND e.source = p.source AND e.scope = p.scope AND e.topic = 'agent.output.ready'
+      LEFT JOIN managed_attempts b ON b.id = d.attempt
+      LEFT JOIN local_events own ON own.id = d.attempt AND own.source = p.target AND own.scope = p.scope
+        AND own.topic = 'agent.output.ready'
+      WHERE ${verifiedStart('b', 'own', 'p.target')} AND coalesce(b.trigger, ${reported('own', 'trigger')}) = 'event'
+    )
+    INSERT OR IGNORE INTO workflow_steps (workflow_id, root, position, attempt, at, trigger, run_id, outcome, check_at)
+    SELECT id, root, position, attempt, at, trigger, run_id, outcome, CASE WHEN position = 0 THEN at END
+    FROM step GROUP BY id, attempt HAVING count(*) = 1`).run(after)
+}
+
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
   dropShiftsV1(db)
@@ -384,6 +464,7 @@ export function migrate(db: DatabaseSync): void {
     WHERE r.provider = 'claude' AND r.origin = 'orbit' AND r.native_ref IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM external_sessions e WHERE e.run_id = r.id OR (e.provider = r.provider AND e.native_ref = r.native_ref))
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
+  adoptWorkflowConnections(db)
   dropCoworkEra(db)
   migrateHoursCandidates(db)
   installEventSourceIndex(db)

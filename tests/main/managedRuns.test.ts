@@ -36,7 +36,7 @@ import { macOSBlocks } from '../../src/main/folderGrant'
 import { sessionCapabilities } from '../../src/main/sessionTools/capabilities'
 import { currentComposerRequest } from '../../src/main/sessionTools/directedChild'
 import { ManagedAgentConversation } from '../../src/main/sessionTools/managedAgents'
-import { openDb, transaction } from '../../src/main/store/db'
+import { migrate, openDb, transaction } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { markTurnsRead, recordWait, upsertOutsideTurns } from '../../src/main/store/agentTurns'
@@ -3743,8 +3743,10 @@ it('follows one exact workflow through restart, human review and a trial without
   ])
   expect(provider.calls.length).toBe(calls)
   const insert = db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
+  const start = db.prepare("INSERT INTO workflow_steps(workflow_id,root,position,attempt,at,trigger) VALUES(?,?,0,?,?,'manual')")
   for (let i = 1; i <= 20; i++) {
     const item = { ...pending.runs[0], id: 'later-' + i, at: pending.runs[0].at + i, decision: 'Defer' }
+    start.run(workflow.id, item.id, item.id, item.at)
     insert.run(workflow.id, item.id, id, item.decision, JSON.stringify(item))
   }
   const first = restored.list().workflows[0]
@@ -3778,26 +3780,36 @@ it('keeps an incomplete reviewer reply out of the decision queue', async () => {
   expect(api.list().workflows[0].runs[0].state).not.toBe('review')
 })
 
-it('rolls back a workflow cycle, refuses stale approval and preserves independently approved connections', async () => {
+it('rolls back a workflow cycle, refuses stale approval and an existing connection, and preserves independently approved connections', async () => {
   const a = approve()
   const b = approve(false, MORNING_BRIEF)
   const c = approve()
   const api = managed.workflows
   const agents = [a,b,c].map(draft => ({ id: draft.id, revision: draft.revision, token: token(draft) }))
   const input = { name: 'Review demand', agents }
+  const enabled = (receiver: typeof a, source: typeof a) => managed.eventTriggers(receiver).sources.find(s => s.id === source.id)?.enabled
   managed.setEventTrigger(b, token(b), c, true)
   expect(() => api.save(input)).toThrow(/cycle/)
   expect(api.list().workflows).toEqual([])
-  expect(managed.eventTriggers(b).sources.find(s => s.id === a.id)?.enabled).toBe(false)
+  expect(enabled(b, a)).toBe(false)
   managed.setEventTrigger(b, token(b), c, false)
+  // A workflow never shares a connection that was approved on its own.
   managed.setEventTrigger(b, token(b), a, true)
+  expect(() => api.save(input)).toThrow(/dedicated connections/)
+  expect(api.list().workflows).toEqual([])
+  expect(enabled(b, a)).toBe(true)
+  expect(enabled(c, b)).toBe(false)
+  managed.setEventTrigger(b, token(b), a, false)
+  managed.setEventTrigger(c, token(c), a, true)
   api.save(input)
   const [{ id }] = api.list().workflows
+  expect(() => managed.setEventTrigger(b, token(b), a, true)).toThrow(/managed by a workflow/)
   managed.setEventTrigger(c, token(c), b, false)
   expect(api.list().workflows[0].ready).toBe(false)
   expect(() => api.run(id)).toThrow(/trigger/)
   api.remove(id)
-  expect(managed.eventTriggers(b).sources.find(s => s.id === a.id)?.enabled).toBe(true)
+  expect(enabled(b, a)).toBe(false)
+  expect(enabled(c, a)).toBe(true)
   expect(() => api.save({ name: 'Stale', agents: agents.map(a => ({...a, token: 'old'})) })).toThrow(/changed/)
 })
 
@@ -3841,6 +3853,9 @@ function savePolicyWorkflow(name: string, roles: ReturnType<typeof approve>[],
   clock++
   return workflow.id
 }
+
+const reportReceipts = () => db.prepare(`SELECT count(*) AS n FROM local_event_deliveries d
+  JOIN local_events e ON e.id=d.event WHERE e.topic='agent.output.ready'`).get()?.n
 
 async function deliverWorkflowReports() {
   const bus = eventBus(db, () => clock)
@@ -4047,16 +4062,19 @@ it('keeps a policy workflow daily budget across restart and renews it at UTC mid
   expect(managed.state(source).history).toHaveLength(attempts.length + 1)
 })
 
-it('keeps managed policy subscriptions exclusive when saving an ordinary workflow', () => {
+it('keeps a workflow’s connections exclusive when another workflow names the same agents in order', () => {
   const source = approve()
   const reviewer = approve(false, MORNING_BRIEF)
   const roles = [source, reviewer]
-  const id = savePolicyWorkflow('Governed review', roles, { parallel: false, start: 'workflow' })
   const api = managed.workflows
+  api.save({ name: 'First review', agents: workflowRefs(roles) })
+  const [{ id }] = api.list().workflows
   const subscriptions = () => eventBus(db).subscriptions(reviewer.id)
   const approved = subscriptions()
   expect(approved).toHaveLength(1)
-  expect(() => api.save({ name: 'Ordinary review', agents: workflowRefs(roles) })).toThrow()
+  expect(() => api.save({ name: 'Second review', agents: workflowRefs(roles) })).toThrow(/dedicated connections/)
+  expect(() => api.save({ name: 'Second review', agents: workflowRefs(roles), policy: { parallel: false, start: 'workflow' } }))
+    .toThrow(/dedicated connections/)
   expect(api.list().workflows).toMatchObject([{ id, ready: true }])
   expect(subscriptions()).toEqual(approved)
 })
@@ -4187,4 +4205,321 @@ it('keeps an earlier deferred reason when a legacy review is revisited', () => {
   expect(managed.workflows.list().workflows[0].runs[0].decisions).toEqual([
     { choice: 'Defer', note: previous.note }, { at: clock, choice: 'Pursue', note: 'Cleared' },
   ])
+})
+
+it('traces a workflow saved without rules after member attempts are evicted and receipts are pruned', async () => {
+  const roles = ['Evidence', 'Analysis', 'Review'].map(name => approve(false, { ...PLAN, name }))
+  const [source, middle, reviewer] = roles
+  const api = managed.workflows
+  api.save({ name: 'Plain chain', agents: workflowRefs(roles) })
+  const [saved] = api.list().workflows
+  expect(saved).toMatchObject({ ready: true, runs: [] })
+  expect(saved).not.toHaveProperty('policy')
+  expect(saved).not.toHaveProperty('usedToday')
+  managed.start()
+  clock++
+  await api.run(saved.id)
+  const root = managed.state(source).history[0].id
+  for (const role of [source, middle]) {
+    clock++
+    completeReport(managed.state(role).runId!)
+    await deliverWorkflowReports()
+  }
+  clock++
+  completeReport(managed.state(reviewer).runId!, 'Missing permissions')
+  const steps = roles.map(role => ({ id: managed.state(role).history[0].id, runId: managed.state(role).runId, outcome: 'completed' }))
+  expect(db.prepare('SELECT root, position, attempt FROM workflow_steps WHERE workflow_id=? ORDER BY position').all(saved.id))
+    .toEqual(steps.map((step, position) => ({ root, position, attempt: step.id })))
+
+  // A separate run of a later agent stays outside the chain and evicts that agent's step.
+  for (const role of [middle, reviewer]) {
+    for (let i = 0; i < 11; i++) {
+      clock++
+      await managed.runNow(role, token(role))
+      completeReport(managed.state(role).runId!)
+      await deliverWorkflowReports()
+    }
+    expect(managed.state(role).history.map(attempt => attempt.id)).not.toContain(steps[roles.indexOf(role)].id)
+    if (role === middle) expect(managed.state(reviewer).history.map(attempt => attempt.id)).toEqual([steps[2].id])
+  }
+  clock += 8 * 86_400_000
+  eventBus(db).prune()
+  expect(reportReceipts()).toBe(0)
+  expect(api.list().workflows[0].runs).toMatchObject([{ id: root, state: 'incomplete', steps }])
+})
+
+it.each(['manual', 'scheduled'] as const)('runs a workflow saved without rules from a %s start of its first agent and keeps its decision past receipt retention', async trigger => {
+  const source = approve(trigger === 'scheduled')
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  api.save({ name: 'Any start', agents: workflowRefs([source, reviewer]) })
+  managed.start()
+  if (trigger === 'manual') await managed.runNow(source, token(source))
+  else {
+    clock = local(18, 9, 15)
+    await managed.tick()
+  }
+  expect(managed.state(source).history).toMatchObject([{ trigger, outcome: 'handed_off' }])
+  clock++
+  completeReport(managed.state(source).runId!, 'First evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const reviewId = managed.state(reviewer).runId!
+  expect(provider.callsOf('start').find(call => call.cfg.runId === reviewId)?.firstMessage).toContain('First evidence')
+
+  // The reviewer answers after the bus dropped this chain's receipts.
+  clock += 8 * 86_400_000
+  eventBus(db).prune()
+  expect(reportReceipts()).toBe(0)
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  await deliverWorkflowReports()
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{
+    id: managed.state(source).history[0].id, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: [{ trigger, outcome: 'completed' }, { trigger: 'event', outcome: 'completed' }],
+  }] }])
+  expect(db.prepare('SELECT count(*) AS n FROM workflow_reviews').get()?.n).toBe(1)
+  expect(provider.callsOf('start')).toHaveLength(2)
+  expect(provider.callsOf('send')).toEqual([])
+})
+
+// The row an earlier version saved: shared subscriptions, no rules and no dedicated connections.
+function saveEarlierWorkflow(name: string, roles: ReturnType<typeof approve>[], projectId?: string) {
+  const link = (source: string, target: string) => eventBus(db).subscriptions(target).find(edge =>
+    edge.source === source && edge.target === target && edge.topic === 'agent.output.ready')
+  const subscriptions = roles.slice(1).map((receiver, i) => {
+    const source = roles[i]
+    if (!link(source.id, receiver.id)) managed.setEventTrigger(receiver, token(receiver), source, true)
+    return link(source.id, receiver.id)!.id
+  })
+  const approved = managed.workflows.list(undefined, true).agents
+  const id = randomUUID()
+  const definition = {
+    id, name, projectId, folderId: projectFolder(config.folder).folderId, createdAt: clock,
+    agents: roles.map(role => approved.find(agent => agent.id === role.id)!), subscriptions, owned: [],
+  }
+  db.prepare('INSERT INTO managed_workflows(id,name,project_id,reviewer,definition) VALUES(?,?,?,?,?)')
+    .run(id, name, projectId ?? null, roles.at(-1)!.id, JSON.stringify(definition))
+  return { id, subscriptions }
+}
+
+function relaunch() {
+  managed.dispose()
+  db.close()
+  openEngine()
+}
+
+it('converts an earlier workflow once, keeps its record and runs it on its own connections', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  db.prepare("INSERT INTO native_projects (id, name) VALUES ('field-guide', 'Field guide')").run()
+  const earlier = saveEarlierWorkflow('Earlier review', [source, reviewer], 'field-guide')
+  const decided = { id: 'earlier-root', at: clock, steps: [], state: 'review', decision: 'Defer', note: 'Check the sample' }
+  db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
+    .run(earlier.id, decided.id, 'earlier-session', decided.decision, JSON.stringify(decided))
+  const edges = () => db.prepare('SELECT sub, workflow_id AS workflow, source, target FROM workflow_edges').all()
+  expect(edges()).toEqual([])
+
+  for (let launch = 0; launch < 2; launch++) {
+    relaunch()
+    expect(edges()).toEqual([{ sub: earlier.subscriptions[0], workflow: earlier.id, source: 0, target: 1 }])
+  }
+  const api = managed.workflows
+  const [workflow] = api.list().workflows
+  expect(workflow).toMatchObject({
+    id: earlier.id, name: 'Earlier review', projectId: 'field-guide', ready: true,
+    agents: [{ id: source.id }, { id: reviewer.id }], runs: [decided],
+  })
+  expect(workflow).not.toHaveProperty('policy')
+  expect(api.project('field-guide')).toMatchObject([{ id: earlier.id }])
+  expect(db.prepare('SELECT root, decision FROM workflow_reviews WHERE workflow_id=?').all(earlier.id))
+    .toEqual([{ root: decided.id, decision: 'Defer' }])
+
+  managed.start()
+  clock++
+  await api.run(earlier.id)
+  clock++
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(api.pending(reviewId)).toMatchObject([{ id: earlier.id, runs: [{
+    id: managed.state(source).history[0].id, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: [{ outcome: 'completed' }, { outcome: 'completed' }],
+  }] }])
+  expect(db.prepare('SELECT count(*) AS n FROM workflow_steps WHERE workflow_id=?').get(earlier.id)?.n).toBe(2)
+  expect(provider.callsOf('start')).toHaveLength(2)
+
+  // The adopted connection belongs to the workflow and leaves with it.
+  expect(() => managed.setEventTrigger(reviewer, token(reviewer), source, true)).toThrow(/workflow/)
+  api.remove(earlier.id)
+  expect(managed.eventTriggers(reviewer).sources.every(item => !item.enabled)).toBe(true)
+})
+
+it('leaves a shared connection with the older of two converted workflows', () => {
+  const [a, b, c] = ['Evidence', 'Analysis', 'Review'].map(name => approve(false, { ...PLAN, name }))
+  const older = saveEarlierWorkflow('Older chain', [a, b])
+  const newer = saveEarlierWorkflow('Newer chain', [a, b, c])
+  expect(newer.subscriptions[0]).toBe(older.subscriptions[0])
+  relaunch()
+  const api = managed.workflows
+  expect(api.list().workflows.map(({ name, ready }) => [name, ready])).toEqual([['Newer chain', false], ['Older chain', true]])
+  expect(() => api.run(newer.id)).toThrow(/trigger/)
+  api.remove(newer.id)
+  expect(api.list().workflows).toMatchObject([{ id: older.id, ready: true }])
+  expect(eventBus(db).subscriptions(b.id).map(edge => edge.id)).toEqual(older.subscriptions)
+  expect(eventBus(db).subscriptions(c.id)).toEqual([])
+})
+
+// Reports published before this version named their start. A receipt kept it after the attempt row was gone.
+function asEarlierReports() {
+  db.prepare(`UPDATE local_events SET resultRef = json_set(resultRef, '$.startedAt', a.at, '$.trigger', a.trigger)
+    FROM managed_attempts a WHERE a.id = local_events.id AND local_events.topic = 'agent.output.ready'`).run()
+}
+const forget = (attempt: string) => db.prepare('DELETE FROM managed_attempts WHERE id=?').run(attempt)
+const recordedSteps = (workflow: string) => db.prepare(
+  'SELECT root, position, attempt FROM workflow_steps WHERE workflow_id=? ORDER BY root, position').all(workflow)
+const decisionRequests = () => db.prepare('SELECT workflow_id AS workflow, root, decision FROM workflow_reviews').all()
+
+it.each([false, true])('delivers a report queued for a busy receiver before conversion and asks for a decision (source attempt evicted: %s)', async evicted => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const earlier = saveEarlierWorkflow('Queued review', [source, reviewer])
+  managed.start()
+  await managed.runNow(reviewer, token(reviewer))
+  const ownRun = managed.state(reviewer).runId!
+  clock++
+  await managed.runNow(source, token(source))
+  const root = managed.state(source).history[0].id
+  clock++
+  completeReport(managed.state(source).runId!, 'Queued evidence\nRun complete.')
+  await vi.waitFor(() => expect(managed.eventTriggers(reviewer).history[0]).toMatchObject({ state: 'pending', reason: expect.stringMatching(/busy/) }))
+  asEarlierReports()
+  if (evicted) forget(root)
+
+  migrate(db)
+  expect(recordedSteps(earlier.id)).toEqual([{ root, position: 0, attempt: root }])
+  completeReport(ownRun, 'An answer of its own')
+  clock += 10 * 60_000
+  await deliverWorkflowReports()
+  expect(managed.eventTriggers(reviewer).history[0]).toMatchObject({ state: 'claimed' })
+  const handoff = managed.state(reviewer).history[0]
+  expect(handoff).toMatchObject({ trigger: 'event', outcome: 'handed_off' })
+  expect(recordedSteps(earlier.id)).toEqual([{ root, position: 0, attempt: root }, { root, position: 1, attempt: handoff.id }])
+  const reviewId = managed.state(reviewer).runId!
+  const prompts = [...provider.callsOf('start').map(call => call.firstMessage), ...provider.callsOf('send').map(call => call.text)]
+  expect(prompts.filter(text => text.includes('Queued evidence'))).toHaveLength(1)
+
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(managed.workflows.pending(reviewId)).toMatchObject([{ id: earlier.id, runs: [{
+    id: root, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: [{ id: root, trigger: 'manual', outcome: 'completed' }, { id: handoff.id, trigger: 'event', outcome: 'completed' }],
+  }] }])
+  expect(decisionRequests()).toEqual([{ workflow: earlier.id, root, decision: null }])
+})
+
+it('hands off a first agent that was still running at conversion and asks for a decision', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const earlier = saveEarlierWorkflow('Running start', [source, reviewer])
+  managed.start()
+  clock++
+  await managed.runNow(source, token(source))
+  const root = managed.state(source).history[0].id
+
+  migrate(db)
+  expect(recordedSteps(earlier.id)).toEqual([{ root, position: 0, attempt: root }])
+  expect(managed.workflows.list().workflows[0].runs).toMatchObject([{ id: root, state: 'running' }])
+  clock++
+  completeReport(managed.state(source).runId!, 'Late evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const reviewId = managed.state(reviewer).runId!
+  expect(provider.callsOf('start').find(call => call.cfg.runId === reviewId)?.firstMessage).toContain('Late evidence')
+
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(managed.workflows.pending(reviewId)).toMatchObject([{ id: earlier.id, runs: [{
+    id: root, state: 'review', steps: [{ trigger: 'manual', outcome: 'completed' }, { trigger: 'event', outcome: 'completed' }],
+  }] }])
+  expect(decisionRequests()).toEqual([{ workflow: earlier.id, root, decision: null }])
+  expect(provider.callsOf('start')).toHaveLength(2)
+})
+
+it.each([false, true])('asks for one decision when a reviewer already running at conversion settles (earlier attempts evicted: %s)', async evicted => {
+  const roles = ['Evidence', 'Analysis', 'Review'].map(name => approve(false, { ...PLAN, name }))
+  const [source, middle, reviewer] = roles
+  const earlier = saveEarlierWorkflow('Running review', roles)
+  managed.start()
+  clock++
+  await managed.runNow(source, token(source))
+  for (const role of [source, middle]) {
+    clock++
+    completeReport(managed.state(role).runId!)
+    await deliverWorkflowReports()
+  }
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const steps = roles.map(role => ({ id: managed.state(role).history[0].id, runId: managed.state(role).runId, outcome: 'completed' }))
+  const root = steps[0].id
+  expect(recordedSteps(earlier.id)).toEqual([])
+  asEarlierReports()
+  if (evicted) for (const step of steps.slice(0, 2)) forget(step.id)
+
+  migrate(db)
+  expect(recordedSteps(earlier.id)).toEqual(steps.map((step, position) => ({ root, position, attempt: step.id })))
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(managed.workflows.pending(reviewId)).toMatchObject([{ id: earlier.id, runs: [{
+    id: root, state: 'review', brief: 'Recommend a synthetic trial.', steps,
+  }] }])
+  expect(decisionRequests()).toEqual([{ workflow: earlier.id, root, decision: null }])
+  expect(provider.callsOf('start')).toHaveLength(3)
+})
+
+it('leaves a chain decided before conversion as it was and records nothing more on the next launch', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const earlier = saveEarlierWorkflow('Decided review', [source, reviewer])
+  managed.start()
+  clock++
+  await managed.runNow(source, token(source))
+  clock++
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  const [root, last] = [source, reviewer].map(role => managed.state(role).history[0])
+  const decided = {
+    id: root.id, at: root.at, state: 'review', decision: 'Pursue', note: 'Two weeks', brief: 'Recommend a synthetic trial.',
+    steps: [root, last].map(({ id, at, trigger, runId }) => ({ id, at, trigger, runId, outcome: 'completed' })),
+  }
+  db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)')
+    .run(earlier.id, root.id, reviewId, decided.decision, JSON.stringify(decided))
+  asEarlierReports()
+
+  migrate(db)
+  const seeded = [{ root: root.id, position: 0, attempt: root.id }, { root: root.id, position: 1, attempt: last.id }]
+  expect(recordedSteps(earlier.id)).toEqual(seeded)
+  const api = managed.workflows
+  expect(api.list().workflows[0].runs).toEqual([decided])
+  api.complete(api.reviewers(reviewer.id), last.id, reviewId, 'Another answer')
+  expect(api.pending(reviewId)).toEqual([])
+  expect(decisionRequests()).toEqual([{ workflow: earlier.id, root: root.id, decision: 'Pursue' }])
+
+  // A later start of the first agent is recorded by the engine. The next launch adds nothing to it.
+  clock++
+  await managed.runNow(source, token(source))
+  const recorded = [...seeded, { root: managed.state(source).history[0].id, position: 0, attempt: managed.state(source).history[0].id }]
+    .sort((a, b) => a.root.localeCompare(b.root) || a.position - b.position)
+  expect(recordedSteps(earlier.id)).toEqual(recorded)
+  const writes = vi.spyOn(StatementSync.prototype, 'run')
+  migrate(db)
+  const stepWrites = writes.mock.contexts.filter(statement => /INTO workflow_steps/.test((statement as StatementSync).sourceSQL))
+  writes.mockRestore()
+  expect(stepWrites).toEqual([])
+  expect(recordedSteps(earlier.id)).toEqual(recorded)
+  expect(decisionRequests()).toEqual([{ workflow: earlier.id, root: root.id, decision: 'Pursue' }])
 })

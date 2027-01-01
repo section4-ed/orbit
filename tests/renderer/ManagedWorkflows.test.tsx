@@ -3,7 +3,6 @@ import { expect, it, vi } from 'vitest'
 import { ManagedWorkflows } from '../../src/renderer/agents/ManagedWorkflows'
 import { Covered } from '../../src/renderer/state/covered'
 import { innovationWorkflow } from '../../src/shared/innovationWorkflow'
-import type { ManagedAttempt } from '../../src/shared/managedRuns'
 import type { Workflow, WorkflowAgent, WorkflowBridge, WorkflowPage, WorkflowRun } from '../../src/shared/managedWorkflows'
 import { deferred } from '../deferred'
 
@@ -18,8 +17,8 @@ const writer = agent('writer', 'Writer', { provider: 'gemini', model: 'Example G
 const analyst = agent('analyst', 'Analyst')
 const other = agent('other', 'Other folder agent', { folder: '/tmp/other-fixture' })
 
-const attempt = (id: string, runId: string | null): ManagedAttempt => ({
-  id, runId, sessionLink: null, at: 10, trigger: 'manual', outcome: 'completed',
+const attempt = (id: string, runId: string | null): WorkflowRun['steps'][number] => ({
+  id, runId, at: 10, trigger: 'manual', outcome: 'completed',
 })
 const oldRun: WorkflowRun = {
   id: 'workflow-old', at: 1, state: 'failed',
@@ -81,9 +80,10 @@ it('prefills renamed agents by template key, reviews the ordered handoffs and sa
 
   const review = within(screen.getByRole('dialog', { name: 'Review workflow' }))
   expect(review.getByRole('heading', { name: 'Review workflow' })).toHaveFocus()
-  expect(review.getByText(/All future successful reports/)).toHaveTextContent(
-    /their final answer with the next agent’s provider.*scheduled, manual, and unrelated runs.*Existing agent schedules stay active/,
+  expect(review.getByText(/Saving creates new connections dedicated to this workflow/)).toHaveTextContent(
+    /pass only matching reports.*Existing agent schedules stay active/,
   )
+  expect(review.queryByText(/Daily start limit/)).toBeNull()
   expect(review.getByText('/tmp/fixture', { exact: false })).toBeVisible()
   expect(review.getByText('Test project', { exact: false })).toBeVisible()
   expect(within(review.getByRole('list', { name: 'Review step order' })).getAllByRole('listitem').map(row => row.textContent)).toEqual([
@@ -226,11 +226,32 @@ it('omits the policy after resetting controls and removing the fourth agent', as
   fireEvent.click(editor.getByRole('button', { name: 'Remove Reviewer' }))
   expect(editor.getByRole('checkbox', { name: /Run middle agents in parallel/ })).not.toBeChecked()
   click('Review workflow')
-  expect(screen.getByText(/All future successful reports/)).toBeVisible()
+  const review = within(screen.getByRole('dialog', { name: 'Review workflow' }))
+  expect(review.getByText(/Saving creates new connections dedicated to this workflow/)).toBeVisible()
+  expect(review.getByText('First agent’s report').parentElement).toHaveTextContent('First agent’s report · Any successful run, including scheduled, manual and triggered runs')
+  expect(review.queryByText(/Daily start limit|each middle agent/)).toBeNull()
   click('Save workflow')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(api.save).toHaveBeenCalledExactlyOnceWith({
     name: 'Default reports', agents: agents.slice(0, 3).map(({ id, revision, token }) => ({ id, revision, token })),
+  })
+})
+
+it('names what starts a run when reviewing a workflow with no rules chosen', async () => {
+  const agents = [scout, reviewer]
+  const { api } = setup({ workflows: [], agents })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} initialName="Default start" />)
+  const editor = within(await screen.findByRole('dialog', { name: 'New workflow' }))
+  agents.forEach(item => change(editor.getByRole('combobox', { name: 'Add agent' }), item.id))
+  fireEvent.click(editor.getByRole('button', { name: 'Review workflow' }))
+
+  const review = within(screen.getByRole('dialog', { name: 'Review workflow' }))
+  expect(review.getByText('First agent’s report').parentElement).toHaveTextContent('First agent’s report · Any successful run, including scheduled, manual and triggered runs')
+  expect(review.queryByText(/Daily start limit|each middle agent/)).toBeNull()
+  fireEvent.click(review.getByRole('button', { name: 'Save workflow' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(api.save).toHaveBeenCalledExactlyOnceWith({
+    name: 'Default start', agents: agents.map(({ id, revision, token }) => ({ id, revision, token })),
   })
 })
 
@@ -386,7 +407,7 @@ it('reads and refreshes a team scope, then confirms removal', async () => {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled())
   click('Remove workflow')
   const dialog = within(screen.getByRole('dialog', { name: 'Remove Report flow?' }))
-  expect(dialog.getByText(/Preexisting triggers and agent schedules stay in place/)).toBeVisible()
+  expect(dialog.getByText(/Agents and their schedules stay in place/)).toBeVisible()
   fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
   expect(api.remove).not.toHaveBeenCalled()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Remove workflow' })).toHaveFocus())

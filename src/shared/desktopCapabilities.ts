@@ -25,7 +25,7 @@ export const desktopCapabilities = [
   feature('agent-templates', 'Orbit', 'Browse Orbit Managed agent templates', 'search template library gallery category saved plan copies install draft installed manage', 'agents',
     'Find an agent by task or source and review its setup.', 'Choose Agents → Templates. Select Install to review setup or Manage to open a configured agent.',
     'Installing a draft grants no access and starts no work. Enabling Calendar Agent starts hourly sync.', 'review', ['agent-plan', 'managed-schedule', 'calendar-agent'], 2),
-  feature('managed-workflows', 'Orbit', 'Manage workflows', 'agents reports handoffs product feedback reviewer decision trials team parallel branches daily limit', 'agents',
+  feature('managed-workflows', 'Orbit', 'Manage workflows', 'workflow agent agents reports handoffs product feedback reviewer decision trials team parallel branches daily limit', 'agents',
     'Connect approved agents, inspect recent runs and record a human decision.', 'Open Agents → Workflows. Start from Templates or choose agents in one folder.',
     'Review which reports each provider receives. Optional controls limit workflow starts and join parallel reports. Project links grant no access.', 'review', ['managed-schedule', 'agent-plan'], 2),
   feature('agent-plan', 'Orbit', 'Edit and test a managed plan', 'agent instructions objective steps rules examples compiled prompt success criteria upgrade retry organization', 'agents',

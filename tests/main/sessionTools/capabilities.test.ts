@@ -113,6 +113,8 @@ describe('capability registry', () => {
     ['sync reply drafts', 'reply-drafts'], ['iPhone camera', 'iphone-camera'],
     ['mobile Linear badge', 'iphone-ticket-badges'], ['Today and Copilot on iPhone', 'iphone-work'], ['iPhone agent plan reviews', 'iphone-work'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
+    ['workflow', 'managed-workflows'], ['workflows', 'managed-workflows'], ['workflow run decision', 'managed-workflows'],
+    ['managed workflow', 'managed-workflows'], ['agent workflow', 'managed-workflows'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['Find related work', FIND_RELATED_WORK_TOOL],
     ['create an Orbit project', NATIVE_PROJECT_TOOL], ['join an Orbit project', NATIVE_PROJECT_TOOL], ['bind my Orbit project to Linear', NATIVE_PROJECT_TOOL],

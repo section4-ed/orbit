@@ -331,6 +331,40 @@ describe('capability registry', () => {
     expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
   })
 
+  it('describes the session paths for templates, automatic completion and saved errors only as listed tools', () => {
+    const none = { provider: 'codex' as const, exposed: [] }
+    const guided = (id: string) => discoveryAnswer({ id }, none).matches[0]
+    expect(guided('agent-templates')).toMatchObject({
+      exposure: 'built-in', access: 'unverified', related: expect.arrayContaining(['draft_agent']),
+      guidance: expect.stringContaining('In a session, use draft_agent with a template key if listed.'),
+      limitation: expect.stringContaining('A session cannot draft Calendar Agent or a saved Plan copy.'),
+    })
+    expect(guided('managed-auto-done')).toMatchObject({
+      exposure: 'built-in', access: 'unverified', related: expect.arrayContaining(['request_managed_agent_action']),
+      guidance: expect.stringContaining('configure autoDone alone with request_managed_agent_action if listed'),
+    })
+    expect(guided('managed-failure')).toMatchObject({
+      exposure: 'built-in', access: 'unverified', related: expect.arrayContaining(['read_managed_agent']),
+      guidance: expect.stringContaining('read_managed_agent returns each recent failed attempt’s saved error if listed'),
+    })
+    for (const id of ['agent-templates', 'managed-auto-done', 'managed-failure'])
+      expect(discoveryAnswer({ id, available: true }, none).matches).toEqual([])
+    const listed = (id: string) => discoveryAnswer({ id }, { provider: 'codex' as const, exposed }).matches[0]
+    expect(listed('draft_agent')).toMatchObject({
+      exposure: 'listed', purpose: expect.stringContaining('built-in template key'), related: expect.arrayContaining(['agent-templates']),
+      limitation: expect.stringContaining('does not grant access'),
+    })
+    expect(listed('read_managed_agent')).toMatchObject({
+      purpose: expect.stringContaining('saved error of each failed attempt'), limitation: expect.stringContaining('masked and shortened'),
+    })
+    expect(listed('verify_managed_agent')?.purpose).toMatch(/automatic completion.*saved error of each recent failed attempt/)
+    expect(listed('request_managed_agent_action')).toMatchObject({
+      purpose: expect.stringContaining('Turn automatic completion of successful runs on or off.'), approval: 'review',
+      related: expect.arrayContaining(['managed-auto-done']),
+    })
+    expect(discoveryAnswer({ id: 'draft_agent' }, none).matches[0]).toMatchObject({ exposure: 'absent' })
+  })
+
   it('finds an editable personal briefing template without claiming automatic history access', () => {
     const scope = { provider: 'codex' as const, exposed: [] }
     expect(discoveryAnswer({ topic: 'personal briefing template' }, scope).matches[0]).toMatchObject({

@@ -1,5 +1,5 @@
 import { feature } from './capabilityDefinition'
-import { ATTENTION_TOOL, READ_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, START_TOOL } from './sessionToolNames'
+import { ATTENTION_TOOL, READ_TOOL, MANAGED_TOOLS, NATIVE_PROJECT_TOOL, PLAN_TOOL, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
@@ -23,8 +23,8 @@ export const desktopCapabilities = [
     'Keep frequently used sites at the top of Sites and open them from Pins.', 'Click the pin beside a site. Open Pins with ⌘P from any view.',
     'Paired iPhones with expanded controls can open eligible HTTPS pins. Manage pins on this Mac.', 'none', ['sites', 'iphone-work'], 2),
   feature('agent-templates', 'Orbit', 'Browse Orbit Managed agent templates', 'search template library gallery category saved plan copies install draft installed manage', 'agents',
-    'Find an agent by task or source and review its setup.', 'Choose Agents → Templates. Select Install to review setup or Manage to open a configured agent.',
-    'Installing a draft grants no access and starts no work. Enabling Calendar Agent starts hourly sync.', 'review', ['agent-plan', 'managed-schedule', 'calendar-agent'], 2),
+    'Find an agent by task or source and review its setup.', `Choose Agents → Templates. Select Install to review setup or Manage to open a configured agent. In a session, use ${PLAN_TOOL} with a template key if listed.`,
+    'Installing a draft grants no access and starts no work. Enabling Calendar Agent starts hourly sync. A session cannot draft Calendar Agent or a saved Plan copy.', 'review', ['agent-plan', 'managed-schedule', 'calendar-agent', PLAN_TOOL], 3),
   feature('managed-workflows', 'Orbit', 'Manage workflows', 'workflow agent agents reports handoffs product feedback reviewer decision trials team parallel branches daily limit', 'agents',
     'Connect approved agents, inspect recent runs and record a human decision.', 'Open Agents → Workflows. Start from Templates or choose agents in one folder.',
     'Review which reports each provider receives. Optional controls limit workflow starts and join parallel reports. Project links grant no access.', 'review', ['managed-schedule', 'agent-plan'], 2),
@@ -35,11 +35,11 @@ export const desktopCapabilities = [
     'Organize agents into named teams on this Mac.', 'In Agents → Overview, choose New team or drag one agent onto another. Click a team name to rename it. Drag its header onto another team to change the saved order.',
     'Grouping leaves schedules and project folders unchanged. Background jobs stay separate.', 'none', ['managed-schedule'], 3),
   feature('managed-auto-done', 'Orbit', 'Automatically mark successful runs as done', 'background agents recent idle previous work maintenance', 'agents',
-    'Move successful managed sessions to Previous work. Pinned sessions stay visible.', 'Open a configured agent’s Run settings in Agents.',
-    'On by default for Calendar Agent. Leave it off for reports you want to read.', 'none', ['managed-schedule', 'calendar-agent', 'managed-failure']),
+    'Move successful managed sessions to Previous work. Pinned sessions stay visible.', `Open a configured agent’s Run settings in Agents. In a session, configure autoDone alone with ${MANAGED_TOOLS.request} if listed.`,
+    'On by default for Calendar Agent. Leave it off for reports you want to read.', 'none', ['managed-schedule', 'calendar-agent', 'managed-failure', MANAGED_TOOLS.request], 2),
   feature('managed-failure', 'Orbit', 'Investigate a failed agent run', 'failure error diagnosis troubleshoot recent runs fix repair', 'agents',
-    'Diagnose a failed attempt and review a suggested fix using recent runs and saved settings.', 'In Agents, choose Failed on an Orbit Managed card or in Recent runs, then Investigate.',
-    'Older attempts may lack evidence. Investigating does not retry the job.', 'review', ['managed-history', 'managed-schedule', MANAGED_TOOLS.repair, MANAGED_TOOLS.request, 'event_delivery_history'], 3),
+    'Diagnose a failed attempt and review a suggested fix using recent runs and saved settings.', `In Agents, choose Failed on an Orbit Managed card or in Recent runs, then Investigate. In a session, ${MANAGED_TOOLS.read} returns each recent failed attempt’s saved error if listed.`,
+    'Older attempts may lack evidence. Investigating does not retry the job.', 'review', ['managed-history', 'managed-schedule', MANAGED_TOOLS.repair, MANAGED_TOOLS.request, MANAGED_TOOLS.read, 'event_delivery_history'], 4),
   feature('navigation', 'Orbit', 'Customize navigation', 'general sidebar rail layout tabs icons', 'general',
     'Choose the top or left navigation and show text or icons.', 'Open Settings → General.',
     'The two layouts remember their label choices separately.', 'none', ['conversation-style']),

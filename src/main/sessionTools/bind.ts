@@ -1,5 +1,9 @@
-import { emptySections } from '../../shared/agentPlan'
-import { MANAGED_AGENTS_LABEL } from '../../shared/portableAgents'
+import { emptySections, type PlanSections } from '../../shared/agentPlan'
+import { isRecord } from '../../shared/guards'
+import { roleDraft } from '../../shared/innovationWorkflow'
+import { MANAGED_AGENTS_LABEL, type AgentDraft } from '../../shared/portableAgents'
+import { MANAGED_TOOLS } from '../../shared/sessionToolNames'
+import { draftTemplates, templateDraft } from '../../shared/templatePlan'
 import type { ManagedRuntime } from '../agents/runtime'
 import type { ShowNotice } from '../notices'
 import type { Reminders } from '../reminders'
@@ -28,6 +32,8 @@ export interface SessionToolOptions extends DiscoverySources {
   updates?: OrbitUpdateTools
   supervisor: Pick<RunSupervisor, 'agentLive' | 'connectorSnapshot'>
   saveAgent: ManagedRuntime['saveAgent']
+  /** Saved drafts, newest first, as Templates lists them. */
+  listDrafts(): readonly AgentDraft[]
   conversation: Pick<ManagedRuntime['conversation'], 'call'>
   preferences?: PreferenceReview
   attentionChanged?(runId: string): void
@@ -36,16 +42,27 @@ export interface SessionToolOptions extends DiscoverySources {
 }
 
 function managedDraftInput(args: Record<string, unknown>) {
-  if (Object.keys(args).some(key => !['name', 'instructions', 'plan'].includes(key)))
+  if (Object.keys(args).some(key => !['name', 'instructions', 'plan', 'template'].includes(key)))
     throw new Error('Unexpected agent draft argument.')
-  const { name, instructions = '', plan = emptySections() } = args
-  return { schemaVersion: 3, name, instructions, plan }
+  const { name, instructions = '', plan = emptySections(), template: templateKey } = args
+  if (templateKey === undefined) return { definition: { schemaVersion: 3, name, instructions, plan } }
+  const template = typeof templateKey === 'string' ? draftTemplates.get(templateKey) : undefined
+  if (typeof templateKey !== 'string' || !template)
+    throw new Error('Unknown template. Use one of these keys. ' + [...draftTemplates.keys()].join('; ') + '.')
+  // Saving validates each entry. The template rule only needs text where a section is text and a list where it is a list.
+  const empty = emptySections()
+  const shaped = isRecord(plan) && Object.entries(plan).every(([key, value]) => Object.hasOwn(empty, key) &&
+    (Array.isArray(empty[key as keyof PlanSections]) ? Array.isArray(value) : typeof value === 'string')) &&
+    (!Array.isArray(plan.sources) || plan.sources.every(source => typeof source === 'string'))
+  if (typeof name !== 'string' || typeof instructions !== 'string' || !shaped)
+    throw new Error('Expected an agent name, instructions and plan sections.')
+  return { definition: templateDraft(template, name, instructions, plan as Partial<PlanSections>), templateKey }
 }
 
 /** Bind the socket once. A reattached session can call before launch has reconciled its run. */
 export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOptions): void {
   const { db } = sessions
-  const { ready, supervisor, saveAgent, conversation, linear, updater, commands, sites } = options
+  const { ready, supervisor, saveAgent, listDrafts, conversation, linear, updater, commands, sites } = options
   const tools = sessionToolHandlers(sessions, options.readUsage, options.waits, options.showNotice, options.reminders)
   const update = options.updates && orbitUpdateHandler(db, options.updates)
   const { attentionChanged } = options
@@ -54,6 +71,14 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const findRelatedWork = tools.findRelatedWork
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
   const requestProject = nativeProjectRequest(db, supervisor)
+  /** Whether the session's own agent list shows this agent. A session that cannot list agents learns nothing about one. */
+  function listed(runId: string, id: string) {
+    try {
+      return (JSON.parse(conversation.call(runId, 'list', {})) as { id: string }[]).some(entry => entry.id === id)
+    } catch {
+      return false
+    }
+  }
   const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), options.confirmProjectApproval, options.projectApproved)
   options.server.bind({
     capabilities: (runId, args, exposed, signal) => ready.then(() => args.service !== undefined
@@ -76,8 +101,17 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
     trackerPolicy: tools.trackerPolicy,
     draft: (runId, args, kind) => ready.then(() => {
       if (!getRun(db, runId)) throw new Error('Unknown session.')
-      const draft = kind === 'plan'
-        ? saveAgent(managedDraftInput(args), undefined, false, runId)
+      const planned = kind === 'plan' ? managedDraftInput(args) : null
+      // Templates offers a role's draft button only until one draft exists.
+      const existing = planned?.templateKey && roleDraft(listDrafts, planned.templateKey)
+      if (existing) {
+        throw new Error('This workflow role already has a draft' + (listed(runId, existing.id)
+          ? ', “' + existing.definition.name + '”. Draft ID ' + existing.id + ', revision ' + existing.revision +
+            '. Revise that draft with ' + MANAGED_TOOLS.request + ' instead of drafting the role again.'
+          : '. Open Templates in Orbit to review it.'))
+      }
+      const draft = planned
+        ? saveAgent(planned.definition, undefined, false, runId, planned.templateKey)
         : saveAgent(reviewer(args))
       const saved = 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL +
         '. No deployment or subscription was created.'

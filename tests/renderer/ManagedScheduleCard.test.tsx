@@ -212,6 +212,26 @@ it.each([true, false])('shows the trusted folder and whether repair resumes sche
   expect(api.answer).toHaveBeenCalledWith('run', 'repair', true)
 })
 
+it.each([
+  [true, 'Mark successful runs done', /Move this agent’s successful sessions to Previous work/],
+  [false, 'Stop marking runs done', /Leave this agent’s successful sessions on Home/],
+] as const)('reviews an automatic completion change (%s) as leaving approval and the schedule alone', async (autoDone, name, effect) => {
+  const { api, conversation, update } = mount([])
+  conversation.request = { id: 'completion', action: 'configure', autoDone, draft, config, timeZone: 'America/New_York' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(await screen.findByRole('dialog', { name }))
+  expect(dialog.getByText(effect)).toHaveTextContent('Approval, schedule and run settings stay unchanged.')
+  expect(dialog.queryByText(/schedule will be paused/)).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Approve configuration' })).toBeNull()
+  expect(dialog.getByText(config.folder)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name }))
+  expect(api.answer).toHaveBeenCalledExactlyOnceWith('run', 'completion', true)
+  expect(api.configure).not.toHaveBeenCalled()
+  expect(api.schedule).not.toHaveBeenCalled()
+})
+
 it('keeps approval scoped to the exact pending request and dismisses explicitly', async () => {
   const { api, conversation, update } = mount()
   conversation.request = { id: 'proposal', action: 'enable', draft, config: { ...config, effort: 'high' }, timeZone: 'America/New_York' }

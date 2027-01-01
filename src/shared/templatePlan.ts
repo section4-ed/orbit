@@ -1,6 +1,7 @@
-import { emptySections, type StructuredPlan } from '../../shared/agentPlan'
-import library from '../../shared/templates.json'
-import { reviewWorkflowPlan, type AgentTemplate } from '../../shared/workflowTemplates'
+import { emptySections, type PlanSections, type StructuredPlan } from './agentPlan'
+import { innovationWorkflow } from './innovationWorkflow'
+import library from './templates.json'
+import { bundledTemplates, reviewWorkflowPlan, type AgentTemplate } from './workflowTemplates'
 
 // Short, invented cases accompany the bundled definitions. Never infer a plan
 // from arbitrary text or apply a library example to a user's replacement.
@@ -68,6 +69,38 @@ export function templatePlan(template: AgentTemplate, scope: string, instruction
     }
     plan.output = output.join(' ')
     definition.instructions = ''
+  }
+  return definition
+}
+
+/**
+ * Built-in templates a session can draft from, by the key Templates saves with the draft.
+ * The Calendar Agent has its own enable flow and saved Plan copies belong to one install.
+ */
+export const draftTemplates: ReadonlyMap<string, AgentTemplate> = new Map<string, AgentTemplate>([
+  ...bundledTemplates.map(template => [template.name, template] as const),
+  ...innovationWorkflow.roles.map(role => [role.key, role.template] as const),
+])
+
+/**
+ * What a session saves from a template. The sources become the one Sources and scope entry the editor requires.
+ * A library template takes what its editor takes: instructions beside its sections, and non-empty sections in
+ * place of its own. Any other template is reviewed text with fixed sections, which the editor shows as text and
+ * scope only. It keeps that text, its boundaries and its check, and instructions are added after the text.
+ */
+export function templateDraft(template: AgentTemplate, name: string, instructions: string, sections: Partial<PlanSections>): StructuredPlan {
+  const { sources = [], ...edited } = sections
+  const scope = sources.map(source => source.trim()).filter(Boolean).join('\n')
+  if (!scope) throw new Error('List the approved sources and scope in plan.sources. ' + template.scope)
+  const filled = Object.entries(edited).filter(([, value]) => typeof value === 'string' ? value.trim() : value.length)
+  const added = instructions.trim()
+  const definition = templatePlan(template, scope, template.instructions, name)
+  if (isLibraryTemplate(template)) {
+    if (added) definition.instructions = instructions
+    Object.assign(definition.plan, Object.fromEntries(filled))
+  } else {
+    if (filled.length) throw new Error('This template’s sections are fixed. Leave them empty and put extra guidance in instructions.')
+    if (added) definition.instructions = definition.instructions ? [definition.instructions, 'Additional instructions:', added].join('\n\n') : added
   }
   return definition
 }

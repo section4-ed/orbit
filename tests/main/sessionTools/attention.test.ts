@@ -32,7 +32,7 @@ function setup(db: ReturnType<typeof openDb>) {
   bindSessionTools({ db } as SessionsDeps, {
     ready: Promise.resolve(), server: { bind: handlers => { tools = handlers } },
     waits: new TurnWaits(db, () => false), readUsage: unexpected, supervisor: { agentLive, connectorSnapshot: unexpected },
-    saveAgent: unexpected, conversation: { call: unexpected }, confirmProjectApproval: unexpected, attentionChanged: changed,
+    saveAgent: unexpected, listDrafts: unexpected, conversation: { call: unexpected }, confirmProjectApproval: unexpected, attentionChanged: changed,
   })
   const call = (args: Record<string, unknown>, runId = lead) => answerMcp(runId, {
     jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: ATTENTION_TOOL, arguments: args },

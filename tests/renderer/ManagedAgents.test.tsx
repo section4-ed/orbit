@@ -1,9 +1,9 @@
 import { createRef } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
 import libraryEntries from '../../src/shared/templates.json'
-import { templatePlan } from '../../src/renderer/agents/templatePlan'
+import { templatePlan } from '../../src/shared/templatePlan'
 import { planTemplates } from '../../src/shared/workflowTemplates'
 import { Agents } from '../../src/renderer/agents/Agents'
 import { asStructured, compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
@@ -13,6 +13,13 @@ import type { CalendarBridge } from '../../src/shared/calendarAgent'
 import { buildInboxPrompt } from '../../src/shared/planWorkflows'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
+import { macOSBlocks } from '../../src/main/folderGrant'
+import { bindSessionTools } from '../../src/main/sessionTools/bind'
+import type { SessionToolHandlers } from '../../src/main/sessionTools/mcp'
+import { TurnWaits } from '../../src/main/sessionTools/waits'
+import { openDb } from '../../src/main/store/db'
+import { createRun } from '../../src/main/store/runs'
+import { draftTemplates } from '../../src/shared/templatePlan'
 
 function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calendarAgent?: CalendarBridge, initial?: Promise<DraftList>) {
   const listeners = new Set<(event: ChangeEvent) => void>()
@@ -946,6 +953,84 @@ it('recognizes the linked calendar and older template plans without matching unr
   fireEvent.click(screen.getByRole('button', { name: /Calendar Agent Installed.*Manage/ }))
   expect(screen.getByLabelText('Name')).toHaveValue('Team calendar')
   expect(status).not.toHaveBeenCalled()
+})
+
+it('saves the same draft from Install as draft and from a session’s draft_agent', async () => {
+  // The window: fill in the editor's fields and capture what Install as draft sends to be saved.
+  async function installed(key: string, fields: Record<string, string>) {
+    const { api } = mount()
+    await click('Templates')
+    fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + key + '.*Install$') }))
+    for (const [label, value] of Object.entries(fields)) fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    vi.mocked(api.save).mockImplementation(async definition => ({ id: 'window', revision: 1, definition, updatedAt: '' }))
+    await click('Install as draft')
+    await waitFor(() => expect(api.save).toHaveBeenCalledTimes(1))
+    const [definition, , , templateKey] = vi.mocked(api.save).mock.calls[0]!
+    cleanup()
+    return { definition, templateKey }
+  }
+  // The session: the same inputs through the real draft_agent binding, capturing what it sends to be saved.
+  const db = openDb(':memory:')
+  const supervisor = { startRun: vi.fn(), continueRun: vi.fn(), readHistory: vi.fn(), agentLive: vi.fn(() => true), connectorSnapshot: vi.fn() }
+  const waits = new TurnWaits(db, () => false)
+  let tools!: SessionToolHandlers
+  const saveAgent = vi.fn((definition: unknown) => ({ id: 'session', revision: 1, definition, updatedAt: '' }))
+  bindSessionTools({ db, supervisor, sources: [], home: '/fixture/home', providerShown: () => true, folderChecks: macOSBlocks(async () => {}) } as never, {
+    ready: Promise.resolve(), server: { bind: bound => { tools = bound } }, waits, readUsage: vi.fn(), supervisor,
+    saveAgent: saveAgent as never, listDrafts: () => [], conversation: { call: vi.fn() }, confirmProjectApproval: vi.fn(),
+  })
+  const runId = createRun(db, {
+    provider: 'claude', model: 'test-model', effort: null, folder: '/fixture/project', permissionProfile: 'auto', nativeRef: 'fixture-session',
+    instruction: 'Discuss templates', status: 'idle',
+  }).id
+  async function drafted(args: Record<string, unknown>) {
+    saveAgent.mockClear()
+    await tools.draft!(runId, args, 'plan')
+    const [definition, , , , templateKey] = saveAgent.mock.calls[0] as unknown[]
+    return { definition, templateKey }
+  }
+  try {
+    const quiet = draftTemplates.get('Quiet deals')!
+    const library = { template: 'Quiet deals', name: 'My deals', instructions: 'Check the last 21 days.' }
+    expect(await drafted({ ...library, plan: { ...emptySections(), sources: [' Pipeline notes '], objective: 'Find deals with no reply.' } }))
+      .toEqual(await installed('Quiet deals', {
+        Name: 'My deals', 'Sources and scope': ' Pipeline notes ', 'Additional instructions': 'Check the last 21 days.', Objective: 'Find deals with no reply.',
+      }))
+    const freeform = { template: 'Focus follow-up', name: 'Friday handoff', plan: { ...emptySections(), sources: ['Fixture notes'] } }
+    const fields = { Name: 'Friday handoff', 'Sources and scope': 'Fixture notes' }
+    const unedited = await installed('Focus follow-up', fields)
+    expect(await drafted(freeform)).toEqual(unedited)
+
+    // The first intended difference. draft_agent requires every section, so an empty one means "keep the
+    // template's". Only the editor can save a template section as empty.
+    const emptied = await installed('Quiet deals', {
+      Name: 'My deals', 'Sources and scope': 'Pipeline notes', 'Additional instructions': 'Check the last 21 days.', Objective: '',
+    })
+    const kept = await drafted({ ...library, plan: { ...emptySections(), sources: ['Pipeline notes'] } })
+    expect((emptied.definition as StructuredPlan).plan.objective).toBe('')
+    expect((kept.definition as StructuredPlan).plan.objective).toBe(quiet.summary)
+    expect({ ...emptied, definition: { ...(emptied.definition as StructuredPlan), plan: { ...(emptied.definition as StructuredPlan).plan, objective: quiet.summary } } })
+      .toEqual(kept)
+
+    // The second intended difference. The editor shows a template outside the library as its full text,
+    // which the person rewrites, and the rewritten draft gives up the template's first-report check. A
+    // session writes one sentence of guidance, so it is added after the reviewed text and the check stays.
+    const follow = draftTemplates.get('Focus follow-up')!
+    const rewritten = await installed('Focus follow-up', { ...fields, Instructions: 'Prepare the Friday handoff.' })
+    const added = await drafted({ ...freeform, instructions: 'Prepare the Friday handoff.' })
+    const text = (saved: { definition: unknown }) => saved.definition as StructuredPlan
+    expect(text(rewritten).instructions).not.toContain(follow.instructions)
+    expect(text(rewritten).plan.successCriteria).toEqual([])
+    expect(added).toEqual({
+      ...unedited,
+      definition: { ...text(unedited), instructions: text(unedited).instructions + '\n\nAdditional instructions:\n\nPrepare the Friday handoff.' },
+    })
+    expect(text(added).instructions).toContain(follow.instructions)
+    expect(text(added).plan.successCriteria).toEqual([follow.review])
+  } finally {
+    waits.close()
+    db.close()
+  }
 })
 
 it('keeps a failed install editable and discards changes without mutating the template', async () => {

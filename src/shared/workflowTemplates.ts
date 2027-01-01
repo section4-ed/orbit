@@ -179,8 +179,11 @@ export const planTemplates: readonly AgentTemplate[] = [
   providerWatch.template,
 ]
 
+/** Every template that ships in the gallery, in its order. The gallery and session drafts both key one by its name. */
+export const bundledTemplates: readonly AgentTemplate[] = [...library, ...planTemplates]
+
 // Older installs have no local key. A name alone can also belong to an unrelated agent.
-const byReview = new Map([...library, ...planTemplates].map(template => [template.review, template]))
+const byReview = new Map(bundledTemplates.map(template => [template.review, template]))
 export function legacyTemplateKey({ definition, sourceRunId, imported }: AgentDraft) {
   if (imported || sourceRunId || definition.schemaVersion !== 3) return
   const template = byReview.get(definition.plan.successCriteria[0])

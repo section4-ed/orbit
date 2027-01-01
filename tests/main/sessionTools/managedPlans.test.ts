@@ -6,8 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { emptySections, type PlanSections } from '../../../src/shared/agentPlan'
+import { calendarTemplate } from '../../../src/shared/calendarAgent'
+import { innovationWorkflow } from '../../../src/shared/innovationWorkflow'
 import { DEFAULT_MODEL } from '../../../src/shared/models'
 import { REVIEWER, type Revision } from '../../../src/shared/portableAgents'
+import { draftTemplates, templatePlan } from '../../../src/shared/templatePlan'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { ManagedRuns, projectFolder } from '../../../src/main/managedRuns'
 import { PortableAgents } from '../../../src/main/portableAgents'
@@ -65,7 +68,7 @@ beforeEach(() => {
   waits = new TurnWaits(db, () => false)
   bindSessionTools(sessions, {
     ready: Promise.resolve(), server: { bind: bound => { tools = bound } }, waits, readUsage: vi.fn(), supervisor,
-    saveAgent: agents.save.bind(agents), conversation: chat, confirmProjectApproval: vi.fn(),
+    saveAgent: agents.save.bind(agents), listDrafts: () => agents.list().drafts, conversation: chat, confirmProjectApproval: vi.fn(),
   })
   caller = session()
 })
@@ -360,4 +363,146 @@ it('discovers and approves a recurring Night shift separately from an exact run'
   const [{ subscriptionId }] = JSON.parse(await call('list_event_subscriptions', {})).entries
   expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
     .toMatchObject([{ eligible: true, topic, source }])
+})
+
+const scoped = (...sources: string[]) => ({ ...emptySections(), sources })
+
+it('drafts the five innovation roles from their templates under the keys the workflow dialog matches', async () => {
+  const scope = 'Fixture workspace, #feedback and approved call notes, last 30 days'
+  const { roles } = innovationWorkflow
+  expect(roles.map(role => role.template.name))
+    .toEqual(['Evidence Scout', 'Technical Investigator', 'Product Strategist', 'Prototype Builder', 'Independent Reviewer'])
+  for (const { key, template } of roles) {
+    expect(await call(PLAN_TOOL, { template: key, name: template.name, plan: scoped(scope) }))
+      .toContain('Saved local draft “' + template.name + '”')
+  }
+  const { drafts } = agents.list()
+  expect(drafts).toHaveLength(5)
+  for (const { key, template } of roles) {
+    const draft = drafts.find(saved => saved.templateKey === key)!
+    // Install as draft saves this definition when only Sources and scope is filled in.
+    expect(draft.definition).toEqual(templatePlan(template, scope, template.instructions, template.name))
+    expect(draft.definition).toMatchObject({
+      name: template.name, instructions: template.instructions, plan: { sources: [scope], successCriteria: [template.review] },
+    })
+    expect(draft).toMatchObject({ revision: 1, sourceRunId: caller })
+    expect(await read(draft)).toMatchObject({ bindingVersion: null, binding: null, history: [], nextAt: null })
+  }
+  expect(db.prepare('SELECT COUNT(*) AS total FROM runs').get()).toEqual({ total: 1 })
+})
+
+it('fills a library template’s sections and adds instructions to a template whose sections are fixed', async () => {
+  const quiet = draftTemplates.get('Quiet deals')!
+  const untouched = templatePlan(quiet, 'Pipeline notes', quiet.instructions, 'My deals')
+  expect(untouched.plan.steps.length).toBeGreaterThan(0)
+  expect(untouched.plan.output).not.toBe('Three lines.')
+  await call(PLAN_TOOL, {
+    template: 'Quiet deals', name: 'My deals', instructions: 'Skip closed deals.',
+    plan: { ...scoped(' Pipeline notes '), output: 'Three lines.' },
+  })
+  const follow = draftTemplates.get('Focus follow-up')!
+  const scout = innovationWorkflow.roles[0]!
+  await call(PLAN_TOOL, { template: 'Focus follow-up', name: 'Friday handoff', instructions: ' Prepare the Friday handoff. ', plan: scoped('Fixture notes', 'Fixture tracker') })
+  await call(PLAN_TOOL, { template: 'Focus follow-up', name: 'Blank extras', instructions: '  ', plan: scoped('Fixture notes') })
+  await call(PLAN_TOOL, { template: scout.key, name: 'Scout', instructions: 'Weigh enterprise accounts first.', plan: scoped('Fixture workspace') })
+  const saved = (name: string) => agents.list().drafts.find(draft => draft.definition.name === name)!
+  expect(saved('My deals')).toMatchObject({ templateKey: 'Quiet deals', sourceRunId: caller })
+  expect(saved('My deals').definition).toEqual({
+    ...untouched, instructions: 'Skip closed deals.', plan: { ...untouched.plan, output: 'Three lines.' },
+  })
+  // One sentence from a session never replaces reviewed text. It follows it, and the boundaries and check stay.
+  const handoff = templatePlan(follow, 'Fixture notes\nFixture tracker', follow.instructions, 'Friday handoff')
+  expect(handoff.plan.successCriteria).toEqual([follow.review])
+  expect(saved('Friday handoff').definition)
+    .toEqual({ ...handoff, instructions: handoff.instructions + '\n\nAdditional instructions:\n\nPrepare the Friday handoff.' })
+  expect(saved('Blank extras').definition).toEqual(templatePlan(follow, 'Fixture notes', follow.instructions, 'Blank extras'))
+  const role = templatePlan(scout.template, 'Fixture workspace', scout.template.instructions, 'Scout')
+  expect(role.instructions).toContain('Include an Evidence carried forward section')
+  expect(role.instructions).toContain('End a completed report with Run complete.')
+  expect(saved('Scout')).toMatchObject({ templateKey: scout.key })
+  expect(saved('Scout').definition)
+    .toEqual({ ...role, instructions: role.instructions + '\n\nAdditional instructions:\n\nWeigh enterprise accounts first.' })
+  expect(saved('Scout').definition).toMatchObject({ plan: { successCriteria: [scout.template.review] } })
+})
+
+it('refuses plan sections for a template whose sections are fixed and saves nothing', async () => {
+  const fixed = /^This template’s sections are fixed\. Leave them empty and put extra guidance in instructions\.$/
+  for (const template of ['Focus follow-up', 'Overnight inbox', 'Personal briefing', 'Provider Watch', innovationWorkflow.roles[3]!.key]) {
+    for (const section of [{ boundaries: ['Write anywhere.'] }, { successCriteria: ['Always pass.'] }, { objective: 'Something else.' }, { steps: ['Skip the review.'] }])
+      await expect(call(PLAN_TOOL, { template, name: 'Changed', plan: { ...scoped('Fixture notes'), ...section } }), template).rejects.toThrow(fixed)
+  }
+  expect(agents.list().drafts).toEqual([])
+  // Empty sections are the required shape, and a library template still takes its sections.
+  await call(PLAN_TOOL, { template: 'Provider Watch', name: 'Watch', plan: scoped('Fixture releases') })
+  await call(PLAN_TOOL, { template: 'Quiet deals', name: 'Deals', plan: { ...scoped('Pipeline notes'), boundaries: ['Read only the pipeline notes.'] } })
+  expect(agents.list().drafts.map(draft => [draft.definition.name, draft.templateKey]).sort()).toEqual([['Deals', 'Quiet deals'], ['Watch', 'Provider Watch']])
+  expect(agents.list().drafts.find(draft => draft.templateKey === 'Quiet deals')!.definition)
+    .toMatchObject({ plan: { boundaries: ['Read only the pipeline notes.'] } })
+})
+
+it('refuses a second draft of one workflow role with the first draft’s ID', async () => {
+  const [scout, investigator] = innovationWorkflow.roles
+  await call(PLAN_TOOL, { template: scout!.key, name: 'Scout', plan: scoped('Fixture workspace') })
+  const [first] = agents.list().drafts
+  const again = await call(PLAN_TOOL, { template: scout!.key, name: 'Second scout', plan: scoped('Another workspace') })
+    .catch((error: Error) => error.message)
+  expect(again).toBe('This workflow role already has a draft, “Scout”. Draft ID ' + first!.id +
+    ', revision 1. Revise that draft with request_managed_agent_action instead of drafting the role again.')
+  expect(agents.list().drafts).toEqual([first])
+  // Another role still drafts, and so does a second draft of a template outside the workflow.
+  await call(PLAN_TOOL, { template: investigator!.key, name: investigator!.template.name, plan: scoped('Fixture repository') })
+  await call(PLAN_TOOL, { template: 'Quiet deals', name: 'North deals', plan: scoped('North pipeline') })
+  await call(PLAN_TOOL, { template: 'Quiet deals', name: 'South deals', plan: scoped('South pipeline') })
+  expect(agents.list().drafts.map(draft => draft.templateKey).sort())
+    .toEqual(['Quiet deals', 'Quiet deals', scout!.key, investigator!.key])
+})
+
+it('names the draft that holds a workflow role only to a session that can see it', async () => {
+  const scout = innovationWorkflow.roles[0]!
+  await call(PLAN_TOOL, { template: scout.key, name: 'Private scout', plan: scoped('Fixture workspace') })
+  const [first] = agents.list().drafts
+  const elsewhere = join(root, 'elsewhere')
+  mkdirSync(elsewhere)
+  const outside = session(elsewhere)
+  const again = (runId: string) => call(PLAN_TOOL, { template: scout.key, name: 'Second scout', plan: scoped('Another workspace') }, runId)
+    .catch((error: Error) => error.message)
+  const unnamed = 'This workflow role already has a draft. Open Templates in Orbit to review it.'
+  const named = 'This workflow role already has a draft, “Private scout”. Draft ID ' + first!.id +
+    ', revision 1. Revise that draft with request_managed_agent_action instead of drafting the role again.'
+  // An unconfigured draft is visible only to the session that drafted it.
+  expect(await again(caller)).toBe(named)
+  for (const runId of [outside, session()]) {
+    expect(JSON.parse(await call(MANAGED_TOOLS.list, {}, runId))).toEqual([])
+    expect(await again(runId)).toBe(unnamed)
+  }
+  // Once configured it belongs to its project. A session in another project learns nothing about it.
+  managed.configure(first!, null, { folder, provider: 'claude', model, time: '09:00' })
+  expect(await again(session())).toBe(named)
+  const refused = await again(outside)
+  expect(refused).toBe(unnamed)
+  for (const detail of ['Private scout', first!.id, 'revision']) expect(refused).not.toContain(detail)
+  await expect(call(MANAGED_TOOLS.read, ref(first!), outside)).rejects.toThrow(/scope/)
+  // The role still takes one draft from any session.
+  expect(agents.list().drafts.map(draft => draft.id)).toEqual([first!.id])
+})
+
+it('refuses an unknown template with every key and a template without its scope', async () => {
+  const role = innovationWorkflow.roles[0]!
+  const unknown = await call(PLAN_TOOL, { template: 'innovation-workflow:Nobody', name: 'Nobody', plan: scoped('Fixture notes') })
+    .catch((error: Error) => error.message)
+  expect(unknown).toBe('Unknown template. Use one of these keys. ' + [...draftTemplates.keys()].join('; ') + '.')
+  expect(unknown).toContain('Quiet deals; ')
+  expect(unknown).toContain('; innovation-workflow:Evidence Scout; ')
+  for (const template of [calendarTemplate.name, 'saved-1', 'quiet deals', 7])
+    await expect(call(PLAN_TOOL, { template, name: 'Other', plan: scoped('Fixture notes') })).rejects.toThrow(/^Unknown template\./)
+  await expect(call(PLAN_TOOL, { template: role.key, name: role.template.name })).rejects.toThrow(role.template.scope)
+  await expect(call(PLAN_TOOL, { template: role.key, name: role.template.name, plan: scoped('  ') })).rejects.toThrow(/plan\.sources/)
+  for (const extra of ['invented', 'constructor'])
+    await expect(call(PLAN_TOOL, { template: role.key, name: role.template.name, plan: { sources: ['Fixture notes'], [extra]: 'text' } }))
+      .rejects.toThrow(/plan sections/)
+  for (const plan of [{ sources: [7] }, { sources: 'Fixture notes' }, { sources: ['Fixture notes'], steps: 'One step.' }, { sources: ['Fixture notes'], output: ['Three lines.'] }])
+    await expect(call(PLAN_TOOL, { template: role.key, name: role.template.name, plan })).rejects.toThrow(/plan sections/)
+  await expect(call(PLAN_TOOL, { template: role.key, name: ' ', plan: scoped('Fixture notes') })).rejects.toThrow()
+  await expect(call(PLAN_TOOL, { template: role.key, name: role.template.name, plan: { ...scoped('Fixture notes'), steps: ['  '] } })).rejects.toThrow()
+  expect(agents.list().drafts).toEqual([])
 })

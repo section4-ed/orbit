@@ -1,7 +1,7 @@
 import { useId, useMemo, type Ref } from 'react'
 import { Button, Text } from '@orbit/design-system'
 import { ArrowRight, ChevronDown, ChevronUp, Workflow } from 'lucide-react'
-import { innovationWorkflow } from '../../shared/innovationWorkflow'
+import { canFillRole, innovationWorkflow } from '../../shared/innovationWorkflow'
 import type { AgentDraft } from '../../shared/portableAgents'
 import type { AgentTemplate } from '../../shared/workflowTemplates'
 import styles from './AgentTemplates.module.css'
@@ -22,8 +22,8 @@ export function InnovationTemplate({ drafts, open, toggle, buttonRef, choose, on
     const byKey = new Map<string, AgentDraft[]>()
     const nameCounts = new Map<string, number>()
     for (const draft of open ? drafts : []) {
-      const { definition, imported, templateKey } = draft
-      if (imported || definition.schemaVersion === 1) continue
+      const { definition, templateKey } = draft
+      if (!canFillRole(draft)) continue
       nameCounts.set(definition.name, (nameCounts.get(definition.name) ?? 0) + 1)
       if (!templateKey) continue
       const matches = byKey.get(templateKey)

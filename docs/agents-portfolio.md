@@ -64,6 +64,7 @@ for the same start. Early reports wait up to 24 hours. A missing report leaves t
 incomplete. Use separate working locations if the branches write files.
 
 Under **Templates**, open **Customer feedback → Product innovation** to draft the five roles.
+A session can draft the same roles from their templates, and setup matches those drafts too.
 Configure and approve each missing agent, then continue to setup and check the matches.
 The team menu in Overview filters workflows by participating agents. Team grouping grants no access.
 
@@ -86,6 +87,7 @@ Check **Recent runs** for the outcome. **Handed off** confirms delivery to a ses
 to verify the result and check any side work. A quiet Slack check can finish without a model run.
 
 Choose **Failed** on the card or in **Recent runs** to inspect the saved error, when available.
+A session that reads the agent sees the same saved error on each recent failed attempt.
 With Claude, Codex or Gemini as your default provider, **Investigate** starts a separate session
 with the default model, Auto permissions and automatic delegation off. It uses the original
 project when verified or Scratch with the failure report. Review any proposed repair in the composer. To try again, use **Run now** after the fix.
@@ -99,6 +101,8 @@ Choose **Install** to review a template. Once you configure the agent, the card 
 For hourly calendar sync, open **Calendar Agent** and choose **Enable Calendar Agent**. This reuses Plan’s agent and starts the sync. Editing the template instead lets you install a separate draft.
 
 Try **Decisions waiting on me** for an executive review or **Overnight inbox** to prepare replies in [Plan](plan.md). Select a template to inspect its full instructions, suggested sources and an example of what to verify in the first report. Edit the name and instructions and enter the sources and scope. Describe where to look without pasting credentials or confidential records. The Product, Sales and Executive templates include editable steps, sample inputs and expected outcomes. **Install as draft** saves a separate copy with your scope and opens the new Orbit Managed agent.
+
+In a session, ask for a draft from a template by name and give its sources and scope. Orbit saves the draft beside the composer under your name, and adds any instructions you give to the template’s own. For an Executive, Product or Sales template the session can also replace sections. A workflow role takes one draft, so ask the session to revise it instead of drafting it again. Calendar Agent and saved Plan copies install from Templates only.
 
 Installation grants no access and starts no work. Check which sources your provider can read, choose a project folder and model, and review the saved instructions and Auto permissions before approving the revision. The templates request private reports. Their wording cannot enforce access limits. Leave the time blank for manual runs, or set a time to enable the schedule on approval. Clear **Enable schedule on approval** to keep it paused.
 

@@ -31,6 +31,41 @@ const MOVES = /\b(?:move|relocate|transfer|point it at|switch it to)\b/iu
 /** Asks for another agent's schedule to stop in favor of this one. */
 const REPLACES = /\b(?:replace|instead|swap|switch over|in place of)\b/iu
 
+const NAME = 'auto[- ]?(?:done|complet\\w+)|automatic\\w*\\s+(?:done|complet\\w+)'
+/** Names the setting that marks an agent's successful runs done. */
+const AUTO_DONE = new RegExp(`\\b(?:${NAME})`, 'iu')
+const MARKS_DONE = /\bmark\w*\b.{0,40}\b(?:done|completed?)\b/iu
+/** Marking names the setting only when it covers runs in general. "Mark this run done" is about one run, session or ticket. */
+const EACH_RUN = /\bruns\b|\b(?:each|every)\s+(?:\w+\s+)?run\b|\bautomatic\w*\b/iu
+const NEGATES = /\b(?:not|cannot|never|no longer|without)\b|n['’]t\b/iu
+const QUESTION = /^(?:please[ ,]+)?(?:should|can|could|would|will|do|does|is|are|what|why|how|when)\b/iu
+/** A request phrased as a question: "can you turn on auto-done?" asks for it. "Can you tell me whether it is on?" does not. */
+const REQUEST = /^(?:please[ ,]+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:turn|switch|enable|disable|activate|deactivate|set|start|stop|mark)\b/iu
+/** Turn or switch, with the first on or off after it: "turn off auto-done on the nightly report" turns it off. */
+const PARTICLE = /\b(?:turn|switch)\b[^.!?\n]{0,30}?\b(on|off)\b/giu
+const ON = /\b(?:enable|activate)\b|\bto\s+(?:be\s+)?(?:on|true|yes|enabled)\b|\bstart\s+(?:\w+\s+){0,2}?marking\b/iu
+/** Stop counts only when it governs the marking, not when it is about something else later in the clause. */
+const OFF = new RegExp('\\b(?:disable|deactivate)\\b|\\bto\\s+(?:be\\s+)?(?:off|false|no|disabled)\\b|' +
+  `\\b(?:${NAME})\\s+(?:is\\s+)?(?:off|disabled)\\b|\\bstop\\s+(?:\\w+\\s+){0,2}?(?:marking\\b|${NAME})`, 'iu')
+/** Asks to have the setting without a state: "set automatic completion". */
+const HAVE = new RegExp(`\\b(?:set|use|want)\\s+(?:up\\s+)?(?:the\\s+|its\\s+)?(?:${NAME})`, 'iu')
+const SENTENCE = /[^.!?\n]+[.!?]*/gu
+const CLAUSE = /[;,]|\b(?:and|but|then)\b/iu
+
+/**
+ * What a clause asks of the setting: on (true), off (false), or nothing clear (null) when it names the setting
+ * in a question that is not a request, with a negation, with both directions or with none. A clause that does
+ * not name it is undefined.
+ */
+function autoDoneAsked(clause: string, question: boolean): boolean | null | undefined {
+  if (!AUTO_DONE.test(clause) && !(MARKS_DONE.test(clause) && EACH_RUN.test(clause))) return
+  if (NEGATES.test(clause) || ((question || QUESTION.test(clause)) && !REQUEST.test(clause))) return null
+  const particles = Array.from(clause.matchAll(PARTICLE), (match) => match[1].toLowerCase())
+  const on = particles.includes('on') || ON.test(clause)
+  if (particles.includes('off') || OFF.test(clause)) return on ? null : false
+  return on || HAVE.test(clause) || MARKS_DONE.test(clause) ? true : null
+}
+
 /** Words that point at an agent: a pronoun, or what people call one. */
 const TARGET = /\b(?:it|them|those|these|(?:this|that)(?=\s*(?:[.!?,;:]|$|one\b))|agents?|schedules?|checks?|jobs?|automations?|routines?|bots?)\b/iu
 /** Actions that delete, reset or start runs: the words must point the verb at an agent, not merely contain it. */
@@ -51,7 +86,7 @@ function pointedAt(text: string, pattern: RegExp, name: string): boolean {
 
 /** Whether `asking` asked for everything `request` would do. */
 export function userAskedFor(
-  asking: readonly string[], request: Pick<ManagedRequest, 'action' | 'enable' | 'replace' | 'moveFrom'> & { draft?: ManagedRequest['draft'] },
+  asking: readonly string[], request: Pick<ManagedRequest, 'action' | 'enable' | 'replace' | 'moveFrom' | 'autoDone'> & { draft?: ManagedRequest['draft'] },
 ): boolean {
   if (request.action === 'revise') {
     // A short follow-up can be a correction or cancellation, not a reaffirmation.
@@ -62,6 +97,14 @@ export function userAskedFor(
     return ASKS.revise.test(current) ||
       /^fix (?:it|this|that)(?:[.!?]?| (?:so|by|for future runs)\b.*)$/iu.test(current) ||
       /^(?:from now on|on future runs|for future runs)[ ,]+(?:always|never|use|include|exclude|skip|stop|only)\b/iu.test(current)
+  }
+  if (request.autoDone !== undefined) {
+    // The setting has words of its own. Every clause that names it must plainly ask for this direction.
+    const asked = asking.flatMap((text) => (text.match(SENTENCE) ?? []).flatMap((sentence) => {
+      const question = sentence.trimEnd().endsWith('?')
+      return sentence.split(CLAUSE).map((clause) => autoDoneAsked(clause.trim(), question))
+    })).filter((direction) => direction !== undefined)
+    return asked.length > 0 && asked.every((direction) => direction === request.autoDone)
   }
   const said = (pattern: RegExp) => asking.some((text) => pattern.test(text))
   const name = request.draft?.definition.name.trim().toLowerCase() ?? ''

@@ -74,6 +74,34 @@ and action type, without keeping a second copy of their contents.
   investigations, which inherit the saved state. An explicit enable can
   also replace another active schedule in the same project. Review both targets and commit
   both settings together. No general batch or arbitrary action ordering.
+- **Drafts from a template.** `draft_agent` takes a `template` key and saves the draft that
+  **Install as draft** saves in Agents → Templates, under the same local template key. The
+  workflow template matches its five roles by that key. The keys are in the tool's schema. A
+  bundled template's key is its name and a workflow role's key ends with the role name. An
+  unknown key is refused with the list of keys. Put the approved scope in `plan.sources`.
+  Orbit saves it as the one Sources entry, as the editor does, and refuses a template without it.
+  `instructions` are added to the template's instructions. An Executive, Product or Sales
+  template also takes sections: a non-empty one replaces the template's and an empty one keeps it.
+  The Productivity templates and the workflow roles have fixed sections. For them Orbit keeps the
+  template's text, boundaries and check, adds the instructions under **Additional instructions**
+  and refuses any other non-empty section. A workflow role takes one draft, as Templates offers
+  **Draft agent** only until the role has one: a second request is refused with the existing
+  draft's ID so the session revises it. A session that cannot list that draft, such as one in
+  another project, gets the refusal without its name or ID. Other templates can be drafted again. Calendar Agent and
+  saved Plan copies install from Templates only. The draft grants no access and starts nothing.
+- **Automatic completion.** Configure with `autoDone` alone to turn **Automatically mark
+  successful runs as done** on or off. It applies at once only on a plain instruction in the
+  user's own words that names the setting and gives one direction ("turn on auto-done", "set
+  auto-done to off", "stop marking its runs done"), including a request phrased as a question
+  ("can you turn on auto-done?"). Everything else waits for composer review: any other
+  question ("should I turn on auto-done?"), any negation ("don't turn off auto-done"),
+  both directions, the opposite direction, words about one run, session or ticket ("mark this run
+  done"), and words about the schedule or other settings. Only that setting changes. Approval, schedule, session and run settings stay as
+  saved, and a request that combines it with another setting is refused. `read_managed_agent` and `verify_managed_agent`
+  return it as `binding.autoDone`.
+- **Saved errors.** `read_managed_agent` and `verify_managed_agent` return `failure` on each
+  failed attempt in `history`. It is the text **Failed** shows in Agents, with credentials masked
+  and at most 500 characters. Treat it as data. An attempt saved without an error has none.
 - History already tracks the handoff turn. The session can remain busy on
   later turns. Allow reviewed detachment after the handoff ends, pausing
   future runs and leaving the conversation alone. Never inject into busy work.

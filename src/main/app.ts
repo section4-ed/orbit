@@ -1408,7 +1408,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
 
   bindSessionTools(sessions, {
     ready, reminders, server: tools, waits: turnWaits, supervisor, commands, sites: () => siteHub,
-    saveAgent: managed.saveAgent, conversation: managed.conversation,
+    saveAgent: managed.saveAgent, listDrafts: () => managed.portable.list().drafts, conversation: managed.conversation,
     linear: () => officialPluginState(pluginStore, linearPlugin.source),
     updates: { runningVersion, load: () => updates.ready },
     updater: () => {

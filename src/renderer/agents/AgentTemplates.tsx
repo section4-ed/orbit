@@ -10,9 +10,8 @@ import type { AgentDraft, DraftList } from '../../shared/portableAgents'
 import { searchTerms } from '../../shared/text'
 import { calendarTemplate } from '../../shared/calendarAgent'
 import { useWorkflowStorage } from '../plan/WorkflowState'
-import library from '../../shared/templates.json'
 import { innovationWorkflow } from '../../shared/innovationWorkflow'
-import { isProfileList, legacyTemplateKey, planTemplates, savedWorkflowTemplate, type AgentTemplate } from '../../shared/workflowTemplates'
+import { bundledTemplates, isProfileList, legacyTemplateKey, savedWorkflowTemplate, type AgentTemplate } from '../../shared/workflowTemplates'
 import { InnovationTemplate } from './InnovationTemplate'
 import styles from './AgentTemplates.module.css'
 
@@ -36,7 +35,7 @@ function entry(template: AgentTemplate, savedId?: string, summary = template.sum
   }
 }
 
-const bundled = [...library, ...planTemplates].map(template => entry(template))
+const bundled = bundledTemplates.map(template => entry(template))
 const innovationEntry = {
   key: 'workflow-customer-feedback',
   category: innovationWorkflow.category,

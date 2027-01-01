@@ -35,7 +35,9 @@ function setup(saved: HomeProject[], todos: Todo[] = []) {
 it('reads links only while visible, patches named projects and skips unrelated cards', async () => {
   const saved = Array.from({ length: 51 }, (_, i) => project(i, 'Stream ' + i, ['s' + i]))
   const { board, view, read, emit } = setup(saved)
-  const rows = saved.map((_, i) => outsideRow({ id: 's' + i }))
+  // One shared time keeps the list in name order. A clock tick between rows would rank the later ones first.
+  const lastActivityAt = new Date().toISOString()
+  const rows = saved.map((_, i) => outsideRow({ id: 's' + i, lastActivityAt }))
   board.updateRows('outside', rows, undefined, Date.now())
   const { rerender } = render(view(true))
   expect(read).not.toHaveBeenCalled()

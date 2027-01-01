@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { EVENT_ACTIONS, EVENT_TOOLS, PUBLIC_EVENTS } from '../../../src/shared/automation'
 import { describe, expect, it, vi } from 'vitest'
+import { draftTemplates } from '../../../src/shared/templatePlan'
 import {
   answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, FIND_RELATED_WORK_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES,
   LAUNCHES_TOOL, LIST_TOOL, NATIVE_PROJECT_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
@@ -239,6 +240,7 @@ describe('the orbit MCP server', () => {
     const managed = res.result.tools.find((t) => t.name === 'request_managed_agent_action')
     expect(managed?.inputSchema['properties']).toMatchObject({
       destinationFolder: { type: 'string' }, effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
+      autoDone: { type: 'boolean', description: expect.stringContaining('no other setting') },
       action: { enum: expect.arrayContaining(['revise', 'rename', 'archive', 'detach']) },
       name: { type: 'string' }, instructions: { type: 'string' },
       plan: { minProperties: 1, additionalProperties: false },
@@ -253,6 +255,16 @@ describe('the orbit MCP server', () => {
         },
       },
     })
+    // A session learns the keys from the schema. Each key carries its template's name.
+    const template = (draftAgent!.inputSchema['properties'] as { template: { type: string; enum: string[]; description: string } }).template
+    expect(template.type).toBe('string')
+    expect(template.enum).toEqual([...draftTemplates.keys()])
+    expect(template.enum).toEqual(expect.arrayContaining(['Quiet deals', 'Provider Watch', 'innovation-workflow:Evidence Scout']))
+    expect(template.enum).not.toContain('Calendar Agent')
+    expect(template.description).toBe('Key of a built-in template to start from. Each key ends with the template’s name, and agent-templates in orbit_capabilities describes the gallery.')
+    expect(draftAgent!.description).toContain('pass template with a name and the approved scope in plan.sources, and leave the other sections empty. Instructions are added to the template’s instructions. A workflow role takes one draft.')
+    expect((draftAgent!.inputSchema['properties'] as { instructions: { description: string } }).instructions.description)
+      .toContain('With a template, they are added to the template’s instructions.')
     expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
     expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'inputs', 'wait'])
     expect(send!.annotations['readOnlyHint']).toBe(false)

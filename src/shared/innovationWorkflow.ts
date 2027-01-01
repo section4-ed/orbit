@@ -1,3 +1,4 @@
+import type { AgentDraft } from './portableAgents'
 import type { AgentTemplate } from './workflowTemplates'
 
 const category = 'Workflows'
@@ -63,4 +64,16 @@ export const innovationWorkflow = {
       review: 'Check that the recommendation follows from cited evidence and specifies what to learn or what would change the decision.',
     }),
   ],
+}
+
+/** Whether a draft can fill a workflow role. An imported copy and a first-format draft never do. */
+export const canFillRole = ({ imported, definition }: AgentDraft) => !imported && definition.schemaVersion !== 1
+
+/**
+ * The newest draft already saved for a workflow role. One role takes one draft: a second leaves workflow setup
+ * unable to choose. Drafts are read only for a role's key.
+ */
+export function roleDraft(drafts: () => readonly AgentDraft[], templateKey: string) {
+  if (innovationWorkflow.roles.some(role => role.key === templateKey))
+    return drafts().find(draft => canFillRole(draft) && draft.templateKey === templateKey)
 }

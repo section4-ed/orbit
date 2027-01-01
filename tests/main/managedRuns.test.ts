@@ -1515,8 +1515,7 @@ it('persists the matched turn failure across a later session error, restart and 
   expect(db.prepare('SELECT failure FROM managed_attempts WHERE id = ?').get(failed.id)?.failure).toBe(failed.failure)
   const ref = { id: draft.id, revision: draft.revision }
   const [mcpAttempt] = JSON.parse(chat.call(caller, 'verify', ref)).history
-  expect(mcpAttempt).toMatchObject({ id: failed.id, outcome: 'failed' })
-  expect(mcpAttempt).not.toHaveProperty('failure')
+  expect(mcpAttempt).toMatchObject({ id: failed.id, outcome: 'failed', failure: failed.failure })
   expect(mcpAttempt).not.toHaveProperty('folder')
 
   await supervisor.continueRun(parent, { text: 'Independent follow-up.', images: [] })
@@ -1531,6 +1530,211 @@ it('persists the matched turn failure across a later session error, restart and 
   managed.configure(draft, token(draft), { ...config, folder })
   expect(managed.listDetails([draft]).portfolio[draft.id]?.folder).toBe(folder)
   expect(history()).toEqual([failed])
+})
+
+it('returns the saved failure text of recent failed attempts to a session, masked and bounded', async () => {
+  const caller = managedChat()
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const draft = approve()
+  const ref = { id: draft.id, revision: draft.revision }
+  const secret = 'Bearer ' + 'x'.repeat(24)
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  provider.emit(parent, { type: 'turn.completed' })
+  for (const message of ['Provider rate limit. ' + 'Retry later. '.repeat(100), 'Sign-in refused for ' + secret + ' and stopped', 'The project folder is missing.']) {
+    clock += 60_000
+    await managed.runNow(draft, token(draft))
+    provider.emit(parent, { type: 'run.failed', message })
+  }
+  const shown = managed.listDetails([draft]).portfolio[draft.id]!.history
+  type Attempt = { id: string; outcome: string; failure?: string }
+  for (const tool of ['read', 'verify'] as const) {
+    const history: Attempt[] = JSON.parse(chat.call(caller, tool, ref)).history
+    expect(history.map(attempt => attempt.outcome)).toEqual(['failed', 'failed', 'failed', 'completed'])
+    const [latest, earlier, first, completed] = history
+    expect(latest!.failure).toBe('The project folder is missing.')
+    expect(earlier!.failure).toBe('Sign-in refused for [redacted] and stopped')
+    expect(first!.failure).toMatch(/^Provider rate limit\. Retry later\./)
+    expect(first!.failure).toHaveLength(500)
+    // The same text Failed shows in Agents.
+    expect(history.map(attempt => attempt.failure)).toEqual(shown.map(attempt => attempt.failure))
+    expect(completed).not.toHaveProperty('failure')
+    for (const attempt of history) expect(attempt).not.toHaveProperty('folder')
+    expect(JSON.stringify(history)).not.toContain('xxxx')
+  }
+  // A row saved before a masking rule existed is still masked and bounded when read.
+  const latest = shown[0]!.id
+  db.prepare('UPDATE managed_attempts SET failure = ? WHERE id = ?').run(secret + ' ' + 'Retry later. '.repeat(100), latest)
+  const [reread]: Attempt[] = JSON.parse(chat.call(caller, 'verify', ref)).history
+  expect(reread).toMatchObject({ id: latest, outcome: 'failed' })
+  expect(reread!.failure).toMatch(/^\[redacted\] Retry later\./)
+  expect(reread!.failure).toHaveLength(500)
+  db.prepare('UPDATE managed_attempts SET failure = NULL WHERE id = ?').run(latest)
+  expect(JSON.parse(chat.call(caller, 'verify', ref)).history[0]).not.toHaveProperty('failure')
+  const elsewhere = join(root, 'elsewhere')
+  mkdirSync(elsewhere)
+  expect(() => chat.call(managedChat(elsewhere), 'read', ref)).toThrow(/unavailable in the session’s scope/)
+})
+
+it('turns auto-done on and off at once only on the user’s own words for that direction, and reviews anything else', async () => {
+  config.cadence = 'weekdays'
+  const draft = approve(true)
+  const { id } = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: 'Discuss the release watcher.',
+  })
+  // Each message is long enough to stand alone. A short one would carry the message before it.
+  const say = async (text: string) => {
+    provider.emit(id, { type: 'turn.completed' })
+    await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+    provider.emit(id, { type: 'turn.started' })
+  }
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const ref = { id: draft.id, revision: draft.revision }
+  const read = (tool: 'read' | 'verify' = 'read') => JSON.parse(chat.call(id, tool, ref))
+  const request = (args: Record<string, unknown>) =>
+    chat.call(id, 'request', { ...ref, bindingVersion: read().bindingVersion, action: 'configure', ...args })
+  const held = () => chat.conversation(id, true).request
+  const before = read()
+  expect(before.binding).toMatchObject({ autoDone: false, approved: true, enabled: true, time: '09:15', cadence: 'weekdays' })
+  expect(before.nextAt).toBe(local(18, 9, 15))
+  expect(read('verify').binding.autoDone).toBe(false)
+
+  // Words asking to turn it off do not approve turning it on. A click still does.
+  await say('Please turn off auto-done for the release watcher so I can read each report.')
+  expect(() => request({ autoDone: 'yes' })).toThrow(/Choose whether/)
+  expect(() => request({ autoDone: false })).toThrow('Propose a change.')
+  expect(() => request({ autoDone: true, time: '10:00' })).toThrow(/request of its own/)
+  expect(() => request({ autoDone: true, enable: false })).toThrow(/request of its own/)
+  const unconfigured = agents.save(MORNING_BRIEF, undefined, false, id)
+  expect(() => chat.call(id, 'request', { id: unconfigured.id, revision: 1, bindingVersion: null, action: 'configure', autoDone: true }))
+    .toThrow('Configure this agent in Orbit first.')
+  expect(held()).toBeNull()
+  onChange.mockClear()
+  const opposite = request({ autoDone: true })
+  expect(held()).toMatchObject({ action: 'configure', autoDone: true, config: { time: '09:15', cadence: 'weekdays' } })
+  expect(held()).not.toHaveProperty('enable')
+  expect(held()).not.toHaveProperty('disconnected')
+  expect(read().binding.autoDone).toBe(false)
+  expect(onChange).not.toHaveBeenCalledWith({ kind: 'managed-preference', agentId: draft.id })
+  await chat.answer(id, held()!.id, true)
+  await expect(opposite).resolves.toBe('Request accepted and applied.')
+  const on = read()
+  expect(on.binding).toEqual({ ...before.binding, autoDone: true })
+  expect(on.nextAt).toBe(before.nextAt)
+  expect(on.bindingVersion).not.toBe(before.bindingVersion)
+  expect(read('verify')).toMatchObject({ nextAt: before.nextAt, binding: { autoDone: true, approved: true, enabled: true } })
+  // The agent view reads the same state and refreshes on this event.
+  expect(managed.state(draft).binding?.autoDone).toBe(true)
+  expect(onChange).toHaveBeenCalledWith({ kind: 'managed-preference', agentId: draft.id })
+  expect(() => request({ autoDone: true })).toThrow('Propose a change.')
+
+  // The same words apply the direction they ask for, with no review.
+  await say('Please turn off auto-done for the release watcher so I can read each report.')
+  const off = request({ autoDone: false })
+  expect(held()).toBeNull()
+  await expect(off).resolves.toContain('without a separate review')
+  expect(read().binding).toEqual(before.binding)
+  expect(read('verify')).toMatchObject({ nextAt: before.nextAt, binding: { autoDone: false, approved: true, enabled: true } })
+
+  await say('Change its settings so successful runs are marked done automatically from now on.')
+  const direct = request({ autoDone: true })
+  expect(held()).toBeNull()
+  await expect(direct).resolves.toContain('without a separate review')
+  expect(read().binding).toEqual({ ...before.binding, autoDone: true })
+
+  // Words that approve a schedule change say nothing about this setting.
+  await say('Set it up for weekdays at 6:30 in the morning with the same model as before.')
+  const unasked = request({ autoDone: false })
+  expect(held()).toMatchObject({ action: 'configure', autoDone: false })
+  expect(read().binding.autoDone).toBe(true)
+  await chat.answer(id, held()!.id, false)
+  await expect(unasked).resolves.toContain('dismissed')
+  expect(read().binding).toEqual({ ...before.binding, autoDone: true })
+  expect(read().nextAt).toBe(before.nextAt)
+  expect(provider.callsOf('start')).toHaveLength(1)
+})
+
+it('remembers a withdrawn auto-done review apart from other settings and from the other direction', async () => {
+  config.cadence = 'weekdays'
+  const draft = approve(true)
+  const { id } = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: 'Discuss the release watcher.',
+  })
+  // Each message is long enough to stand alone. A short one would carry the message before it.
+  const say = async (text: string) => {
+    provider.emit(id, { type: 'turn.completed' })
+    await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+    provider.emit(id, { type: 'turn.started' })
+  }
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const ref = { id: draft.id, revision: draft.revision }
+  const read = () => JSON.parse(chat.call(id, 'read', ref))
+  const request = (args: Record<string, unknown>) =>
+    chat.call(id, 'request', { ...ref, bindingVersion: read().bindingVersion, action: 'configure', ...args })
+  const retime = (time: string) => request({ provider: 'claude', model: MODEL, cadence: 'weekdays', time })
+  const held = () => chat.conversation(id, true).request
+  const withdraw = async (pending: string | Promise<string>) => {
+    provider.emit(id, { type: 'turn.completed' })
+    await expect(pending).resolves.toContain('cancelled')
+    expect(held()).toBeNull()
+  }
+  const schedule = 'Set it up for weekdays at 6:30 in the morning with the same model as before.'
+  const turnOn = 'Please turn on auto-done for the release watcher from now on, thank you.'
+  const turnOff = 'Please turn off auto-done for the release watcher so I can read each report.'
+  expect(read().binding).toMatchObject({ autoDone: false, time: '09:15' })
+
+  // A review to turn it on is withdrawn when its turn ends.
+  await say(schedule)
+  const unasked = request({ autoDone: true })
+  expect(held()).toMatchObject({ action: 'configure', autoDone: true })
+  await withdraw(unasked)
+
+  // Another setting the user asks for still applies at once.
+  await say(schedule)
+  const moved = retime('06:30')
+  expect(held()).toBeNull()
+  await expect(moved).resolves.toContain('without a separate review')
+  expect(read().binding).toMatchObject({ autoDone: false, time: '06:30' })
+
+  // So does turning it off, once the agent view has turned it on.
+  managed.setAutoDone(draft, token(draft), true)
+  await say(turnOff)
+  const off = request({ autoDone: false })
+  expect(held()).toBeNull()
+  await expect(off).resolves.toContain('without a separate review')
+  expect(read().binding).toMatchObject({ autoDone: false, time: '06:30' })
+
+  // The withdrawn request itself still needs a click, even on words that ask for it.
+  await say(turnOn)
+  const again = request({ autoDone: true })
+  expect(held()).toMatchObject({ action: 'configure', autoDone: true })
+  expect(read().binding.autoDone).toBe(false)
+  await chat.answer(id, held()!.id, true)
+  await expect(again).resolves.toBe('Request accepted and applied.')
+  expect(read().binding).toMatchObject({ autoDone: true, time: '06:30' })
+
+  // The reverse: a withdrawn review of another setting leaves an auto-done request on the user’s words alone.
+  await say(turnOff)
+  const later = retime('07:45')
+  expect(held()).toMatchObject({ action: 'configure', config: { time: '07:45' } })
+  expect(held()).not.toHaveProperty('autoDone')
+  await withdraw(later)
+  await say(turnOff)
+  const stopped = request({ autoDone: false })
+  expect(held()).toBeNull()
+  await expect(stopped).resolves.toContain('without a separate review')
+  expect(read().binding).toMatchObject({ autoDone: false, time: '06:30' })
+
+  // That other setting still needs its click.
+  await say(schedule)
+  const reissued = retime('07:45')
+  expect(held()).toMatchObject({ action: 'configure', config: { time: '07:45' } })
+  await chat.answer(id, held()!.id, false)
+  await expect(reissued).resolves.toContain('dismissed')
+  expect(read().binding).toMatchObject({ autoDone: false, time: '06:30' })
+  expect(provider.callsOf('start')).toHaveLength(1)
 })
 
 it('investigates the selected attempt and keeps the existing schedule on a reviewed model repair', async () => {

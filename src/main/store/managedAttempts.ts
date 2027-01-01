@@ -173,6 +173,19 @@ export function managedHistory(db: DatabaseSync, agentId: string, preparing: str
   return historyRows(db, agentId, project, undefined, limit).map(row => attempt(row, preparing))
 }
 
+/** Adds each failed attempt's saved text for a session to read, masked and bounded again on the way out. */
+export function withFailureText(db: DatabaseSync, agentId: string, history: readonly ManagedAttempt[]) {
+  if (!history.some(attempt => attempt.outcome === 'failed')) return history
+  // An agent keeps at most HISTORY_LIMIT attempts.
+  const rows = stmt(db, "SELECT id, failure FROM managed_attempts WHERE agent_id = ? AND outcome = 'failed' AND failure IS NOT NULL")
+    .all(agentId) as { id: string; failure: string }[]
+  const saved = new Map(rows.map(row => [row.id, failureText(row.failure)]))
+  return history.map(attempt => {
+    const failure = saved.get(attempt.id)
+    return failure ? { ...attempt, failure } : attempt
+  })
+}
+
 type LegacyFailure = { at: number; error: string; folder: string; folderId?: string; runId: string | null }
 
 export function managedPortfolioHistory(

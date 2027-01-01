@@ -73,7 +73,7 @@ beforeEach(() => {
   caller = session('caller').id
   bindSessionTools({ db, home: root, supervisor, providerShown, sources: [], folderChecks: macOSBlocks(async () => {}) }, {
     ready: Promise.resolve(), server: { bind: bound => { tools = bound } }, waits, readUsage: vi.fn(), supervisor,
-    saveAgent: vi.fn(), conversation: { call: vi.fn() }, confirmProjectApproval: vi.fn(),
+    saveAgent: vi.fn(), listDrafts: vi.fn(), conversation: { call: vi.fn() }, confirmProjectApproval: vi.fn(),
   })
 })
 

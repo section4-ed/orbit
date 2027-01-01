@@ -55,6 +55,11 @@ function reviewCopy(request: ManagedRequest) {
     effect: 'Orbit could not verify the original folder. Confirm you trust the project below. ' +
       (request.enable ? 'The schedule resumes with the next run.' : 'Scheduled runs will stay off.'),
   }
+  if (request.autoDone !== undefined) return {
+    action: request.autoDone ? 'Mark successful runs done' : 'Stop marking runs done',
+    effect: (request.autoDone ? 'Move this agent’s successful sessions to Previous work on Home.'
+      : 'Leave this agent’s successful sessions on Home.') + ' Approval, schedule and run settings stay unchanged.',
+  }
   if (request.replace) return {
     action: 'Replace schedule',
     effect: request.action === 'configure'

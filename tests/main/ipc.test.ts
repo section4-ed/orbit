@@ -94,7 +94,7 @@ function sessionServices(db: DatabaseSync, supervisor: InstanceType<typeof RunSu
   disposers.push(managed.dispose)
   if (sessionTools) bindSessionTools(sessions, {
     ...sessionTools, ready, supervisor, commands: options.commands, sites: options.sites,
-    saveAgent: managed.saveAgent, conversation: managed.conversation,
+    saveAgent: managed.saveAgent, listDrafts: () => managed.portable.list().drafts, conversation: managed.conversation,
     readUsage: async () => {},
     confirmProjectApproval: async () => { throw new Error('Open Orbit to review project tracker permissions.') },
   })

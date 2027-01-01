@@ -24,6 +24,7 @@ import type { PortableAgents } from '../portableAgents'
 import { belowWorktree, isProtectedFolder } from '../protectedPaths'
 import { requiresAgentReview } from '../sessions'
 import { stmt, transaction } from '../store/db'
+import { withFailureText } from '../store/managedAttempts'
 import { getRun } from '../store/runs'
 import { resolveChildProject, userWords } from './directedChild'
 import { userAskedFor } from './managedIntent'
@@ -33,7 +34,8 @@ type Project = ReturnType<typeof projectFolder>
 type Tool = keyof typeof MANAGED_TOOLS | EventTool
 type Proposal = Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt' | 'reissued'>
 type Prepared = { proposal: Proposal; provider: CliProvider; allowIntent: boolean }
-const actionKey = (runId: string, view: ManagedRequest) => JSON.stringify([runId, view.draft.id, view.action])
+// An auto-done change rides on configure. Each direction is its own action, apart from other settings.
+const actionKey = (runId: string, view: ManagedRequest) => JSON.stringify([runId, view.draft.id, view.action, view.autoDone])
 type Missed = {
   notice: NonNullable<ManagedConversation['cancelled']>
   proposal: Proposal
@@ -52,8 +54,8 @@ const accepted = (view: ManagedRequest) =>
   'Request accepted and applied.' + (view.disconnected?.length
     ? ' Removed connections. Offer to restore only through separate request_event_subscription reviews with fresh binding versions. ' + JSON.stringify(view.disconnected) : '') + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
 
-function only(args: Record<string, unknown>, keys: readonly string[]) {
-  if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error('Unexpected managed agent argument.')
+function only(args: Record<string, unknown>, keys: readonly string[], message = 'Unexpected managed agent argument.') {
+  if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error(message)
 }
 
 function revisePlan(definition: ManagedDraft['definition'], args: Record<string, unknown>) {
@@ -324,6 +326,7 @@ export class ManagedAgentConversation {
       return JSON.stringify({
         id: draft.id, revision: draft.revision, name, bindingVersion,
         binding: binding ? settings : null, ...state,
+        ...('history' in state && { history: withFailureText(this.db, draft.id, state.history) }),
         ...(tool === 'read' && { ...definition, models }),
       })
     }
@@ -346,6 +349,12 @@ export class ManagedAgentConversation {
       view.proposed = { id: draft.id, revision: draft.revision + 1, definition }
       view.enable = binding?.enabled
       view.disconnected = this.managed.revisionImpact(draft.id)
+    } else if (action === 'configure' && args.autoDone !== undefined) {
+      only(args, [...fields, 'autoDone'], 'Change autoDone in a request of its own.')
+      if (!binding) throw new Error('Configure this agent in Orbit first.')
+      if (typeof args.autoDone !== 'boolean') throw new Error('Choose whether successful runs are marked done.')
+      if (args.autoDone === !!binding.autoDone) throw new Error('Propose a change.')
+      view.autoDone = args.autoDone
     } else if (action === 'configure') {
       only(args, [...fields, 'destinationFolder', 'provider', 'model', 'effort', 'time', 'cadence', 'days', 'cron', 'slackCheck', 'enable', 'replace'])
       if (args.enable !== undefined && typeof args.enable !== 'boolean') throw new Error('Choose whether to enable the schedule.')
@@ -383,7 +392,7 @@ export class ManagedAgentConversation {
         finishedAttempt = this.managed.detachableAttempt(draft.id)
       }
     }
-    if ((action === 'configure' || action === 'approve') && view.config)
+    if ((action === 'configure' || action === 'approve') && view.config && view.autoDone === undefined)
       view.disconnected = this.managed.configurationImpact(draft, destination, view.config)
     if (action === 'archive' || action === 'detach') view.disconnected = this.managed.revisionImpact(draft.id)
     let replaceToken: string | undefined
@@ -602,6 +611,7 @@ export class ManagedAgentConversation {
         throw new Error('Connections changed. Review this revision again.')
       this.managed.revise(draft, proposed.definition)
     }
+    else if (request.view.autoDone !== undefined) this.managed.setAutoDone(draft, request.token, request.view.autoDone)
     else if (action === 'archive') this.archive(draft)
     else if (action === 'detach') this.managed.resetSession(draft, request.token, request.finishedAttempt)
     else if (action === 'run_now') await this.managed.runNow(draft, request.token)

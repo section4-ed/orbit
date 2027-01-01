@@ -43,7 +43,7 @@ import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
 import { PlanEditor } from './PlanEditor'
 import { CompiledPrompt, PlanPresentation } from './PlanPresentation'
-import { isLibraryTemplate, templatePlan } from './templatePlan'
+import { isLibraryTemplate, templatePlan } from '../../shared/templatePlan'
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate; templateKey?: string }
 type Panel = { review: PlanReview } | 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }

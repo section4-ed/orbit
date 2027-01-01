@@ -216,6 +216,8 @@ export type ManagedRequest = {
   folderRepair?: boolean
   proposed?: ManagedDraft
   enable?: boolean
+  /** Only the board preference changes. Approval, schedule and run settings stay as saved. */
+  autoDone?: boolean
   replace?: { draft: ManagedDraft; config: ManagedConfig }
   timeZone: string
 }

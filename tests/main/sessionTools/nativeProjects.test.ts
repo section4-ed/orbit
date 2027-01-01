@@ -36,7 +36,7 @@ function setup(db: ReturnType<typeof openDb>) {
     bindSessionTools({ db } as SessionsDeps, {
       ready: Promise.resolve(), server: { bind: handlers => { tools = handlers } },
       waits: new TurnWaits(db, () => false), readUsage: notUsed, supervisor: { agentLive, connectorSnapshot },
-      saveAgent: notUsed, conversation: { call: notUsed }, confirmProjectApproval: confirm,
+      saveAgent: notUsed, listDrafts: notUsed, conversation: { call: notUsed }, confirmProjectApproval: confirm,
     })
     return tools
   }

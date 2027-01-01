@@ -1,6 +1,6 @@
 import { Button, Text } from '@orbit/design-system'
 import { memo, useEffect, useState } from 'react'
-import type { Workflow, WorkflowBridge } from '../../shared/managedWorkflows'
+import { awaitsDecision, decisionStatus, type Workflow, type WorkflowBridge } from '../../shared/managedWorkflows'
 import type { SessionRef } from '../../shared/thread'
 import { errorMessage } from '../../shared/errors'
 import { StatusIcon } from '../board/status'
@@ -37,7 +37,7 @@ export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, pr
       : !items.length ? <Text variant="body-sm" tone="secondary">No workflows linked. Choose this project in Agents → Workflows.</Text>
       : items.map(workflow => {
         const run = workflow.runs[0]
-        const reviews = workflow.runs.filter(r => r.state === 'review' && !r.decision)
+        const reviews = workflow.runs.filter(awaitsDecision)
         // A run waiting on an agent says so, on the run and on the last step in the session to answer in.
         const answerIn = run?.state === 'waiting' ? run.answerIn : undefined
         const answerStep = answerIn ? run?.steps.findLast(item => item.runId === answerIn) : undefined
@@ -45,7 +45,7 @@ export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, pr
           <Text as="h4" variant="body-emphasis-sm">{workflow.name}</Text>
           {workflow.reason && <Text variant="body-xs" tone="system-warning">{workflow.reason}</Text>}
           <Text variant="body-xs" tone="secondary">
-            {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : answerIn ? ANSWER_AGENT : run.state)].join(' · ') : 'No recent runs'}
+            {run ? [new Date(run.at).toLocaleString(), decisionStatus(run) ?? (run.state === 'review' ? 'Needs you' : answerIn ? ANSWER_AGENT : run.state)].join(' · ') : 'No recent runs'}
           </Text>
           {workflow.agents.map((agent, i) => {
             const step = run?.steps.find((item, index) => (item.position ?? index) === i)

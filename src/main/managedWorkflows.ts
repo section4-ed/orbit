@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Delivery, Subscription } from '../../packages/events'
-import type { ManagedAttempt } from '../shared/managedRuns'
+import type { ManagedAttempt, ManagedProject } from '../shared/managedRuns'
 import { connections, policyRuns, prepareHandoff, recordStep, routeFor, usedToday, validatePolicy, type Handoff } from './store/workflowPolicy'
-import type { Workflow, WorkflowPolicy, WorkflowAgent, WorkflowDecision, WorkflowDraft, WorkflowRun } from '../shared/managedWorkflows'
+import { awaitsDecision, DECISION_RECORDED, decisionLabel, decisionOf, decisionSource, NOT_NOW, WORKFLOW_DECISIONS, type Workflow, type WorkflowPolicy,
+  type WorkflowAgent, type WorkflowDecision, type WorkflowDraft, type WorkflowRun } from '../shared/managedWorkflows'
 import { maskCredentials } from '../shared/contextualReply'
 import { errorMessage } from '../shared/errors'
-import { eventBus } from './automation/dispatch'
+import { eventBus, publishSource } from './automation/dispatch'
 import { afterCommit, stmt, transaction } from './store/sqlite'
 import { WORKFLOW_ASKS, WORKFLOW_HELD } from './store/runs'
 import { confirmedAnswer } from './store/workflowRuns'
@@ -21,12 +22,17 @@ type Definition = {
 }
 type Saved = { definition: string }
 type Snapshot = { snapshot: string }
+type Review = Snapshot & { decision: string | null }
+// What a decision source needs of its workflow: its name and its project.
+type Source = { id: string; name: string; folderId: string }
+const SOURCE = "id, name, json_extract(definition, '$.folderId') AS folderId"
 type Member = { agent: WorkflowAgent; folderId: string }
 type Runtime = {
   /** The agent as approved now, or why its approval cannot be used. */
   agent(id: string): Member | { unavailable: keyof typeof UNAVAILABLE }
   connect(source: WorkflowAgent, receiver: WorkflowAgent): void
-  disconnect(id: string): void
+  /** Ends a connection. A follower names the decision connection it was, for a decision the connection still held. */
+  disconnect(id: string, follower?: { link: Subscription; name: string }): void
   preparing: ReadonlyMap<string, string>
   run(agent: WorkflowAgent, guard: () => void, workflow: string): Promise<void>
   changed(agentIds: string[], runIds: string[]): void
@@ -39,7 +45,7 @@ function required(value: string, max = 128) {
 
 const read = (row: Saved): Definition => JSON.parse(row.definition)
 // What a workflow says about an agent it cannot run, after the agent's name.
-const UNAVAILABLE = {
+export const UNAVAILABLE = {
   archived: 'is archived.',
   'not approved': 'is not approved.',
   paused: 'is paused with its project.',
@@ -49,6 +55,9 @@ const UNAVAILABLE = {
 const PLAIN: WorkflowPolicy = { parallel: false, start: 'any' }
 const rules = (d: Definition) => d.policy ?? PLAIN
 const snapshot = (row: Snapshot): WorkflowRun => JSON.parse(row.snapshot)
+// A run set aside holds Not now in place of a decision, which takes it out of the undecided rows Needs You reads.
+// The flag is read from there and never saved with the run.
+const reviewed = (row: Review): WorkflowRun => row.decision === NOT_NOW ? { ...snapshot(row), notNow: true } : snapshot(row)
 
 // The event bus owns delivery. A workflow records the reviewed path and owns every
 // connection on it. A recorded step, not the newest session of each agent, connects two steps.
@@ -57,8 +66,12 @@ export class ManagedWorkflows {
 
   // An archived workflow keeps its steps and decisions. Nothing lists it, starts it or asks for its decision,
   // so every read of a saved workflow comes through here. Only the name check in save() looks at every row.
+  private rows<Row>(columns: string, where: string, ...values: (string | number)[]) {
+    return stmt(this.db, `SELECT ${columns} FROM managed_workflows WHERE archived_at IS NULL ${where}`).all(...values) as Row[]
+  }
+
   private saved(where: string, ...values: string[]) {
-    return (stmt(this.db, `SELECT definition FROM managed_workflows WHERE archived_at IS NULL ${where}`).all(...values) as Saved[]).map(read)
+    return this.rows<Saved>('definition', where, ...values).map(read)
   }
 
   private get(id: string) {
@@ -138,17 +151,17 @@ export class ManagedWorkflows {
     const recent = policyRuns(this.db, d.id, d.agents, this.runtime.preparing, undefined, this.now()).filter(r => !ids.has(r.id))
     const runs = [...saved, ...recent].sort((a, b) => b.at - a.at)
     // The project drawer only needs the latest run and pending decisions.
-    if (count === 1) return { runs: runs.filter((r, i) => !i || (r.state === 'review' && !r.decision)) }
+    if (count === 1) return { runs: runs.filter((r, i) => !i || awaitsDecision(r)) }
     return { runs, moreDecisions: decisions.moreDecisions }
   }
 
   private decisions(id: string, count: number, before?: string) {
     const cursor = before ? `AND (json_extract(snapshot,'$.at'),root) <
       (SELECT json_extract(snapshot,'$.at'),root FROM workflow_reviews WHERE workflow_id=? AND root=?)` : ''
-    const rows = stmt(this.db, `SELECT snapshot FROM workflow_reviews WHERE workflow_id=?
+    const rows = stmt(this.db, `SELECT decision, snapshot FROM workflow_reviews WHERE workflow_id=?
       AND decision IS NOT NULL ${cursor} ORDER BY json_extract(snapshot,'$.at') DESC, root DESC LIMIT ?`)
-      .all(id, ...(before ? [id, before] : []), count + 1) as Snapshot[]
-    return { runs: rows.slice(0, count).map(snapshot), moreDecisions: rows.length > count }
+      .all(id, ...(before ? [id, before] : []), count + 1) as Review[]
+    return { runs: rows.slice(0, count).map(reviewed), moreDecisions: rows.length > count }
   }
 
   earlier(id: string, before: string) {
@@ -301,13 +314,19 @@ export class ManagedWorkflows {
   remove(id: string) {
     const db = this.db
     const d = this.get(id)
+    const bus = eventBus(db)
     transaction(db, () => {
       const affected = stmt(db, 'SELECT DISTINCT run_id FROM workflow_reviews WHERE workflow_id=? AND decision IS NULL').all(id)
       const own = stmt(db, 'SELECT sub FROM workflow_edges WHERE workflow_id=?').all(id)
+      // An agent connected to one of this workflow's decisions has nothing left to follow.
+      const followers = WORKFLOW_DECISIONS.flatMap(choice => bus.subscriptions(decisionSource(id, choice))
+        .map(link => ({ link, name: decisionLabel(d.name, choice) })))
       stmt(db, 'UPDATE managed_workflows SET archived_at=?, name=id WHERE id=?').run(this.now(), id)
       stmt(db, 'DELETE FROM workflow_edges WHERE workflow_id=?').run(id)
       for (const { sub } of own) this.runtime.disconnect(String(sub))
-      afterCommit(db, () => this.runtime.changed(d.agents.map(a => a.id), affected.map(r => String(r.run_id))))
+      for (const follower of followers) this.runtime.disconnect(follower.link.id, follower)
+      const agents = new Set([...d.agents.map(a => a.id), ...followers.map(({ link }) => link.target)])
+      afterCommit(db, () => this.runtime.changed([...agents], affected.map(r => String(r.run_id))))
     })
   }
 
@@ -341,27 +360,84 @@ export class ManagedWorkflows {
     }
   }
 
-  decide(id: string, root: string, decision: WorkflowDecision, note: string, outcome?: string, previous?: WorkflowDecision) {
-    if (!['Pursue','Defer','Decline'].includes(decision) || typeof note !== 'string' || note.length > 2000 ||
-        (outcome !== undefined && (typeof outcome !== 'string' || outcome.length > 2000))) throw new Error('Invalid decision.')
-    this.get(id)
-    const row = stmt(this.db, `SELECT snapshot,run_id FROM workflow_reviews w WHERE workflow_id=? AND root=? AND (decision IS NOT NULL OR NOT ${WORKFLOW_HELD})`)
-      .get(required(id), required(root)) as (Snapshot & {run_id: string}) | undefined
+  // A removed workflow keeps its decisions and takes no new one. The run comes back as it is saved.
+  private review(id: string, root: string) {
+    const { folderId } = this.get(id)
+    const row = stmt(this.db, `SELECT decision,snapshot,run_id FROM workflow_reviews w WHERE workflow_id=? AND root=? AND (decision IS NOT NULL OR NOT ${WORKFLOW_HELD})`)
+      .get(required(id), required(root)) as (Review & {run_id: string}) | undefined
     if (!row) throw new Error('This decision is no longer available.')
-    const run = snapshot(row)
-    if (previous !== run.decision) throw new Error('Decision changed. Refresh the workflow.')
-    const trial = run.decision === 'Pursue' && decision === 'Pursue' && !!outcome?.trim() && !run.outcome
-    const revisit = run.decision === 'Defer' && decision !== 'Defer'
-    if (run.decision && !trial && !revisit)
-      throw new Error('Already decided. Refresh the workflow.')
-    if (outcome && !trial) throw new Error('Record a trial decision first.')
-    const prior = run.decisions ?? (run.decision ? [{ choice: run.decision, note: run.note ?? '' }] : [])
-    const next = trial ? { ...run, outcome: outcome!.trim(), outcomeAt: this.now() } : {
-      ...run, decision, note: note.trim(),
-      decisions: [...prior, { at: this.now(), choice: decision, note: note.trim() }],
-    }
+    return { run: snapshot(row), aside: row.decision === NOT_NOW, session: row.run_id, folderId }
+  }
+
+  private write(id: string, root: string, decision: string, run: WorkflowRun) {
     stmt(this.db, 'UPDATE workflow_reviews SET decision=?,snapshot=? WHERE workflow_id=? AND root=?')
-      .run(decision, JSON.stringify(next), id, root)
-    this.runtime.changed([], [row.run_id])
+      .run(decision, JSON.stringify(run), id, root)
+  }
+
+  // A decision is final. Its event is written with it under one identity for the run and choice, so recording the
+  // same choice again starts no agent twice.
+  decide(id: string, root: string, decision: WorkflowDecision, note: string) {
+    if (!WORKFLOW_DECISIONS.includes(decision) || typeof note !== 'string' || note.length > 2000) throw new Error('Invalid decision.')
+    const { run, session, folderId } = this.review(id, root)
+    if (run.decision) throw new Error('Already decided. Refresh the workflow.')
+    const entry = { at: this.now(), choice: decision, note: note.trim() }
+    const db = this.db
+    transaction(db, () => {
+      this.write(id, root, decision, { ...run, decision, note: entry.note, decisions: [...run.decisions ?? [], entry] })
+      publishSource(db, DECISION_RECORDED, decisionSource(id, decision), root, () => folderId,
+        JSON.stringify({ workflow: id, run: root, choice: decision }))
+      afterCommit(db, () => this.runtime.changed([], [session]))
+    })
+  }
+
+  /** What happened after an approval, saved once. It is not a decision and publishes nothing. */
+  addResult(id: string, root: string, result: string) {
+    if (typeof result !== 'string' || !result.trim() || result.length > 2000) throw new Error('Invalid result.')
+    const { run, session } = this.review(id, root)
+    if (run.decision !== 'Approve') throw new Error('Approve the run before adding a result.')
+    if (run.result) throw new Error('Result already added. Refresh the workflow.')
+    this.write(id, root, run.decision, { ...run, result: result.trim(), resultAt: this.now() })
+    this.runtime.changed([], [session])
+  }
+
+  /** Sets a run aside: out of Needs You and still open to a decision. Nothing is recorded as decided or published. */
+  notNow(id: string, root: string) {
+    const { run, aside, session } = this.review(id, root)
+    if (run.decision) throw new Error('Already decided. Refresh the workflow.')
+    if (aside) return
+    this.write(id, root, NOT_NOW, run)
+    this.runtime.changed([], [session])
+  }
+
+  /**
+   * One page of the workflows of a project, newest first, each with the two decisions it offers as sources.
+   * The project is the folder's identity, as readiness reads it: a renamed folder keeps its workflows.
+   */
+  decisionSources(project: ManagedProject, before: number, limit: number) {
+    return this.rows<Source & { cursor: number }>('rowid AS cursor, ' + SOURCE,
+      "AND json_extract(definition, '$.folderId') = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?", project.folderId, before, limit)
+      .map(row => ({ cursor: row.cursor, entries: WORKFLOW_DECISIONS.map(choice =>
+        ({ source: decisionSource(row.id, choice), name: decisionLabel(row.name, choice) })) }))
+  }
+
+  /** The name of one decision source, for a receiver in the workflow's own project. The caller checks the receiver's folder. */
+  decisionLabel(source: string, project: { folderId?: string }) {
+    const named = decisionOf(source)
+    if (!named) throw new Error('Choose a source in this project.')
+    const [workflow] = this.rows<Source>(SOURCE, 'AND id=?', named.workflow)
+    if (!workflow) throw new Error('Workflow no longer available.')
+    if (workflow.folderId !== project.folderId) throw new Error('Choose a source in this project.')
+    return decisionLabel(workflow.name, named.choice)
+  }
+
+  /** What a connected agent is told about a recorded decision: the choice, its note and the reviewer's brief. */
+  recorded(resultRef: string) {
+    const { workflow, run, choice } = JSON.parse(resultRef) as { workflow: string; run: string; choice: WorkflowDecision }
+    const [row] = this.rows<{ name: string; snapshot: string | null }>(`name, (SELECT snapshot FROM workflow_reviews r
+      WHERE r.workflow_id = managed_workflows.id AND r.root = ? AND r.decision = ?) AS snapshot`, 'AND id=?', run, choice, workflow)
+    if (!row?.snapshot) throw new Error('This decision is no longer available.')
+    const { note, brief } = snapshot({ snapshot: row.snapshot })
+    return ['Workflow: ' + row.name, 'Decision: ' + choice, ...(note ? ['Note: ' + note] : []),
+      ...(brief ? ['', 'Reviewer’s brief:', brief] : [])].join('\n')
   }
 }

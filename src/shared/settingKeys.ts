@@ -101,6 +101,7 @@ const KEYS = {
   'search.home': main(),
   'scan.records.version': main(),
   'hours.waitsSince': main(),
+  'workflows.choices': main(),
 } as const satisfies Record<string, SettingSpec>
 
 /**

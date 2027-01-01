@@ -86,12 +86,18 @@ once another check of that agent reaches the conversation, the run is incomplete
 does not continue it. A check that stays quiet or is refused while the conversation is busy leaves
 the step waiting.
 Each agent must allow a final line reading “Run complete.” A strict JSON format prevents that signal.
-Orbit tracks the ten most recent starts. Use **Load earlier decisions** for older trials and decisions.
+Orbit tracks the ten most recent starts. Use **Load earlier decisions** for older decisions.
 Blockers and queued replies hold a verified decision until they clear.
-A final reviewer’s verified answer brings its session to **Needs You**. **Pursue** opens a
-trial record where you can save the result. **Defer** lets you revisit the decision in Agents.
-**Decline** records a final decision. The history keeps the local decision times, earlier reasons
-and the time a trial result was recorded. These actions stay local and never contact a customer.
+A final reviewer’s verified answer brings its session to **Needs You**. **Approve** and **Decline**
+each record a final decision with an optional note, shown on the run as **Approved** or **Declined**. **Not now** takes the run out of Needs You and
+leaves it open in Agents → Workflows, where you can still decide. It records no decision.
+After **Approve**, **Add result** saves what happened. The history keeps the local decision times,
+earlier notes and the time a result was recorded. These actions stay local and never contact a customer.
+
+An approved agent in the same project can start when you approve or when you decline a run of one
+workflow. Ask a session to connect it, or see [Start an agent from a workflow decision](automation.md#start-an-agent-from-a-workflow-decision).
+The decision, its note and the reviewer’s brief go to that agent’s provider. If the agent cannot start
+within 24 hours, the bell says so. Not now and a later result start nothing. Removing a workflow removes these connections with it.
 
 ## Check a run
 

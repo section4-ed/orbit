@@ -675,6 +675,24 @@ it('reads workflows only on the selected project tab and opens the exact step se
   expect(project).toHaveBeenCalledTimes(1)
 })
 
+it('shows a run set aside with Not now in the project without asking for its decision again', async () => {
+  const { View, bridge } = setup(async (_, id) => id ? page([]) : page([entry(winter)]))
+  const agents = [{ id: 'worker', name: 'Evidence scout' }]
+  const project = vi.fn(async () => [
+    { id: 'one', name: 'Field guide', ready: true, agents, runs: [{ id: 'first', state: 'review', at: 100, steps: [], notNow: true }] },
+    { id: 'two', name: 'Atlas notes', ready: true, agents, runs: [{ id: 'second', state: 'review', at: 100, steps: [] }] },
+    { id: 'three', name: 'Trail map', ready: true, agents, runs: [{ id: 'third', state: 'review', at: 100, steps: [], decision: 'Approve' }] },
+  ])
+  bridge.portable = { managed: { workflows: { project } } } as unknown as OrbitBridge['portable']
+  render(<View />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Workflows' }))
+  expect(await screen.findByText(/ · Not now$/)).toBeVisible()
+  // A recorded decision reads in the past tense.
+  expect(screen.getByText(/ · Approved$/)).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Atlas notes decision' })).toBeVisible()
+  expect(screen.queryByRole('region', { name: 'Field guide decision' })).toBeNull()
+})
+
 it('says to answer the agent a project workflow waits on, and opens that agent’s session', async () => {
   const { View, bridge, visit } = setup(async (_, id) => id ? page([]) : page([entry(winter)]))
   const agents = [{ id: 'worker', name: 'Evidence scout' }, { id: 'judge', name: 'Reviewer' }]

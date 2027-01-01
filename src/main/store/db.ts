@@ -13,7 +13,7 @@ import { dropCard } from './board'
 import { prepareScopedMessageIndex } from './messageIndex'
 import { OBSERVE_ORDER } from './observeOrder'
 import { indexPluginReferences } from './pluginReferences'
-import { HOURS_WAITS_SINCE } from './settings'
+import { getSetting, HOURS_WAITS_SINCE, setSetting } from './settings'
 import schema from './schema.sql?raw'
 import { hasTable, transaction } from './sqlite'
 
@@ -218,6 +218,39 @@ function adoptWorkflowConnections(db: DatabaseSync): void {
       ORDER BY json_extract(w.definition, '$.createdAt'), w.rowid, edge.key`).run()
     // Each new row takes the next row ID, so the connections adopted now are the rows past those already there.
     if (changes && hasTable(db, 'local_event_deliveries')) recordAdoptedRuns(db, Number(lastInsertRowid) - Number(changes))
+  })
+}
+
+/** Set once the decisions of a database are in today's choices. */
+const WORKFLOW_CHOICES = 'workflows.choices'
+
+/**
+ * Rewrites decisions recorded as Pursue, Defer or Decline into today's choices, in place, once. Pursue becomes
+ * Approve. A deferred run is open again, set aside with Not now, and each note saved with a deferral stays in its
+ * history without a choice. A trial outcome becomes the result. The marker is written with the rewrite, so a later
+ * launch reads one setting and leaves the decisions alone.
+ */
+function renameWorkflowChoices(db: DatabaseSync): void {
+  if (getSetting(db, WORKFLOW_CHOICES)) return
+  transaction(db, () => {
+    db.prepare(`UPDATE workflow_reviews SET
+      decision = CASE decision WHEN 'Pursue' THEN 'Approve' WHEN 'Defer' THEN 'Not now' ELSE decision END,
+      snapshot = json_patch(snapshot, json_object(
+        'decision', CASE decision WHEN 'Pursue' THEN 'Approve' WHEN 'Defer' THEN NULL ELSE decision END,
+        'note', CASE decision WHEN 'Defer' THEN NULL ELSE snapshot ->> '$.note' END,
+        'result', snapshot ->> '$.outcome', 'resultAt', snapshot ->> '$.outcomeAt', 'outcome', NULL, 'outcomeAt', NULL,
+        'decisions', json(CASE
+          WHEN json_type(snapshot, '$.decisions') = 'array' THEN (
+            SELECT json_group_array(json(CASE entry.value ->> '$.choice'
+              WHEN 'Pursue' THEN json_set(entry.value, '$.choice', 'Approve')
+              WHEN 'Defer' THEN json_remove(entry.value, '$.choice')
+              ELSE entry.value END) ORDER BY entry.key)
+            FROM json_each(snapshot, '$.decisions') entry
+            WHERE entry.value ->> '$.choice' IS NOT 'Defer' OR entry.value ->> '$.note' <> '')
+          WHEN decision = 'Defer' AND snapshot ->> '$.note' <> '' THEN json_array(json_object('note', snapshot ->> '$.note'))
+        END)))
+    WHERE decision IN ('Pursue', 'Defer') OR (decision = 'Decline' AND instr(snapshot, '"choice":"Defer"') > 0)`).run()
+    setSetting(db, WORKFLOW_CHOICES, '1')
   })
 }
 
@@ -465,12 +498,14 @@ export function migrate(db: DatabaseSync): void {
       AND NOT EXISTS (SELECT 1 FROM external_sessions e WHERE e.run_id = r.id OR (e.provider = r.provider AND e.native_ref = r.native_ref))
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
   addMissingColumns(db, 'managed_workflows', [{ column: 'archived_at', decl: 'INTEGER' }])
-  // A reviewer's and a project's workflows are read without the archived ones. Here, not in the schema, as the column came above.
+  // A reviewer's, a project's and a folder's workflows are read without the archived ones. Here, not in the schema, as the column came above.
   db.exec(`DROP INDEX IF EXISTS idx_workflows_reviewer;
     DROP INDEX IF EXISTS idx_workflows_project;
     CREATE INDEX IF NOT EXISTS idx_workflows_live_reviewer ON managed_workflows(reviewer) WHERE archived_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_workflows_live_project ON managed_workflows(project_id) WHERE archived_at IS NULL`)
+    CREATE INDEX IF NOT EXISTS idx_workflows_live_project ON managed_workflows(project_id) WHERE archived_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_workflows_live_folder ON managed_workflows(json_extract(definition, '$.folderId')) WHERE archived_at IS NULL`)
   adoptWorkflowConnections(db)
+  renameWorkflowChoices(db)
   dropCoworkEra(db)
   migrateHoursCandidates(db)
   installEventSourceIndex(db)

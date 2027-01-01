@@ -12,20 +12,21 @@ it('keeps stable public facts, host facts and action verbs in disjoint namespace
   expect(topics.sort()).toEqual([
     'agent.output.ready', 'agent.run.failed', 'project.changed', 'session.attention.required',
     'session.blocker.answered', 'session.blocker.dismissed', 'session.blocker.raised', 'session.blocker.resolved',
-    'shift.completed', 'shift.item.completed', 'shift.night.completed', 'task.completed',
+    'shift.completed', 'shift.item.completed', 'shift.night.completed', 'task.completed', 'workflow.decision.recorded',
   ])
   expect(hidden.sort()).toEqual(['calendar.snapshot.ready', 'plugin.cards.changed', 'session.turn.completed'])
   expect(actions.sort()).toEqual(['agent.run', 'notification.create'])
   const names = [...topics, ...hidden, ...actions]
   expect(new Set(names).size).toBe(names.length)
   for (const topic of [...topics, ...hidden])
-    expect(topic).toMatch(/^[a-z]+(?:\.[a-z]+)?\.(changed|completed|failed|ready|required|raised|answered|resolved|dismissed)$/)
+    expect(topic).toMatch(/^[a-z]+(?:\.[a-z]+)?\.(changed|completed|failed|ready|required|raised|answered|resolved|dismissed|recorded)$/)
   for (const topic of hidden) expect(JSON.stringify(automationCatalog)).not.toContain(topic)
 })
 
 it('routes every catalog entry only to its declared actions and source kind', () => {
   for (const [topic, entry] of Object.entries(PUBLIC_EVENTS)) {
-    const source = entry.sourceKind === 'agent' ? 'example' : entry.sourceKind === 'night' ? 'night:schedule' : entry.sourceKind + ':example'
+    const source = entry.sourceKind === 'agent' ? 'example' : entry.sourceKind === 'night' ? 'night:schedule'
+      : entry.sourceKind === 'workflow' ? 'workflow:example:approve' : entry.sourceKind + ':example'
     const edge = { topic, source, scope: 'project', sub: 'test' }
     for (const [action, target] of [['agent.run', 'receiver'], ['notification.create', 'bell:receiver']] as const) {
       const resolve = () => route({ ...edge, target })
@@ -35,6 +36,13 @@ it('routes every catalog entry only to its declared actions and source kind', ()
       expect(() => route({ ...edge, scope: 'internal', target })).toThrow()
     }
   }
+})
+
+it('routes a workflow decision only from a source that names the workflow and one of its two choices', () => {
+  const edge = { topic: 'workflow.decision.recorded', scope: 'project', sub: 'test', target: 'receiver' }
+  for (const source of ['workflow:example:approve', 'workflow:example:decline']) expect(route({ ...edge, source })).toBe('agent.run')
+  for (const source of ['workflow:example', 'workflow:example:defer', 'workflow::approve', 'workflow:example:approve:extra', 'example:approve'])
+    expect(() => route({ ...edge, source })).toThrow()
 })
 
 it('rejects ad hoc and live-only writes before persistence or wake, even without an audience', () => {

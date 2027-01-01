@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { PUBLIC_EVENTS, type PublicTopic } from '../../shared/automation'
+import { decisionOf } from '../../shared/managedWorkflows'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { directoryIdentity } from '../paths'
 import { taskProjects } from '../store/eventSourceIndex'
@@ -35,7 +36,8 @@ export function sourceId(topic: PublicTopic, source: string) {
   if (kind === 'night') return source === 'night:schedule' ? 'schedule' : undefined
   const prefix = kind === 'agent' ? '' : kind + ':'
   if (!source.startsWith(prefix)) return
-  const id = source.slice(prefix.length)
+  // A workflow source also names the choice.
+  const id = kind === 'workflow' ? decisionOf(source)?.workflow ?? '' : source.slice(prefix.length)
   return SESSION_ID.test(id) ? id : undefined
 }
 

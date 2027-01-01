@@ -1,9 +1,9 @@
 // Review the subject and outcome vocabulary before adding a topic. Only exact catalog keys are routable.
-type EventOutcome = 'ready' | 'failed' | 'completed' | 'required' | 'changed' | 'raised' | 'answered' | 'resolved' | 'dismissed'
+type EventOutcome = 'ready' | 'failed' | 'completed' | 'required' | 'changed' | 'raised' | 'answered' | 'resolved' | 'dismissed' | 'recorded'
 export type EventName<Subject extends string> = `${Subject}.${EventOutcome}`
 type PublicSubject = 'agent.output' | 'agent.run' | 'task' | 'shift' | 'shift.item' | 'shift.night' |
-  'session.attention' | 'session.blocker' | 'project'
-type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'night' | 'run'
+  'session.attention' | 'session.blocker' | 'project' | 'workflow.decision'
+type SourceKind = 'agent' | 'task' | 'shift' | 'shift-item' | 'night' | 'run' | 'workflow'
 
 /** Public contracts. A topic describes evidence, never permission to emit or consume it. */
 export const EVENT_ACTIONS = {
@@ -13,6 +13,7 @@ export const EVENT_ACTIONS = {
 export type EventAction = keyof typeof EVENT_ACTIONS
 const both = ['agent.run', 'notification.create'] as const
 const bell = ['notification.create'] as const
+const run = ['agent.run'] as const
 
 export const PUBLIC_EVENTS = {
   'agent.output.ready': { sourceKind: 'agent', publisher: 'Managed agents', evidence: 'Successful final report', reference: 'Attempt, message boundary and digest', actions: both },
@@ -27,6 +28,7 @@ export const PUBLIC_EVENTS = {
   'session.blocker.resolved': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker resolved', reference: 'Run ID', actions: bell },
   'session.blocker.dismissed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Blocker dismissed', reference: 'Run ID', actions: bell },
   'project.changed': { sourceKind: 'run', publisher: 'Orbit sessions', evidence: 'Project session folders changed', reference: 'Run ID', actions: bell },
+  'workflow.decision.recorded': { sourceKind: 'workflow', publisher: 'Managed workflows', evidence: 'Workflow decision recorded', reference: 'Workflow, run and choice', actions: run },
 } as const satisfies Partial<Record<EventName<PublicSubject>, {
   sourceKind: SourceKind
   publisher: string
@@ -51,6 +53,7 @@ export const automationCatalog = {
   workflows: {
     reports: 'For agent.output.ready to agent.run, set reports with 1–8 ordered source IDs including source first, days (0 Sunday), deadline HH:MM and timeZone. Wait for all on the same local date. One local notice if no attempt by the deadline. Revoke any member to cancel the whole group.',
     night: 'Use shift.night.completed with night:schedule for future scheduled runs and a local missed notice. shift.completed covers a single run.',
+    decision: 'Use workflow.decision.recorded with workflow:<id>:approve or workflow:<id>:decline from list_event_sources to run an agent once when a person records that choice on a run of that workflow. The decision, its note and the reviewer’s brief go to the receiving agent’s provider as information. Not now and a later result start nothing.',
   },
   examples: ['After Research publishes a successful report, send it to Briefing.', 'Notify me in Orbit when Briefing finishes.'],
 }

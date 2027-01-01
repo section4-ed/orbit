@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom'
 import { errorMessage } from '../../shared/errors'
 import type { ManagedAction, ManagedBridge, ManagedConversation, ManagedDraft, ManagedRequest } from '../../shared/managedRuns'
-import { followsRevision } from '../../shared/managedWorkflows'
+import { DECISION_RECORDED, followsRevision } from '../../shared/managedWorkflows'
 import { ARCHIVE_AGENT_EFFECT, MANAGED_AGENTS_LABEL } from '../../shared/portableAgents'
 import type { OrbitBridge } from '../../shared/types'
 import { PlanPresentation } from '../agents/PlanPresentation'
@@ -45,7 +45,8 @@ function reviewCopy(request: ManagedRequest) {
       : event.reports ? 'Share all same-day reports with the receiving provider and start one run. If no run starts before the deadline, save a local notice instead.'
       : notice ? 'Save a notice in the Orbit bell. No report will be sent to a provider.'
         : event.topic === 'agent.output.ready' ? 'Send the successful report to this agent’s provider and start a run.'
-          : 'Start this agent with the event type and source ID only.'
+          : event.topic === DECISION_RECORDED ? 'Send the decision, its note and the reviewer’s brief to this agent’s provider and start a run.'
+            : 'Start this agent with the event type and source ID only.'
     return {
       action: event.enabled ? 'Approve subscription' : 'Revoke subscription',
       effect: effect + (event.pauseSchedule ? ' Pause this agent’s schedule in the same step.' : ' The schedule stays unchanged.'),

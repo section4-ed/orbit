@@ -322,10 +322,10 @@ it('adds the archive column and its indexes in place to a database saved before 
   const indexes = () => db.prepare("SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='managed_workflows' AND sql IS NOT NULL ORDER BY name").all()
   const current = indexes()
   expect(current.map(index => [index.name, /WHERE archived_at IS NULL$/.test(String(index.sql))]))
-    .toEqual([['idx_workflows_live_project', true], ['idx_workflows_live_reviewer', true]])
+    .toEqual([['idx_workflows_live_folder', true], ['idx_workflows_live_project', true], ['idx_workflows_live_reviewer', true]])
   db.prepare("INSERT INTO managed_workflows (id, name, reviewer, definition) VALUES ('earlier', 'Earlier chain', 'final', '{}')").run()
-  // As saved earlier: both indexes covered every workflow and no column said which were archived.
-  db.exec(`DROP INDEX idx_workflows_live_project; DROP INDEX idx_workflows_live_reviewer;
+  // As saved earlier: both indexes covered every workflow, none covered the project folder and no column said which were archived.
+  db.exec(`DROP INDEX idx_workflows_live_folder; DROP INDEX idx_workflows_live_project; DROP INDEX idx_workflows_live_reviewer;
     ALTER TABLE managed_workflows DROP COLUMN archived_at;
     CREATE INDEX idx_workflows_reviewer ON managed_workflows(reviewer);
     CREATE INDEX idx_workflows_project ON managed_workflows(project_id)`)

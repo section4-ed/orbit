@@ -7,7 +7,7 @@ The two host callbacks are `transaction(db, fn)` and `afterCommit(db, fn)`. Nest
 ## Subscriptions and publishing
 
 - `subscribe({ id, scope, source, topic, target })` creates an edge. Subscription IDs are unique. The combination of scope, source, topic and target is also unique. A cycle within one scope is rejected, including self-edges and paths across topics.
-- `subscriptions(endpoint?)` lists current edges in ID order, optionally restricted to one endpoint. `subscribed(id)` checks a live grant. `incoming(target)` counts its sources. `unsubscribe(id)` removes the edge and immediately marks its queued deliveries failed with reason `unsubscribed`. A missing ID has no effect.
+- `subscriptions(endpoint?)` lists current edges in ID order, optionally restricted to one endpoint. `subscribed(id)` checks a live grant. `incoming(target)` counts its sources. `unsubscribe(id)` removes the edge, immediately marks its queued deliveries failed with reason `unsubscribed` and returns how many that was. A missing ID has no effect and returns zero.
 - `publish({ id, scope, source, topic, resultRef }, audience?)` optionally narrows delivery to subscription ID and target pairs present at the start of work. It enqueues for exact scope, source and topic matches in the same transaction and returns the number of new deliveries. A retained ID with identical fields returns zero. Changing any field for that ID throws. Publications with zero matches are recorded as well. Only a publication with new deliveries registers a wake.
 
 ## Delivery lifecycle

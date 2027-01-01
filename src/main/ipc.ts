@@ -1282,7 +1282,9 @@ export function registerIpc(
   handle('orbit:workflows:save', (_e, draft) => managed.workflows.save(draft))
   handle('orbit:workflows:remove', (_e, id) => managed.workflows.remove(id))
   handle('orbit:workflows:run', (_e, id) => managed.workflows.run(id))
-  handle('orbit:workflows:decide', (_e, id, run, decision, note, outcome, previous) => managed.workflows.decide(id, run, decision, note, outcome, previous))
+  handle('orbit:workflows:decide', (_e, id, run, decision, note) => managed.workflows.decide(id, run, decision, note))
+  handle('orbit:workflows:addResult', (_e, id, run, result) => managed.workflows.addResult(id, run, result))
+  handle('orbit:workflows:notNow', (_e, id, run) => managed.workflows.notNow(id, run))
   handle('orbit:managed:eventTriggers', (_e, ref: Revision) => managed.eventTriggers(ref))
   handle('orbit:managed:setEventTrigger', (_e, ref: Revision, token: unknown, source: Revision, enabled: unknown) =>
     managed.setEventTrigger(ref, token, source, enabled))

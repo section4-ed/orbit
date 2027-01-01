@@ -129,7 +129,7 @@ it.each(['Pursue', 'Defer', 'Decline'])('shows the exact pending disposition and
   else expect(await within(review).findByText('No open requests found.')).toBeVisible()
   expect(within(review).queryByText(/Which direction/)).toBeNull()
   expect(within(review).queryByText(branch)).toBeNull()
-  expect(within(review).getByText(/Recorded answers and customer trial outcomes are unavailable here/)).toBeVisible()
+  expect(within(review).getByText('Open requests are shown for the session. Recorded answers are unavailable here.')).toBeVisible()
   expect(write).not.toHaveBeenCalled()
 })
 

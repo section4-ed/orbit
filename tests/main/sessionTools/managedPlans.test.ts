@@ -1,6 +1,7 @@
 import { answerTyped } from '../../../src/main/typedAnswers'
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
+import { StatementSync } from 'node:sqlite'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,6 +43,7 @@ let waits: TurnWaits
 let caller: string
 let changed: ReturnType<typeof deferred<void>>
 let cancellation: AbortController
+let providerSends: () => number
 
 function session(project = folder) {
   return createRun(db, {
@@ -59,6 +61,7 @@ beforeEach(() => {
   const supervisor = {
     startRun: vi.fn(), continueRun: vi.fn(), readHistory: vi.fn(), agentLive: vi.fn(() => true), connectorSnapshot: vi.fn(),
   }
+  providerSends = () => supervisor.startRun.mock.calls.length + supervisor.continueRun.mock.calls.length
   const sessions = { db, supervisor, sources: [], home: root, providerShown: () => true, folderChecks: macOSBlocks(async () => {}) }
   agents = new PortableAgents(() => root)
   managed = new ManagedRuns(agents, sessions, vi.fn(), () => false)
@@ -426,6 +429,78 @@ it('discovers and approves a recurring Night shift separately from an exact run'
   const [{ subscriptionId }] = JSON.parse(await call('list_event_subscriptions', {})).entries
   expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
     .toMatchObject([{ eligible: true, topic, source }])
+})
+
+it.each([0, 40])('lists each workflow decision as a source in its own project and connects a reviewed agent to one without reading run history, beside %i workflows of other projects', async others => {
+  db.prepare('INSERT INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(caller, projectFolder(folder).folderId)
+  const topic = 'workflow.decision.recorded'
+  const catalog = JSON.parse(await call('orbit_events', {}))
+  expect(catalog.events[topic]).toEqual({
+    sourceKind: 'workflow', publisher: 'Managed workflows', evidence: 'Workflow decision recorded',
+    reference: 'Workflow, run and choice', actions: ['agent.run'],
+  })
+  expect(catalog.workflows.decision).toMatch(/workflow:<id>:approve or workflow:<id>:decline/)
+  expect(catalog.workflows.decision).toContain('The decision, its note and the reviewer’s brief go to the receiving agent’s provider as information.')
+  expect(JSON.parse(await call('list_event_sources', { topic })).entries).toEqual([])
+
+  const step = (agent: Revision) => ({ ...ref(agent), token: managed.state(agent).binding!.token })
+  managed.workflows.save({ name: 'Field guide', agents: [configured('Collect'), configured('Review')].map(step) })
+  const other = join(root, 'another')
+  mkdirSync(other)
+  const elsewhere = ['Survey', 'Check'].map(name => {
+    const agent = agents.save({ schemaVersion: 3, name, instructions: '', plan })
+    managed.configure(agent, null, { folder: other, provider: 'claude', model, time: '09:00' })
+    return step(agent)
+  })
+  managed.workflows.save({ name: 'Elsewhere', agents: elsewhere })
+  const { workflows } = managed.workflows.list()
+  const id = workflows.find(item => item.name === 'Field guide')!.id
+  const outside = workflows.find(item => item.name === 'Elsewhere')!.id
+
+  const elsewhereToo = db.prepare('INSERT INTO managed_workflows(id,name,reviewer,definition) VALUES(?,?,?,?)')
+  for (let i = 0; i < others; i++) elsewhereToo.run('other-' + i, 'Other ' + i, 'reviewer-' + i,
+    JSON.stringify({ id: 'other-' + i, name: 'Other ' + i, folderId: 'project-' + i, agents: [{ folder: other }] }))
+
+  const spies = (['all', 'get', 'run'] as const).map(kind => vi.spyOn(StatementSync.prototype, kind))
+  const listed = JSON.parse(await call('list_event_sources', { topic }))
+  const reads = spies.flatMap(spy => spy.mock.contexts.map((statement, i) => ({ sql: (statement as StatementSync).sourceSQL, args: spy.mock.calls[i]! })))
+  const statements = reads.map(read => read.sql)
+  for (const spy of spies) spy.mockRestore()
+  // One read of the live workflows, through the index on their project, however many other projects have workflows.
+  const [page, ...more] = reads.filter(read => read.sql.includes('managed_workflows'))
+  expect(more).toEqual([])
+  const queryPlan = db.prepare('EXPLAIN QUERY PLAN ' + page!.sql).all(...page!.args as Parameters<StatementSync['all']>).map(row => row.detail).join('\n')
+  expect(queryPlan).toMatch(/SEARCH managed_workflows USING INDEX idx_workflows_live_folder/)
+  expect(queryPlan).not.toMatch(/SCAN|TEMP B-TREE/)
+  expect(listed).toEqual({ topic, actions: ['agent.run'], nextCursor: null, entries: [
+    { source: `workflow:${id}:approve`, name: 'Field guide · Approved' },
+    { source: `workflow:${id}:decline`, name: 'Field guide · Declined' },
+  ] })
+  // Discovery reads the saved workflows of this project: no run history, deliveries or provider start.
+  expect(statements.join('\n')).not.toMatch(/workflow_reviews|workflow_steps|managed_attempts|local_event|INSERT|UPDATE|DELETE/)
+  expect(providerSends()).toBe(0)
+
+  const target = configured('Rollout plan')
+  const source = `workflow:${id}:decline`
+  await expect(connect(target, target, { topic, source, action: 'notification.create' })).rejects.toThrow(/listed event/)
+  await expect(connect(target, target, { topic, source: 'workflow:' + id })).rejects.toThrow(/source in this project/)
+  await expect(connect(target, target, { topic, source: `workflow:${outside}:decline` })).rejects.toThrow(/source in this project/)
+  const proposal = await connect(target, target, { topic, source })
+  expect(proposal.review.event).toMatchObject({ topic, source, action: 'agent.run', sourceLabel: 'Field guide · Declined' })
+  const saved = async () => JSON.parse(await call('list_event_subscriptions', {})).entries
+    .filter((entry: { topic: string }) => entry.topic === topic)
+  expect(await saved()).toEqual([])
+  await chat.answer(caller, proposal.review.id, true)
+  await expect(proposal.result).resolves.toContain('accepted')
+  // The listing names the workflow and choice beside the source ID.
+  expect(await saved()).toMatchObject([{ topic, source, sourceName: 'Field guide · Declined', action: 'agent.run', id: target.id }])
+  const [{ subscriptionId }] = await saved()
+  expect(JSON.parse(await call('verify_event_subscription', { subscriptionId })).entries)
+    .toMatchObject([{ eligible: true, topic, source, action: 'agent.run', id: target.id }])
+  // The connection goes with its workflow.
+  managed.workflows.remove(id)
+  expect(JSON.parse(await call('list_event_subscriptions', {})).entries).toEqual([])
+  expect(JSON.parse(await call('list_event_sources', { topic })).entries).toEqual([])
 })
 
 const scoped = (...sources: string[]) => ({ ...emptySections(), sources })

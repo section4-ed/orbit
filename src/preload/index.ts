@@ -282,6 +282,8 @@ const orbit: OrbitBridge = {
         remove: id => ipcRenderer.invoke('orbit:workflows:remove', id),
         run: id => ipcRenderer.invoke('orbit:workflows:run', id),
         decide: (...args) => ipcRenderer.invoke('orbit:workflows:decide', ...args),
+        addResult: (id, run, result) => ipcRenderer.invoke('orbit:workflows:addResult', id, run, result),
+        notNow: (id, run) => ipcRenderer.invoke('orbit:workflows:notNow', id, run),
       },
       eventTriggers: (ref) => ipcRenderer.invoke('orbit:managed:eventTriggers', ref),
       setEventTrigger: (ref, token, source, enabled) => ipcRenderer.invoke('orbit:managed:setEventTrigger', ref, token, source, enabled),

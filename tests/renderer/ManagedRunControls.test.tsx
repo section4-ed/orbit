@@ -405,6 +405,26 @@ it('keeps grouped sources out of individual toggles and offers one group revocat
   expect(setEventTrigger).toHaveBeenCalledWith(targetRef, 'saved', { id: 'subscription:window', revision: 0 }, false)
 })
 
+it('names a workflow decision connection by its workflow and choice and revokes it', async () => {
+  const followed: AgentTriggers = { ...triggers, additional: [{
+    id: 'decision', topic: 'workflow.decision.recorded', action: 'agent.run', source: 'workflow:field-guide:approve',
+    sourceName: 'Field guide · Approved',
+  }], history: [{
+    source: 'workflow:field-guide:approve', sourceName: 'Field guide · Approved', topic: 'workflow.decision.recorded',
+    state: 'claimed', reason: null,
+  }] }
+  const setEventTrigger = vi.fn()
+  setup('Assemble a report.', configured, { eventTriggers: async () => followed, setEventTrigger })
+  const panel = await openTriggers()
+  expect(await panel.findByText(/^Workflow decision recorded · Field guide · Approved → Run agent/)).toBeVisible()
+  expect(panel.getByText(/→ Run agent · The decision, its note and the reviewer’s brief go to this agent’s provider\./)).toBeVisible()
+  const history = within(panel.getByRole('list', { name: 'Trigger history' }))
+  expect(history.getByText(/^Field guide · Approved · workflow\.decision\.recorded · /)).toBeVisible()
+  expect(panel.queryByText(/workflow:field-guide/)).toBeNull()
+  fireEvent.click(panel.getByRole('button', { name: 'Revoke' }))
+  expect(setEventTrigger).toHaveBeenCalledWith(targetRef, 'saved', { id: 'subscription:decision', revision: 0 }, false)
+})
+
 it('edits a saved hourly schedule as a weekday window without exposing cron', async () => {
   const project = { folder: configured.folder, id: 'project' }
   const { api } = setup('Summarize the queue.', { ...configured, time: null, cadence: 'cron', cron: '0 * * * *' },

@@ -127,7 +127,7 @@ it('uses the task’s recorded execution folder and falls back after a failed at
   subscribe('task.completed', source)
   subscribe('task.completed', source, other)
   const candidates = (path: string) => eventSources(db, { folder: path, folderId: directoryIdentity(path)! },
-    'task.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries
+    'task.completed', Number.MAX_SAFE_INTEGER, () => undefined, () => []).entries
   recordSend(db, id, 'sent', run.id, null)
   expect(candidates(other)).toEqual([{ source }])
   expect(candidates(folder)).toEqual([])
@@ -221,15 +221,15 @@ it('bounds task source checks and excludes mixed shifts, removed items and priva
   for (let i = 0; i < 24; i++) task()
   for (let i = 0; i < 25; i++) setTaskGroupFolder(db, task().group, other)
   const reads = countSourceReads(/LEFT JOIN runs sent/)
-  const page = eventSources(db, project, 'task.completed', Number.MAX_SAFE_INTEGER, () => undefined)
+  const page = eventSources(db, project, 'task.completed', Number.MAX_SAFE_INTEGER, () => undefined, () => [])
   expect(page.entries).toHaveLength(24)
   expect(reads()).toBe(24)
-  expect(eventSources(db, project, 'task.completed', page.nextCursor!, () => undefined).entries).toEqual([{ source: first.source }])
+  expect(eventSources(db, project, 'task.completed', page.nextCursor!, () => undefined, () => []).entries).toEqual([{ source: first.source }])
   const candidate = item()
   item(other)
   createRun(db, NIGHT_GROUP_ID, null)
-  expect(eventSources(db, project, 'shift.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries).toEqual([])
-  expect(eventSources(db, project, 'shift.item.completed', Number.MAX_SAFE_INTEGER, () => undefined).entries)
+  expect(eventSources(db, project, 'shift.completed', Number.MAX_SAFE_INTEGER, () => undefined, () => []).entries).toEqual([])
+  expect(eventSources(db, project, 'shift.item.completed', Number.MAX_SAFE_INTEGER, () => undefined, () => []).entries)
     .toEqual([{ source: 'shift-item:' + candidate.id }])
 })
 
@@ -249,7 +249,7 @@ it('seeks by project before resolving Task and Shift owners', () => {
   const all = vi.spyOn(StatementSync.prototype, 'all')
   for (const [topic, source] of [['task.completed', local.source], ['shift.completed', 'shift:' + shift.id]] as const) {
     all.mockClear()
-    expect(eventSources(db, project, topic, Number.MAX_SAFE_INTEGER, () => undefined).entries).toEqual([{ source }])
+    expect(eventSources(db, project, topic, Number.MAX_SAFE_INTEGER, () => undefined, () => []).entries).toEqual([{ source }])
     const query = (all.mock.contexts[0] as StatementSync).sourceSQL
     const args = all.mock.calls[0]
     const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(...args).map(row => String(row.detail))

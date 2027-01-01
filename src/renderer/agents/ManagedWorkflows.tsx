@@ -4,7 +4,8 @@ import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Play, Plus, RefreshCw, 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { innovationWorkflow } from '../../shared/innovationWorkflow'
-import type { Workflow, WorkflowAgent, WorkflowBridge, WorkflowDraft, WorkflowPage, WorkflowPolicy, WorkflowRun } from '../../shared/managedWorkflows'
+import { decisionStatus, type Workflow, type WorkflowAgent, type WorkflowBridge, type WorkflowDraft, type WorkflowPage, type WorkflowPolicy,
+  type WorkflowRun } from '../../shared/managedWorkflows'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { isProvider } from '../../shared/types'
 import { DialogPortal } from '../DialogPortal'
@@ -179,8 +180,8 @@ function WorkflowList({ api, onSession, initialName, roleNames, teamKey }: Omit<
 }
 
 function RunStatus({ run }: { run: WorkflowRun }) {
-  return <Tag color={run.decision ? 'lilac' : run.state === 'running' ? 'default' : 'warning'}>
-    {run.decision ?? RUN_STATUS[run.state]}
+  return <Tag color={run.decision ? 'lilac' : run.notNow || run.state === 'running' ? 'default' : 'warning'}>
+    {decisionStatus(run) ?? RUN_STATUS[run.state]}
   </Tag>
 }
 
@@ -249,7 +250,7 @@ function WorkflowDetails({ id, workflow, runs, spent, api, onSession, refresh, o
   const scheduledOnly = policy?.start === 'scheduled'
   const dailyLimit = policy?.dailyLimit
   const tail = pages.at(-1) ?? workflow
-  const cursor = tail.runs.findLast(r => r.decision)?.id
+  const cursor = tail.runs.findLast(r => r.decision || r.notNow)?.id
   function load(before: string) {
     void action.run(async () => {
       const page = { ...await api.earlier(workflow.id, before), before }
@@ -425,7 +426,7 @@ function RemoveConfirmation({ workflow, api, onRemoved, restoreFocus }: {
       }}>
       <Dialog.Title asChild><Text as="h2" variant="heading-h3">Remove {workflow.name}?</Text></Dialog.Title>
       <Dialog.Description asChild><Text variant="body-sm" tone="secondary">
-        This removes the workflow and its connections. Its decisions are kept. Agents and their schedules stay in place.
+        This removes the workflow and its connections, including any that start an agent after a decision. Its decisions are kept. Agents and their schedules stay in place.
       </Text></Dialog.Description>
       {action.error && <Text role="alert" variant="body-sm" tone="system-destructive">{action.error}</Text>}
       <div className={styles.footer}>

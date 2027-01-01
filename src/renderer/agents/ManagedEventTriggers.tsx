@@ -5,6 +5,7 @@ import { Button, Text } from '@orbit/design-system'
 import { ChevronDown, ChevronUp, RefreshCw, ToggleLeft, ToggleRight, Zap } from 'lucide-react'
 import { errorMessage } from '../../shared/errors'
 import type { AgentTriggers } from '../../shared/managedRuns'
+import { DECISION_RECORDED, DECISION_SENT } from '../../shared/managedWorkflows'
 import type { Revision } from '../../shared/portableAgents'
 import type { OrbitBridge } from '../../shared/types'
 import { useCovered } from '../state/covered'
@@ -104,15 +105,15 @@ function TriggerSettings({ draft: { id, revision }, onChange, read, save, disabl
         <Text variant="body-emphasis-sm" as="h3">Other subscriptions</Text>
         <ul className={styles.triggerList}>{loaded.data.additional.map(link => <li key={link.id}>
           {link.reports ? <>Wait for {link.reports.sources.map(id => loaded.sourceNames.get(id) ?? id).join(' + ')} · {link.reports.days.map(day => DAY_SHORT[day]).join(', ')} before {link.reports.deadline} ({link.reports.timeZone}) · Notify if missed</>
-            : <>{PUBLIC_EVENTS[link.topic].evidence} · {loaded.sourceNames.get(link.source) ?? link.source}</>} → {link.action === 'agent.run' ? 'Run agent' : 'Orbit bell'}
+            : <>{PUBLIC_EVENTS[link.topic].evidence} · {link.sourceName ?? loaded.sourceNames.get(link.source) ?? link.source}</>} → {link.action === 'agent.run' ? 'Run agent' : 'Orbit bell'}{link.topic === DECISION_RECORDED && ' · ' + DECISION_SENT}
           <Button hierarchy="ghost" size="xs" disabled={disabled}
             onClick={() => save({ id: 'subscription:' + link.id, revision: 0 }, false, refresh)}>{link.reports ? 'Revoke group' : 'Revoke'}</Button>
         </li>)}</ul>
       </>}
       <Text variant="body-emphasis-sm" as="h3">Trigger history</Text>
       {loaded.data.history.length ? <ul className={styles.triggerList} aria-label="Trigger history">
-        {loaded.data.history.map(({ source, state, reason, topic, bell }, index) => <Text as="li" variant="body-sm" key={index}>
-          {loaded.sourceNames.get(source) ?? source} · {topic && topic !== 'agent.output.ready' && topic + ' · '}{bell && 'Orbit bell · '}{HISTORY_STATE[state]}{reason && ` · ${reason}`}
+        {loaded.data.history.map(({ source, sourceName, state, reason, topic, bell }, index) => <Text as="li" variant="body-sm" key={index}>
+          {sourceName ?? loaded.sourceNames.get(source) ?? source} · {topic && topic !== 'agent.output.ready' && topic + ' · '}{bell && 'Orbit bell · '}{HISTORY_STATE[state]}{reason && ` · ${reason}`}
         </Text>)}
       </ul> : <Text variant="body-sm" tone="secondary">No trigger activity yet.</Text>}
     </>}

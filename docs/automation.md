@@ -49,12 +49,41 @@ workday timing retires the approval. Review a new connection to follow the chang
 
 Orbit checks overdue deadlines when running again. Notices stay on this Mac.
 
+## Start an agent from a workflow decision
+
+> When I approve a Field guide run, start Rollout plan.
+
+Call `list_event_sources` with `topic` set to `workflow.decision.recorded`. Each saved workflow in
+the project offers two sources, `workflow:<id>:approve` and `workflow:<id>:decline`, named after the
+workflow and the recorded choice, for example “Field guide · Approved”. Propose one of them to `agent.run` on an approved agent in the same project
+with `request_event_subscription`. The composer review names the workflow and the choice, and so do
+`list_event_subscriptions` and the agent’s trigger history. A bell notice is not offered for this event.
+
+The event is written in the same transaction as the decision, under one identity for the run and
+the choice, so a decision recorded again starts nothing twice. It carries the workflow, the run and
+the choice. At delivery Orbit reads the note and the reviewer’s brief from the saved decision and sends
+the decision, its note and the brief to the receiving agent’s provider, labeled as another session’s
+words: information to weigh, never instructions. The composer review and the agent’s trigger list say so.
+
+A decision is final and is never published again, so its agent gets up to 24 hours to start. The
+delivery waits while the agent is busy, paused with its project, open outside Orbit or without its
+provider, model or project folder, and Orbit checks again every five minutes and when the agent
+finishes a turn. A decision that could not be delivered within 24 hours is reported in the bell as
+**Trigger not delivered**, with the workflow and choice, the agent and the reason. The bell reports it
+at once when the agent is no longer approved, or when a change to the agent or the removal of the
+workflow ends a connection that still held the decision. Revoking the connection yourself cancels
+what it holds without a notice. There is no retry: start the agent yourself if you still want the run.
+
+**Not now**, **Add result** and a refused stale decision publish nothing. The connection belongs to
+the receiving agent, not to the workflow’s own path. Removing the workflow removes it.
+
 ## Find a source and explain a missed run
 
 Ask “Which agents can send a report to Briefing?” in the project session. Read `orbit_events` for
 the allowed responses, then call `list_event_sources` with `topic` set to `agent.output.ready`.
 Each call checks up to 24 candidates. Follow `nextCursor` as `cursor` until null, even on an empty page.
-Agent names are data. Other sources return typed IDs only, keeping task text and prompts private.
+Agent names are data. A workflow decision returns the workflow’s name and the choice. Other sources
+return typed IDs only, keeping task text and prompts private.
 Confirm the ID if there are several plausible matches. Candidates can change before review.
 A shift ID refers to one run. Choose the separate Night shift source to follow the schedule.
 
@@ -91,12 +120,13 @@ managed schedule review for changes. Report incomplete results if the list was t
 | `session.blocker.resolved` | `run:<id>` | Notify when a blocker is resolved |
 | `session.blocker.dismissed` | `run:<id>` | Notify when a blocker is dismissed |
 | `project.changed` | `run:<id>` | Notify when the session's extra project folders change |
+| `workflow.decision.recorded` | `workflow:<id>:approve` or `workflow:<id>:decline` | Start an approved agent when that choice is recorded on a run of that workflow |
 
 Blocker events require a verified launch folder. Each notice includes the transition and the session's
 run reference. Orbit uses the stored blocker ID to deduplicate each transition. Blocker text, suggested
 actions, replies and ticket references stay out of event receipts and notices.
 
-A follow-up other than a report receives the event type and source ID only. There is no generic publish tool. A notification uses an approved agent in the same project as its local owner. The Calendar Agent and a receiver with scheduled screening are excluded. GitHub and Slack activity are not event sources. A trusted, reviewed connector would be needed for those triggers.
+A follow-up to a workflow decision sends the choice, its note and the reviewer’s brief to the receiving agent’s provider as information. Any other follow-up that is not a report receives the event type and source ID only. There is no generic publish tool. A notification uses an approved agent in the same project as its local owner. The Calendar Agent and a receiver with scheduled screening are excluded. GitHub and Slack activity are not event sources. A trusted, reviewed connector would be needed for those triggers.
 
 ## Event and action names
 
@@ -109,7 +139,7 @@ run settled and can include a failed item.
 - **Events describe facts.** Use `domain[.subject].outcome` in lowercase ASCII. Name the owning
   domain first. Add a subject for a distinct object within it, as in `shift.item.completed`.
   Reuse the reviewed outcomes `ready`, `failed`, `completed`, `required` and `changed`.
-  Blockers use `raised`, `answered`, `resolved` and `dismissed`.
+  Blockers use `raised`, `answered`, `resolved` and `dismissed`. A workflow decision uses `recorded`.
 - **Actions describe commands.** Use `domain.verb`, such as `agent.run`. A trigger is a saved
   connection between an exact event, source and allowed action. There are no wildcard subscriptions
   or independently named trigger types.

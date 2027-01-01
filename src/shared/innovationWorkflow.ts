@@ -22,11 +22,10 @@ export const innovationWorkflow = {
   name: 'Customer feedback → Product innovation',
   summary: 'Turn a customer problem into a tested prototype and a decision brief.',
   decisions: [
-    { label: 'Pursue', description: 'Run a bounded trial with a success measure and review date.' },
-    { label: 'Defer', description: 'Record the missing evidence or condition for revisiting.' },
+    { label: 'Approve', description: 'Go ahead with a success measure and review date.' },
     { label: 'Decline', description: 'Record why you’re closing the opportunity.' },
   ],
-  trial: 'After a trial, record what was tested, what changed against the success measure and what you learned. Use that evidence to revisit the decision.',
+  later: 'Not now sets the run aside until you decide. After you approve, add a result: what changed against the success measure and what you learned.',
   roles: [
     role({
       name: 'Evidence Scout',
@@ -60,7 +59,7 @@ export const innovationWorkflow = {
       name: 'Independent Reviewer',
       summary: 'Challenge the evidence and produce a decision brief for you.',
       scope: 'Specify the approved Prototype Builder handoff and artifacts, and any evidence the reviewer may independently verify.',
-      instructions: 'Use the Prototype Builder report, including the evidence it carries from Evidence Scout, Technical Investigator and Product Strategist. Independently assess the customer evidence, feasibility, strategy fit and prototype results. Write a decision brief for the human owner that retains the evidence trail. Recommend Pursue, Defer or Decline with reasons, counterevidence and remaining uncertainty. For Pursue, propose a bounded trial with a success measure and review date. For Defer, identify what would reopen the decision. For Decline, record the reason. If trial results are supplied, record what was tested, what changed and what was learned. The human owner makes the decision.',
+      instructions: 'Use the Prototype Builder report, including the evidence it carries from Evidence Scout, Technical Investigator and Product Strategist. Independently assess the customer evidence, feasibility, strategy fit and prototype results. Write a decision brief for the human owner that retains the evidence trail. Recommend Approve or Decline with reasons, counterevidence and remaining uncertainty. For Approve, propose a bounded next step with a success measure and review date. For Decline, record the reason and what would reopen the decision. If results are supplied, record what was tested, what changed and what was learned. The human owner makes the decision.',
       review: 'Check that the recommendation follows from cited evidence and specifies what to learn or what would change the decision.',
     }),
   ],

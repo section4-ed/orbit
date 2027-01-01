@@ -185,7 +185,7 @@ function SessionRequests({ bridge, attempt, project }: { bridge: Bridge; attempt
       <Note>{record.outcome === 'answered' ? 'Reply sent' : record.outcome === 'resolved'
         ? 'Asked to verify and resume' : 'Dismissed'} · {new Date(record.at).toLocaleString()}</Note>
     </li>)}
-    <li><Note>Open requests are shown for the session. Recorded answers and customer trial outcomes are unavailable here.</Note></li>
+    <li><Note>Open requests are shown for the session. Recorded answers are unavailable here.</Note></li>
   </ul>
 }
 

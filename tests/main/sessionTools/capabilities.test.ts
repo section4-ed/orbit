@@ -115,6 +115,7 @@ describe('capability registry', () => {
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['workflow', 'managed-workflows'], ['workflows', 'managed-workflows'], ['workflow run decision', 'managed-workflows'],
     ['managed workflow', 'managed-workflows'], ['agent workflow', 'managed-workflows'],
+    ['approve or decline a workflow run', 'managed-workflows'], ['add a result to a workflow run', 'managed-workflows'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['Find related work', FIND_RELATED_WORK_TOOL],
     ['create an Orbit project', NATIVE_PROJECT_TOOL], ['join an Orbit project', NATIVE_PROJECT_TOOL], ['bind my Orbit project to Linear', NATIVE_PROJECT_TOOL],
@@ -214,6 +215,8 @@ describe('capability registry', () => {
     ['start B when A is done', 'managed-triggers'], ['Once Cedar finishes, launch Birch', 'managed-triggers'],
     ['wait until the report is ready', 'managed-triggers'], ['Wait for the inventory report from Cedar', 'managed-triggers'],
     ['send research results into newsletter', 'managed-triggers'], ['Feed the audit findings to the digest agent', 'managed-triggers'],
+    ['When I approve a workflow, start Rollout plan', 'managed-triggers'], ['run an agent after a workflow decision', 'managed-triggers'],
+    ['start the archive agent when a workflow is declined', 'managed-triggers'], ['workflow.decision.recorded', EVENT_TOOLS.catalog],
     ['notify if agent fails', EVENT_TOOLS.request], ['Alert me when the inventory agent has failed', EVENT_TOOLS.request],
     ['tell me when night shift finishes', EVENT_TOOLS.request], ['Once a project task is completed, let me know', EVENT_TOOLS.request],
     ['let me know when the briefing succeeds', EVENT_TOOLS.request],
@@ -243,6 +246,7 @@ describe('capability registry', () => {
 
   it('offers reciprocal paths between agent triggers, the schedule, and each event tool', () => {
     const trigger = capabilityById('managed-triggers')
+    expect(trigger?.limitation).toContain('A report’s final answer, or a workflow decision with its note and the reviewer’s brief, goes to the receiving provider.')
     for (const id of [...eventTools, 'managed-schedule', 'managed-history']) {
       expect(trigger?.related).toContain(id)
       expect(capabilityById(id)?.related).toContain('managed-triggers')

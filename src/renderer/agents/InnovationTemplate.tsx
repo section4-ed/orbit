@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function InnovationTemplate({ drafts, open, toggle, buttonRef, choose, onWorkflow }: Props) {
-  const { name, summary, roles, decisions, trial } = innovationWorkflow
+  const { name, summary, roles, decisions, later } = innovationWorkflow
   const panelId = useId()
   const { byKey, nameCounts } = useMemo(() => {
     const byKey = new Map<string, AgentDraft[]>()
@@ -82,7 +82,7 @@ export function InnovationTemplate({ drafts, open, toggle, buttonRef, choose, on
               <Text as="dd" variant="body-sm" tone="secondary">{description}</Text>
             </div>)}
           </dl>
-          <Text variant="body-sm" tone="secondary">{trial}</Text>
+          <Text variant="body-sm" tone="secondary">{later}</Text>
         </div>
         <div className={styles.workflowFooter}>
           <Button hierarchy="primary" size="sm" endIcon={<ArrowRight />}

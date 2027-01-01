@@ -60,7 +60,7 @@ it('looks up pending decisions once for the changed managed runs and retains the
   expect(board.home().entries.find(entry => entry.row.id === 'reviewer')?.row.workflowDecision).toBe(true)
   expect(reads()).toHaveLength(1)
 
-  db.prepare("UPDATE workflow_reviews SET decision = 'Defer' WHERE run_id = ?").run('reviewer')
+  db.prepare("UPDATE workflow_reviews SET decision = 'Not now' WHERE run_id = ?").run('reviewer')
   board.changed({ kind: 'sessions', runIds: ['reviewer'] })
   expect(board.read().find(row => row.id === 'reviewer')).toMatchObject({ needsYou: false })
   expect(board.read().find(row => row.id === 'reviewer')?.workflowDecision).toBeUndefined()

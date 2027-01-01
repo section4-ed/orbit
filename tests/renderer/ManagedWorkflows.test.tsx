@@ -51,6 +51,8 @@ function setup(overrides: Partial<WorkflowPage> = {}) {
     }),
     run: vi.fn<WorkflowBridge['run']>().mockResolvedValue(undefined),
     decide: vi.fn<WorkflowBridge['decide']>().mockResolvedValue(undefined),
+    addResult: vi.fn<WorkflowBridge['addResult']>().mockResolvedValue(undefined),
+    notNow: vi.fn<WorkflowBridge['notNow']>().mockResolvedValue(undefined),
   } satisfies WorkflowBridge
   return { api, setPage: (next: Partial<WorkflowPage>) => { page = { ...page, ...next } } }
 }
@@ -291,11 +293,11 @@ it('opens the exact latest and prior step sessions and refreshes after a decisio
   expect(onSession.mock.calls).toEqual([['scout-session-new'], ['reviewer-session'], ['scout-session-old']])
   expect(api.list).toHaveBeenCalledTimes(1)
 
-  setPage({ workflows: [{ ...workflow, runs: [oldRun, { ...latestRun, decision: 'Pursue' }] }] })
+  setPage({ workflows: [{ ...workflow, runs: [oldRun, { ...latestRun, decision: 'Approve' }] }] })
   change(latest.getByRole('textbox', { name: 'Decision note' }), 'Check the synthetic result.')
-  fireEvent.click(latest.getByRole('button', { name: 'Pursue' }))
-  expect(await latest.findByRole('button', { name: 'Save outcome' })).toBeVisible()
-  expect(api.decide).toHaveBeenCalledExactlyOnceWith(workflow.id, latestRun.id, 'Pursue', 'Check the synthetic result.', undefined)
+  fireEvent.click(latest.getByRole('button', { name: 'Approve' }))
+  expect(await latest.findByRole('button', { name: 'Add result' })).toBeVisible()
+  expect(api.decide).toHaveBeenCalledExactlyOnceWith(workflow.id, latestRun.id, 'Approve', 'Check the synthetic result.')
 
   const inFlight = deferred()
   api.run.mockReturnValueOnce(inFlight.promise)
@@ -378,7 +380,7 @@ it('shows the UTC budget and keeps Run now disabled when spent or scheduled-only
 })
 
 it('requests older decisions only for the expanded workflow', async () => {
-  const { api } = setup({ workflows: [{ ...workflow, runs: [{ ...latestRun, decision: 'Defer' }], moreDecisions: true }] })
+  const { api } = setup({ workflows: [{ ...workflow, runs: [{ ...latestRun, notNow: true }], moreDecisions: true }] })
   render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
   fireEvent.click(await screen.findByRole('button', { name: /Report flow/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Load earlier decisions' }))
@@ -387,23 +389,85 @@ it('requests older decisions only for the expanded workflow', async () => {
   expect(api.list).toHaveBeenCalledTimes(1)
 })
 
-it('keeps a trial draft on a loaded page when visibility refreshes recent runs', async () => {
+it('keeps a run set aside with Not now open to Approve or Decline and shows its earlier note', async () => {
+  const aside: WorkflowRun = { ...latestRun, notNow: true, brief: 'Limited rollout.', decisions: [{ at: 3, note: 'Wait for pricing' }] }
+  const { api } = setup({ workflows: [{ ...workflow, runs: [aside] }] })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow/ }))
+  const form = within(screen.getByRole('region', { name: 'Report flow decision' }))
+  expect(form.getByText('Report flow · Not now')).toBeVisible()
+  expect(form.getByText(/^Note · This Mac · /)).toBeVisible()
+  expect(form.getByText('Wait for pricing')).toBeVisible()
+  expect(form.getAllByRole('button').map(button => button.textContent)).toEqual(['Approve', 'Decline'])
+  expect(form.getByText('Your decision is saved in Orbit. Agents you connected to it start when you decide, and the decision, your note and the reviewer’s brief go to their provider.')).toBeVisible()
+  change(form.getByRole('textbox', { name: 'Decision note' }), 'Pricing settled')
+  fireEvent.click(form.getByRole('button', { name: 'Decline' }))
+  await waitFor(() => expect(api.decide).toHaveBeenCalledExactlyOnceWith(workflow.id, aside.id, 'Decline', 'Pricing settled'))
+  expect(api.notNow).not.toHaveBeenCalled()
+})
+
+it('shows a run waiting on an agent and a run set aside with Not now each in its own state', async () => {
+  const open: WorkflowRun = {
+    id: 'workflow-open', at: 3, state: 'waiting', answerIn: 'reviewer-session-open',
+    steps: [attempt('open-attempt', 'scout-session-open'), attempt('open-review', 'reviewer-session-open')],
+  }
+  const { api } = setup({ workflows: [{ ...workflow, runs: [open, { ...latestRun, notNow: true }] }] })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow.*Waiting/ }))
+  const latest = within(screen.getByRole('region', { name: 'Latest run' }))
+  expect(latest.getByRole('button', { name: 'Open session for Reviewer' })).toHaveAccessibleDescription('Answer the agent to continue.')
+  expect(latest.queryByText('Not now')).toBeNull()
+  // The run set aside is tagged Not now, asks for no answer and is still open to a decision.
+  const earlier = within(screen.getByRole('region', { name: 'Earlier runs' }))
+  fireEvent.click(earlier.getByRole('button', { name: /Not now/ }))
+  expect(earlier.queryByRole('button', { name: /Waiting|Needs decision/ })).toBeNull()
+  expect(screen.getAllByText('Answer the agent to continue.')).toHaveLength(1)
+  const form = within(screen.getByRole('region', { name: 'Report flow decision' }))
+  expect(form.getAllByRole('button').map(button => button.textContent)).toEqual(['Approve', 'Decline'])
+})
+
+it('adds one optional result after Approve and offers nothing after Decline or a saved result', async () => {
+  const approved: WorkflowRun = { ...latestRun, decision: 'Approve', note: 'Two weeks', decisions: [{ at: 3, choice: 'Approve', note: 'Two weeks' }] }
+  const { api, setPage } = setup({ workflows: [{ ...workflow, runs: [approved] }] })
+  render(<ManagedWorkflows api={api} onSession={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow/ }))
+  const form = within(screen.getByRole('region', { name: 'Report flow decision' }))
+  expect(form.getByText('Report flow · Approved')).toBeVisible()
+  expect(form.getByText(/^Approved · This Mac · /)).toBeVisible()
+  expect(form.getByRole('textbox', { name: 'Result' })).toHaveAttribute('placeholder', 'What happened')
+  const add = form.getByRole('button', { name: 'Add result' })
+  expect(form.getAllByRole('button')).toEqual([add])
+  expect(add).toBeDisabled()
+  change(form.getByRole('textbox', { name: 'Result' }), 'Eight participants')
+  setPage({ workflows: [{ ...workflow, runs: [{ ...approved, result: 'Eight participants', resultAt: 4 }] }] })
+  fireEvent.click(add)
+  expect(await form.findByText('Result · Eight participants')).toBeVisible()
+  expect(api.addResult).toHaveBeenCalledExactlyOnceWith(workflow.id, approved.id, 'Eight participants')
+  expect(api.decide).not.toHaveBeenCalled()
+  expect(form.queryByRole('textbox')).toBeNull()
+  expect(form.queryByRole('button')).toBeNull()
+  expect(screen.getByRole('region', { name: 'Report flow decision' })).not.toHaveTextContent(/trial|outcome|pursue|defer/i)
+})
+
+it('keeps a result draft on a loaded page when visibility refreshes recent runs', async () => {
   const recent: Workflow = { ...workflow, runs: [{ ...latestRun, decision: 'Decline' }], moreDecisions: true }
   const { api, setPage } = setup({ workflows: [recent] })
-  api.earlier.mockResolvedValue({ runs: [{ ...oldRun, state: 'review', decision: 'Pursue' }] })
+  api.earlier.mockResolvedValue({ runs: [{ ...oldRun, state: 'review', decision: 'Approve' }] })
   const view = (covered: boolean) => <Covered.Provider value={covered}>
     <ManagedWorkflows api={api} onSession={vi.fn()} />
   </Covered.Provider>
   const { rerender } = render(view(false))
   fireEvent.click(await screen.findByRole('button', { name: /Report flow/ }))
   click('Load earlier decisions')
-  fireEvent.click(await screen.findByRole('button', { name: /Pursue/ }))
-  change(screen.getByRole('textbox', { name: 'Trial outcome' }), 'Observed better retention')
+  // A recorded decision reads in the past tense on its run.
+  expect(screen.getByRole('button', { name: /Declined/ })).toBeVisible()
+  fireEvent.click(await screen.findByRole('button', { name: /Approved/ }))
+  change(screen.getByRole('textbox', { name: 'Result' }), 'Observed better retention')
   rerender(view(true))
   setPage({ workflows: [{ ...recent, name: 'Refreshed report', runs: [...recent.runs] }] })
   rerender(view(false))
   await screen.findByText('Refreshed report')
-  expect(screen.getByRole('textbox', { name: 'Trial outcome' })).toHaveValue('Observed better retention')
+  expect(screen.getByRole('textbox', { name: 'Result' })).toHaveValue('Observed better retention')
   expect(api.earlier).toHaveBeenCalledTimes(1)
 })
 

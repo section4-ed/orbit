@@ -136,18 +136,14 @@ describe('startThemes', () => {
     const db = openDb(dbPath())
     try {
       theme.shouldUseDarkColors = false
-      const set = db.prepare.bind(db)
-      // Every write fails, as on a read-only data root; reads still answer.
-      vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
-        if (/^\s*(INSERT|UPDATE|REPLACE)/i.test(sql)) throw new Error('attempt to write a readonly database')
-        return set(sql)
-      })
+      // Every write fails, as on a read-only data root; reads still answer. SQLite refuses the write itself, so a
+      // statement prepared while the database opened fails like a new one.
+      db.exec('PRAGMA query_only = ON')
       expect(() => startThemes(db)).not.toThrow()
       expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('not stored, starting on the default: attempt to write a readonly database'))
       expect(theme.themeSource).toBe('dark')
     } finally {
       theme.shouldUseDarkColors = true
-      vi.mocked(db.prepare).mockRestore()
       db.close()
     }
   })

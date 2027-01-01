@@ -206,10 +206,9 @@ export function createEventBus({
       })
     },
 
-    unsubscribe(id: string): void {
-      transaction(db, () => {
-        if (deleteSubscription.run(id).changes) invalidate.run(now(), id)
-      })
+    /** Removes a connection and cancels what it still holds. Returns how many pending deliveries that was. */
+    unsubscribe(id: string): number {
+      return transaction(db, () => deleteSubscription.run(id).changes ? Number(invalidate.run(now(), id).changes) : 0)
     },
 
     hasSource(source: string, topic: string) {

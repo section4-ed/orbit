@@ -42,7 +42,7 @@ const innovationEntry = {
   workflow: true,
   search: [innovationWorkflow.name, innovationWorkflow.category, innovationWorkflow.summary,
     ...innovationWorkflow.roles.flatMap(({ template }) => [template.name, template.summary, template.scope]),
-    ...innovationWorkflow.decisions.map(({ label }) => label), innovationWorkflow.trial].join(' ').toLowerCase(),
+    ...innovationWorkflow.decisions.map(({ label }) => label), innovationWorkflow.later].join(' ').toLowerCase(),
 }
 type CatalogEntry = ReturnType<typeof entry> | typeof innovationEntry
 

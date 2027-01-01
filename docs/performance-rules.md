@@ -11,8 +11,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/rowChanges.test.ts`.
   `tests/main/workflowAttention.test.ts` counts pending decision reads in the existing changed-run query.
   `tests/renderer/WorkflowAttention.test.tsx` checks hidden and unrelated updates. `tests/main/store/workflowRuns.test.ts`
-  counts bounded step and answer reads, one connection read per listed workflow, the indexed reads of a reviewer’s and a project’s workflows, the one startup statement that adopts earlier workflow connections, the one that records the runs those workflows had under way and the three statements a start spends on checking sixteen older starts.
-  “Writes and announces only the revised agent” in `tests/main/workflowRevisions.test.ts` counts one run settings write, one read of the connections a workflow owns, no connection or workflow write and one change event for a revised workflow member, with any number of other workflows saved. “Reads the same rows for a revision review” there compares every read of a revision review with 12 other workflows saved. `tests/main/managedRuns.test.ts` checks paging of deferred decisions, parallel handoff counts and the daily start limit. “Looks up an open step with one indexed read per settled turn of a managed session and none for another session” there counts the read that lets a later turn finish a workflow step and every statement such a turn costs. `tests/renderer/ManagedWorkflows.test.tsx` counts targeted history, team picker requests and UTC budget refreshes while visible and covered. `tests/renderer/ProjectPanel.test.tsx` counts workflow reads on tab changes.
+  counts bounded step and answer reads, one connection read per listed workflow, the indexed reads of a reviewer’s and a project’s workflows, the one startup statement that adopts earlier workflow connections, the one that records the runs those workflows had under way, the one that rewrites decisions recorded under the earlier choices on the first launch and no read of those records on a later launch (“rewrites earlier decisions in one startup statement, once”) and the three statements a start spends on checking sixteen older starts.
+  “Writes and announces only the revised agent” in `tests/main/workflowRevisions.test.ts` counts one run settings write, one read of the connections a workflow owns, no connection or workflow write and one change event for a revised workflow member, with any number of other workflows saved. “Reads the same rows for a revision review” there compares every read of a revision review with 12 other workflows saved. `tests/main/managedRuns.test.ts` checks paging of decided and set-aside runs, parallel handoff counts and the daily start limit. “Looks up an open step with one indexed read per settled turn of a managed session and none for another session” there counts the read that lets a later turn finish a workflow step and every statement such a turn costs. `tests/renderer/ManagedWorkflows.test.tsx` counts targeted history, team picker requests and UTC budget refreshes while visible and covered. `tests/renderer/ProjectPanel.test.tsx` counts workflow reads on tab changes.
   “Binds and replaces the first provider ID” in `tests/main/rowChanges.test.ts` counts layout reads with 20,000 unrelated pins.
   Count renderer requests in `tests/renderer/useOrbit.test.tsx` and compare the shared projection in `tests/main/boardProjection.test.ts`.
   “Patches only the flagged session” in `tests/main/sessionTools/attention.test.ts` counts named updates
@@ -185,6 +185,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   retries with “keeps one pending retry when a report receiver stays busy beyond ordinary delivery retries”
   and “wakes only the busy report receiver when it settles seconds before the cutoff” in
   `tests/main/managedRuns.test.ts`.
+  Recording a workflow decision costs the same few statements however many workflows, runs, agents and
+  connections exist: “records a decision in the same few statements” in `tests/main/managedRuns.test.ts`.
+  “Names the decision connections of a listing with one workflow read per source” there counts one workflow
+  read per decision source however many agents follow it, and none for a listing without a decision connection.
   A held delivery is read only when its receiver completes a turn or its five-minute recheck comes due. A
   completed turn of a session that is not a managed agent costs one indexed read and no write. A managed
   agent’s completed turn costs that read and one release statement, which wakes only its own held rows. A
@@ -196,8 +200,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   indexed read before it starts, to learn whether earlier ones still wait for its receiver, and writes
   only when they do. Count these with “wakes only the settled receiver’s held deliveries with one indexed
   read and one release”, “rechecks each due held delivery once and spends no retry however long the receiver
-  stays busy”, “tells the window about a hold once and again when its reason changes” and “starts held
-  reports before a newer one that finds the receiver free, with one read to check” in
+  stays busy”, “tells the window about a hold once and again when its reason changes”, “starts held
+  reports before a newer one that finds the receiver free, with one read to check” and, for a decision
+  whose agent cannot start, “rechecks a decision held for an agent that cannot start with the same three
+  statements” (the receiver, its connection and one write by row ID, with no read of the workflow) in
   `tests/main/managedRuns.test.ts` and “keeps held deliveries out of due reads, holds by row and releases
   one target through its pending index” in `tests/main/localEvents.test.ts`.
   A deadline drain keeps one notice per eligible miss and refreshes the bell once after commit. Count changes
@@ -305,7 +311,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Count impact reads only on Save draft in `tests/renderer/ManagedAgents.test.tsx`.
   Count at most 24 candidate checks per source page in `tests/main/sessionTools/managedPlans.test.ts`
-  and `tests/main/store/automationSources.test.ts`. “Seeks by project before resolving Task and Shift owners”
+  and `tests/main/store/automationSources.test.ts`. “lists each workflow decision as a source in its own project”
+  in the first checks that workflow sources read saved workflows only, through the index on the live workflows’ project folder and at the same cost beside 40 workflows of other projects, with no run history, delivery or provider start. “Seeks by project before resolving Task and Shift owners”
   checks indexed reads across projects and history, including later pages. The active source index
   backfills open work once, then updates with its owner in the same transaction. “Resolves run changes
   by linked source keys without scanning open tasks” checks both write paths in the same suite. Count repeated intent lookups without provider

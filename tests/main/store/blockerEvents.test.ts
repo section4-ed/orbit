@@ -58,7 +58,7 @@ it('discovers verified run sources and matches the exact blocker topic, run and 
   subscribe('session.attention.required', source)
   const matching = outcomes.map(outcome => {
     const topic = `session.blocker.${outcome}` as const
-    expect(eventSources(db, { folder, folderId: scope }, topic, Number.MAX_SAFE_INTEGER, () => undefined)).toEqual({
+    expect(eventSources(db, { folder, folderId: scope }, topic, Number.MAX_SAFE_INTEGER, () => undefined, () => [])).toEqual({
       topic, actions: ['notification.create'], entries: [{ source }], nextCursor: null,
     })
     subscribe(topic, other.source)

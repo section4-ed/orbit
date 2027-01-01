@@ -87,8 +87,11 @@ it('finds a workflow by role, installs only a scoped draft, and passes ordered r
   expect(roles.getByRole('button', { name: 'Draft agent for Prototype Builder' })).toBeVisible()
   expect(roles.queryByRole('button', { name: 'Draft agent for Independent Reviewer' })).toBeNull()
   expect(within(roleItems[4]).getByText('Ambiguous template matches')).toBeVisible()
-  for (const label of ['Pursue', 'Defer', 'Decline']) expect(workflows.getByText(label)).toBeVisible()
-  expect(workflows.getByText(/After a trial, record what was tested/)).toBeVisible()
+  for (const label of ['Approve', 'Decline']) expect(workflows.getByText(label)).toBeVisible()
+  for (const label of ['Pursue', 'Defer']) expect(workflows.queryByText(label)).toBeNull()
+  const decision = workflows.getByText('Your decision after review').parentElement!
+  expect(within(decision).getByText(/^Not now sets the run aside until you decide\./)).toBeVisible()
+  expect(decision).not.toHaveTextContent(/trial/i)
   expect(save).not.toHaveBeenCalled()
   expect(onWorkflow).not.toHaveBeenCalled()
   expect(list).toHaveBeenCalledTimes(1)

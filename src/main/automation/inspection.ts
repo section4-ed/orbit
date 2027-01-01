@@ -18,10 +18,19 @@ const queries = {
     WHERE folder = ? AND removed_at IS NULL AND (phase IS NULL OR phase IN ('waiting','working','needs_you','checking'))`,
   run: "SELECT rowid AS cursor, 'run:' || run_id AS source FROM tracker_run_folders WHERE directory = ?",
 }
+type Entry = { source: string; name?: string }
 
+/** Agents and workflows belong to their owners: one names an approved agent, the other pages a project's decision sources. */
 export function eventSources(db: DatabaseSync, project: ManagedProject, topic: PublicTopic, cursor: number,
-  approvedName: (id: string) => string | undefined) {
+  approvedName: (id: string) => string | undefined,
+  decisionSources: (project: ManagedProject, before: number, limit: number) => { cursor: number; entries: Entry[] }[]) {
   const kind = PUBLIC_EVENTS[topic].sourceKind
+  const page = (entries: Entry[], rows: { cursor: number }[]) =>
+    ({ topic, actions: PUBLIC_EVENTS[topic].actions, entries, nextCursor: rows.length > PAGE ? rows[PAGE - 1].cursor : null })
+  if (kind === 'workflow') {
+    const rows = decisionSources(project, cursor, PAGE + 1)
+    return page(rows.slice(0, PAGE).flatMap(row => row.entries), rows)
+  }
   if (kind === 'night') {
     const entries = []
     if (cursor > 1) {
@@ -33,14 +42,14 @@ export function eventSources(db: DatabaseSync, project: ManagedProject, topic: P
   const scope = kind === 'agent' || kind === 'run' ? project.folderId : project.folder
   const rows = stmt(db, queries[kind] + ' AND cursor < ? ORDER BY cursor DESC LIMIT ?')
     .all(scope, cursor, PAGE + 1) as { source: string; cursor: number }[]
-  const entries: { source: string; name?: string }[] = []
+  const entries: Entry[] = []
   for (const { source } of rows.slice(0, PAGE)) {
     if (kind === 'agent') {
       const name = approvedName(source)
       if (name) entries.push({ source, name })
     } else if (localSource(db, topic, source) === project.folder) entries.push({ source })
   }
-  return { topic, actions: PUBLIC_EVENTS[topic].actions, entries, nextCursor: rows.length > PAGE ? rows[PAGE - 1].cursor : null }
+  return page(entries, rows)
 }
 
 export function explainDelivery(db: DatabaseSync, project: ManagedProject, link: Subscription, rows: Delivery[],

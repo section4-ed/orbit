@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { createEventBus, type Delivery } from '../../../packages/events/index'
-import { publicTopic, PUBLIC_EVENTS, type TopicFor } from '../../shared/automation'
+import { publicTopic, PUBLIC_EVENTS, type PublicTopic, type TopicFor } from '../../shared/automation'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { owner } from './subscriptions'
 import { folderIdentity, sessionSource, sourceId } from './sources'
@@ -52,20 +52,25 @@ export function publishPrivate(db: DatabaseSync, topic: PrivateTopic, id: string
   })
 }
 
-export function publishSession(db: DatabaseSync, topic: TopicFor<'run'>, runId: string, id: string) {
+/**
+ * Publishes for a source only when something is connected to it, under one identity for the topic, source and id.
+ * The scope is resolved after that check, so a source nobody follows costs one read.
+ */
+export function publishSource(db: DatabaseSync, topic: PublicTopic, source: string, id: string,
+  scope: () => string | null | undefined, resultRef = source) {
   const bus = eventBus(db)
-  const source = 'run:' + runId
   if (!bus.hasSource(source, topic)) return
-  const session = sessionSource(db, runId)
-  if (session) bus.publish({ id: JSON.stringify([topic, source, id]), topic, scope: session.scope, source, resultRef: source })
+  const at = scope()
+  if (at) bus.publish({ id: JSON.stringify([topic, source, id]), topic, scope: at, source, resultRef })
+}
+
+export function publishSession(db: DatabaseSync, topic: TopicFor<'run'>, runId: string, id: string) {
+  publishSource(db, topic, 'run:' + runId, id, () => sessionSource(db, runId)?.scope)
 }
 
 export function publishLocal(db: DatabaseSync, topic: TopicFor<'task' | 'shift' | 'shift-item'>,
   folder: string, source: string, id: string) {
-  const bus = eventBus(db)
-  if (!bus.hasSource(source, topic)) return
-  const scope = folderIdentity(folder)
-  if (scope) bus.publish({ id: JSON.stringify([topic, source, id]), topic, scope, source, resultRef: source })
+  publishSource(db, topic, source, id, () => folderIdentity(folder))
 }
 
 type Publisher = Pick<Delivery, 'topic' | 'scope' | 'source'>

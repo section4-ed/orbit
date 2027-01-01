@@ -832,6 +832,22 @@ it('shows the proposed data flow and schedule impact before a subscription can b
   await waitFor(() => expect(api.answer).toHaveBeenCalledWith('run', 'connection', true))
 })
 
+it('says what a workflow decision sends to the agent’s provider before the connection can be approved', async () => {
+  const { api, conversation, update } = mount()
+  conversation.request = {
+    id: 'decision', action: 'configure', config, draft, timeZone: 'UTC',
+    event: { source: 'workflow:field-guide:approve', topic: 'workflow.decision.recorded', sourceLabel: 'Field guide · Approved',
+      action: 'agent.run', existingId: null, enabled: true, pauseSchedule: false },
+  }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Approve subscription' }))
+  expect(dialog.getByText(/Field guide · Approved → Release check/)).toBeVisible()
+  expect(dialog.getByText('Send the decision, its note and the reviewer’s brief to this agent’s provider and start a run. The schedule stays unchanged.')).toBeVisible()
+  expect(dialog.queryByText(/event type and source ID only/)).toBeNull()
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
 it('shows the report sources, delivery deadline and fallback before the user grants access', async () => {
   const { api, conversation, update } = mount()
   conversation.request = {

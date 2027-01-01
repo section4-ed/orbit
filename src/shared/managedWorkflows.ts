@@ -1,3 +1,4 @@
+import type { PublicTopic } from './automation'
 import type { ManagedAttempt } from './managedRuns'
 import type { Revision } from './portableAgents'
 
@@ -16,7 +17,26 @@ export interface WorkflowPolicy {
   start: 'any' | 'workflow' | 'scheduled'
   dailyLimit?: number
 }
-export type WorkflowDecision = 'Pursue' | 'Defer' | 'Decline'
+export const WORKFLOW_DECISIONS = ['Approve', 'Decline'] as const
+export type WorkflowDecision = typeof WORKFLOW_DECISIONS[number]
+/** The event a recorded decision publishes. */
+export const DECISION_RECORDED = 'workflow.decision.recorded' satisfies PublicTopic
+/** What a decision connection sends, wherever the connection is reviewed or listed. */
+export const DECISION_SENT = 'The decision, its note and the reviewer’s brief go to this agent’s provider.'
+/** How a recorded decision reads. The buttons keep the verbs. */
+export const DECIDED: Record<WorkflowDecision, string> = { Approve: 'Approved', Decline: 'Declined' }
+/** A run set aside: stored in place of a decision, and how that reads. Out of Needs You and still open to a decision. */
+export const NOT_NOW = 'Not now'
+/** The event source agents connect to for one choice of one workflow. */
+export const decisionSource = (workflow: string, choice: WorkflowDecision) => `workflow:${workflow}:${choice.toLowerCase()}`
+/** The workflow and the choice a decision source names. */
+export function decisionOf(source: string): { workflow: string; choice: WorkflowDecision } | undefined {
+  const [kind, workflow, word, ...rest] = source.split(':')
+  const choice = WORKFLOW_DECISIONS.find(item => item.toLowerCase() === word)
+  if (kind === 'workflow' && workflow && choice && !rest.length) return { workflow, choice }
+}
+/** How one decision of a workflow is named as a source or a connection. */
+export const decisionLabel = (name: string, choice: WorkflowDecision) => name + ' · ' + DECIDED[choice]
 export interface WorkflowRun {
   id: string
   at: number
@@ -25,12 +45,19 @@ export interface WorkflowRun {
   /** The session whose agent the run waits on: answering it there lets the run continue. */
   answerIn?: string
   decision?: WorkflowDecision
-  decisions?: { at?: number; choice: WorkflowDecision; note: string }[]
-  outcomeAt?: number
+  /** Set aside with Not now. Read from the stored marker, never saved with the run. */
+  notNow?: true
+  /** An entry without a choice is a note kept from before the run was decided. */
+  decisions?: { at?: number; choice?: WorkflowDecision; note: string }[]
+  resultAt?: number
   note?: string
   brief?: string
-  outcome?: string
+  result?: string
 }
+/** A verified run that still asks for its decision. */
+export const awaitsDecision = (run: WorkflowRun) => run.state === 'review' && !run.decision && !run.notNow
+/** How a decided or set-aside run reads. Undefined for any other run. */
+export const decisionStatus = (run: WorkflowRun) => run.decision ? DECIDED[run.decision] : run.notNow ? NOT_NOW : undefined
 export interface Workflow {
   id: string
   name: string
@@ -64,5 +91,7 @@ export interface WorkflowBridge {
   save(draft: WorkflowDraft): Promise<void>
   remove(id: string): Promise<void>
   run(id: string): Promise<void>
-  decide(id: string, run: string, decision: WorkflowDecision, note: string, outcome?: string, previous?: WorkflowDecision): Promise<void>
+  decide(id: string, run: string, decision: WorkflowDecision, note: string): Promise<void>
+  addResult(id: string, run: string, result: string): Promise<void>
+  notNow(id: string, run: string): Promise<void>
 }

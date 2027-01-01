@@ -605,7 +605,7 @@ const TOOLS = [
     'Propose a connection or revocation for Mac composer review. Read the approved receiving agent first. For a bell notice use the approved agent that will own the notice. Show the data flow and both providers. Verify after approval. Never replace a schedule unless asked.', {
       ...managedRef, projectFolder, bindingVersion: { type: 'string', description: 'From read_managed_agent for the receiving agent or notice owner.' },
       topic: { type: 'string', enum: Object.keys(PUBLIC_EVENTS) },
-      source: { type: 'string', description: 'Source agent ID, task:<id>, shift:<id>, shift-item:<id>, night:schedule or run:<id> in this project.' },
+      source: { type: 'string', description: 'Source agent ID, task:<id>, shift:<id>, shift-item:<id>, night:schedule, run:<id> or workflow:<id>:approve or workflow:<id>:decline in this project.' },
       action: { type: 'string', enum: Object.keys(EVENT_ACTIONS) }, enabled: { type: 'boolean' },
       reports: {
         type: 'object', additionalProperties: false, required: ['sources', 'days', 'deadline', 'timeZone'],

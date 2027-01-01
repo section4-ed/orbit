@@ -32,6 +32,8 @@ function setup() {
     project: vi.fn<WorkflowBridge['project']>(),
     pending: vi.fn(async (_runId: string) => pending),
     decide: vi.fn<WorkflowBridge['decide']>(async () => { pending = [] }),
+    addResult: vi.fn<WorkflowBridge['addResult']>(),
+    notNow: vi.fn<WorkflowBridge['notNow']>(async () => { pending = [] }),
     list: vi.fn(async () => ({ workflows: [], agents: [], projects: [] })),
     save: vi.fn(async () => {}),
     run: vi.fn(async () => {}),
@@ -62,15 +64,31 @@ it('loads only a flagged session and records an accessible decision independentl
   const composer = screen.getByRole('combobox', { name: 'Message' })
   fireEvent.change(composer, { target: { value: 'Keep this reply draft' } })
   fireEvent.change(within(region).getByRole('textbox', { name: 'Decision note' }), { target: { value: 'Wait for the illustrations' } })
-  fireEvent.click(within(region).getByRole('button', { name: 'Defer' }))
+  expect(within(region).getAllByRole('button').map(button => button.textContent)).toEqual(['Approve', 'Decline', 'Not now'])
+  fireEvent.click(within(region).getByRole('button', { name: 'Decline' }))
   await act(async () => {})
 
-  expect(api.decide).toHaveBeenCalledExactlyOnceWith('field-guide', 'collection', 'Defer', 'Wait for the illustrations', undefined)
+  expect(api.decide).toHaveBeenCalledExactlyOnceWith('field-guide', 'collection', 'Decline', 'Wait for the illustrations')
+  expect(api.notNow).not.toHaveBeenCalled()
   expect(api.pending.mock.calls).toEqual([['reviewer'], ['reviewer']])
   expect(api.list).not.toHaveBeenCalled()
   expect(reply).not.toHaveBeenCalled()
   expect(composer).toHaveValue('Keep this reply draft')
   expect(screen.queryByRole('region', { name: 'Workflow decisions' })).toBeNull()
+})
+
+it('sets a run aside with Not now without recording a decision and clears it from the session', async () => {
+  const { api, view } = setup()
+  render(view(true))
+  const region = await screen.findByRole('region', { name: 'Field guide decision' })
+  fireEvent.change(within(region).getByRole('textbox', { name: 'Decision note' }), { target: { value: 'Unsent draft' } })
+  fireEvent.click(within(region).getByRole('button', { name: 'Not now' }))
+  await act(async () => {})
+
+  expect(api.notNow).toHaveBeenCalledExactlyOnceWith('field-guide', 'collection')
+  expect(api.decide).not.toHaveBeenCalled()
+  expect(api.pending.mock.calls).toEqual([['reviewer'], ['reviewer']])
+  expect(screen.queryByRole('region', { name: 'Field guide decision' })).toBeNull()
 })
 
 it('coalesces targeted changes, skips hidden and covered reads, and catches up once on return', async () => {

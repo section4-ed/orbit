@@ -1024,7 +1024,8 @@ describe('paths', () => {
 
   it('transaction commits on return, rolls back on throw, and joins an outer transaction', () => {
     const db = openDb(dbPath())
-    const count = () => (db.prepare('SELECT count(*) AS n FROM settings').get() as { n: number }).n
+    // Counts the rows written here: opening the database may leave its own one-time markers in settings.
+    const count = () => (db.prepare("SELECT count(*) AS n FROM settings WHERE key IN ('a', 'b', 'c', 'd')").get() as { n: number }).n
     const put = db.prepare('INSERT INTO settings(key, value) VALUES(?, ?)')
     expect(transaction(db, () => (put.run('a', '1'), 'done'))).toBe('done')
     expect(count()).toBe(1)

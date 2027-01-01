@@ -62,7 +62,7 @@ Expand **Managed workflows** to check recorded attempts and retries. A report tr
 on the attempt that claimed it when both linked sessions are on this page. The claim records
 what triggered the attempt. It does not establish that the provider received the report. **Saved dependencies** shows the current configuration.
 Use **Needs You** to check open requests and recent blocker responses for that session.
-A sent reply alone doesn't establish which decision was made or whether a trial succeeded.
+A sent reply alone doesn't establish which decision was made.
 
 Claude, Codex, Gemini and Copilot sessions can all browse **Tickets** through that connection. The
 heading shows which provider reads Linear. Each session retains its own restrictions, model and

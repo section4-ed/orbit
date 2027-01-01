@@ -668,6 +668,20 @@ it('checks the connections of each listed workflow with one indexed read, whatev
   expect(plan(own[0]!)).not.toMatch(/TEMP B-TREE|SCAN/)
 })
 
+// The statements a launch runs that match the pattern, with what each changed. No script may do the same work.
+function migrationWrites(pattern: RegExp, scripted = pattern) {
+  const run = vi.spyOn(StatementSync.prototype, 'run')
+  const exec = vi.spyOn(db, 'exec')
+  migrate(db)
+  const writes = run.mock.contexts.map((statement, i) => ({ sql: (statement as StatementSync).sourceSQL, result: run.mock.results[i]!.value }))
+    .filter(write => pattern.test(write.sql))
+  const scripts = exec.mock.calls.filter(([sql]) => scripted.test(sql))
+  run.mockRestore()
+  exec.mockRestore()
+  expect(scripts).toEqual([])
+  return writes
+}
+
 it.each([0, 40])('adopts earlier connections in one startup statement with %i converted workflows and no run history read', count => {
   for (let i = 0; i < count; i++) {
     const id = 'converted-' + i
@@ -680,17 +694,9 @@ it.each([0, 40])('adopts earlier connections in one startup statement with %i co
   // Rules always come with connections. Never give them another workflow's.
   savedEarlier('ruled', 'ruled', { id: 'ruled', subscriptions: ['loose'], policy: { parallel: false, start: 'workflow' } })
   const before = edges()
-  const run = vi.spyOn(StatementSync.prototype, 'run')
-  const exec = vi.spyOn(db, 'exec')
 
-  migrate(db)
-  const writes = run.mock.contexts.map((statement, i) => ({ sql: (statement as StatementSync).sourceSQL, result: run.mock.results[i]!.value }))
-    .filter(write => write.sql.includes('workflow_edges'))
-  const scripted = exec.mock.calls.filter(([sql]) => /INSERT[^;]*workflow_edges/.test(sql))
-  run.mockRestore()
-  exec.mockRestore()
+  const writes = migrationWrites(/workflow_edges/, /INSERT[^;]*workflow_edges/)
   expect(writes).toMatchObject([{ result: { changes: 0 } }])
-  expect(scripted).toEqual([])
   expect(edges()).toEqual(before)
   const detail = plan({ sql: writes[0]!.sql, args: [] })
   expect(detail).toMatch(/SEARCH workflow_edges USING COVERING INDEX sqlite_autoindex_workflow_edges_2 \(workflow_id=\?\)/)
@@ -803,4 +809,94 @@ it('records the runs under way of the workflows adopted at this launch in one st
   expect(detail).toMatch(/SEARCH a USING INDEX idx_managed_attempts_agent \(agent_id=\?\)/)
   expect(detail).toMatch(/SEARCH d USING INDEX sqlite_autoindex_local_event_deliveries_1 \(event=\?/)
   expect(detail).not.toMatch(/SCAN (?!(?:p|s|step)$)/m)
+})
+
+// A review row as versions with Pursue, Defer and Decline and a trial outcome saved it.
+function earlierReview(root: string, decision: string | null, fields: object = {}) {
+  db.prepare('INSERT INTO workflow_reviews(workflow_id,root,run_id,decision,snapshot) VALUES(?,?,?,?,?)').run(workflow, root, 'run-' + root,
+    decision, JSON.stringify({ id: root, at: createdAt, steps: [], state: 'review', brief: 'Brief ' + root, ...(decision && { decision }), ...fields }))
+}
+// A database last opened before the choices changed has no marker, so its next launch rewrites its decisions.
+const beforeChoicesChanged = () => db.prepare("DELETE FROM settings WHERE key = 'workflows.choices'").run()
+const storedDecisions = () => Object.fromEntries(db.prepare('SELECT root, decision FROM workflow_reviews').all().map(row => [row.root, row.decision]))
+const reviewed = (root: string) => ({ id: root, at: createdAt, steps: [], state: 'review', brief: 'Brief ' + root })
+
+it('reads decisions recorded before the choices changed: Pursue as Approve, Decline unchanged, Defer as an open run with its notes and a trial outcome as the result', () => {
+  save()
+  earlierReview('pursued', 'Pursue', { note: 'Two weeks', outcome: 'Eight participants', outcomeAt: 7,
+    decisions: [{ at: 5, choice: 'Defer', note: 'Check pricing.' }, { at: 6, choice: 'Pursue', note: 'Two weeks' }] })
+  earlierReview('declined', 'Decline', { note: 'Thin demand',
+    decisions: [{ at: 3, choice: 'Defer', note: '' }, { at: 4, choice: 'Decline', note: 'Thin demand' }] })
+  earlierReview('deferred', 'Defer', { note: 'Wait for pricing', decisions: [{ at: 2, choice: 'Defer', note: 'Wait for pricing' }] })
+  earlierReview('deferred-quietly', 'Defer', { note: '', decisions: [{ at: 2, choice: 'Defer', note: '' }] })
+  // The first saved shape had one decision and note and no history.
+  earlierReview('first-deferred', 'Defer', { note: 'Older note' })
+  earlierReview('first-pursued', 'Pursue', { note: 'Older plan' })
+  earlierReview('first-declined', 'Decline', { note: 'Older reason' })
+  earlierReview('open', null)
+
+  beforeChoicesChanged()
+  migrate(db)
+  expect(Object.fromEntries(runs().map(run => [run.id, run]))).toEqual({
+    pursued: { ...reviewed('pursued'), decision: 'Approve', note: 'Two weeks', result: 'Eight participants', resultAt: 7,
+      decisions: [{ at: 5, note: 'Check pricing.' }, { at: 6, choice: 'Approve', note: 'Two weeks' }] },
+    declined: { ...reviewed('declined'), decision: 'Decline', note: 'Thin demand', decisions: [{ at: 4, choice: 'Decline', note: 'Thin demand' }] },
+    deferred: { ...reviewed('deferred'), notNow: true, decisions: [{ at: 2, note: 'Wait for pricing' }] },
+    'deferred-quietly': { ...reviewed('deferred-quietly'), notNow: true, decisions: [] },
+    'first-deferred': { ...reviewed('first-deferred'), notNow: true, decisions: [{ note: 'Older note' }] },
+    'first-pursued': { ...reviewed('first-pursued'), decision: 'Approve', note: 'Older plan' },
+    'first-declined': { ...reviewed('first-declined'), decision: 'Decline', note: 'Older reason' },
+    open: reviewed('open'),
+  })
+  expect(storedDecisions()).toEqual({
+    pursued: 'Approve', declined: 'Decline', deferred: 'Not now', 'deferred-quietly': 'Not now', 'first-deferred': 'Not now',
+    'first-pursued': 'Approve', 'first-declined': 'Decline', open: null,
+  })
+  // Not now is stored once, in place of a decision, and read from there.
+  expect(db.prepare("SELECT snapshot FROM workflow_reviews WHERE decision = 'Not now'").all()
+    .map(row => Object.hasOwn(JSON.parse(String(row.snapshot)), 'notNow'))).toEqual([false, false, false])
+  // Only the undecided run that was never set aside waits in Needs You.
+  expect(api.pending('run-deferred')).toEqual([])
+  expect(api.pending('run-first-deferred')).toEqual([])
+  expect(api.pending('run-open')).toMatchObject([{ runs: [{ id: 'open' }] }])
+
+  // A run that was deferred can still be decided and keeps its note. An approved one takes its result once.
+  api.decide(workflow, 'deferred', 'Decline', 'No budget')
+  api.decide(workflow, 'first-deferred', 'Approve', '')
+  api.addResult(workflow, 'first-pursued', 'Shipped to ten accounts')
+  expect(() => api.addResult(workflow, 'pursued', 'Again')).toThrow(/Result already added/)
+  expect(() => api.addResult(workflow, 'declined', 'Shipped')).toThrow(/Approve the run/)
+  expect(() => api.decide(workflow, 'declined', 'Approve', '')).toThrow(/Already decided/)
+  const after = Object.fromEntries(runs().map(run => [run.id, run]))
+  expect(after.deferred).toEqual({ ...reviewed('deferred'), decision: 'Decline', note: 'No budget',
+    decisions: [{ at: 2, note: 'Wait for pricing' }, { at: createdAt, choice: 'Decline', note: 'No budget' }] })
+  expect(after['first-deferred']).toEqual({ ...reviewed('first-deferred'), decision: 'Approve', note: '',
+    decisions: [{ note: 'Older note' }, { at: createdAt, choice: 'Approve', note: '' }] })
+  expect(after['first-pursued']).toEqual({ ...reviewed('first-pursued'), decision: 'Approve', note: 'Older plan',
+    result: 'Shipped to ten accounts', resultAt: createdAt })
+})
+
+it.each([0, 40])('rewrites earlier decisions in one startup statement, once, beside %i records already in the new choices', count => {
+  save()
+  for (let i = 0; i < count; i++) {
+    earlierReview('approved-' + i, 'Approve', { note: '', decisions: [{ at: i, choice: 'Approve', note: '' }] })
+    // A note that quotes the old stored text is not an old record.
+    earlierReview('declined-' + i, 'Decline', { note: 'Quotes "choice":"Defer" and Pursue', decisions: [{ at: i, choice: 'Decline', note: 'Quotes "choice":"Defer" and Pursue' }] })
+    earlierReview('aside-' + i, 'Not now', { decision: undefined })
+    earlierReview('waiting-' + i, null)
+  }
+  earlierReview('pursued', 'Pursue', { note: '', decisions: [{ at: 1, choice: 'Pursue', note: '' }] })
+  earlierReview('declined', 'Decline', { note: '', decisions: [{ at: 1, choice: 'Defer', note: 'Later' }, { at: 2, choice: 'Decline', note: '' }] })
+  const stored = () => db.prepare('SELECT root, decision, snapshot FROM workflow_reviews ORDER BY root').all()
+  beforeChoicesChanged()
+  expect(migrationWrites(/workflow_reviews/, /UPDATE workflow_reviews/)).toMatchObject([{ result: { changes: 2 } }])
+  const converted = stored()
+  expect(storedDecisions()).toMatchObject({ pursued: 'Approve', declined: 'Decline' })
+  // The rewrite is recorded with it, so no later launch runs a statement on the decisions again.
+  const reads = (['get', 'all'] as const).map(method => vi.spyOn(StatementSync.prototype, method))
+  expect(migrationWrites(/workflow_reviews/, /UPDATE workflow_reviews/)).toEqual([])
+  expect(reads.flatMap(spy => spy.mock.contexts.map(statement => (statement as StatementSync).sourceSQL))
+    .filter(sql => sql.includes('workflow_reviews'))).toEqual([])
+  for (const spy of reads) spy.mockRestore()
+  expect(stored()).toEqual(converted)
 })

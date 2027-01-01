@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS workflow_reviews (
   workflow_id TEXT NOT NULL REFERENCES managed_workflows(id) ON DELETE CASCADE,
   root TEXT NOT NULL,
   run_id TEXT NOT NULL,
+  -- Approve or Decline once decided. 'Not now' sets the run aside, out of Needs You, and is not a decision.
   decision TEXT,
   snapshot TEXT NOT NULL,
   PRIMARY KEY(workflow_id, root)

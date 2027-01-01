@@ -204,6 +204,12 @@ const automationCapabilities = new Set<string>(['managed-triggers', ...Object.va
 export const isAutomationCapability = (id: string) => automationCapabilities.has(id)
 
 const words = (text: string) => text.toLowerCase().match(/[a-z0-9]+/g) ?? []
+/** One key for a word’s singular and plural. Short words and endings like “access” or “status” stay whole. */
+function singular(word: string) {
+  if (word.length < 4 || !word.endsWith('s') || /[isu]s$/.test(word)) return word
+  if (word.length > 4 && word.endsWith('ies')) return word.slice(0, -3) + 'y'
+  return word.slice(0, /(?:ch|sh|ss|x)es$/.test(word) ? -2 : -1)
+}
 const stopWords = new Set(['the', 'for', 'and', 'can', 'how', 'with', 'from', 'what', 'this'])
 const phraseStopWords = new Set([...stopWords, 'have', 'please', 'then'])
 const variants = new Map(Object.entries({
@@ -303,7 +309,12 @@ const index = CAPABILITIES.map(entry => {
   }) : []
   // A provider name or a noun alone should not fill search results with writes.
   const verb = 'effect' in entry ? title[0] : undefined
-  return { entry, verb, title: new Set(title), titleText: title.join(' '), terms: new Set(words(entry.id + ' ' + entry.synonyms)), phrases }
+  const terms = words(entry.id + ' ' + entry.synonyms)
+  return {
+    entry, verb, title: new Set(title), titleText: title.join(' '), terms: new Set(terms), phrases,
+    // Built once with the catalog. A query only reduces its own words.
+    titleForms: new Set(title.map(singular)), termForms: new Set(terms.map(singular)),
+  }
 })
 
 /** Keep local ranking independent of tool presence. A missing prerequisite is itself useful information. */
@@ -313,6 +324,7 @@ export function findCapabilities(topic: string): Capability[] {
   const tokens = words(query)
   const terms = new Set(tokens.filter(word => word.length >= 3 && !stopWords.has(word)))
   if (!terms.size) return []
+  const forms = Array.from(terms, word => [word, singular(word)] as const)
   const queryText = tokens.join(' ')
   const phraseText = ` ${phraseWords(tokens).join(' ')} `
   const automation = automationIntent(input)
@@ -321,7 +333,7 @@ export function findCapabilities(topic: string): Capability[] {
   const project = terms.has('linear') && (terms.has('project') || terms.has('projects'))
   const tracker = (project || ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word))) &&
     ['create', 'file', 'update', 'close', 'comment', 'complete'].some(word => terms.has(word))
-  return index.map(({ entry, verb, title, titleText, terms: aliases, phrases }) => {
+  return index.map(({ entry, verb, title, titleText, terms: aliases, phrases, titleForms, termForms }) => {
     if (entry.id === query || titleText === queryText || (eventCatalogQuery && entry.id === EVENT_TOOLS.catalog))
       return { entry, score: Infinity }
     if (entry.id === automation) return { entry, score: Number.MAX_SAFE_INTEGER }
@@ -334,9 +346,10 @@ export function findCapabilities(topic: string): Capability[] {
     }
     if (verb && (!terms.has('linear') || !terms.has(verb))) return { entry, score: 0 }
     let score = tracker && entry.id === 'connectors' ? 4 : 0
-    for (const word of terms) {
+    for (const [word, form] of forms) {
       if (verb && word === 'linear') continue
-      score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
+      // The typed form ranks first. The other form of a title word still outranks a search term.
+      score += title.has(word) ? 3 : titleForms.has(form) ? 2.5 : aliases.has(word) ? 2 : termForms.has(form) ? 1.5 : 0
     }
     return { entry, score }
   }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.entry)

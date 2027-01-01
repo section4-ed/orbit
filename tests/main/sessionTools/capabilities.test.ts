@@ -130,6 +130,34 @@ describe('capability registry', () => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
   })
 
+  // Each owner has the word in its title. Equal owners keep catalog order: schedules, blockers, feature,
+  // trackers, conversations, plans, iphones and site.
+  it.each([
+    ['schedules', 'managed-schedule'], ['blockers', 'request_attention'], ['terminals', 'session-terminal'],
+    ['feature', 'orbit_capabilities'], ['permission', 'tracker_permissions'], ['trackers', 'tracker_permissions'],
+    ['conversations', 'conversation-style'], ['channels', 'managed-slack'], ['calendars', 'calendar-agent'],
+    ['plans', 'day-plan'], ['briefings', 'personal-briefing'], ['iphones', 'pair-iphone'],
+    ['file', 'export-history'], ['note', 'release-notes'], ['video', 'iphone-camera'], ['site', 'sites'],
+    ['priority', 'personal-briefing'], ['searches', 'iphone-work'],
+  ])('finds %s in either the singular or the plural', (topic, id) => {
+    expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it('ranks the typed form first, then the other form in a title, then search terms', () => {
+    const ids = (topic: string) => findCapabilities(topic).map(entry => entry.id)
+    const titled = ['request_managed_folder_repair', 'request_project_tracker_approval', NATIVE_PROJECT_TOOL]
+    expect(ids('projects').slice(0, 5)).toEqual(['home-projects', ...titled, 'linear-projects'])
+    expect(ids('project').slice(0, 5)).toEqual([...titled, 'home-projects', 'tracker_permissions'])
+    expect(ids('tasks').slice(0, 3)).toEqual(['task-preferences', 'task-cleanup', 'start_side_session'])
+    expect(ids('task').slice(0, 3)).toEqual(['start_side_session', 'task-preferences', 'task-cleanup'])
+    expect(ids('site')).toEqual(['sites', 'site-pins', 'linked-work', 'iphone-work'])
+  })
+
+  it('keeps short words and words that only end in s whole', () => {
+    expect(findCapabilities('ups').map(entry => entry.id)).toEqual(['task-preferences'])
+    for (const topic of ['acces', 'statu', 'progres', 'diagnosi']) expect(findCapabilities(topic)).toEqual([])
+  })
+
   it('reports related work only from its actual binding and saved launch evidence', () => {
     const db = openDb(':memory:')
     try {

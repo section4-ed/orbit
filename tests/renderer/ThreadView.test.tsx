@@ -131,6 +131,32 @@ function fakeBridge(first: SessionThread) {
   }
 }
 
+it('sends a blocker reply once on Enter only when the reply is ready', async () => {
+  const request = { id: 'one', blocker: 'Design review', action: 'Choose a color', ticket: '' }
+  const t = thread({ blockers: [request], run: run({ id: 'r1', provider: 'claude', nativeRef: 'target' }) })
+  const f = show({ ...t, working: true })
+  const card = within(await screen.findByRole('group', { name: request.blocker }))
+  fireEvent.click(card.getByRole('button', { name: 'Reply' }))
+  const input = card.getByLabelText('Reply to blocker')
+  const send = card.getByRole('button', { name: 'Send reply' })
+  fireEvent.change(input, { target: { value: 'Blue' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  f.set(t)
+  act(() => f.emit({ kind: 'sessions', runIds: [t.ref.id] }))
+  await waitFor(() => expect(send).toBeEnabled())
+  fireEvent.change(input, { target: { value: '  ' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.change(input, { target: { value: ' Blue ' } })
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+  fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+  expect(f.fake.pending.respondBlocker).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(f.fake.pending.respondBlocker).toHaveBeenCalledExactlyOnceWith(t.ref.id, request.id, 'target', { kind: 'reply', text: 'Blue' })
+  expect(await card.findByText('Sent')).toBeVisible()
+  expect(f.fake.sessions.reply).not.toHaveBeenCalled()
+})
+
 it('targets a blocker reply, keeps failed input for retry and never sends through the normal composer', async () => {
   const request = { id: 'one', blocker: 'Design review', action: 'Choose a color', ticket: '' }
   const t = thread({ blockers: [request], run: run({ id: 'r1', provider: 'claude', nativeRef: 'target' }) })

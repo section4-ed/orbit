@@ -6,6 +6,7 @@ import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { ApprovalControls, ApprovalHeading } from './ApprovalControls'
 import { StatusLabel } from '../board/status'
+import { composing } from '../composer/keys'
 import { imagesInText } from '../../shared/localImages'
 import { LocalImageRow } from './LocalImages'
 import { useAnswerOnce } from '../state/useAnswerOnce'
@@ -24,7 +25,11 @@ export function BlockerCard({ request, recipient, wait, onClear, onRespond }: {
   const answer = useAnswerOnce<BlockerResult | void>(result => !result ? { settled: 'Dismissed' }
     : result.sent ? { settled: 'Sent' } : { error: result.error })
   const locked = answer.locked || !!wait || !!request.delivery
-  const send = () => answer.send(() => onRespond({ kind: 'reply', text: text.trim() }))
+  const reply = text.trim()
+  const canSend = !locked && !!reply
+  const send = () => {
+    if (canSend) answer.send(() => onRespond({ kind: 'reply', text: reply }))
+  }
   const note = request.delivery === 'sending' ? 'Waiting for delivery confirmation…'
     : request.delivery === 'uncertain' ? 'Delivery uncertain. Check this conversation before dismissing.'
     : wait ?? (editing ? 'Only this session receives your reply.' : 'Resolve asks the session to verify and continue. Dismiss sends nothing.')
@@ -38,10 +43,15 @@ export function BlockerCard({ request, recipient, wait, onClear, onRespond }: {
       <Text variant="body-md" className={styles.verbatim}>{request.action}</Text>
       <Text variant="body-sm" tone="secondary" className={styles.verbatim}>Session · {recipient}</Text>
       {editing && <Input autoFocus size="sm" aria-label="Reply to blocker" autoComplete="off" value={text}
-        disabled={answer.locked} onChange={e => setText(e.target.value)} />}
+        disabled={answer.locked} onChange={e => setText(e.target.value)}
+        onKeyDown={e => {
+          if (e.key !== 'Enter' || e.shiftKey || e.defaultPrevented || composing(e)) return
+          e.preventDefault()
+          if (!e.repeat) send()
+        }} />}
       <div className={styles.buttons}>
         {editing ? <>
-          <Button hierarchy="primary" size="sm" disabled={locked || !text.trim()} onClick={send}>Send reply</Button>
+          <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={send}>Send reply</Button>
           <Button hierarchy="secondary" size="sm" disabled={answer.locked} onClick={() => setEditing(false)}>Cancel</Button>
         </> : <>
           <Button hierarchy="primary" size="sm" disabled={answer.locked || !!request.delivery} onClick={() => setEditing(true)}>Reply</Button>

@@ -270,7 +270,7 @@ Ask an agent to “flag anything that needs me and keep working on the rest.” 
 
 On Mac, open a request in **Needs you** and check the destination shown on its card.
 
-- **Reply** sends your answer with the specific request to that conversation. Your regular composer draft stays separate.
+- Choose **Reply**, type your answer, then press Enter or click **Send reply**. Your answer goes to that conversation with the specific request. Your regular composer draft stays separate.
 - **Resolve and resume** tells the session you handled a prerequisite and asks it to verify and continue. Use this after signing in, for example.
 - **Dismiss** removes just that request silently.
 

@@ -8,6 +8,7 @@ import type { Run } from '../shared/types'
 import { NOTICE_BODY_CHARS, noticeText, type SessionNotice, type ShowNotice } from './notices'
 import { stmt, transaction } from './store/db'
 import { keepNotice } from './store/sessionNotices'
+import { onTaskRemindersCleared } from './store/taskReminders'
 import { reminderTasks } from './store/todos'
 
 interface Pending {
@@ -30,18 +31,31 @@ function details(row: Pending) {
 /** A single indexed alarm, also checked after sleep and on launch. Never waits for macOS permission to deliver the next. */
 export class Reminders {
   private timer?: NodeJS.Timeout
+  private readonly unsubscribe: () => void
 
   constructor(private db: DatabaseSync, private changed: () => void, private show?: ShowNotice, private pendingChanged?: (ids: string[]) => void,
-    private cleanupChanged?: () => void) {}
+    private cleanupChanged?: () => void) {
+    this.unsubscribe = onTaskRemindersCleared(db, ({ pending, delivered }) => {
+      if (pending.length) this.pendingChanged?.(pending)
+      if (delivered) this.changed()
+      if (pending.length) this.arm()
+    })
+  }
 
   stop(): void {
+    this.unsubscribe()
+    this.clearAlarm()
+  }
+
+  private clearAlarm(): void {
     clearTimeout(this.timer)
     this.timer = undefined
   }
 
   private arm(): void {
-    this.stop()
+    // Keep the previous alarm as a fallback if the next deadline cannot be read.
     const next = stmt(this.db, 'SELECT due_at FROM reminders ORDER BY due_at LIMIT 1').get()
+    this.clearAlarm()
     if (next) this.timer = setTimeout(this.wake, Math.min(2_147_483_647, Number(next.due_at) - Date.now()))
   }
 
@@ -52,7 +66,7 @@ export class Reminders {
         const due = stmt(this.db, 'DELETE FROM reminders WHERE due_at <= ? RETURNING *').all(at) as unknown as Pending[]
         return due.sort((a, b) => a.due_at - b.due_at).map(row => {
           const notice: SessionNotice = { title: 'Reminder', body: row.message, session: row.session, link: row.link }
-          keepNotice(this.db, { ...notice, at, reminderId: row.id })
+          keepNotice(this.db, { ...notice, at, reminderId: row.id, reminderTaskId: row.task_id })
           return { notice, id: row.id }
         })
       })
@@ -67,7 +81,7 @@ export class Reminders {
       }
     } catch (error) {
       console.error('[orbit] Reminder check failed:', errorMessage(error))
-      this.stop()
+      this.clearAlarm()
       this.timer = setTimeout(this.wake, 60_000)
     }
   }

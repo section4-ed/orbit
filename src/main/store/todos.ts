@@ -11,6 +11,7 @@ import type { SessionLinks } from '../outside/sources/types'
 import { groupBy, iso, stmt, transaction } from './sqlite'
 import { getExternalSession, RUN_SESSION_JOIN, setMarkedDone } from './external'
 import { getRun, setRunDone } from './runs'
+import { clearTaskReminders } from './taskReminders'
 
 export function briefingTasks(db: DatabaseSync, ids?: string[]): Pick<Todo, 'id' | 'text' | 'dueOn'>[] {
   const only = ids ? `AND id IN (${ids.map(() => '?').join(', ')})` : ''
@@ -426,12 +427,14 @@ function setClosed(db: DatabaseSync, row: TodoRow, state: Todo['state'], by: Tod
  * Closes it as done ('closed') or dismisses it, with the reason `why` when there is one (the close event keeps it).
  * Returns whether anything changed: one already in that state is left alone and logs nothing.
  */
-export function closeTodo(db: DatabaseSync, id: string, by: TodoActor, kind: 'closed' | 'dismissed', batchId?: string | null, why?: string | null): boolean {
+export function closeTodo(db: DatabaseSync, id: string, by: TodoActor, kind: 'closed' | 'dismissed', batchId?: string | null, why?: string | null, requested = by === 'chad'): boolean {
   const state = stateForClose(kind)
   return transaction(db, () => {
     const row = liveRow(db, id)
     if (row.state === state) return false
     setClosed(db, row, state, by, kind, batchId ?? null, why ?? null)
+    // Background edits and expired checks must not cancel reminders the user scheduled.
+    if (requested && state === 'done') clearTaskReminders(db, id)
     return true
   })
 }
@@ -720,6 +723,7 @@ export function undoEvent(db: DatabaseSync, eventId: string): boolean {
     const kind = undoKind({ state: now.state, deleted: now.deletedAt !== null }, { state: target.state, deleted: target.deletedAt !== null })
     // Only a bring-back carries UNDO_WHY: a close's why is its reason in the Done list.
     record(db, event.todo_id, kind, 'chad', now, null, kind === 'edited' || kind === 'reopened' ? UNDO_WHY : null)
+    if (kind === 'closed') clearTaskReminders(db, event.todo_id)
     return true
   })
 }

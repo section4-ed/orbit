@@ -821,7 +821,9 @@ describe('store', () => {
 
   it('adds reminder provenance to an existing Bell without tagging earlier notices by title', () => {
     const old = openDb(dbPath())
-    old.exec(`ALTER TABLE session_notices DROP COLUMN reminder_id;
+    old.exec(`DROP INDEX idx_notice_task;
+      ALTER TABLE session_notices DROP COLUMN reminder_task_id;
+      ALTER TABLE session_notices DROP COLUMN reminder_id;
       ALTER TABLE session_notices DROP COLUMN footer_dismissed;
       INSERT INTO session_notices (title, body, session, link, created_at)
       VALUES ('Reminder', 'Existing Bell entry', 'Example', 'orbit://session/codex/fixture', 1)`)
@@ -831,16 +833,16 @@ describe('store', () => {
     const notice = { title: 'Reminder', body: 'New delivery', session: 'Example', link: 'orbit://session/codex/fixture', at: 2 }
     transaction(db, () => {
       keepNotice(db, notice)
-      keepNotice(db, { ...notice, reminderId: 'fixture-due-reminder' })
+      keepNotice(db, { ...notice, reminderId: 'fixture-due-reminder', reminderTaskId: 'example-task' })
     })
     db.close()
 
     const reopened = openDb(dbPath())
     expect(reopened.prepare('SELECT DISTINCT footer_dismissed FROM session_notices').all()).toEqual([{ footer_dismissed: 0 }])
-    expect(reopened.prepare('SELECT id, title, reminder_id FROM session_notices ORDER BY id').all()).toEqual([
-      { id: 1, title: 'Reminder', reminder_id: null },
-      { id: 2, title: 'Reminder', reminder_id: null },
-      { id: 3, title: 'Reminder', reminder_id: 'fixture-due-reminder' },
+    expect(reopened.prepare('SELECT id, title, reminder_id, reminder_task_id FROM session_notices ORDER BY id').all()).toEqual([
+      { id: 1, title: 'Reminder', reminder_id: null, reminder_task_id: null },
+      { id: 2, title: 'Reminder', reminder_id: null, reminder_task_id: null },
+      { id: 3, title: 'Reminder', reminder_id: 'fixture-due-reminder', reminder_task_id: 'example-task' },
     ])
     reopened.close()
   })

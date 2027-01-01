@@ -532,7 +532,7 @@ const TOOLS = [
       properties: {
         action: { type: 'string', enum: ['set', 'list', 'reschedule', 'cancel'] },
         message: { type: 'string', description: `Required for set. What to remember, up to ${NOTICE_BODY_CHARS} characters.` },
-        taskId: { type: 'string', description: 'For set, the relevant task id from list. Omit for a session reminder.' },
+        taskId: { type: 'string', description: 'For set, the relevant task id from list. When the user marks the task done, Orbit clears its reminders. Omit for a session reminder.' },
         id: { type: 'string', description: 'Reminder id from list for reschedule or cancel.' },
         date: { type: 'string', description: 'Required for set and reschedule. YYYY-MM-DD in the chosen zone.' },
         time: { type: 'string', description: '24-hour HH:MM. Defaults to 09:00 for set, original time for reschedule.' },

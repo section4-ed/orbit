@@ -3,7 +3,7 @@ import { objectSpans } from '../../shared/objectSpans'
 import { isRecord } from '../../shared/guards'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkDate, checkKind, foldText as fold } from '../../shared/todos'
-import type { ForYouOp, TodoActor, TodoKind } from '../../shared/types'
+import type { ForYouOp, TodoKind } from '../../shared/types'
 import { stmt, transaction } from '../store/db'
 import { inputExists, readInputs, type TodoInputRow } from '../store/followups'
 import { sentGroupForRef } from '../store/taskGroups'
@@ -196,11 +196,12 @@ function groupForKind(db: DatabaseSync, groupId: string | null, kind: TodoKind):
 
 /**
  * Applies one op through the todos store, so each change writes its event. An add is a session todo, or a manual one
- * when Chad asked for it (`fromChad`), so the manual-todo protection covers it; one taken from a turn ending carries
+ * when Chad asked for it through Tell Tasks, so the manual-todo protection covers it; one taken from a turn ending carries
  * that session as its source and the turn's key, and when that session was sent to do a task, starts in that task's
  * live group when its open members are of the add's kind. Returns whether anything changed.
  */
-function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string, input: (id: string) => TodoInputRow | undefined, fromChad = false): boolean {
+function applyOp(db: DatabaseSync, op: ForYouOp, source: 'automatic' | 'told' | 'accepted', batchId: string, input: (id: string) => TodoInputRow | undefined): boolean {
+  const by = 'for_you'
   switch (op.op) {
     case 'add': {
       const from = op.from === null ? undefined : input(op.from)
@@ -209,7 +210,7 @@ function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string,
         dueOn: op.due,
         kind: op.kind,
         by,
-        origin: fromChad ? 'manual' : 'session',
+        origin: source === 'told' ? 'manual' : 'session',
         source: from ? { provider: from.provider, nativeRef: from.native_ref } : null,
         sourceTurn: from?.turn_key ?? null,
         // A suggestion stored before kinds has none: it is created yours, so it joins only a yours group.
@@ -219,7 +220,7 @@ function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string,
       return true
     }
     case 'close':
-      return closeTodo(db, op.id, by, 'closed', batchId, op.why)
+      return closeTodo(db, op.id, by, 'closed', batchId, op.why, source !== 'automatic')
     case 'merge':
       mergeTodos(db, op.keep, op.drop, by, batchId)
       return true
@@ -250,7 +251,7 @@ export function applyBatch(
       if (disposition === 'suggest') {
         suggest.run(randomUUID(), JSON.stringify(op), targetOf(op), ctx.batchId, Date.now())
         suggested++
-      } else if (applyOp(db, op, 'for_you', ctx.batchId, input, ctx.fromChad)) applied++
+      } else if (applyOp(db, op, ctx.fromChad ? 'told' : 'automatic', ctx.batchId, input)) applied++
     }
     return { applied, suggested }
   })
@@ -299,7 +300,7 @@ export function acceptSuggestion(db: DatabaseSync, id: string): boolean {
       setSuggestionState(db, id, 'stale')
       return true
     }
-    applyOp(db, op, 'for_you', row.batch_id ?? id, (inputId) => readInputs(db, [inputId]).get(inputId))
+    applyOp(db, op, 'accepted', row.batch_id ?? id, (inputId) => readInputs(db, [inputId]).get(inputId))
     setSuggestionState(db, id, 'accepted')
     return true
   })

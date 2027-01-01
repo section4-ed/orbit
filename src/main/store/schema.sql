@@ -873,6 +873,8 @@ CREATE TABLE IF NOT EXISTS session_notices (
   shown INTEGER NOT NULL DEFAULT 1,
   -- The original scheduled reminder's ID, present only on its delivered notice.
   reminder_id TEXT,
+  -- Preserve the task link after delivery removes the scheduled reminder.
+  reminder_task_id TEXT,
   -- Closing the footer message leaves the bell and its unread state alone.
   footer_dismissed INTEGER NOT NULL DEFAULT 0,
   -- A pending message past the bell's retention limit lives only in the footer.

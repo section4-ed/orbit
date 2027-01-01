@@ -58,7 +58,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Plan reuses the board projection. Count changed child renders, side list age checks,
   schedule reads during clock and day strip changes, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
-  and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
+  and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery and count alarm and view
+  updates per batch of completed tasks in `tests/main/reminders.test.ts`.
   Count indexed relationship lookups, session ID replacements and on-demand reads in
   `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
   `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.

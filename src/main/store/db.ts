@@ -339,11 +339,13 @@ export function migrate(db: DatabaseSync): void {
     { column: 'shown', decl: 'INTEGER NOT NULL DEFAULT 1' },
     // Older notices lack reminder provenance. Their titles can also have been set by a session.
     { column: 'reminder_id', decl: 'TEXT' },
+    { column: 'reminder_task_id', decl: 'TEXT' },
     { column: 'footer_dismissed', decl: 'INTEGER NOT NULL DEFAULT 0' },
     { column: 'footer_only', decl: 'INTEGER NOT NULL DEFAULT 0' },
   ])
   db.exec('CREATE INDEX IF NOT EXISTS idx_notice_time ON session_notices(footer_only, created_at DESC, id DESC)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_notice_link ON session_notices(link)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_notice_task ON session_notices(reminder_task_id) WHERE reminder_task_id IS NOT NULL')
   // Before a session's Needs you notice replaced its older ones (Notifications.addSessionNotice), each was kept: keep the newest.
   // Only the bell can contain legacy duplicates. Later footer overflow comes from deduplicated entries.
   db.exec(`DELETE FROM session_notices WHERE footer_only = 0 AND needs_you = 1 AND id NOT IN

@@ -6,14 +6,15 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resolveLink } from '../../src/main/deepLink'
+import { acceptSuggestion, applyBatch } from '../../src/main/foryou/ops'
 import { desktopNoticeSender, nativeNotices, type ShowNotice } from '../../src/main/notices'
 import { MAX_NOTIFICATIONS, Notifications } from '../../src/main/notifications'
 import { Reminders } from '../../src/main/reminders'
 import { cleanupStatus } from '../../src/main/store/taskCleanup'
-import { migrate, openDb } from '../../src/main/store/db'
+import { migrate, openDb, stmt, transaction } from '../../src/main/store/db'
 import { createRun, setNativeRef } from '../../src/main/store/runs'
 import { recordSend } from '../../src/main/store/taskGroups'
-import { createTodo, deleteTodo } from '../../src/main/store/todos'
+import { closeStaleChecks, closeTodo, createTodo, deleteTodo, reopenTodo, undoEvent } from '../../src/main/store/todos'
 import { parseOrbitUrl } from '../../src/shared/orbitLinks'
 
 let folder: string
@@ -184,6 +185,93 @@ it('only exposes tasks sourced from or sent to the caller, leaving every task an
   expect(rows()).toEqual(before)
   deleteTodo(db, sent.id)
   expect(() => call({ ...request, taskId: sent.id })).toThrow('open task')
+})
+
+it('clears only the completed task’s pending and delivered reminders, even after restart', () => {
+  const task = createTodo(db, { origin: 'session', by: 'for_you', source: caller, text: 'Sample' })
+  const other = createTodo(db, { origin: 'session', by: 'for_you', source: caller, text: 'Other' })
+  const linked = { ...request, taskId: task.id }
+  call(linked)
+  const independent = call(request)
+  const later = call({ ...linked, time: '09:01' })
+  const kept = call({ ...request, taskId: other.id, time: '09:02' })
+  vi.advanceTimersByTime(60_000)
+  reminders.stop()
+  db.close()
+  launch()
+  const store = new Notifications(db, 'dev', () => ({ releases: null, error: null }))
+  store.addSessionNotice({ title: 'Needs you', body: request.message, session: 'Demo', link: later.link, needsYou: true })
+  expect(store.list(true)).toHaveLength(3)
+  pending.mockClear()
+  changed.mockClear()
+  closeTodo(db, other.id, 'chad', 'dismissed')
+  closeTodo(db, task.id, 'chad', 'closed')
+  reopenTodo(db, task.id, 'chad')
+  expect(pending.mock.calls).toEqual([[[later.id]]])
+  expect(changed).toHaveBeenCalledOnce()
+  expect(store.list(true)).toMatchObject([{ needsYou: true, footer: true }, { title: 'Reminder', footer: true }])
+  expect(deliveries()).toMatchObject([{ reminder_id: independent.id }])
+  expect(call({ action: 'list' }).pending).toMatchObject([{ id: kept.id }])
+  vi.advanceTimersByTime(120_000)
+  expect(show).toHaveBeenCalledTimes(3)
+  expect(deliveries()).toMatchObject([{ reminder_id: independent.id }, { reminder_id: kept.id }])
+})
+
+it('keeps reminders through automatic check expiry but clears them when the user confirms completion', () => {
+  const task = createTodo(db, { origin: 'session', by: 'for_you', kind: 'check', source: caller, text: 'Sample' })
+  const saved = call({ ...request, taskId: task.id, date: '2030-02-01' })
+  expect(closeStaleChecks(db, Date.parse('2030-01-20'))).toBe(1)
+  expect(call({ action: 'list' }).pending).toMatchObject([{ id: saved.id }])
+  reopenTodo(db, task.id, 'chad')
+  const op = { op: 'close', id: task.id, why: 'Verified' } as const
+  applyBatch(db, [{ op, disposition: 'suggest' }], { fromChad: false, batchId: 'review' })
+  expect(pending).toHaveBeenCalledOnce()
+  acceptSuggestion(db, String(db.prepare('SELECT id FROM todo_suggestions').get()!.id))
+  expect(call({ action: 'list' }).pending).toEqual([])
+  reopenTodo(db, task.id, 'chad')
+  call({ ...request, taskId: task.id })
+  applyBatch(db, [{ op, disposition: 'apply' }], { fromChad: true, batchId: 'told' })
+  expect(call({ action: 'list' }).pending).toEqual([])
+  reopenTodo(db, task.id, 'chad')
+  call({ ...request, taskId: task.id })
+  undoEvent(db, String(db.prepare("SELECT id FROM todo_events WHERE kind = 'reopened' ORDER BY rowid DESC").get()!.id))
+  expect(call({ action: 'list' }).pending).toEqual([])
+})
+
+it('keeps the earlier alarm as a fallback if reading the remaining deadline fails', () => {
+  const task = createTodo(db, { origin: 'session', by: 'for_you', source: caller, text: 'Sample' })
+  call({ ...request, taskId: task.id })
+  const kept = call({ ...request, time: '09:01' })
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(stmt(db, 'SELECT due_at FROM reminders ORDER BY due_at LIMIT 1'), 'get')
+    .mockImplementationOnce(() => { throw new Error('read failed') })
+  closeTodo(db, task.id, 'chad', 'closed')
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('read failed'))
+  vi.advanceTimersByTime(120_000)
+  expect(deliveries()).toMatchObject([{ reminder_id: kept.id }])
+  expect(show).toHaveBeenCalledOnce()
+})
+
+it('batches reminder removals per commit and leaves the alarm intact on rollback', () => {
+  const tasks = ['One', 'Two'].map(text => createTodo(db, { origin: 'session', by: 'for_you', source: caller, text }))
+  const ids = tasks.map(task => call({ ...request, taskId: task.id }).id)
+  const reads = vi.spyOn(stmt(db, 'SELECT due_at FROM reminders ORDER BY due_at LIMIT 1'), 'get')
+  pending.mockClear()
+  const finish = () => tasks.forEach(task => closeTodo(db, task.id, 'chad', 'closed'))
+  expect(() => transaction(db, () => {
+    finish()
+    throw new Error('rollback')
+  })).toThrow('rollback')
+  expect(call({ action: 'list' }).pending).toHaveLength(2)
+  expect(pending).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(1)
+  transaction(db, finish)
+  expect(pending.mock.calls).toEqual([[ids]])
+  expect(reads).toHaveBeenCalledOnce()
+  expect(changed).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+  reminders.wake()
+  expect(call({ action: 'list' }).pending).toEqual([])
 })
 
 it('rejects invalid, past, skipped and ambiguous times and accepts fractional offsets', () => {

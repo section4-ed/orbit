@@ -7,12 +7,12 @@ import { stmt } from './sqlite'
 export const MAX_NOTIFICATIONS = 50
 
 /** A notice the bell keeps (session_notices), from when. A sending notice names its setting (SendingId) and waits to be shown on the desktop. */
-export type KeptNotice = SessionNotice & { at: number; sending?: SendingId; reminderId?: string }
+export type KeptNotice = SessionNotice & { at: number; sending?: SendingId; reminderId?: string; reminderTaskId?: string | null }
 
 /** Keeps a notice in the bell, unread, letting the oldest past MAX_NOTIFICATIONS go. Run inside a transaction. */
 export function keepNotice(db: DatabaseSync, notice: KeptNotice): void {
-  stmt(db, `INSERT INTO session_notices (title, body, session, link, created_at, needs_you, sending, shown, reminder_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  stmt(db, `INSERT INTO session_notices (title, body, session, link, created_at, needs_you, sending, shown, reminder_id, reminder_task_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     notice.title,
     notice.body,
     notice.session,
@@ -22,6 +22,7 @@ export function keepNotice(db: DatabaseSync, notice: KeptNotice): void {
     notice.sending ?? null,
     notice.sending ? 0 : 1,
     notice.reminderId ?? null,
+    notice.reminderTaskId ?? null,
   )
   // One insert displaces at most one entry. Pending footer messages survive bell eviction.
   const oldest = stmt(db, `SELECT id, needs_you, reminder_id, footer_dismissed FROM session_notices

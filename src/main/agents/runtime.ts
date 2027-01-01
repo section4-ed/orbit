@@ -63,7 +63,7 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
     conversation,
     saveImpact(previous: Revision) {
       portable.current(previous)
-      return runs.revisionImpact(previous.id)
+      return { disconnected: runs.revisionImpact(previous.id), workflows: runs.revisionWorkflows(previous.id) }
     },
     saveAgent(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string, reviewedImpact: unknown = []) {
       const draft = previous === undefined ? portable.save(raw, undefined, imported, sourceRunId, templateKey)

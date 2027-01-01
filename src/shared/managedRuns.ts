@@ -205,11 +205,15 @@ export const MANAGED_ACTIONS = ['configure', 'approve', 'enable', 'pause', 'run_
 export type ManagedAction = (typeof MANAGED_ACTIONS)[number]
 export type ManagedDraft = Revision & { definition: AgentPlan }
 export type RevisionConnection = EventIntent & { id: string; subscriptionId: string; sourceName: string; targetName: string }
+/** What saving a revision changes around the agent: the connections it removes and the workflows that follow it. */
+export type RevisionImpact = { disconnected: RevisionConnection[]; workflows: string[] }
 export type ManagedRequest = {
   id: string
   action: ManagedAction
   event?: EventReview
   disconnected?: RevisionConnection[]
+  /** The workflows that keep their connections and use the proposed revision. Absent when there are none. */
+  workflows?: string[]
   draft: ManagedDraft
   config: ManagedConfig | null
   moveFrom?: string

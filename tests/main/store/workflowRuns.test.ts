@@ -26,6 +26,8 @@ let api: ManagedWorkflows
 let preparing: Map<string, string>
 let members: string[]
 let workflow: string
+let unapproved: Set<string>
+let resolved: string[]
 
 beforeEach(() => {
   db = openDb(':memory:')
@@ -33,9 +35,14 @@ beforeEach(() => {
   const insert = db.prepare("INSERT INTO managed_runs (agent_id, binding) VALUES (?, '{}')")
   for (const id of ['source', 'middle', 'final', 'other']) insert.run(id)
   preparing = new Map()
+  unapproved = new Set()
+  resolved = []
   api = new ManagedWorkflows(db, () => createdAt, {
     preparing,
-    agent: id => ({ agent: agent(id), folderId }),
+    agent: id => {
+      resolved.push(id)
+      return unapproved.has(id) ? { unavailable: 'not approved' } : { agent: agent(id), folderId }
+    },
     connect: (source, receiver) => bus.subscribe({
       id: source.id + '-' + receiver.id, scope: folderId, source: source.id, topic, target: receiver.id,
     }),
@@ -224,10 +231,10 @@ it.each([
 
 const incompleteTraces = [
   'missing-step', 'unfinished-step', 'sessionless-step', 'manual-last-step', 'another-session', 'revoked-connection',
-  'changed-agent',
+  'unapproved-agent',
 ] as const
 
-function settleThreeSteps(scenario?: typeof incompleteTraces[number]) {
+function settleThreeSteps(scenario?: typeof incompleteTraces[number] | 'revised-agent') {
   save()
   if (scenario === 'sessionless-step') step('root', 0)
   else start('root')
@@ -240,8 +247,10 @@ function settleThreeSteps(scenario?: typeof incompleteTraces[number]) {
   answer(run)
   end(run)
   if (scenario === 'revoked-connection') eventBus(db).unsubscribe('source-middle')
-  if (scenario === 'changed-agent') db.prepare(`UPDATE managed_workflows
-    SET definition = json_set(definition, '$.agents[1].revision', 2)`).run()
+  if (scenario === 'unapproved-agent') unapproved.add('middle')
+  // The workflow was saved with an earlier revision and model of this agent than the one approved now.
+  if (scenario === 'revised-agent') db.prepare(`UPDATE managed_workflows
+    SET definition = json_set(definition, '$.agents[1].revision', 0, '$.agents[1].model', 'earlier-model')`).run()
   settle('last', scenario === 'another-session' ? 'run-root' : run)
   return api.pending(run)
 }
@@ -256,6 +265,55 @@ it('asks for a decision once every step of the start finished in a session', () 
 it.each(incompleteTraces)('withholds review for a %s', scenario => {
   expect(settleThreeSteps(scenario)).toEqual([])
   expect(reviews()).toEqual([])
+})
+
+it('asks for a decision after an agent was revised since the workflow was saved, and lists the agent as approved now', () => {
+  expect(settleThreeSteps('revised-agent')).toMatchObject([{ ready: true, agents: [{ id: 'source' }, agent('middle'), { id: 'final' }],
+    runs: [{ id: 'root', state: 'review' }] }])
+  expect(reviews()).toEqual(['root'])
+})
+
+it('says which agent or connection stops a workflow and nothing once it is back', () => {
+  save()
+  const listed = () => api.list().workflows.map(({ ready, reason }) => ({ ready, reason }))
+  unapproved.add('middle')
+  expect(listed()).toEqual([{ ready: false, reason: 'middle is not approved.' }])
+  expect(() => api.run(workflow)).toThrow('middle is not approved.')
+  unapproved.clear()
+  expect(listed()).toEqual([{ ready: true, reason: undefined }])
+  eventBus(db).unsubscribe('middle-final')
+  expect(listed()).toEqual([{ ready: false, reason: 'The connection from middle to final is missing.' }])
+})
+
+it('stops a run at the first agent that cannot take part and still lists every agent as it is now', () => {
+  save()
+  unapproved.add('source').add('final')
+  resolved = []
+  expect(() => api.run(workflow)).toThrow('source is not approved.')
+  expect(resolved).toEqual(['source'])
+  expect(api.list().workflows).toMatchObject([{ ready: false, reason: 'source is not approved.', agents: members.map(id => ({ id })) }])
+})
+
+it('reads the workflows of a reviewer and of a project through indexes that leave archived ones out', () => {
+  db.prepare("INSERT INTO native_projects (id, name) VALUES ('project', 'Synthetic project')").run()
+  const saveIn = (name: string, ids: string[]) => {
+    api.save({ name, projectId: 'project', agents: ids.map(id => ({ id, revision: 1, token: 'token-' + id })) })
+    return api.list().workflows.find(item => item.name === name)!.id
+  }
+  const removed = saveIn('Removed chain', ['source', 'final'])
+  const kept = saveIn('Kept chain', ['middle', 'final'])
+  api.remove(removed)
+  const spy = spyReads()
+
+  expect(api.reviewers('final').map(d => d.id)).toEqual([kept])
+  expect(api.project('project').map(item => item.id)).toEqual([kept])
+  // The reads of saved workflows. A run listing also names the table, in a lookup of one reviewer by id.
+  const saved = spy.reads().filter(read => /SELECT definition FROM managed_workflows/.test(read.sql))
+  spy.restore()
+
+  expect(saved.map(read => read.rows)).toEqual([1, 1])
+  expect(plan(saved[0]!)).toMatch(/SEARCH managed_workflows USING INDEX idx_workflows_live_reviewer \(reviewer=\?\)/)
+  expect(plan(saved[1]!)).toMatch(/SEARCH managed_workflows USING INDEX idx_workflows_live_project \(project_id=\?\)/)
 })
 
 it('can verify a completed workflow during the managed settlement callback', () => {

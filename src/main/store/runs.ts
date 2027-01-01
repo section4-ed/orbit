@@ -1123,14 +1123,20 @@ export interface TurnStep {
   turnStartedAt: string | null
 }
 
+/** An open review of the run, on hold or not: what a change to its hold shows or hides. */
 export function hasWorkflowReview(db: DatabaseSync, runId: string) {
-  return !!stmt(db, 'SELECT 1 FROM workflow_reviews WHERE run_id=? AND decision IS NULL LIMIT 1').get(runId)
+  return !!stmt(db, `SELECT 1 FROM workflow_reviews w WHERE w.run_id=? AND ${WORKFLOW_OPEN} LIMIT 1`).get(runId)
 }
 
 // A verified brief stays on hold while the reviewer has a blocker or queued reply.
 // Read this with the session so clearing the hold exposes the original brief exactly once.
 export const WORKFLOW_HELD = `(EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id=w.run_id)
   OR EXISTS (SELECT 1 FROM outbox o WHERE o.kind='run' AND o.key=w.run_id))`
+// A review is open until it is decided. A removed workflow keeps its reviews and asks for no decision.
+const WORKFLOW_OPEN = `w.decision IS NULL
+  AND NOT EXISTS (SELECT 1 FROM managed_workflows m WHERE m.id=w.workflow_id AND m.archived_at IS NOT NULL)`
+/** The one rule for a review that asks for a decision now: open and not on hold. */
+export const WORKFLOW_ASKS = `${WORKFLOW_OPEN} AND NOT ${WORKFLOW_HELD}`
 
 /** A run as the board lists it: the run, what it was asked, and what the card needs beyond the Run. */
 export interface BoardRun extends TurnStep {
@@ -1242,7 +1248,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     `SELECT ${RUN_COLUMNS},
        ${REPORTS_TO_AGENT} AS reports_to_agent,
        CASE WHEN r.started_by_managed_agent THEN EXISTS (
-         SELECT 1 FROM workflow_reviews w WHERE w.run_id = r.id AND w.decision IS NULL AND NOT ${WORKFLOW_HELD}
+         SELECT 1 FROM workflow_reviews w WHERE w.run_id = r.id AND ${WORKFLOW_ASKS}
        ) END AS workflow_decision,
        approval.id AS approval_id,
        CASE WHEN r.provider IN ('dot', 'codex') THEN approval.prompt END AS approval_prompt,

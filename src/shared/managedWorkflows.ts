@@ -38,6 +38,8 @@ export interface Workflow {
   projectId?: string
   agents: WorkflowAgent[]
   ready: boolean
+  /** Why it cannot run, naming the agent or the connection, when it is not ready. */
+  reason?: string
   runs: WorkflowRun[]
   policy?: WorkflowPolicy
   usedToday?: number
@@ -48,6 +50,10 @@ export interface WorkflowPage {
   agents: WorkflowAgent[]
   projects: { id: string; name: string }[]
 }
+/** What saving a new revision of one of their agents means for the workflows it belongs to. */
+export const followsRevision = (names: string[]) => names.length === 1
+  ? `The workflow ${names[0]} keeps its connections and will use the new revision.`
+  : `The workflows ${names.join(', ')} keep their connections and will use the new revision.`
 export type WorkflowDraft = { policy?: WorkflowPolicy; name: string; projectId?: string; agents: (Revision & { token: string })[] }
 export interface WorkflowBridge {
   pending(runId: string): Promise<Workflow[]>

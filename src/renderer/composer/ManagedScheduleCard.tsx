@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom'
 import { errorMessage } from '../../shared/errors'
 import type { ManagedAction, ManagedBridge, ManagedConversation, ManagedDraft, ManagedRequest } from '../../shared/managedRuns'
+import { followsRevision } from '../../shared/managedWorkflows'
 import { ARCHIVE_AGENT_EFFECT, MANAGED_AGENTS_LABEL } from '../../shared/portableAgents'
 import type { OrbitBridge } from '../../shared/types'
 import { PlanPresentation } from '../agents/PlanPresentation'
@@ -303,6 +304,7 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
                 {PUBLIC_EVENTS[link.topic].evidence} · {link.sourceName} → {link.action === 'agent.run' ? link.targetName : 'Orbit bell'}
               </Text>)}
             </div>}
+            {review.workflows && <Text variant="body-sm">{followsRevision(review.workflows)}</Text>}
             <RequestReview request={review} />
           </div>
           <div className={styles.footer}>

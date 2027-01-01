@@ -12,6 +12,7 @@ import {
   hasManagedSchedule, managedEffort, managedModelError, managedSchedule, MANAGED_ACTIONS, type ManagedConfig, type ManagedConversation,
   type ManagedDraft, type ManagedModel, type ManagedRequest,
 } from '../../shared/managedRuns'
+import { followsRevision } from '../../shared/managedWorkflows'
 import { parsePortableDefinition, type AgentDraft, type Revision } from '../../shared/portableAgents'
 import type { MANAGED_TOOLS } from '../../shared/sessionToolNames'
 import { isTerminal } from '../../shared/status'
@@ -52,7 +53,8 @@ const asManaged = (draft: AgentDraft): ManagedDraft | null =>
 
 const accepted = (view: ManagedRequest) =>
   'Request accepted and applied.' + (view.disconnected?.length
-    ? ' Removed connections. Offer to restore only through separate request_event_subscription reviews with fresh binding versions. ' + JSON.stringify(view.disconnected) : '') + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
+    ? ' Removed connections. Offer to restore only through separate request_event_subscription reviews with fresh binding versions. ' + JSON.stringify(view.disconnected) : '') +
+  (view.workflows ? ' ' + followsRevision(view.workflows) : '') + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
 
 function only(args: Record<string, unknown>, keys: readonly string[], message = 'Unexpected managed agent argument.') {
   if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error(message)
@@ -349,6 +351,8 @@ export class ManagedAgentConversation {
       view.proposed = { id: draft.id, revision: draft.revision + 1, definition }
       view.enable = binding?.enabled
       view.disconnected = this.managed.revisionImpact(draft.id)
+      const workflows = this.managed.revisionWorkflows(draft.id)
+      if (workflows.length) view.workflows = workflows
     } else if (action === 'configure' && args.autoDone !== undefined) {
       only(args, [...fields, 'autoDone'], 'Change autoDone in a request of its own.')
       if (!binding) throw new Error('Configure this agent in Orbit first.')

@@ -13,7 +13,8 @@ import { stmt } from './sqlite'
 const HISTORY_LIMIT = 10
 const FAILURE_LIMIT = 500
 
-function failureText(message: string | null | undefined): string | null {
+/** A failure as it is saved and shown: credentials masked, one line, bounded. */
+export function failureText(message: string | null | undefined): string | null {
   if (!message) return null
   const text = maskCredentials(stripVTControlCharacters(message)).replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
   return oneLine(text, FAILURE_LIMIT) || null

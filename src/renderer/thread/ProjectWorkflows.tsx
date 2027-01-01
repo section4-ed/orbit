@@ -43,7 +43,8 @@ export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, pr
         const answerStep = answerIn ? run?.steps.findLast(item => item.runId === answerIn) : undefined
         return <section className={styles.others} key={workflow.id}>
           <Text as="h4" variant="body-emphasis-sm">{workflow.name}</Text>
-          <Text variant="body-xs" tone="secondary">{!workflow.ready && 'Check triggers · '}
+          {workflow.reason && <Text variant="body-xs" tone="system-warning">{workflow.reason}</Text>}
+          <Text variant="body-xs" tone="secondary">
             {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : answerIn ? ANSWER_AGENT : run.state)].join(' · ') : 'No recent runs'}
           </Text>
           {workflow.agents.map((agent, i) => {

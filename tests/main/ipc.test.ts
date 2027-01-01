@@ -907,22 +907,23 @@ describe('registerIpc before the launch check finishes', () => {
     const scope = project.folderId
     const topic = 'agent.output.ready'
     bus.subscribe({ id: 'unrelated', scope, topic, source: source.id, target: target.id })
-    const impact = () => call('orbit:portable:saveImpact', draft)
+    const impact = () => call('orbit:portable:saveImpact', draft) as Promise<import('../../src/shared/managedRuns').RevisionImpact>
+    const removed = async () => (await impact()).disconnected
     const edited = { ...plan, instructions: 'Summarize the highlights.' }
     const revise = (review?: unknown) => call(save, edited, draft, undefined, undefined, review)
-    await expect(impact()).resolves.toEqual([])
+    await expect(impact()).resolves.toEqual({ disconnected: [], workflows: [] })
     bus.subscribe({ id: 'incoming', scope, topic, source: source.id, target: draft.id })
     await expect(revise()).rejects.toThrow(/Connections changed/)
     await expect(revise([])).rejects.toThrow(/Connections changed/)
-    const initial = await impact()
+    const initial = await removed()
     expect(initial).toEqual([{ id: draft.id, subscriptionId: 'incoming', source: source.id, sourceName: 'Research',
       targetName: 'Briefing', topic, action: 'agent.run' }])
     bus.subscribe({ id: 'outgoing', scope, topic, source: draft.id, target: target.id })
     bus.subscribe({ id: 'bell', scope, topic, source: source.id, target: 'bell:' + draft.id })
     await expect(revise(initial)).rejects.toThrow(/Connections changed/)
-    const reviewed = await impact()
+    const reviewed = await removed()
     expect(reviewed).toEqual([
-      ...(initial as object[]),
+      ...initial,
       { id: target.id, subscriptionId: 'outgoing', source: draft.id, sourceName: 'Briefing', targetName: 'Dispatch', topic, action: 'agent.run' },
       { id: draft.id, subscriptionId: 'bell', source: source.id, sourceName: 'Research', targetName: 'Briefing', topic, action: 'notification.create' },
     ])
@@ -934,10 +935,10 @@ describe('registerIpc before the launch check finishes', () => {
     await expect(revise(reviewed)).rejects.toThrow(/cannot pause/)
     db.exec('DROP TRIGGER reject_pause')
     await expect(history()).resolves.toEqual([draft])
-    await expect(impact()).resolves.toEqual(reviewed)
+    await expect(removed()).resolves.toEqual(reviewed)
     bus.unsubscribe('outgoing')
     await expect(revise(reviewed)).rejects.toThrow(/Connections changed/)
-    const saved = await revise(await impact())
+    const saved = await revise(await removed())
     expect(saved).toMatchObject({ id: draft.id, revision: 2, definition: edited })
     expect(bus.subscriptions().map(link => link.id)).toEqual(['unrelated'])
     await expect(state(saved)).resolves.toMatchObject({ binding: { approved: false, enabled: false } })

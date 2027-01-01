@@ -47,9 +47,18 @@ stay in place. **Run now** starts the first agent. Its schedule can also start a
 Saving creates connections dedicated to the workflow. Each one passes a final report to the next
 agent’s provider only within a run of that workflow. A separate run of a later agent stays outside
 the chain. Two agents that already have a trigger in the same order cannot join a workflow in that
-order until you remove the trigger. Use **Manage triggers** to inspect or revoke connections.
-Revoking one prevents further handoffs in that workflow. Removing a workflow deletes its decisions
-and connections, including a trigger an earlier workflow took over. It preserves the agents and their schedules.
+order until you remove the trigger. Use **Manage triggers** to inspect connections. A workflow’s
+connection cannot be revoked on its own. Change the workflow instead.
+
+A workflow follows the approved revision of each agent. Revising or renaming an agent, choosing a
+new session for it or changing its model keeps the workflow and its connections, and a handoff
+already under way reaches the new revision. A workflow that cannot run says why: an agent is
+archived, moved to another project, not approved, paused with its project or screening messages,
+or a connection is missing. It runs again once the agent is back, with no need to save it again.
+
+Removing a workflow archives it. Its connections go, including a trigger an earlier workflow took
+over, and its name is free for a new workflow. Its decisions are kept. The agents and their
+schedules stay in place.
 
 Open **Workflow controls** before saving to restrict starts to **Run now** on this workflow
 or to scheduled checks of the first agent. Leave the start condition unchanged to accept any

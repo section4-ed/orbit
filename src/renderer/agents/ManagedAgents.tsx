@@ -10,7 +10,8 @@ import { Button, HStack, Input, Text, Textarea, useDropdown, VStack } from '@orb
 import { FileText, ArrowUpRight } from 'lucide-react'
 import { asStructured, compilePlan, nameOnlyChange, taskInstructions } from '../../shared/agentPlan'
 import { PUBLIC_EVENTS } from '../../shared/automation'
-import type { RevisionConnection } from '../../shared/managedRuns'
+import type { RevisionConnection, RevisionImpact } from '../../shared/managedRuns'
+import { followsRevision } from '../../shared/managedWorkflows'
 import {
   HOSTS,
   ARCHIVE_AGENT_EFFECT,
@@ -308,7 +309,7 @@ function DraftEditor({
   const [archiving, setArchiving] = useState(false)
   const [discard, setDiscard] = useState<'close' | { after?: () => void } | false>(false)
   const [scheduleDirty, setScheduleDirty] = useState(false)
-  const [impact, setImpact] = useState<RevisionConnection[] | null>(null)
+  const [impact, setImpact] = useState<RevisionImpact | null>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
   const { busy, error, run } = useAction()
   const current = editing.current
@@ -379,8 +380,9 @@ function DraftEditor({
     } else if (template && structured) {
       installed(await api.save(parsePortableDefinition(structured), undefined, undefined, editing.templateKey))
     } else {
-      const connections = previous ? await api.saveImpact(previous) : []
-      if (connections.length) setImpact(connections)
+      // Workflows keep their connections and follow the revision. Only removed connections need a review.
+      const impact = previous ? await api.saveImpact(previous) : null
+      if (impact?.disconnected.length) setImpact(impact)
       else await saveDefinition()
     }
   }
@@ -444,10 +446,10 @@ function DraftEditor({
     <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion !== 1 || undefined}
       data-structured={panel === 'edit' && d.schemaVersion === 3 || undefined}>
       {discard && discard !== 'close' && <DiscardConfirm keep={() => setDiscard(false)} discard={() => leave(discard.after)} />}
-      {impact && <SaveImpactConfirm connections={impact} busy={busy} keep={() => setImpact(null)} restoreFocus={() => saveButton.current?.focus()}
+      {impact && <SaveImpactConfirm impact={impact} busy={busy} keep={() => setImpact(null)} restoreFocus={() => saveButton.current?.focus()}
         confirm={() => void run(async () => {
           try {
-            await saveDefinition(impact)
+            await saveDefinition(impact.disconnected)
           } finally {
             setImpact(null)
           }
@@ -710,8 +712,8 @@ function DiscardConfirm({ keep, discard }: { keep(): void; discard(): void }) {
   )
 }
 
-function SaveImpactConfirm({ connections, busy, keep, confirm, restoreFocus }: {
-  connections: RevisionConnection[]
+function SaveImpactConfirm({ impact: { disconnected: connections, workflows }, busy, keep, confirm, restoreFocus }: {
+  impact: RevisionImpact
   busy: boolean
   keep(): void
   confirm(): void
@@ -745,6 +747,7 @@ function SaveImpactConfirm({ connections, busy, keep, confirm, restoreFocus }: {
                 </Text>
               ))}
             </ul>
+            {!!workflows.length && <Text variant="body-sm">{followsRevision(workflows)}</Text>}
             <HStack gap="gap-lg" justify="end">
               <Dialog.Close asChild><Button ref={keepButton} hierarchy="ghost" disabled={busy}>Keep editing</Button></Dialog.Close>
               <Button hierarchy="destructive" disabled={busy} onClick={confirm}>Remove and save draft</Button>

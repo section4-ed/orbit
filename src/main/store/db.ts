@@ -214,7 +214,7 @@ function adoptWorkflowConnections(db: DatabaseSync): void {
       SELECT edge.value, w.id, edge.key, edge.key + 1
       FROM managed_workflows w, json_each(w.definition, '$.subscriptions') edge
       WHERE json_extract(w.definition, '$.policy') IS NULL
-        AND NOT EXISTS (SELECT 1 FROM workflow_edges WHERE workflow_id = w.id)
+        AND NOT EXISTS (SELECT 1 FROM workflow_edges WHERE workflow_id = w.id) AND w.archived_at IS NULL
       ORDER BY json_extract(w.definition, '$.createdAt'), w.rowid, edge.key`).run()
     // Each new row takes the next row ID, so the connections adopted now are the rows past those already there.
     if (changes && hasTable(db, 'local_event_deliveries')) recordAdoptedRuns(db, Number(lastInsertRowid) - Number(changes))
@@ -464,6 +464,12 @@ export function migrate(db: DatabaseSync): void {
     WHERE r.provider = 'claude' AND r.origin = 'orbit' AND r.native_ref IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM external_sessions e WHERE e.run_id = r.id OR (e.provider = r.provider AND e.native_ref = r.native_ref))
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
+  addMissingColumns(db, 'managed_workflows', [{ column: 'archived_at', decl: 'INTEGER' }])
+  // A reviewer's and a project's workflows are read without the archived ones. Here, not in the schema, as the column came above.
+  db.exec(`DROP INDEX IF EXISTS idx_workflows_reviewer;
+    DROP INDEX IF EXISTS idx_workflows_project;
+    CREATE INDEX IF NOT EXISTS idx_workflows_live_reviewer ON managed_workflows(reviewer) WHERE archived_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_workflows_live_project ON managed_workflows(project_id) WHERE archived_at IS NULL`)
   adoptWorkflowConnections(db)
   dropCoworkEra(db)
   migrateHoursCandidates(db)

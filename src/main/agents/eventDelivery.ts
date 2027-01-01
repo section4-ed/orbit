@@ -9,7 +9,11 @@ import { owner } from '../automation/subscriptions'
 import { stmt } from '../store/db'
 
 const INTAKE_FAILURE = 'Local intake failed.'
+const DELIVERY_FAILURE = 'Check the agents, their project and the source result.'
 export const OUTPUT_READY = 'agent.output.ready'
+
+/** A failed delivery whose message is the reason to record: already masked, on one line and bounded. */
+export class DeliveryFailure extends Error {}
 
 /** One deadline for the earliest pending handoff. No work while empty or before providers are ready. */
 export class EventDelivery {
@@ -125,10 +129,10 @@ export class EventDelivery {
           }
           if (consumer === 'notification.create') this.notify(delivery)
           else if (await this.deliver(delivery)) continue
-        } catch {
+        } catch (error) {
           // Once claimed, the managed attempt owns even an uncertain send. fail() only touches pending rows.
           if (!this.active) return
-          this.bus.fail(delivery, 'Check the agents, their project and the source result.')
+          this.bus.fail(delivery, error instanceof DeliveryFailure ? error.message : DELIVERY_FAILURE)
         }
         if (this.active && this.reheld !== delivery) this.changed(owner(delivery.target))
       }

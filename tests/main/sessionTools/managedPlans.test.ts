@@ -262,6 +262,69 @@ it('shows what revision removes and requires an independent approval with the ne
   expect(await entries()).toEqual([{ ...original, subscriptionId: expect.not.stringMatching(original.subscriptionId) }])
 })
 
+function saveWorkflow(name: string, members: Revision[]) {
+  managed.workflows.save({ name, agents: members.map(member => ({
+    id: member.id, revision: member.revision, token: managed.state(member).binding!.token,
+  })) })
+  return managed.workflows.list().workflows.find(item => item.name === name)!
+}
+
+it('keeps workflow connections through a requested revision, names the workflows and lists only what it removes', async () => {
+  const source = configured('Research')
+  const target = configured('Briefing')
+  const listener = configured('Digest')
+  const { id } = saveWorkflow('Morning review', [source, target])
+  const entries = async (): Promise<{ id: string; subscriptionId: string }[]> => JSON.parse(await call('list_event_subscriptions', {})).entries
+  const [owned] = await entries()
+  const follows = 'The workflow Morning review keeps its connections and will use the new revision.'
+  const revise = async (output: string) => {
+    const current = agents.get(target.id)
+    changed = deferred()
+    const result = request(current, 'revise', { plan: { output } }, (await read(current)).bindingVersion)
+    await Promise.race([changed.promise, result])
+    const proposal = chat.conversation(caller, true).request!
+    await chat.answer(caller, proposal.id, true)
+    return { proposal, result: await result }
+  }
+
+  const first = await revise('A revised summary.')
+  expect(first.proposal.disconnected).toEqual([])
+  expect(first.proposal.workflows).toEqual(['Morning review'])
+  expect(first.result).toContain(follows)
+  expect(first.result).toContain('Saved revision 2')
+  expect(first.result).not.toContain('request_event_subscription')
+  expect(await entries()).toEqual([owned])
+
+  const loose = await connect(agents.get(target.id), listener)
+  await chat.answer(caller, loose.review.id, true)
+  await loose.result
+  const added = (await entries()).find(entry => entry.id === listener.id)!
+  const second = await revise('A second revised summary.')
+  expect(second.proposal.disconnected).toEqual([{ ...added, sourceName: 'Briefing', targetName: 'Digest' }])
+  expect(second.proposal.workflows).toEqual(['Morning review'])
+  expect(second.result).toContain(follows)
+  expect(second.result).toContain('request_event_subscription')
+  expect(second.result).toContain(added.subscriptionId)
+  expect(second.result).not.toContain(owned!.subscriptionId)
+  expect(await entries()).toEqual([owned])
+  expect(managed.workflows.list().workflows).toMatchObject([{ id, ready: true, agents: [{ id: source.id }, { id: target.id, revision: 3 }] }])
+})
+
+it('refuses a session request to revoke one connection of a workflow', async () => {
+  const source = configured('Research')
+  const target = configured('Briefing')
+  saveWorkflow('Morning review', [source, target])
+  const entries = async () => JSON.parse(await call('list_event_subscriptions', {})).entries
+  const owned = await entries()
+  expect(owned).toHaveLength(1)
+
+  const refusal = await connect(source, target, { enabled: false }).then(() => 'nothing refused', error => (error as Error).message)
+
+  expect(refusal).toBe('This connection belongs to the workflow Morning review. Change the workflow instead.')
+  expect(chat.conversation(caller, true).request).toBeNull()
+  expect(await entries()).toEqual(owned)
+})
+
 it('rejects stale source grants, cancellation, private topics and cycles without pausing a schedule', async () => {
   const source = configured('Research')
   const target = configured('Briefing', true)

@@ -286,9 +286,7 @@ function WorkflowDetails({ id, workflow, runs, spent, api, onSession, refresh, o
         <RemoveWorkflow workflow={workflow} api={api} onRemoved={onRemoved} restoreFocus={restoreFocus} disabled={action.busy} />
       </div>
     </div>
-    {!workflow.ready && <Text variant="body-sm" tone="system-warning">
-      Check the participating agents’ approvals and run settings.
-    </Text>}
+    {workflow.reason && <Text variant="body-sm" tone="system-warning">{workflow.reason}</Text>}
     {scheduledOnly && <Text variant="body-sm" tone="secondary">
       Run now is unavailable for scheduled-only workflows.
     </Text>}
@@ -427,7 +425,7 @@ function RemoveConfirmation({ workflow, api, onRemoved, restoreFocus }: {
       }}>
       <Dialog.Title asChild><Text as="h2" variant="heading-h3">Remove {workflow.name}?</Text></Dialog.Title>
       <Dialog.Description asChild><Text variant="body-sm" tone="secondary">
-        This deletes the workflow’s decision history and removes its connections. Agents and their schedules stay in place.
+        This removes the workflow and its connections. Its decisions are kept. Agents and their schedules stay in place.
       </Text></Dialog.Description>
       {action.error && <Text role="alert" variant="body-sm" tone="system-destructive">{action.error}</Text>}
       <div className={styles.footer}>

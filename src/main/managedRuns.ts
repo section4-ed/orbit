@@ -10,7 +10,7 @@ import { approveReports, claimReports, deferReports, prepareReports, RECEIVER_BU
 import { consume } from './automation/dispatch'
 import { keepNotice } from './store/sessionNotices'
 import type { Delivery, Subscription } from '../../packages/events'
-import { EventDelivery, OUTPUT_READY } from './agents/eventDelivery'
+import { DeliveryFailure, EventDelivery, OUTPUT_READY } from './agents/eventDelivery'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -40,13 +40,13 @@ import type { ManagedEditorScope } from './agents/editorUpdates'
 import { HOUSEKEEPING_MODELS } from './housekeeping/types'
 import { SlackReadDenied, type SlackCursor, type SlackScreen } from './managedSlack'
 import { directoryIdentity } from './paths'
-import type { PortableAgents } from './portableAgents'
+import { RevisionChangedError, type PortableAgents } from './portableAgents'
 import { DeliveryCancelledError, type DeliveryGuard } from './providers/types'
 import { sessionRefKey } from './outside/file'
 import { liveUnder } from './sessionTools/tools'
 import { CONNECTOR_USE_GUIDANCE, heldElsewhere, sendInOrbit, startSession, type SessionsDeps } from './sessions'
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
-import { PARTIAL_CALENDAR, attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff, type PortfolioMode, type SettledTurn } from './store/managedAttempts'
+import { PARTIAL_CALENDAR, attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, failureText, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff, type PortfolioMode, type SettledTurn } from './store/managedAttempts'
 import { canAutoDone, finalAnswerSince, hasOpenPendingForRun, getRun, lastMessageSeq, setManagedResult, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
 import { getSetting, setSetting } from './store/settings'
 import { sameCalendarAccount } from '../shared/planDay'
@@ -149,6 +149,13 @@ export function projectFolder(selection: string): ManagedProject {
 
 class ProjectFolderChanged extends Error {}
 
+/** An agent that cannot be a trigger's source or receiver as it stands, with the cause a workflow names. */
+class AgentRefused extends Error {
+  constructor(readonly why: 'not approved' | 'paused' | 'unavailable') {
+    super('Choose an approved agent in the same project.')
+  }
+}
+
 function checkProjectFolder(binding: Pick<LocalRun, 'folder' | 'folderId'>) {
   if (!binding.folderId) throw new ProjectFolderChanged('Approve the project folder again to start a new session.')
   const current = projectFolder(binding.folder)
@@ -238,7 +245,7 @@ export class ManagedRuns {
     private readonly now = Date.now,
     private readonly screen?: SlackScreen,
   ) {
-    this.events = new EventDelivery(sessions.db, now, quitting, delivery => this.deliverEvent(delivery), delivery => this.notifyEvent(delivery),
+    this.events = new EventDelivery(sessions.db, now, quitting, delivery => this.explained(delivery), delivery => this.notifyEvent(delivery),
       agentId => this.changed({ kind: 'managed', agentId, triggers: true }),
       (provider, ref, through) => sessions.supervisor.readHistory(provider, ref, undefined, through), () => this.prepareCalendar?.(),
       sub => this.missedDeadline(sub))
@@ -246,8 +253,14 @@ export class ManagedRuns {
       preparing: this.preparing,
       agent: id => {
         const b = this.read(id)
-        if (!b?.folderId) throw new Error('Approve the agent first.')
-        const { name, templateKey } = this.triggerAgent({ id, revision: b.revision }, b)
+        // Archive moves the draft aside and deletes its run settings.
+        if (!b?.folderId) return { unavailable: this.agents.isArchived(id) ? 'archived' : 'not approved' }
+        let current: ReturnType<ManagedRuns['triggerAgent']>
+        try { current = this.triggerAgent({ id, revision: b.revision }, b) } catch (error) {
+          // A draft saved past the approved revision waits for approval like one never approved.
+          return { unavailable: error instanceof AgentRefused ? error.why : error instanceof RevisionChangedError ? 'not approved' : 'unavailable' }
+        }
+        const { name, templateKey } = current
         return {
           folderId: b.folderId,
           agent: { id, name, templateKey, revision: b.revision, token: b.token, folder: b.folder, provider: b.provider,
@@ -688,7 +701,7 @@ export class ManagedRuns {
   private disconnect(id: string) {
     const { db } = this.sessions
     transaction(db, () => {
-      for (const link of this.links(id)) {
+      for (const link of this.loose(id)) {
         this.unsubscribe(link.id)
         if (owner(link.target) !== id) afterCommit(db, () => this.changed({ kind: 'managed-preference', agentId: owner(link.target) }))
       }
@@ -699,9 +712,9 @@ export class ManagedRuns {
   private triggerAgent(ref: Revision, binding = this.read(ref.id), inspecting = false) {
     const draft = this.agents.current(ref)
     const plan = this.draft(ref, draft)
-    if (!binding?.folderId || !approved(binding, ref, plan) || (!inspecting && binding.pausedByFolder) ||
-        ref.id === getSetting(this.sessions.db, CALENDAR_KEY) || isCalendarFolder(binding.folder))
-      throw new Error('Choose an approved agent in the same project.')
+    if (!binding?.folderId || !approved(binding, ref, plan)) throw new AgentRefused('not approved')
+    if (!inspecting && binding.pausedByFolder) throw new AgentRefused('paused')
+    if (ref.id === getSetting(this.sessions.db, CALENDAR_KEY) || isCalendarFolder(binding.folder)) throw new AgentRefused('unavailable')
     return { binding, name: plan.name, templateKey: draft.templateKey }
   }
 
@@ -710,6 +723,19 @@ export class ManagedRuns {
     return [...bus.subscriptions(id), ...bus.subscriptions('bell:' + id).filter(link => link.source !== id)]
   }
 
+  // The agent's connections that end with a change to it. A workflow owns its connections and follows the agent
+  // through the change, so only changing or removing the workflow ends those. One read says which they are.
+  private loose(id: string) {
+    const owned = this.workflows.owned(id)
+    return this.links(id).filter(link => !owned.has(link.id))
+  }
+
+  /** The names of the workflows that keep their connections to the agent and follow it through a change. */
+  revisionWorkflows(id: string) {
+    return [...new Set(this.workflows.owned(id).values())].sort()
+  }
+
+  /** The connections a change to the agent removes. */
   revisionImpact(id: string) {
     const names = new Map<string, string>()
     const name = (agent: string) => {
@@ -718,7 +744,7 @@ export class ManagedRuns {
         return names.get(agent)!
       } catch { return agent }
     }
-    return this.links(id).map(link => {
+    return this.loose(id).map(link => {
       const intent = intentOf(link)
       const target = owner(link.target)
       const { reports } = this.workflow(link)
@@ -726,6 +752,12 @@ export class ManagedRuns {
         agentSource(intent.topic) ? name(link.source) : link.source
       return { ...intent, id: target, subscriptionId: link.id, sourceName, targetName: name(target) }
     })
+  }
+
+  // One connection of a workflow is never approved or revoked on its own.
+  private checkLoose(agentId: string, sub: string) {
+    const workflow = this.workflows.owned(agentId).get(sub)
+    if (workflow !== undefined) throw new Error(`This connection belongs to the workflow ${workflow}. Change the workflow instead.`)
   }
 
   private validateSource(intent: EventIntent, binding: LocalRun): { sourceLabel: string; sourceVersion?: string } {
@@ -761,6 +793,7 @@ export class ManagedRuns {
         links.some(s => intent.reports!.sources.includes(s.source))))
       throw new Error('Choose distinct sources without existing report connections to this receiver.')
     if (!enabled && existing) {
+      this.checkLoose(ref.id, existing.id)
       // Revoke the complete approved rule even when the request names its second input.
       const group = reportGroup(this.sessions.db, existing.id)
       if (group) {
@@ -938,7 +971,8 @@ export class ManagedRuns {
     const enabled = new Set<string>()
     const additional: NonNullable<AgentTriggers['additional']> = []
     for (const link of links) {
-      if (owner(link.target) !== ref.id) continue
+      // A connection kept by a workflow in the project the agent left is no trigger of it here.
+      if (owner(link.target) !== ref.id || link.scope !== binding.folderId) continue
       const { reports } = this.workflow(link)
       if (reports) {
         grouped.add(link.source)
@@ -981,13 +1015,15 @@ export class ManagedRuns {
     if (!enabled && source.id.startsWith('subscription:')) {
       const link = bus.subscription(binding.folderId!, source.id.slice('subscription:'.length))
       if (!link || owner(link.target) !== ref.id) throw new Error('Subscription changed.')
+      this.checkLoose(ref.id, link.id)
       this.unsubscribe(link.id)
       this.events.deadlinesChanged()
       return
     }
-    const existing = bus.subscriptions(ref.id).find(link => link.topic === OUTPUT_READY && link.target === ref.id && link.source === source.id)
-    if (enabled && existing && routeFor(this.sessions.db, existing.id))
-      throw new Error('This connection is managed by a workflow.')
+    // A workflow keeps its connection in the project the pair left. Only a connection in this project is the pair's trigger here.
+    const existing = bus.subscriptions(ref.id).find(link => link.scope === binding.folderId && link.topic === OUTPUT_READY &&
+      link.target === ref.id && link.source === source.id)
+    if (existing) this.checkLoose(ref.id, existing.id)
     if (existing && reportGroup(this.sessions.db, existing.id))
       throw new Error('Revoke the whole report group before changing an individual source.')
     if (!enabled) {
@@ -1004,6 +1040,16 @@ export class ManagedRuns {
       })
     }
     this.events.deadlinesChanged()
+  }
+
+  // A workflow run stops at a failed handoff, so its history says why. Other connections keep the loop's general line.
+  private async explained(delivery: Delivery) {
+    try {
+      return await this.deliverEvent(delivery)
+    } catch (error) {
+      const reason = routeFor(this.sessions.db, delivery.sub) && failureText(errorMessage(error))
+      throw reason ? new DeliveryFailure(reason) : error
+    }
   }
 
   private async deliverEvent(delivery: Delivery) {
@@ -1381,8 +1427,8 @@ export class ManagedRuns {
       if (!displayed && project === undefined && (isApproved || folderError) && !b.slackCheck) {
         if (ref.id === getSetting(this.sessions.db, CALENDAR_KEY)) binding.triggersUnavailable = true
         else binding.triggerCount = stmt(this.sessions.db, `SELECT count(*) AS n FROM local_event_subscriptions s
-          LEFT JOIN report_group_members m ON m.sub = s.id WHERE s.target IN (?, ?) AND (m.position IS NULL OR m.position = 0)`)
-          .get(ref.id, 'bell:' + ref.id)!.n as number
+          LEFT JOIN report_group_members m ON m.sub = s.id WHERE s.target IN (?, ?) AND s.scope = ? AND (m.position IS NULL OR m.position = 0)`)
+          .get(ref.id, 'bell:' + ref.id, b.folderId ?? '')!.n as number
       }
       const run = b.runId ? getRun(this.sessions.db, b.runId) : null
       const scope: ManagedEditorScope | undefined = observe && b.runId ? {

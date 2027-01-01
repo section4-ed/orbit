@@ -167,10 +167,10 @@ CREATE TABLE IF NOT EXISTS managed_workflows (
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   project_id TEXT,
   reviewer TEXT NOT NULL,
-  definition TEXT NOT NULL
+  definition TEXT NOT NULL,
+  -- Set on removal. The row then holds its own id as its name, so the name it had is free again.
+  archived_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_workflows_reviewer ON managed_workflows(reviewer);
-CREATE INDEX IF NOT EXISTS idx_workflows_project ON managed_workflows(project_id);
 -- A governed connection belongs to one workflow. Steps and delivery claims
 -- are written together, before a provider can see a prompt.
 CREATE TABLE IF NOT EXISTS workflow_edges (

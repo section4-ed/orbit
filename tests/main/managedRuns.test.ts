@@ -4010,10 +4010,13 @@ it('rolls back a workflow cycle, refuses stale approval and an existing connecti
   managed.setEventTrigger(c, token(c), a, true)
   api.save(input)
   const [{ id }] = api.list().workflows
-  expect(() => managed.setEventTrigger(b, token(b), a, true)).toThrow(/managed by a workflow/)
-  managed.setEventTrigger(c, token(c), b, false)
-  expect(api.list().workflows[0].ready).toBe(false)
-  expect(() => api.run(id)).toThrow(/trigger/)
+  expect(() => managed.setEventTrigger(b, token(b), a, true)).toThrow(/belongs to the workflow Review demand/)
+  // A workflow's connection is changed through the workflow. Losing one stops its runs and says which.
+  expect(() => managed.setEventTrigger(c, token(c), b, false)).toThrow(/belongs to the workflow Review demand/)
+  expect(api.list().workflows[0].ready).toBe(true)
+  eventBus(db).unsubscribe(eventBus(db).subscriptions(c.id).find(edge => edge.source === b.id)!.id)
+  expect(api.list().workflows[0]).toMatchObject({ ready: false, reason: expect.stringMatching(/^The connection from .+ to .+ is missing\.$/) })
+  expect(() => api.run(id)).toThrow(/connection from .+ is missing/)
   api.remove(id)
   expect(enabled(b, a)).toBe(false)
   expect(enabled(c, a)).toBe(true)
@@ -4150,7 +4153,7 @@ it('joins verified parallel reports once in reverse completion order and within 
   })
 })
 
-it('withdraws a parallel review when a branch approval is revoked between reports', async () => {
+it('withdraws a parallel review when a branch connection is lost between reports', async () => {
   const roles = ['Source', 'Technical', 'Customer', 'Reviewer'].map(name => approve(false, { ...PLAN, name }))
   const [source, technical, customer, reviewer] = roles
   const api = managed.workflows
@@ -4169,7 +4172,9 @@ it('withdraws a parallel review when a branch approval is revoked between report
   expect(managed.state(reviewer).history).toEqual([])
   const link = eventBus(db).subscriptions(reviewer.id).find(edge =>
     edge.source === technical.id && edge.target === reviewer.id && edge.topic === 'agent.output.ready')!
-  managed.setEventTrigger(reviewer, token(reviewer), { id: 'subscription:' + link.id, revision: 0 }, false)
+  expect(() => managed.setEventTrigger(reviewer, token(reviewer), { id: 'subscription:' + link.id, revision: 0 }, false))
+    .toThrow(/belongs to the workflow Revocable review/)
+  eventBus(db).unsubscribe(link.id)
   expect(api.list().workflows[0].ready).toBe(false)
   const sibling = eventBus(db).subscriptions(reviewer.id).find(edge => edge.source === customer.id)!
   expect(managed.explain(projectFolder(config.folder), sibling.id).subscription).toBe('ineligible')
@@ -5726,7 +5731,7 @@ it('leaves a shared connection with the older of two converted workflows', () =>
   relaunch()
   const api = managed.workflows
   expect(api.list().workflows.map(({ name, ready }) => [name, ready])).toEqual([['Newer chain', false], ['Older chain', true]])
-  expect(() => api.run(newer.id)).toThrow(/trigger/)
+  expect(() => api.run(newer.id)).toThrow(/connection from Evidence to Analysis is missing/)
   api.remove(newer.id)
   expect(api.list().workflows).toMatchObject([{ id: older.id, ready: true }])
   expect(eventBus(db).subscriptions(b.id).map(edge => edge.id)).toEqual(older.subscriptions)

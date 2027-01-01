@@ -30,6 +30,9 @@ export function readAgentJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
+/** The saved draft is at another revision than the one the caller holds. */
+export class RevisionChangedError extends Error {}
+
 /** The current record is the commit point. If an archive write alone succeeded, the next save replaces it. */
 export class PortableAgents {
   constructor(private home: () => string) {}
@@ -178,7 +181,7 @@ export class PortableAgents {
 
   current(previous: Revision) {
     const draft = this.get(previous.id)
-    if (draft.revision !== previous.revision) throw new Error('This agent changed. Reopen it before continuing.')
+    if (draft.revision !== previous.revision) throw new RevisionChangedError('This agent changed. Reopen it before continuing.')
     return draft
   }
 

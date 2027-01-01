@@ -421,18 +421,22 @@ it('preserves team scope while opening and canceling the picker', async () => {
 
 it('reads and refreshes a team scope, then confirms removal', async () => {
   const unrelated = { ...workflow, id: 'other-workflow', name: 'Unrelated workflow', agents: [writer, other] }
-  const { api, setPage } = setup({ workflows: [{ ...workflow, ready: false }, unrelated] })
+  const { api, setPage } = setup({ workflows: [{ ...workflow, ready: false, reason: 'Reviewer is not approved.' }, unrelated] })
   render(<ManagedWorkflows api={api} onSession={vi.fn()} teamIds={[reviewer.id]} />)
   fireEvent.click(await screen.findByRole('button', { name: /Report flow.*Run unavailable/ }))
   expect(screen.queryByRole('button', { name: /Unrelated workflow/ })).toBeNull()
   expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  expect(screen.getByText('Reviewer is not approved.')).toBeVisible()
 
   setPage({ workflows: [workflow, unrelated] })
   click('Refresh')
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled())
+  expect(screen.queryByText('Reviewer is not approved.')).toBeNull()
   click('Remove workflow')
   const dialog = within(screen.getByRole('dialog', { name: 'Remove Report flow?' }))
   expect(dialog.getByText(/Agents and their schedules stay in place/)).toBeVisible()
+  expect(dialog.getByText(/Its decisions are kept/)).toBeVisible()
+  expect(dialog.queryByText(/deletes/)).toBeNull()
   fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
   expect(api.remove).not.toHaveBeenCalled()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Remove workflow' })).toHaveFocus())

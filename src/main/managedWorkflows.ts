@@ -5,9 +5,10 @@ import type { ManagedAttempt } from '../shared/managedRuns'
 import { connections, policyRuns, prepareHandoff, recordStep, routeFor, usedToday, validatePolicy, type Handoff } from './store/workflowPolicy'
 import type { Workflow, WorkflowPolicy, WorkflowAgent, WorkflowDecision, WorkflowDraft, WorkflowRun } from '../shared/managedWorkflows'
 import { maskCredentials } from '../shared/contextualReply'
+import { errorMessage } from '../shared/errors'
 import { eventBus } from './automation/dispatch'
 import { afterCommit, stmt, transaction } from './store/sqlite'
-import { WORKFLOW_HELD } from './store/runs'
+import { WORKFLOW_ASKS, WORKFLOW_HELD } from './store/runs'
 import { confirmedAnswer } from './store/workflowRuns'
 
 type Definition = {
@@ -20,8 +21,10 @@ type Definition = {
 }
 type Saved = { definition: string }
 type Snapshot = { snapshot: string }
+type Member = { agent: WorkflowAgent; folderId: string }
 type Runtime = {
-  agent(id: string): { agent: WorkflowAgent; folderId: string }
+  /** The agent as approved now, or why its approval cannot be used. */
+  agent(id: string): Member | { unavailable: keyof typeof UNAVAILABLE }
   connect(source: WorkflowAgent, receiver: WorkflowAgent): void
   disconnect(id: string): void
   preparing: ReadonlyMap<string, string>
@@ -35,6 +38,13 @@ function required(value: string, max = 128) {
 }
 
 const read = (row: Saved): Definition => JSON.parse(row.definition)
+// What a workflow says about an agent it cannot run, after the agent's name.
+const UNAVAILABLE = {
+  archived: 'is archived.',
+  'not approved': 'is not approved.',
+  paused: 'is paused with its project.',
+  unavailable: 'is unavailable.',
+}
 // A workflow saved without rules runs as a plain chain that any start of its first agent begins.
 const PLAIN: WorkflowPolicy = { parallel: false, start: 'any' }
 const rules = (d: Definition) => d.policy ?? PLAIN
@@ -45,39 +55,71 @@ const snapshot = (row: Snapshot): WorkflowRun => JSON.parse(row.snapshot)
 export class ManagedWorkflows {
   constructor(private db: DatabaseSync, private now: () => number, private runtime: Runtime) {}
 
-  private get(id: string) {
-    const row = stmt(this.db, 'SELECT definition FROM managed_workflows WHERE id=?').get(required(id))
-    if (!row) throw new Error('Workflow no longer available.')
-    return read(row as Saved)
+  // An archived workflow keeps its steps and decisions. Nothing lists it, starts it or asks for its decision,
+  // so every read of a saved workflow comes through here. Only the name check in save() looks at every row.
+  private saved(where: string, ...values: string[]) {
+    return (stmt(this.db, `SELECT definition FROM managed_workflows WHERE archived_at IS NULL ${where}`).all(...values) as Saved[]).map(read)
   }
 
-  private live(d: Definition, resolve = this.runtime.agent) {
-    const agents = d.agents.map(saved => {
-      const { agent, folderId } = resolve(saved.id)
-      if (folderId !== d.folderId || agent.folder !== saved.folder || agent.revision !== saved.revision ||
-          agent.provider !== saved.provider || agent.model !== saved.model) throw new Error('Workflow agent changed.')
+  private get(id: string) {
+    const [d] = this.saved('AND id=?', required(id))
+    if (!d) throw new Error('Workflow no longer available.')
+    return d
+  }
+
+  private member = (id: string): Member | { unavailable: string } => {
+    try {
+      const member = this.runtime.agent(id)
+      return 'agent' in member ? member : { unavailable: UNAVAILABLE[member.unavailable] }
+    } catch (error) {
+      return { unavailable: 'is unavailable: ' + errorMessage(error) }
+    }
+  }
+
+  // A workflow follows the approved revision of each of its agents and keeps its own connections.
+  // The reason names the first agent or connection that stops a run. A view shows every agent as it is now.
+  // A run resolves no agent past that first reason.
+  private current(d: Definition, resolve = this.member, every = true): { agents: WorkflowAgent[]; reason?: string } {
+    let reason: string | undefined
+    const agents = d.agents.map((saved, position) => {
+      if (reason && !every) return saved
+      const member = resolve(saved.id)
+      if ('unavailable' in member) {
+        reason ??= saved.name + ' ' + member.unavailable
+        return saved
+      }
+      const { agent, folderId } = member
+      if (folderId !== d.folderId) reason ??= agent.name + ' moved to another project.'
+      else if (position && agent.screened) reason ??= agent.name + ' has screening on.'
       return agent
     })
+    if (reason) return { agents, reason }
     const bus = eventBus(this.db)
     // The connections a workflow owns are the ones its runs follow. Their index returns them in path order.
     const own = stmt(this.db, 'SELECT sub, source, target FROM workflow_edges WHERE workflow_id=? ORDER BY target, source')
       .all(d.id) as { sub: string; source: number; target: number }[]
     const path = connections(agents.length, rules(d).parallel)
-    const intact = own.length === path.length && own.every(({ sub, source, target }, i) => {
-      const edge = bus.subscription(d.folderId, sub)
-      return source === path[i]!.source && target === path[i]!.target && edge?.source === agents[source]!.id &&
-        edge.target === agents[target]!.id && edge.topic === 'agent.output.ready'
+    const missing = path.find(({ source, target }, i) => {
+      const saved = own[i]
+      const edge = saved?.source === source && saved.target === target ? bus.subscription(d.folderId, saved.sub) : undefined
+      return edge?.source !== agents[source]!.id || edge.target !== agents[target]!.id || edge.topic !== 'agent.output.ready'
     })
-    if (!intact) throw new Error('Workflow trigger changed. Review the agent connections.')
+    if (missing) reason = `The connection from ${agents[missing.source]!.name} to ${agents[missing.target]!.name} is missing.`
+    else if (own.length !== path.length) reason = 'The workflow has a connection outside its path.'
+    return { agents, reason }
+  }
+
+  private live(d: Definition) {
+    const { agents, reason } = this.current(d, this.member, false)
+    if (reason) throw new Error(reason)
     return agents
   }
 
-  private view(d: Definition, pending?: WorkflowRun[], resolve = this.runtime.agent, count = 10): Workflow {
-    let ready = true
-    let agents = d.agents
-    try { agents = this.live(d, resolve) } catch { ready = false }
+  private view(d: Definition, pending?: WorkflowRun[], resolve = this.member, count = 10): Workflow {
+    const { agents, reason } = this.current(d, resolve)
     const history = pending ? { runs: pending } : this.history(d, count)
-    return { id: d.id, projectId: d.projectId, name: d.name, folder: agents[0]!.folder, agents, ready, ...history,
+    return { id: d.id, projectId: d.projectId, name: d.name, folder: agents[0]!.folder, agents, ready: !reason,
+      ...(reason && { reason }), ...history,
       ...(d.policy && { policy: d.policy, usedToday: usedToday(this.db, d.id, this.now()) }) }
   }
 
@@ -116,34 +158,31 @@ export class ManagedWorkflows {
   list(teamIds?: string[], pickerOnly = false) {
     if (teamIds && (!Array.isArray(teamIds) || teamIds.some(id => typeof id !== 'string'))) throw new Error('Invalid team.')
     const team = teamIds && new Set(teamIds)
-    const definitions = pickerOnly ? [] : (stmt(this.db, 'SELECT definition FROM managed_workflows ORDER BY name').all() as Saved[])
-      .map(read).filter(d => !team || d.agents.some(agent => team.has(agent.id)))
-    const approved = new Map<string, ReturnType<Runtime['agent']>>()
+    const definitions = pickerOnly ? [] : this.saved('ORDER BY name').filter(d => !team || d.agents.some(agent => team.has(agent.id)))
+    const members = new Map<string, ReturnType<ManagedWorkflows['member']>>()
     const ids = team ? new Set(definitions.flatMap(d => d.agents.map(a => a.id)))
       : stmt(this.db, 'SELECT agent_id FROM managed_runs').all().map(row => String(row.agent_id))
-    for (const id of ids) {
-      try { approved.set(id, this.runtime.agent(id)) } catch { /* Unapproved or unavailable. */ }
-    }
+    for (const id of ids) members.set(id, this.member(id))
+    const approved = Array.from(members.values()).flatMap(member => 'agent' in member ? [member] : [])
+    // An archived agent has no run settings left to list. Read why it is unavailable once.
     const resolve = (id: string) => {
-      const current = approved.get(id)
-      if (!current) throw new Error('Approval unavailable.')
-      return current
+      if (!members.has(id)) members.set(id, this.member(id))
+      return members.get(id)!
     }
     const workflows = definitions.map(d => this.view(d, undefined, resolve))
     const projects = (team ? stmt(this.db, 'SELECT id, name FROM native_projects WHERE id IN (SELECT value FROM json_each(?))')
       .all(JSON.stringify(definitions.map(d => d.projectId))) : stmt(this.db, 'SELECT id, name FROM native_projects ORDER BY name').all()
     ) as { id: string; name: string }[]
-    return { agents: Array.from(approved.values(), a => a.agent), workflows, projects }
+    return { agents: approved.map(a => a.agent), workflows, projects }
   }
 
   project(id: string) {
-    return (stmt(this.db, 'SELECT definition FROM managed_workflows WHERE project_id=? ORDER BY name')
-      .all(required(id)) as Saved[]).map(row => this.view(read(row), undefined, this.runtime.agent, 1))
+    return this.saved('AND project_id=? ORDER BY name', required(id)).map(d => this.view(d, undefined, this.member, 1))
   }
 
   pending(runId: string) {
     const rows = stmt(this.db, `SELECT workflow_id, snapshot FROM workflow_reviews w
-      WHERE run_id=? AND decision IS NULL AND NOT ${WORKFLOW_HELD} ORDER BY rowid DESC`).all(required(runId)) as (Snapshot & {workflow_id: string})[]
+      WHERE run_id=? AND ${WORKFLOW_ASKS} ORDER BY rowid DESC`).all(required(runId)) as (Snapshot & {workflow_id: string})[]
     const groups = new Map<string, WorkflowRun[]>()
     for (const row of rows) {
       const items = groups.get(row.workflow_id) ?? []
@@ -164,6 +203,7 @@ export class ManagedWorkflows {
       throw new Error('Choose two to eight distinct agents.')
     const chosen = input.agents.map(ref => {
       const current = this.runtime.agent(ref.id)
+      if ('unavailable' in current) throw new Error('Choose an approved agent in the same project.')
       if (ref.token !== current.agent.token || ref.revision !== current.agent.revision)
         throw new Error('Run settings changed. Refresh and review again.')
       return current
@@ -172,6 +212,7 @@ export class ManagedWorkflows {
     const folderId = chosen[0]!.folderId
     if (chosen.some(c => c.folderId !== folderId || c.agent.folder !== agents[0]!.folder))
       throw new Error('Choose agents in the same project folder.')
+    // An archived workflow gave its name up. See remove().
     if (stmt(db, 'SELECT 1 FROM managed_workflows WHERE name=?').get(name)) throw new Error('Choose a unique workflow name.')
     const bus = eventBus(db)
     const policy = validatePolicy(input.policy, agents.length)
@@ -182,12 +223,13 @@ export class ManagedWorkflows {
       for (const link of edges) {
         const receiver = agents[link.target]!
         const source = agents[link.source]!
-        const edge = () => bus.subscriptions(receiver.id).find(s =>
+        // In this project only: an earlier workflow keeps its connection of the same pair in the project they left.
+        const edge = () => bus.subscriptions(receiver.id).find(s => s.scope === folderId &&
           s.topic === 'agent.output.ready' && s.target === receiver.id && s.source === source.id)
         if (edge()) throw new Error('Workflows require dedicated connections. Review existing agent triggers.')
         this.runtime.connect(source, receiver)
         const saved = edge()
-        if (!saved || saved.scope !== folderId) throw new Error('Could not verify the connection.')
+        if (!saved) throw new Error('Could not verify the connection.')
         subs.push(saved.id)
       }
       stmt(db, 'INSERT INTO managed_workflows(id,name,project_id,reviewer,definition) VALUES(?,?,?,?,?)')
@@ -246,20 +288,31 @@ export class ManagedWorkflows {
     this.live(this.get(id))
   }
 
+  /** The connections of an agent that a workflow owns, each with the name its workflow shows. */
+  owned(agentId: string) {
+    const rows = stmt(this.db, `SELECT e.sub, json_extract(m.definition, '$.name') AS name FROM local_event_subscriptions s
+      JOIN workflow_edges e ON e.sub = s.id JOIN managed_workflows m ON m.id = e.workflow_id
+      WHERE s.source = ?1 OR s.target = ?1`).all(agentId) as { sub: string; name: string }[]
+    return new Map(rows.map(row => [row.sub, row.name]))
+  }
+
+  // Removal archives. The steps and decisions stay under the workflow's id and its connections go.
+  // The name column is unique, so the archived row hands its name over for reuse and keeps it in its definition.
   remove(id: string) {
     const db = this.db
     const d = this.get(id)
     transaction(db, () => {
       const affected = stmt(db, 'SELECT DISTINCT run_id FROM workflow_reviews WHERE workflow_id=? AND decision IS NULL').all(id)
       const own = stmt(db, 'SELECT sub FROM workflow_edges WHERE workflow_id=?').all(id)
-      stmt(db, 'DELETE FROM managed_workflows WHERE id=?').run(id)
+      stmt(db, 'UPDATE managed_workflows SET archived_at=?, name=id WHERE id=?').run(this.now(), id)
+      stmt(db, 'DELETE FROM workflow_edges WHERE workflow_id=?').run(id)
       for (const { sub } of own) this.runtime.disconnect(String(sub))
       afterCommit(db, () => this.runtime.changed(d.agents.map(a => a.id), affected.map(r => String(r.run_id))))
     })
   }
 
   reviewers(agentId: string) {
-    return (stmt(this.db, 'SELECT definition FROM managed_workflows WHERE reviewer=?').all(agentId) as Saved[]).map(read)
+    return this.saved('AND reviewer=?', agentId)
   }
 
   private verifiedRun(d: Definition, attempt: string, runId: string, answeredAfter?: number) {
@@ -291,6 +344,7 @@ export class ManagedWorkflows {
   decide(id: string, root: string, decision: WorkflowDecision, note: string, outcome?: string, previous?: WorkflowDecision) {
     if (!['Pursue','Defer','Decline'].includes(decision) || typeof note !== 'string' || note.length > 2000 ||
         (outcome !== undefined && (typeof outcome !== 'string' || outcome.length > 2000))) throw new Error('Invalid decision.')
+    this.get(id)
     const row = stmt(this.db, `SELECT snapshot,run_id FROM workflow_reviews w WHERE workflow_id=? AND root=? AND (decision IS NOT NULL OR NOT ${WORKFLOW_HELD})`)
       .get(required(id), required(root)) as (Snapshot & {run_id: string}) | undefined
     if (!row) throw new Error('This decision is no longer available.')

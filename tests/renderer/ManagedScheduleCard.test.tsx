@@ -631,6 +631,21 @@ it('shows proposed instructions and continued scheduling before accepting a revi
   expect(api.answer).not.toHaveBeenCalled()
 })
 
+it('says which workflows follow a revision and lists only the connections it removes', async () => {
+  const { api, conversation, update } = mount()
+  conversation.request = { id: 'edit', action: 'revise', draft, config, timeZone: 'UTC', workflows: ['Morning review'],
+    disconnected: [{ subscriptionId: 'loose', id: 'digest', topic: 'agent.output.ready', action: 'agent.run',
+      source: draft.id, sourceName: 'Release check', targetName: 'Digest' }],
+    proposed: { ...draft, revision: 4, definition: { ...draft.definition, instructions: 'Compare release dates.' } } }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('The workflow Morning review keeps its connections and will use the new revision.')).toBeVisible()
+  expect(dialog.getByText(/These connections will be removed/)).toBeVisible()
+  expect(dialog.getByText(/Release check → Digest/)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
 it('reviews structured section changes and the compiled prompt before approving', async () => {
   const plan = asStructured({ schemaVersion: 2, name: 'Release check', instructions: '' })
   plan.plan = { ...plan.plan, objective: 'Summarize releases.', sources: ['Release notes'],

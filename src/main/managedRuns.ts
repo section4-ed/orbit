@@ -20,13 +20,13 @@ import { maskCredentials } from '../shared/contextualReply'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { isRecord } from '../shared/guards'
-import { hasManagedSchedule, managedDays, managedEffort, managedModelError, managedSchedule, managedTiming, sameManagedTiming, type AgentTriggers, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
+import { approvalRequired, hasManagedSchedule, managedDays, managedEffort, managedModelError, managedSchedule, managedTiming, sameManagedTiming, type AgentTriggers, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
 import { availableDefault, effectiveModelVisibility, effortsFor, GEMINI_FASTEST, listedModels, MODELS_SHOWN_KEY, parseShown } from '../shared/models'
 import { sessionCardKey } from '../shared/board'
 import { pinnedOnBoard } from './store/board'
 import { hasManagedReview } from './managedRequests'
 import { isObserved } from '../shared/outside'
-import { compilePlan, hasSections, planContent } from '../shared/agentPlan'
+import { compilePlan, hasSections, nameOnlyChange, planContent } from '../shared/agentPlan'
 import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/portableAgents'
 import { MANAGED_TOOLS } from '../shared/sessionToolNames'
 import { orbitUrl } from '../shared/orbitLinks'
@@ -432,6 +432,7 @@ export class ManagedRuns {
       }
       portfolio[draft.id] = {
         folder: b.folder, provider: b.provider, runId: b.runId, needsApproval,
+        ...(needsApproval && hasManagedSchedule(b) && { schedulePaused: true }),
         history: this.history(draft.id, b, metrics ? 'details' : 'status'),
       }
     }
@@ -538,8 +539,18 @@ export class ManagedRuns {
     return { draft: { ...ref, definition: plan }, config: configOf(binding), token: source.token, timeZone: timeZone() }
   }
 
-  draftSaved(id: string) {
+  draftSaved(previous: AgentDraft, saved: AgentDraft, reviewed = false) {
+    const { id, definition } = saved
     this.disconnect(id)
+    if (!previous.imported && !saved.imported && previous.definition.schemaVersion !== 1 && definition.schemaVersion !== 1 &&
+        (reviewed || nameOnlyChange(previous.definition, definition))) {
+      const binding = this.read(id)
+      // Carry forward only a matching approval, preserving both active and paused schedules.
+      if (binding && approved(binding, previous, previous.definition)) {
+        this.write(id, { ...binding, revision: saved.revision, digest: digest(definition), token: randomUUID() })
+        return
+      }
+    }
     stmt(this.sessions.db, `UPDATE managed_runs SET binding = json_set(binding, '$.enabledAt', NULL, '$.token', ?)
       WHERE agent_id = ? AND json_extract(binding, '$.enabledAt') IS NOT NULL`).run(randomUUID(), id)
   }
@@ -1144,20 +1155,13 @@ export class ManagedRuns {
   /** A composer review shows the complete new plan and the existing schedule it will inherit. */
   revise(ref: Revision, plan: AgentPlan) {
     if (this.preparing.has(ref.id)) throw new Error('Wait for the agent to finish starting.')
-    const prior = this.draft(ref)
-    const binding = this.read(ref.id)
-    // Transfer the one existing schedule to the reviewed revision. Rotating
-    // its token invalidates stale requests without resetting the next run.
+    const prior = this.agents.current(ref)
+    this.draft(ref, prior)
     const { db } = this.sessions
     transaction(db, () => {
-      this.disconnect(ref.id)
       const saved = this.agents.save(plan, ref)
       onRollback(db, () => this.agents.rollbackRevision(saved))
-      if (binding && saved.definition.schemaVersion !== 1 && approved(binding, ref, prior)) {
-        this.write(ref.id, { ...binding, revision: saved.revision, digest: digest(saved.definition), token: randomUUID() })
-      } else {
-        this.draftSaved(ref.id)
-      }
+      this.draftSaved(prior, saved, true)
       afterCommit(db, () => this.changed({ kind: 'portable', savedId: ref.id }))
     })
   }
@@ -1234,8 +1238,8 @@ export class ManagedRuns {
 
   /** Reviewing configuration needs the binding but no attempt history or session tree. */
   reviewSettings(draft: ManagedDraft) {
-    const { binding, models, timeZone: zone } = this.readState(draft, null, this.models(), timeZone(), draft.definition, undefined, true)
-    return { binding, models, timeZone: zone }
+    const { binding, models, runId, timeZone: zone } = this.readState(draft, null, this.models(), timeZone(), draft.definition, undefined, true)
+    return { binding, models, runId, timeZone: zone }
   }
 
   private readState(
@@ -1261,7 +1265,7 @@ export class ManagedRuns {
       }
       const enabled = b.enabledAt !== null && isApproved
       const binding: ManagedBinding = { ...configOf(b), autoDone: this.autoDone(ref.id, b), token: b.token, revision: b.revision, approved: isApproved, enabled }
-      if (settingsOnly) return { ...result, binding }
+      if (settingsOnly) return { ...result, binding, runId: b.runId }
       if (!displayed && project === undefined && (isApproved || folderError) && !b.slackCheck) {
         if (ref.id === getSetting(this.sessions.db, CALENDAR_KEY)) binding.triggersUnavailable = true
         else binding.triggerCount = stmt(this.sessions.db, `SELECT count(*) AS n FROM local_event_subscriptions s
@@ -1299,7 +1303,7 @@ export class ManagedRuns {
         lastAttempt: interrupted ? 'interrupted' : last?.state ?? null,
         error: folderError ?? lastError ?? (showLast ? run?.error : null) ?? null,
       })
-      if (!isApproved) return { ...result, error: folderError ?? 'Approve this saved revision to run it. Its schedule is paused.' }
+      if (!isApproved) return { ...result, error: folderError ?? approvalRequired(b) }
       if (enabled && !displayed) result.nextAt = nextSlot(b, now, zone)
       if (!preparing && !folderError) {
         this.checkModel(b, models)
@@ -1490,6 +1494,7 @@ export class ManagedRuns {
           : 'This check starts a new managed session. A first run or a run after a detach or a model or folder change may have no earlier result. Use scoped Orbit tools for attempt status, leave Orbit and provider storage files alone, and report a fresh baseline if no comparable result is available.',
         'Only if you still need history guidance, look up {"id":"managed-history"} if orbit_capabilities is listed.',
         'Follow the saved instructions below. Leave agent settings and schedules alone. Stop and ask here if approval is needed.',
+        'If the user later asks you to correct your plan for future runs, read this agent, revise only the requested sections and verify the saved revision. Keep one-off fixes in the conversation.',
         ...(!run ? [CONNECTOR_USE_GUIDANCE] : []),
         ...(!calendar && (binding.autoDone || reportRequested) ? [
           `Only when the whole check succeeds and nothing needs attention, end your reply with “${SUCCESS_LINE}” on its own line so Orbit can ${reportRequested ? 'confirm success for the approved follow-ups' : 'mark it done'}. Omit that line on errors, partial results, questions, or if the saved output format prevents it.`,

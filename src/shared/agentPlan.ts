@@ -57,6 +57,11 @@ export function planContent(plan: AgentPlan): AgentPlan {
   return hasSections(plan) ? plan : { schemaVersion: 2, name: plan.name, instructions: plan.instructions }
 }
 
+export function nameOnlyChange(before: PortableDefinition, after: PortableDefinition) {
+  return before.schemaVersion !== 1 && after.schemaVersion !== 1 && before.name !== after.name &&
+    JSON.stringify(planContent({ ...before, name: after.name })) === JSON.stringify(planContent(after))
+}
+
 const indent = (text: string) => text.replace(/\r\n?|\n/g, '\n    ')
 const list = (items: string[], ordered = false) =>
   items.map((item, index) => (ordered ? (index + 1) + '. ' : '- ') + indent(item)).join('\n')

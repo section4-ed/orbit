@@ -101,7 +101,7 @@ export function attentionReason({ external, snapshot }: Pick<Summary, 'external'
   if (external) return external.state === 'failed' ? 'Failed' : external.state === 'needs-you' ? 'Review run' : null
   if (!snapshot) return 'Review draft'
   if (waiting) return waiting
-  if (snapshot.needsApproval) return 'Awaiting approval'
+  if (snapshot.needsApproval) return 'Agent needs approval'
   const last = snapshot.history[0]?.outcome
   return last === 'failed' ? 'Failed' : last === 'interrupted' ? 'Interrupted' : null
 }

@@ -1,3 +1,4 @@
+import { revisionApproval } from '../../shared/managedRuns'
 import { planSummary } from '../../shared/agentPlan'
 import { memo } from 'react'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
@@ -59,7 +60,8 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
       : latest.outcome === 'completed' ? 'Completed' : OUTCOME[latest.outcome]
   )
   const age = (at: number) => agoWords(new Date(at).toISOString(), now)
-  const signal = result + (when !== undefined ? ' · ' + age(when) : '')
+  const revision = snapshot.needsApproval && !waiting
+  const signal = revision ? revisionApproval(draft.revision) : result + (when !== undefined ? ' · ' + age(when) : '')
   return <AgentItem row={row} itemRef={ref}>
     <div className={`${styles.card} ${styles.tile}`} data-state={group} data-selected={selected}>
       <div className={boardStyles.band}>
@@ -78,6 +80,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
           {signal} <ArrowRight size={12} />
         </button> : <span className={styles.signal} title={when !== undefined ? result + ' · ' + managedDate(when, timeZone) : undefined}>
           {signal}
+          {revision && snapshot.schedulePaused && <span className={styles.paused}>Schedule paused</span>}
         </span>}
         {snapshot.needsApproval ? <button className={styles.latest} onClick={() => edit(draft)}>
           Review revision <ArrowRight size={13} />

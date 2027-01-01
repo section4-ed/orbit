@@ -21,6 +21,16 @@ describe('userAskedFor', () => {
     for (const [text, action] of cases) expect(userAskedFor([text], ask(action)), text).toBe(true)
   })
 
+  it('accepts direct corrections but leaves discussion and withheld or stale instructions for review', () => {
+    const revise = ask('revise')
+    for (const text of ['Fix this.', 'Please fix your instructions.', 'Can you change your plan to skip duplicates?', 'For future runs, skip duplicates.'])
+      expect(userAskedFor([text], revise), text).toBe(true)
+    for (const text of ['What are your instructions?', 'Do not change your prompt.', 'Fix this test.', 'Fix it but ask first.', 'Fix your rules for this run only.', 'Fix your instructions and show me before applying.',
+      'Fix this agent’s icon.', 'Fix your instructions for this run.', 'Change your plan but let me review it first.',
+      'Update your instructions and ask before saving.', 'Fix your plan, but do not save it.', 'Show me how to fix your plan.', 'No.', 'yes', ''])
+      expect(userAskedFor([text, 'Change your plan.'], revise), text).toBe(false)
+  })
+
   it('never takes words that ask for something else', () => {
     expect(userAskedFor(['Summarize the release notes.'], ask('archive'))).toBe(false)
     expect(userAskedFor(['Rename it to Nightly.'], ask('pause'))).toBe(false)

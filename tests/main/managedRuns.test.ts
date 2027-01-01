@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createManagedRuntime } from '../../src/main/agents/runtime'
 import { managedEditorUpdates, type ManagedEditorScope } from '../../src/main/agents/editorUpdates'
 import { jobsText, setOwnRecord, upsertExternalSession } from '../../src/main/store/external'
 import * as runsStore from '../../src/main/store/runs'
@@ -564,6 +565,30 @@ it('claims before handoff, refuses concurrent manual work, and never retries fai
   expect(provider.calls).toEqual([])
 })
 
+it.each([true, false])('keeps the approval and enabled state (%s) only for an editor rename', enabled => {
+  const runtime = createManagedRuntime(sessions(), {
+    orbitHome: () => root, jobs: { housekeeper: () => null, limited: work => work() },
+    providersDetected: () => true, quitting: () => false, broadcast: vi.fn(), requestsChanged: vi.fn(), onResume: () => vi.fn(),
+  })
+  try {
+    const draft = approve(enabled)
+    const before = managed.state(draft)
+    const renamed = { ...PLAN, name: 'Release summary' }
+    const prior = vi.spyOn(runtime.portable, 'current')
+    const saved = runtime.saveAgent(renamed, draft)
+    expect(prior).toHaveBeenCalledTimes(1)
+    expect(managed.state(saved)).toMatchObject({ nextAt: before.nextAt, binding: { approved: true, enabled, revision: 2 } })
+    expect(token(saved)).not.toBe(before.binding!.token)
+    const edited = runtime.saveAgent({ ...renamed, name: 'Release details', instructions: 'Include all updates.' }, saved)
+    expect(managed.state(edited).binding).toMatchObject({ approved: false, enabled: false })
+    const again = runtime.saveAgent({ ...edited.definition, name: 'Updates' }, edited)
+    expect(managed.state(again).binding).toMatchObject({ approved: false, enabled: false })
+    expect(managed.listDetails([again]).portfolio[again.id]).toMatchObject({ needsApproval: true, schedulePaused: true })
+  } finally {
+    runtime.dispose()
+  }
+})
+
 it('keeps v1 and imported plans inert, including updated imports, and requires reapproval for saved revisions', async () => {
   const imported = agents.save(PLAN, undefined, true)
   const revision = agents.save({ ...PLAN, instructions: 'Inspect the report.' }, imported)
@@ -573,7 +598,7 @@ it('keeps v1 and imported plans inert, including updated imports, and requires r
   const draft = approve(true)
   const oldToken = token(draft)
   const edited = agents.save({ ...PLAN, instructions: 'New criteria.' }, draft)
-  managed.draftSaved(edited.id)
+  managed.draftSaved(draft, edited)
   expect(managed.listDetails([edited]).portfolio[edited.id]?.needsApproval).toBe(true)
   clock = local(18, 11)
   await managed.tick()
@@ -594,7 +619,7 @@ it.each(['pause', 'archive', 'save'] as const)('rechecks the approval immediatel
   vi.spyOn(provider, 'start').mockImplementationOnce((cfg, message, signal) => {
     if (action === 'pause') managed.schedule(draft, oldToken, false)
     if (action === 'archive') managed.archive(draft)
-    if (action === 'save') managed.draftSaved(agents.save({ ...PLAN, instructions: 'Changed.' }, draft).id)
+    if (action === 'save') managed.draftSaved(draft, agents.save({ ...PLAN, instructions: 'Changed.' }, draft))
     return start(cfg, message, signal)
   })
   clock = local(18, 10)
@@ -2039,6 +2064,46 @@ it('compiles a phone plan review once and answers only the live revision without
   } finally {
     compile.mockRestore()
   }
+})
+
+it.each([true, false])('applies an explicit fix in the current managed session and preserves schedule enabled=%s', async enabled => {
+  const draft = approve(enabled)
+  await managed.runNow(draft, token(draft))
+  const { runId, nextAt } = managed.state(draft)
+  const id = runId!
+  provider.emit(id, { type: 'turn.completed' })
+  const text = 'Please fix your instructions to summarize only failing builds.'
+  await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+  provider.emit(id, { type: 'turn.started' })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const bindingVersion = token(draft)
+  const plan = { output: 'Summarize only failing builds.' }
+  const result = chat.call(id, 'request', { id: draft.id, revision: 1, bindingVersion, action: 'revise', plan })
+  expect(chat.conversation(id, true).request).toBeNull()
+  await expect(result).resolves.toContain('without a separate review')
+  const saved = agents.get(draft.id)
+  expect(saved.definition).toMatchObject({ plan, instructions: PLAN.instructions })
+  expect(managed.state(saved)).toMatchObject({ runId, nextAt, binding: { approved: true, enabled, revision: 2 } })
+  expect(token(saved)).not.toBe(bindingVersion)
+  expect(provider.callsOf('start')).toHaveLength(1)
+  expect(provider.callsOf('send')).toHaveLength(1)
+})
+
+it.each(['one-off', 'detached'] as const)('keeps a %s request from authorizing a plan edit', async kind => {
+  const draft = approve(true)
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  provider.emit(id, { type: 'turn.completed' })
+  if (kind === 'detached') managed.resetSession(draft, token(draft))
+  const text = kind === 'detached' ? 'Fix your instructions to skip duplicate releases.' : 'Fix the broken tests.'
+  await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+  provider.emit(id, { type: 'turn.started' })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const pending = chat.call(id, 'request', { id: draft.id, revision: 1, bindingVersion: token(draft),
+    action: 'revise', instructions: 'Use a new test plan.' })
+  expect(agents.get(draft.id)).toEqual(draft)
+  await chat.answer(id, chat.conversation(id).request!.id, false)
+  await expect(pending).resolves.toContain('dismissed')
 })
 
 it('reviews an instructions-only change to a scheduled structured agent even on a direct request', async () => {

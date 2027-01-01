@@ -248,6 +248,7 @@
 .footer:empty { display: none; }
 .summary > span:last-child { white-space: nowrap; }
 .signal { color: var(--fg-secondary); }
+.paused { display: block; color: var(--fg-secondary); margin-top: var(--gap-xs); }
 .tile:is([data-state='running'], [data-state='needs-you']) .signal { color: var(--agent-color); }
 .sessionBar {
   display: flex;

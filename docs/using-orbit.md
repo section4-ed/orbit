@@ -207,7 +207,11 @@ The provider can rewrite and group requirements for clarity. Orbit checks that e
 
 The **Orbit Managed plan upgrade** session records the outcome without including your instructions. If a provider is unavailable or the result fails validation, Orbit leaves that agent unchanged. After a validation failure it requests a compact rewrite on the next launch. Automatic retries stop after two unsuccessful responses. Choose **Retry organization** in **Manage agent** to try that plan again. Previously failed conversions get one new automatic cycle after upgrading. Existing proposals are preserved. An enabled schedule keeps running the original until you accept the replacement. Orbit then switches the same schedule to the new revision, so there is only one scheduled copy. Paused schedules stay paused.
 
-Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
+In the agent’s current session, ask “Update your instructions to include only failed builds” to change future runs without a second approval. The agent must already be approved. One-off fixes stay in the conversation. Changes that remove connections still need review.
+
+Renaming an agent keeps its current approval and schedule. Saving new instructions in the editor pauses scheduled runs. Choose **Review revision** on the card, then **Review changes** in the highlighted panel. Check the schedule before choosing **Approve revision**.
+
+Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 
 For a new draft, choose the workspace and model, then a schedule. Under **Repeat**, pick a time on selected days, a monthly date or a repeating interval. For example, choose **Every hour**, set **Days** to **Weekdays** and check **Limit to certain hours**. From 9 AM until 5 PM, the last hourly run is at 4 PM. Monthly schedules skip months without the selected date. **Advanced** accepts a five-field cron expression.
 

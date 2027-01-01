@@ -305,7 +305,7 @@ export class ManagedAgentConversation {
     const settingsOnly = tool === 'request_event_subscription' ||
       (tool === 'request' && args.action !== 'run_now' && args.destinationFolder === undefined)
     const { models, binding, ...state } = settingsOnly
-      ? { ...this.managed.reviewSettings(draft), busy: false, canRun: false, runId: null }
+      ? { ...this.managed.reviewSettings(draft), busy: false, canRun: false }
       : this.managed.state(draft, caller)
     const bindingVersion = binding?.token ?? null
     if (tool === 'request_event_subscription') {
@@ -404,11 +404,13 @@ export class ManagedAgentConversation {
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
     // A default can select “Approve and enable” in review, but cannot authorize runs by itself.
     const defaultStart = action === 'configure' && !binding && view.enable && args.enable === undefined
-    const planEdit = action === 'revise'
+    // Only the agent's current conversation can take a correction as permission
+    // to revise its own approved plan. A historical link conveys no authority.
+    const needsPlanReview = action === 'revise' && (!binding?.approved || state.runId !== runId)
     return {
       proposal: { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt },
       provider: run.provider,
-      allowIntent: !investigation && !checkChanged && !planEdit && !defaultStart && !view.disconnected?.length,
+      allowIntent: !investigation && !checkChanged && !needsPlanReview && !defaultStart && !view.disconnected?.length,
     }
   }
 

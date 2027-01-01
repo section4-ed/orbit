@@ -71,9 +71,9 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
           const impact = runs.revisionImpact(previous.id)
           if (!isDeepStrictEqual(impact, reviewedImpact))
             throw new Error('Connections changed. Choose Save draft to review them again.')
-          const saved = portable.save(raw, previous, imported, sourceRunId, templateKey)
+          const { prior, saved } = portable.saveWithPrior(raw, previous, imported, sourceRunId, templateKey)
           onRollback(sessions.db, () => portable.rollbackRevision(saved))
-          runs.draftSaved(saved.id)
+          runs.draftSaved(prior!, saved)
           return saved
         })
       broadcast({ kind: 'portable', savedId: draft.id })

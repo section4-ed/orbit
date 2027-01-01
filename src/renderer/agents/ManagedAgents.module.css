@@ -111,6 +111,21 @@
   min-width: 0;
 }
 
+.editor .execution[data-pending] {
+  --agent-color: var(--status-needs-you);
+  border-color: color-mix(in srgb, var(--agent-color) 55%, var(--border-cards));
+  background: color-mix(in srgb, var(--agent-color) 6%, var(--bg-base));
+}
+
+.execution[data-pending] .reviewAction {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg-accent-blue) 25%, transparent);
+  align-self: stretch;
+}
+
+@container (width < 820px) {
+  .editor[data-plan] > .execution[data-pending] { order: -1; }
+}
+
 .executionSettings {
   display: flex;
   flex-wrap: wrap;

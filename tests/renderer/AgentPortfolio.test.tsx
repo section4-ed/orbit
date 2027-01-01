@@ -451,11 +451,13 @@ it('keeps quiet checks out of runs and distinguishes an unapproved revision from
   await emit({ kind: 'portable' })
   expect(screen.getByRole('listitem', { name: 'Reviewer' })).toHaveTextContent('Failed')
   expect(screen.getByRole('listitem', { name: 'Reviewer' })).not.toHaveTextContent('1 run')
-  data.portfolio!.a = { ...snapshot, needsApproval: true }
+  data.portfolio!.a = { ...snapshot, needsApproval: true, schedulePaused: true }
   await emit({ kind: 'portable' })
   expect(section('Needs you')).toHaveTextContent('Reviewer')
   expect(screen.queryByRole('region', { name: 'Idle' })).toBeNull()
   expect(screen.getByText('Latest session')).toBeVisible()
+  expect(section('Needs you')).toHaveTextContent('Revision 1 needs approval')
+  expect(section('Needs you')).toHaveTextContent('Schedule paused')
   fireEvent.click(screen.getByText('Review revision'))
   expect(screen.getByLabelText('Name')).toHaveValue('Reviewer')
 })

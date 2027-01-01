@@ -24,8 +24,10 @@ and action type, without keeping a second copy of their contents.
 - **Event subscriptions.** [Connection proposals](automation.md#example-conversation) and changes that remove connections require the specific review button. A typed yes cannot apply them.
 - **Plan revisions.** Read the saved definition before revising it. Supply only changed fields in
   `plan`. Each supplied list replaces that whole list. Omitted fields survive, including
-  `instructions`, which holds the additional freeform text. Orbit shows all instruction revisions
-  for review, even for a direct request. With [plan reviews enabled](mobile-controls.md), you can
+  `instructions`, which holds the additional freeform text. In an approved agent’s current session,
+  a direct correction such as “Fix your instructions to skip duplicate entries” can apply immediately.
+  Orbit keeps the existing schedule on or off. An old session, a request to review first or an
+  agent’s own suggestion still requires review. With [plan reviews enabled](mobile-controls.md), you can
   also compare and save or dismiss an eligible revision in its iPhone conversation. Interviews and investigations
   also require review. Saving a new draft does not authorize runs.
 - **The user's words are the approval.** When the user's own composer

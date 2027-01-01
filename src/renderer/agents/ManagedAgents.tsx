@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, us
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, HStack, Input, Text, Textarea, useDropdown, VStack } from '@orbit/design-system'
 import { FileText, ArrowUpRight } from 'lucide-react'
-import { asStructured, compilePlan, taskInstructions } from '../../shared/agentPlan'
+import { asStructured, compilePlan, nameOnlyChange, taskInstructions } from '../../shared/agentPlan'
 import { PUBLIC_EVENTS } from '../../shared/automation'
 import type { RevisionConnection } from '../../shared/managedRuns'
 import {
@@ -654,7 +654,7 @@ function DraftEditor({
       {current && managed && (
         <ManagedRunControls api={managed} id={current.id} revision={current.revision} instructions={operational}
           hidden={panel !== 'edit'} snapshot={snapshot} investigation={investigation}
-          changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
+          changed={changed} rename={changed && nameOnlyChange(current.definition, d)} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
       )}
       {!template && feedback}
     </fieldset>

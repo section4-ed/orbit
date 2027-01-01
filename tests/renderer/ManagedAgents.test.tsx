@@ -535,6 +535,26 @@ it('keeps local execution actions and pickers at the schedule field size', async
   for (const button of panel.getAllByRole('button')) expect(button).toHaveAttribute('data-size', size)
 })
 
+it('puts review before settings and highlights both steps without approving on open', async () => {
+  const { state, managed, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, revision: 3, approved: false, enabled: false, token: 'paused' }
+  state.error = 'Approve this saved revision to run it. Its schedule is paused.'
+  await chatDraft(PLAN, undefined, 4)
+  await click(PLAN.name)
+  const region = await screen.findByRole('region', { name: 'Local execution' })
+  const review = await screen.findByRole('button', { name: 'Review changes' })
+  expect(region).toHaveAttribute('data-pending', 'true')
+  expect(region).toHaveTextContent('Revision 4 needs approval')
+  expect(region).toHaveTextContent('Schedule paused')
+  expect(within(region).getAllByRole('button')[0]).toBe(review)
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(review)
+  const approve = await screen.findByRole('button', { name: 'Approve revision 4' })
+  expect(approve).toHaveAttribute('data-hierarchy', 'primary')
+  expect(managed.configure).not.toHaveBeenCalled()
+  expect(managed.state).toHaveBeenCalledTimes(1)
+})
+
 it('approves a saved revision, enables and pauses explicitly, and opens the real session', async () => {
   const { state, managed, chatDraft, refresh, openRun } = localExecution()
   await chatDraft(PLAN)

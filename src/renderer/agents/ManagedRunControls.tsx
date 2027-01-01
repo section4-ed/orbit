@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useImperativeHandle, useMemo, useState, type Re
 import { Button, DropdownSelect, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, ClipboardList, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
 import { capabilityById, findCapabilities, resolveCapability, type CapabilityId } from '../../shared/capabilities'
-import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
+import { approvalRequired, revisionApproval, hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
@@ -21,7 +21,7 @@ import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
 export function ManagedRunControls({
-  api, id, revision, instructions, changed, onChange, openRun, refreshRef, onDirty, hidden, snapshot, investigation,
+  api, id, revision, instructions, changed, rename, onChange, openRun, refreshRef, onDirty, hidden, snapshot, investigation,
 }: Revision & {
   hidden?: boolean
   snapshot?: Summary['snapshot']
@@ -29,6 +29,7 @@ export function ManagedRunControls({
   api: ManagedBridge
   instructions: string
   changed: boolean
+  rename?: boolean
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
   refreshRef?: Ref<() => Promise<void>>
@@ -67,7 +68,9 @@ export function ManagedRunControls({
   const edit = (patch: Partial<Omit<NonNullable<typeof form>, 'token'>>) =>
     setForm({ token: form ? form.token : token, folder, model, effort, ...fields, ...patch })
   const modelError = model ? managedModelError(selected, effort) : null
-  const error = readError ?? settings.error ?? modelError ?? launch.error ?? state?.error
+  const pending = saved && stale && !changed
+  const stateError = saved && stale && state?.error === approvalRequired(saved) ? null : state?.error
+  const error = readError ?? settings.error ?? modelError ?? launch.error ?? stateError
   const canReset = !dirty && !changed && !stale && !formStale && !readError
   const ready = canReset && !modelError
   const scheduleState = schedule.invalid ? 'invalid' : !hasManagedSchedule(schedule.timing) ? 'missing'
@@ -80,6 +83,7 @@ export function ManagedRunControls({
   const blocked = newSession && (state?.busy || launch.busy)
   const status = state?.busy || state?.needsYou ? state.status || 'Working'
     : changed ? 'Unsaved draft'
+    : pending ? revisionApproval(revision)
     : stale ? 'Awaiting approval'
     : dirty ? 'Unsaved settings'
     : 'Approved · Revision ' + revision
@@ -112,7 +116,7 @@ export function ManagedRunControls({
       onClick={() => openRun(state.runId!)}>Open session</Button>
   )
   return (
-    <section aria-label="Local execution" className={styles.execution}>
+    <section aria-label="Local execution" className={styles.execution} data-pending={pending || undefined}>
       {state && <>
         <div className={styles.line}>
           <strong role="status" className={styles.status} data-tone={statusTone}>
@@ -123,7 +127,9 @@ export function ManagedRunControls({
             <Button hierarchy={state.needsYou ? 'secondary' : 'primary'} startIcon={<Play />} disabled={settings.busy || launch.busy}
               onClick={() => void launch.run(() => api.runNow(ref, saved.token))}>{launch.busy ? 'Starting…' : 'Run now'}</Button>}
         </div>
+        {pending && hasManagedSchedule(saved) && <span>Schedule paused</span>}
         {!reviewing && view === 'overview' && saved ? <>
+          {stale && <Button hierarchy="primary" className={styles.reviewAction} disabled={invalid} onClick={beginReview}>Review changes</Button>}
           <div className={styles.schedule}>
             <div className={styles.line}><strong><CalendarDays size={16} />Schedule</strong>{toggle}</div>
             <Button hierarchy="link" aria-label="Edit schedule" className={styles.property} endIcon={<Pencil />} onClick={() => setPage('schedule')}>
@@ -164,7 +170,6 @@ export function ManagedRunControls({
                 Unpinned sessions move to Previous work on Home. You can still open them in Recent runs.
               </Text>
             </>}
-            {stale && <Button hierarchy="primary" disabled={invalid} onClick={beginReview}>Review changes</Button>}
             {state.runId && !state.busy && (canReset || !state.needsYou && openRun) && <details><summary>Session</summary><div className={styles.line}>
               {!state.needsYou && session}
               {canReset && <Button hierarchy="ghost" onClick={() => setPage({ reset: saved.token })}>Use a new session…</Button>}
@@ -240,7 +245,7 @@ export function ManagedRunControls({
           <div className={styles.line}>
             {reviewing ? <>
               <Button hierarchy="ghost" disabled={settings.busy} onClick={() => setReview(undefined)}>Back</Button>
-              {!blocked && <Button hierarchy="primary" disabled={invalid} onClick={() => selected && void settings.run(async () => {
+              {!blocked && <Button hierarchy="primary" className={pending ? styles.reviewAction : undefined} disabled={invalid} onClick={() => selected && void settings.run(async () => {
                 await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing }, review.project, { enable, timeZone: review.timeZone })
                 cancel()
               })}>{stale ? 'Approve revision ' + revision : 'Approve settings'}</Button>}
@@ -254,7 +259,7 @@ export function ManagedRunControls({
             </>}
           </div>
         </div>}
-        {changed && <span>Save the draft before approval. {saved?.enabled && 'Saving pauses the current schedule.'}</span>}
+        {changed && <span>Save the draft before approval. {saved?.enabled && (rename ? 'Renaming keeps the current schedule.' : 'Saving pauses the current schedule.')}</span>}
         {formStale && <div role="alert">The saved settings changed. Reload to discard your edits, or keep them and review all differences.
           <Button hierarchy="ghost" onClick={cancel}>Reload settings</Button>
           <Button hierarchy="secondary" onClick={() => { setForm({ ...form, token }); setReview(undefined) }}>Keep my edits</Button>

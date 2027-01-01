@@ -18,6 +18,10 @@ waiting for a response. **Running** includes active work and background jobs. Pe
 such as the ChatGPT dot stay in **Personal Assistants**. **Ran this week** and **Idle** show recent
 and inactive agents. A paused schedule can still have a result or need attention.
 
+When a card says **Revision needs approval**, choose **Review revision** to open the agent editor.
+The highlighted **Review changes** button leads to approval. **Latest session** opens the conversation
+from the last run, which may already be complete.
+
 The amber count and bell include agents needing attention across all groups and filters. Select
 a bell item to show its card. Use the provider and host filters to narrow the view, or the search
 icon to find an agent. Use a card’s minus button to remove it from a team or the team’s menu to

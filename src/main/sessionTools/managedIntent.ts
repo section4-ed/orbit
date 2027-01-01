@@ -19,7 +19,7 @@ const ASKS: Record<ManagedAction, RegExp> = {
   enable: /\b(?:enable|activate|resume|unpause|re-?start|switch\b[^.!?\n]{0,30}\bon|turn\b[^.!?\n]{0,30}\bon)\b/iu,
   pause: /\b(?:pause|disable|suspend|deactivate|stop|halt|switch\b[^.!?\n]{0,30}\boff|turn\b[^.!?\n]{0,30}\boff)\b/iu,
   run_now: /\b(?:run|rerun|re-run|kick off|trigger|fire off|start)\b[^.!?\n]{0,40}\b(?:now|right away|immediately|again|once)\b|\b(?:run|rerun|re-run)\s+(?:it|this|that|them)\b/iu,
-  revise: /\b(?:instructions?|prompt|revise|rewrite|reword|tell it to|have it|change what|update what|edit)\b/iu,
+  revise: /^(?:fix|correct|change|update|revise|edit|rewrite|adjust|amend|reword) (?:(?:your|its|the|this|this agent['’]s) (?:instructions?|prompt|plan|rules?|steps?|behavior|output format)|this agent(?!['’]s)|yourself)\b/iu,
   rename: /\b(?:rename|re-name|call it|name it|retitle|change (?:its|the) name)\b/iu,
   archive: /\b(?:archive|delete|remove|retire|trash|get rid of)\b/iu,
   detach: /\b(?:detach|reset|start over|fresh (?:session|conversation|start)|new (?:session|conversation))\b/iu,
@@ -53,6 +53,16 @@ function pointedAt(text: string, pattern: RegExp, name: string): boolean {
 export function userAskedFor(
   asking: readonly string[], request: Pick<ManagedRequest, 'action' | 'enable' | 'replace' | 'moveFrom'> & { draft?: ManagedRequest['draft'] },
 ): boolean {
+  if (request.action === 'revise') {
+    // A short follow-up can be a correction or cancellation, not a reaffirmation.
+    const current = (asking[0] ?? '').trim().replace(/^(?:(?:can|could|would) you )?(?:please[ ,]+)?/iu, '')
+    if (/\b(?:just this once|(?:just|only|for) this (?:run|time)|this (?:run|time) only|one[- ]off)\b/iu.test(current)) return false
+    if (/\b(?:before (?:you|applying|saving)|ask (?:me|first|before)|wait for|show me|preview|propose|review first|for (?:my )?review|draft only|let me (?:review|approve)|pending approval)\b/iu.test(current)) return false
+    if (/\b(?:do not|don['’]t|without|never) (?:apply|save|change|edit|update|revise|rewrite|modify|touch)\b/iu.test(current)) return false
+    return ASKS.revise.test(current) ||
+      /^fix (?:it|this|that)(?:[.!?]?| (?:so|by|for future runs)\b.*)$/iu.test(current) ||
+      /^(?:from now on|on future runs|for future runs)[ ,]+(?:always|never|use|include|exclude|skip|stop|only)\b/iu.test(current)
+  }
   const said = (pattern: RegExp) => asking.some((text) => pattern.test(text))
   const name = request.draft?.definition.name.trim().toLowerCase() ?? ''
   const asked = POINTED.has(request.action)

@@ -138,6 +138,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   “defers composer conversation reads under Settings and catches up once”
   (`tests/renderer/ManagedScheduleCard.test.tsx`).
   The one-time managed plan upgrade bounds provider sends, skips completed drafts on retry and reads no agent files after completion (`tests/main/agents/planUpgrade.test.ts`).
+  “Keeps the approval and enabled state” in `tests/main/managedRuns.test.ts` checks one current revision read per editor rename.
+  “Puts review before settings” in `tests/renderer/ManagedAgents.test.tsx` counts one editor state read through review.
+  “Applies an explicit fix” in `tests/main/managedRuns.test.ts` counts provider starts and sends through a correction.
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).

@@ -37,6 +37,11 @@ export function scheduleLabel(config: ManagedTiming, advanced = false) {
   return `${managedDaysLabel(config)} at ${managedClock(time)}`
 }
 
+export const revisionApproval = (revision: number) => `Revision ${revision} needs approval`
+export const approvalRequired = (timing: ManagedTiming) => hasManagedSchedule(timing)
+  ? 'Approve this saved revision to run it. Its schedule is paused.'
+  : 'Approve this saved revision to run it.'
+
 export const hasManagedSchedule = (timing: ManagedTiming) => !!(timing.time || timing.cron)
 
 export function managedCronError(value: string): string | null {

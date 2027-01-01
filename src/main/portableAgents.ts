@@ -183,6 +183,11 @@ export class PortableAgents {
   }
 
   save(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string): AgentDraft {
+    return this.saveWithPrior(raw, previous, imported, sourceRunId, templateKey).saved
+  }
+
+  /** Use the same on-disk revision for the approval comparison and the history entry. */
+  saveWithPrior(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string, templateKey?: string) {
     const parsed = parsePortableDefinition(raw)
     const prior = previous === undefined ? null : this.current(previous)
     // An editor opened before the one-time upgrade can still submit a v2 revision.
@@ -201,7 +206,7 @@ export class PortableAgents {
       ...((prior?.imported || imported) && { imported: true }),
     }
     writePrivateJson(join(dir, 'definition.json'), draft)
-    return draft
+    return { saved: draft, prior }
   }
 
   /** Restore the previous record if committing a revision's run settings failed. */

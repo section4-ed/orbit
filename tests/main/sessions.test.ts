@@ -61,7 +61,7 @@ import {
   FOLDER_CHECK_WAIT_MS,
   sessionFolder,
   sessionSubagentPage,
-  sessionSubagents,
+  sessionProviderActivity,
   sessionThread,
   SessionWatches,
   setSessionExtraFolders,
@@ -3272,10 +3272,29 @@ describe('session subagents', () => {
     const subagentPage = vi.fn(async () => page)
     deps.sources = [fakeSource('claude', { subagents, subagentPage })]
     const ref = { type: 'outside', id: outsideSession('claude', 'claude-ref') } as const
-    expect(await sessionSubagents(deps, ref)).toEqual([agent])
+    expect(await sessionProviderActivity(deps, ref)).toEqual({ agents: [agent], jobs: [] })
     expect(subagents).toHaveBeenCalledWith('claude-ref', NOW)
     expect(await sessionSubagentPage(deps, ref, 'a1', 'cursor')).toBe(page)
     expect(subagentPage).toHaveBeenCalledWith('claude-ref', 'a1', 'cursor')
+  })
+
+  it('reads live jobs only for the resolved run and isolates either provider failure', async () => {
+    const run = createRun(db, { instruction: 'Check', provider: 'codex', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    db.prepare("UPDATE runs SET native_ref = ?, status = 'running' WHERE id = ?").run('thread', run.id)
+    const ref = { type: 'run', id: run.id } as const
+    const job = { id: 'j', kind: 'shell' as const, name: 'watch', activity: null, startedAt: null }
+    const liveJobs = vi.fn(async () => [job])
+    const subagents = vi.fn(async () => [])
+    deps.sources = [fakeSource('codex', { liveJobs, subagents })]
+    deps.log = vi.fn()
+    expect(await sessionProviderActivity(deps, { type: 'outside', id: outsideSession('codex', 'other') })).toEqual({ agents: [], jobs: [] })
+    expect(liveJobs).not.toHaveBeenCalled()
+    subagents.mockRejectedValueOnce(new Error('unavailable'))
+    expect(await sessionProviderActivity(deps, ref)).toEqual({ agents: null, jobs: [job] })
+    expect(liveJobs).toHaveBeenCalledWith('thread', run.id, true, NOW)
+    liveJobs.mockRejectedValueOnce(new Error('unavailable'))
+    expect(await sessionProviderActivity(deps, ref)).toEqual({ agents: [], jobs: null })
+    expect(liveJobs).toHaveBeenCalledTimes(2)
   })
 
   it('distinguishes an unavailable list from an empty one and rejects unknown sessions', async () => {
@@ -3283,10 +3302,10 @@ describe('session subagents', () => {
     deps.sources = [fakeSource('claude', { subagents }), fakeSource('codex')]
     deps.log = vi.fn()
     const ref = { type: 'outside', id: outsideSession('claude', 'claude-ref') } as const
-    expect(await sessionSubagents(deps, ref)).toBeNull()
-    expect(await sessionSubagents(deps, ref)).toBeNull()
+    expect(await sessionProviderActivity(deps, ref)).toEqual({ agents: null, jobs: [] })
+    expect(await sessionProviderActivity(deps, ref)).toEqual({ agents: null, jobs: [] })
     expect(deps.log).toHaveBeenCalledTimes(1)
-    expect(await sessionSubagents(deps, { type: 'outside', id: outsideSession('codex', 'codex-ref') })).toEqual([])
-    await expect(sessionSubagents(deps, { type: 'outside', id: 'unknown' })).rejects.toThrow('Unknown outside session')
+    expect(await sessionProviderActivity(deps, { type: 'outside', id: outsideSession('codex', 'codex-ref') })).toEqual({ agents: [], jobs: [] })
+    await expect(sessionProviderActivity(deps, { type: 'outside', id: 'unknown' })).rejects.toThrow('Unknown outside session')
   })
 })

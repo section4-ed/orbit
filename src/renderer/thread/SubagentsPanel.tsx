@@ -11,7 +11,7 @@ import { Folder, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
-import { SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
+import { SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type ProviderActivity, type Subagent, type SubagentStatus } from '../../shared/subagents'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { BackgroundJob, OrbitBridge, Provider, SessionHit, StatusKind } from '../../shared/types'
@@ -27,7 +27,7 @@ import { ConversationPanel, type ConversationPanelProps, type PanelGroup, type P
 import { ReadOnlyConversationView } from './ConversationView'
 import { LiveStatus } from './LiveStatus'
 import { stepLine } from './toolViews'
-import { BackgroundJobs, useBackgroundJobs } from './BackgroundJobs'
+import { agentTitle, BackgroundJobs, useBackgroundJobs } from './BackgroundJobs'
 import styles from './SubagentsPanel.module.css'
 
 /** How often the rows' "ago" times move on. */
@@ -57,41 +57,35 @@ const sideRow = ({ row, placement }: SessionFamily['children'][number]): PanelRo
 
 const rowOf = (provider: Provider) => (s: Subagent): PanelRow => ({
   id: s.id,
-  title: s.workflowRunId ? `${s.workflowRunId}: ${s.name}` : s.name,
+  title: agentTitle(s),
   look: LOOK[s.status].look,
   lastActivityAt: s.lastActiveAt,
   latestLine: s.status === 'working' ? (stepLine(provider, s.step, true)?.line ?? null) : LOOK[s.status].line,
 })
 
-/**
- * A session's subagents, read again while its view can be seen (quickly while one works); null until first read, and
- * while `reads` is off (nothing is polled then). A new session's are read afresh, never shown with another's.
- */
-function useSubagents(bridge: OrbitBridge, session: SessionRef, reads: boolean): Subagent[] | null {
+/** One poll for the visible session. A failed part keeps only that session's previous result. */
+function useProviderActivity(bridge: OrbitBridge, session: SessionRef, reads: boolean, busy: boolean) {
   const { type, id } = session
   const key = sessionKey(session)
-  // Held with the session they were read for, so another session's never show while its own are read.
   const latest = useRef(0)
-  const [held, setHeld] = useState<{ key: string; agents: Subagent[] } | null>(null)
-  // Leaving clears the snapshot even when the next session's first read never settles.
+  const [held, setHeld] = useState<(ProviderActivity & { key: string }) | null>(null)
   if (held && (held.key !== key || !reads)) setHeld(null)
-  // A new object for the same session is no new read; a read that finds nothing new changes nothing.
   const read = useCallback(async () => {
     const request = ++latest.current
-    const next = await bridge.sessions.subagents({ type, id } as SessionRef)
-    // A read that failed says nothing of them: what was shown stays.
-    if (!next) throw new Error('Subagent list unavailable')
+    const next = await bridge.sessions.providerActivity({ type, id } as SessionRef)
     if (latest.current !== request) return
-    setHeld((last) => {
-      const previous = last?.key === key ? last.agents : undefined
-      const agents = keep(previous, next)
-      return agents === previous ? last : { key, agents }
+    setHeld(last => {
+      const previous = last?.key === key ? last : null
+      const agents = next.agents === null ? previous?.agents ?? null : keep(previous?.agents ?? undefined, next.agents)
+      const jobs = next.jobs === null ? previous?.jobs ?? null : keep(previous?.jobs ?? undefined, next.jobs)
+      return agents === previous?.agents && jobs === previous?.jobs ? last : { key, agents, jobs }
     })
+    if (!next.agents && !next.jobs?.length) throw new Error('Provider activity unavailable')
   }, [bridge, type, id, key])
-  const agents = held?.key === key ? held.agents : null
-  const working = !!agents?.some((s) => s.status === 'working')
+  const current = reads && held?.key === key ? held : null
+  const working = busy || current?.jobs?.length || current?.agents?.some(s => s.status === 'working')
   usePollWhileShown(reads ? read : null, working ? SUBAGENTS_POLL_MS : SUBAGENTS_IDLE_POLL_MS)
-  return reads ? agents : null
+  return current
 }
 
 export interface SessionSubagentsProps {
@@ -163,7 +157,10 @@ export function SessionSubagents({
   onShowSession,
   children,
 }: SessionSubagentsProps) {
-  const agents = useSubagents(bridge, session, provider !== null && PROVIDER_TRAITS[provider].subagents)
+  const side = activeSideId ? sides.find(c => c.row.id === activeSideId) : undefined
+  const placement = activeSideId === null ? topSession?.ownPlacement : side?.placement
+  const activity = useProviderActivity(bridge, session, provider !== null && PROVIDER_TRAITS[provider].providerActivity, placement?.column === 'working')
+  const agents = activity?.agents ?? null
   const covered = useCovered()
   // The subagent open, with the session it opened over: it closes when another of the family shows.
   const sessionId = sessionKey(session)
@@ -175,7 +172,7 @@ export function SessionSubagents({
   // Once opened automatically for work or a job, keep showing the list as its subagents finish.
   const [autoOpen, setAutoOpen] = useState(false)
   if (!autoOpen && agents?.some((s) => s.status === 'working')) setAutoOpen(true)
-  const { rows: background, publish: onJobs } = useBackgroundJobs(sessionId, agents)
+  const { rows: background, publish: onJobs } = useBackgroundJobs(sessionId, agents, activity?.jobs ?? null)
   const hasJobs = background.length > 0
   const hasSides = sides.length > 0 || pending !== null
   const hasAgents = !!agents && agents.length > 0
@@ -197,19 +194,18 @@ export function SessionSubagents({
     }
     const subs = agents && provider ? agents.map(rowOf(provider)) : []
     // In the closed rail each agent still needs its own shortcut.
-    const listed = new Set(sidebarOpen === false ? [] : background.map(row => row.target))
     const working = (r: PanelRow) => r.look === 'working'
     const groups: PanelGroup[] = [
       { label: 'Needs you', folded: false, rows: side.filter((r) => r.look === 'needs_you') },
-      { label: 'Working', folded: false, rows: [...side.filter(working), ...subs.filter(r => working(r) && !listed.has(r.id))] },
+      { label: 'Working', folded: false, rows: [...side.filter(working), ...(sidebarOpen === false ? subs.filter(working) : [])] },
       // A side session at rest can still be answered, so it stays in view; one marked done folds away with finished subagents.
       { label: 'Idle', folded: false, rows: side.filter((r) => r.look === 'ready' || r.look === 'ready_to_review') },
       { label: 'Finished', folded: true, rows: [...side.filter((r) => r.look === 'done'), ...subs.filter((r) => !working(r))] },
     ]
     return { groups, sessionRows: [...side, ...subs] }
-  }, [agents, provider, sides, pending, familyKey, background, sidebarOpen])
+  }, [agents, provider, sides, pending, familyKey, sidebarOpen])
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
-  const sideSession = activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined
+  const sideSession = side?.row
   const current = activeSideId === null ? topSession?.row : sideSession
   const ticketStart = useRef<import('./ProjectTickets').TicketStartRef['current']>(null)
   const thread = useMemo(() => children(onJobs, ticketStart), [children, onJobs])

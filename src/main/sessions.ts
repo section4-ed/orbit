@@ -10,7 +10,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
-import type { Subagent, SubagentPage } from '../shared/subagents'
+import type { ProviderActivity, SubagentPage } from '../shared/subagents'
 import { warnOnce } from './skills/common'
 import { folderList, FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { TERMINAL_HOLDS } from '../shared/terminal'
@@ -738,29 +738,36 @@ export function resolveSession(db: DatabaseSync, ref: SessionRef, expectedNative
   return filed ? { run: filed } : { outside }
 }
 
-/** Reads the subagents for a known session, or null if the provider read failed. */
-export const sessionSubagents = (deps: SessionsDeps, ref: SessionRef): Promise<Subagent[] | null> =>
-  readSubagents<Subagent[]>(deps, ref, [], 'subagents', (source, nativeRef) => source.subagents?.(nativeRef, (deps.now ?? Date.now)()))
+/** Resolve once. A failed terminal read must not hide transcripts, or vice versa. */
+export async function sessionProviderActivity(deps: SessionsDeps, ref: SessionRef): Promise<ProviderActivity> {
+  const resolved = resolveSession(deps.db, ref)
+  const run = 'run' in resolved ? resolved.run : null
+  const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
+  const source = sourceOf(deps.sources, provider)
+  if (!nativeRef || !source) return { agents: [], jobs: [] }
+  const now = (deps.now ?? Date.now)()
+  const [agents, jobs] = await Promise.all([
+    readActivity(deps, source, nativeRef, 'subagents', () => source.subagents?.(nativeRef, now) ?? []),
+    readActivity(deps, source, nativeRef, 'live jobs', () => run && source.liveJobs
+      ? source.liveJobs(nativeRef, run.id, isActive(run.status), now) : []),
+  ])
+  return { agents, jobs }
+}
 
 /** Reads one transcript page through the parent session's provider. */
-export const sessionSubagentPage = (deps: SessionsDeps, ref: SessionRef, id: string, cursor: string | null): Promise<SubagentPage | null> =>
-  readSubagents<SubagentPage>(deps, ref, null, 'subagent page', (source, nativeRef) => source.subagentPage?.(nativeRef, id, cursor))
-
-async function readSubagents<T>(
-  deps: SessionsDeps,
-  ref: SessionRef,
-  empty: T | null,
-  what: string,
-  read: (source: SessionSource, nativeRef: string) => Promise<T | null> | undefined,
-): Promise<T | null> {
+export async function sessionSubagentPage(deps: SessionsDeps, ref: SessionRef, id: string, cursor: string | null): Promise<SubagentPage | null> {
   const resolved = resolveSession(deps.db, ref)
   const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
   const source = sourceOf(deps.sources, provider)
-  if (!nativeRef || !source) return empty
+  if (!nativeRef || !source) return null
+  return readActivity(deps, source, nativeRef, 'subagent page', () => source.subagentPage?.(nativeRef, id, cursor) ?? null)
+}
+
+async function readActivity<T>(deps: SessionsDeps, source: SessionSource, nativeRef: string, what: string, read: () => Promise<T> | T): Promise<T | null> {
   try {
-    return (await read(source, nativeRef)) ?? empty
+    return await read()
   } catch (err) {
-    const message = `${what} read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`
+    const message = `${what} read failed for ${source.provider} session ${nativeRef}: ${errorMessage(err)}`
     warnOnce(message, message, deps.log ?? console.warn)
     return null
   }

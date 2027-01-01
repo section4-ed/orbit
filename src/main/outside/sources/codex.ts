@@ -320,6 +320,7 @@ export async function listArchivedCodexIds(codex: CodexCaller, ids: string[]): P
 export function codexSource(deps: {
   codex: CodexCaller
   readHistory: (nativeRef: string, through?: string | number) => Promise<ProviderHistory | null>
+  liveJobs?: SessionSource['liveJobs']
   readLatestTurn?: SessionSource['readLatestTurn']
   env?: NodeJS.ProcessEnv
   /** The clock a look that found no rollout is timed by (DOT_ROLLOUT_MISS_MS), for tests. */
@@ -370,6 +371,7 @@ export function codexSource(deps: {
     recordPath: (ref) => findRollout(ref, env),
     recordLookup: () => codexRecordLookup(deps.codex, env),
     subRecords: (own, ref) => listCodexSubRecords(deps.codex, own, ref),
+    liveJobs: deps.liveJobs,
     subagents: (ref, now) => readCodexSubagents(deps.codex, ref, async () => {
       const own = await findRollout(ref, env)
       const at = own ? (await recordOnDisk(own)).mtimeMs : null

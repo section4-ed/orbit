@@ -100,7 +100,7 @@ import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { composerFolders } from './recentFolders'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, projectRequests, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionProviderActivity, sessionThread, projectRequests, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { answerTyped } from './typedAnswers'
@@ -1388,7 +1388,7 @@ export function registerIpc(
     }
     return reader.read(ref, typeof base === 'number' ? base : null, load)
   })
-  handle('orbit:sessions:subagents', (_e, ref: unknown) => sessionSubagents(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:providerActivity', (_e, ref: unknown) => sessionProviderActivity(sessions, parseSessionRef(ref)))
   handle('orbit:sessions:subagentPage', (_e, ref: unknown, id: unknown, cursor: unknown) => {
     if (typeof id !== 'string' || (cursor !== null && typeof cursor !== 'string')) throw new Error('Invalid subagent page request')
     return sessionSubagentPage(sessions, parseSessionRef(ref), id, cursor)

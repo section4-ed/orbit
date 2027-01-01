@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LOOP_EXPIRY_MS, OLD_LOOP_EXPIRY_MS, SCAN_CHUNK_BYTES, WAKE_GRACE_MS } from '../../../src/main/providers/claude/background'
 import { CLAUDE_TAIL_BYTES, pendingClaudeJobs, readClaudeHistory } from '../../../src/main/providers/claude/history'
+import { claudeSource } from '../../../src/main/outside/sources/claude'
 import { stopLoopText } from '../../../src/main/providers/claude/stopLoop'
 import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
 
@@ -152,6 +153,19 @@ describe('background jobs in a Claude history read', () => {
     spy.mockRestore()
     return reads
   }
+
+  it('reads live Claude commands incrementally during a turn and leaves idle jobs to the board', async () => {
+    const source = claudeSource({ env: env(), live: async () => null, readHistory: async () => null })
+    writeFileSync(path, prompt + shellStarted('b1'))
+    const jobs = (active: boolean) => source.liveJobs!(session, 'run', active, Date.now())
+    expect(await readsDuring(() => jobs(false))).toEqual([])
+    expect(await jobs(true)).toMatchObject([{ id: 'b1', kind: 'shell' }])
+    const before = statSync(path).size
+    appendFileSync(path, notified('b1'))
+    const reads = await readsDuring(async () => { expect(await jobs(true)).toEqual([]) })
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every(([at]) => at >= before)).toBe(true)
+  })
 
   it('pendingClaudeJobs counts the running jobs from where the last scan stopped, reading only what was written since', async () => {
     writeFileSync(path, prompt + shellStarted('b1') + agentStarted('a1') + ended)

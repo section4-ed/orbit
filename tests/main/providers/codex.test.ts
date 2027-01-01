@@ -97,6 +97,44 @@ function setup(
 }
 
 describe('CodexAdapter', () => {
+  it('lists only attached background terminals without launching a server or polling unsupported methods', async () => {
+    const method = 'thread/backgroundTerminals/list'
+    const threadId = fixtureThreadId('simple')
+    const { adapter, servers, server, waitFor, types } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' })
+    expect(await adapter.backgroundTerminals(threadId, 'run-1')).toEqual([])
+    expect(servers).toHaveLength(0)
+    await adapter.start(cfg(), msg('Check the build'))
+    await waitFor(() => types().includes('turn.started'))
+    const first = { itemId: 'cmd1', processId: '1', command: "/bin/zsh -lc 'run checks'", cwd: '/private', osPid: 12 }
+    const second = { itemId: 'cmd2', processId: '2', command: 'watch' }
+    const list = vi.fn((params: Json) => params['cursor'] ? { data: [first, second], nextCursor: null } : { data: [first], nextCursor: 'more' })
+    server().handlers.set(method, list)
+    expect(await adapter.backgroundTerminals('other', 'run-1')).toEqual([])
+    expect(await adapter.backgroundTerminals(threadId, 'other')).toEqual([])
+    expect(list).not.toHaveBeenCalled()
+    const startedAtMs = Date.now()
+    for (const id of ['cmd1', 'foreground']) {
+      server().emitLine({ method: 'item/started', params: { threadId, turnId: fixtureTurnId('simple'), startedAtMs,
+        item: { id, type: 'commandExecution', command: 'run checks', status: 'inProgress' } } })
+    }
+    expect(await adapter.backgroundTerminals(threadId, 'run-1')).toEqual([
+      { id: 'terminal:1', kind: 'shell', name: 'run checks', startedAt: new Date(startedAtMs).toISOString(), activity: null },
+      { id: 'terminal:2', kind: 'shell', name: 'watch', startedAt: null, activity: null },
+    ])
+    expect(list.mock.calls.map(([params]) => params)).toEqual([{ threadId, limit: 100 }, { threadId, limit: 100, cursor: 'more' }])
+    server().handlers.set(method, () => ({ data: [], nextCursor: 'again' }))
+    await expect(adapter.backgroundTerminals(threadId, 'run-1')).rejects.toThrow('Incomplete terminal list')
+    server().handlers.set(method, () => ({ data: [], nextCursor: null }))
+    expect(await adapter.backgroundTerminals(threadId, 'run-1')).toEqual([])
+    const missing = vi.fn(() => new Reject('Method not found', -32601))
+    server().handlers.set(method, missing)
+    expect(await adapter.backgroundTerminals(threadId, 'run-1')).toEqual([])
+    expect(await adapter.backgroundTerminals(threadId, 'run-1')).toEqual([])
+    expect(missing).toHaveBeenCalledTimes(1)
+    expect(servers).toHaveLength(1)
+    await adapter.dispose()
+  })
+
   it.each([false, true])('reports Codex launch settings before prompt acknowledgment (fork %s)', async fork => {
     const home = realpathSync(process.env['ORBIT_HOME']!)
     const run = cfg({ folder: home, ...(fork && { forkFrom: 'source-thread' }) })

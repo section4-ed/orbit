@@ -11,7 +11,7 @@ import { once } from 'node:events'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
-import type { PermissionProfile } from '../../../shared/types'
+import type { BackgroundJob, PermissionProfile } from '../../../shared/types'
 import { base64Bytes, isFile, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES, textWithoutFileLines, withFileLines, type Attachment, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
 import { discardAttachments, saveAttachments } from '../../attachments'
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
@@ -61,6 +61,8 @@ import { codexConfigPath, codexHome, codexLockdown, configuredMcpServerNames, mc
 import { inlineGeneratedImage, savedGeneratedImage } from './generatedImages'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
+import type { ThreadBackgroundTerminalsListParams } from './protocol/v2/ThreadBackgroundTerminalsListParams'
+import type { ThreadBackgroundTerminalsListResponse } from './protocol/v2/ThreadBackgroundTerminalsListResponse'
 import type { AppsInstalledParams } from './protocol/v2/AppsInstalledParams'
 import type { ConfigReadParams } from './protocol/v2/ConfigReadParams'
 import type { InitializeResponse } from './protocol/InitializeResponse'
@@ -412,6 +414,8 @@ interface PendingStart {
 }
 
 interface Session {
+  /** The terminal list has no timestamps. Keep recent command starts, including commands that yielded. */
+  commandStarts?: Map<string, string>
   /** A resumed turn can complete without repeating the user item from the thread read. */
   resumedPrompt?: { identity: ReturnType<typeof turnIdentity>; hadFinal: boolean }
   /** One private listener for this live thread, created only when the thread view needs a terminal command. */
@@ -590,6 +594,7 @@ interface Link {
 }
 
 interface Connection {
+  noTerminalList?: boolean
   /** Simultaneous warm lookups can share this check until it settles. */
   binaryCheck?: Promise<boolean>
   /** Which connection of this adapter this is, counting from 1. */
@@ -896,6 +901,44 @@ export class CodexAdapter implements ProviderAdapter {
     return withDeadline(rpc.request(method, params, stop), limit, message, () => giveUp.abort(new Error(message))).catch((err: unknown) => {
       throw giveUp.signal.aborted ? new CallTimeoutError(message) : err
     })
+  }
+
+  /** Only this server knows its background processes. Never connect or resume a thread to look for them. */
+  async backgroundTerminals(threadId: string, runId: string): Promise<BackgroundJob[]> {
+    const session = this.sessions.get(runId)
+    const conn = this.conn
+    if (!conn || conn.noTerminalList || session?.threadId !== threadId) return []
+    const current = () => this.conn === conn && conn.up && !conn.gone && !conn.rpc.closed &&
+      this.sessions.get(runId) === session && this.threadToRun.get(threadId) === runId
+    const jobs = new Map<string, BackgroundJob>()
+    const cursors = new Set<string>()
+    const params: ThreadBackgroundTerminalsListParams = { threadId, limit: 100 }
+    while (current()) {
+      let page: ThreadBackgroundTerminalsListResponse
+      try {
+        page = await this.request(conn.rpc, 'thread/backgroundTerminals/list', params, 2_000) as ThreadBackgroundTerminalsListResponse
+      } catch (err) {
+        if (!current()) return []
+        if (!(err instanceof JsonRpcError && isMissingMethod(err))) throw new Error('Terminal list unavailable')
+        conn.noTerminalList = true
+        return []
+      }
+      if (!current()) return []
+      if (!Array.isArray(page?.data)) throw new Error('Invalid terminal list')
+      for (const { itemId, processId, command } of page.data) {
+        if (typeof itemId !== 'string' || typeof processId !== 'string' || typeof command !== 'string') throw new Error('Invalid terminal')
+        const id = `terminal:${processId}`
+        const name = unwrappedScript(command).trim().replace(/\s+/g, ' ').slice(0, 240) || null
+        jobs.set(id, { id, name, kind: 'shell', activity: null, startedAt: session.commandStarts?.get(itemId) ?? null })
+      }
+      if (page.nextCursor === null) return [...jobs.values()]
+      if (!page.nextCursor || typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor) || cursors.size >= 9) {
+        throw new Error('Incomplete terminal list')
+      }
+      cursors.add(page.nextCursor)
+      params.cursor = page.nextCursor
+    }
+    return []
   }
 
   /** Read the committed connector snapshot for the turn asking, over its existing connection. */
@@ -3577,6 +3620,14 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
         const { item } = n.params
+        if (item.type === 'commandExecution' && this.conn === conn) {
+          const at = n.params.startedAtMs ?? item.startedAtMs
+          if (at != null && Number.isFinite(new Date(at).getTime())) {
+            const starts = s.commandStarts ??= new Map()
+            starts.set(item.id, new Date(at).toISOString())
+            if (starts.size > 128) starts.delete(starts.keys().next().value!)
+          }
+        }
         if (item.type === 'imageGeneration' && this.conn === conn && n.params.turnId && s.activeTurnId === n.params.turnId &&
             !s.finishedTurns.has(n.params.turnId) && !s.seen?.has(item.id)) {
           s.imageTurn ??= { turnId: n.params.turnId, files: new Map(), inlineBytes: 0 }

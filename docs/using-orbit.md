@@ -273,7 +273,7 @@ For several independent tasks, ask in one message for separate sessions and name
 
 For a standalone site, document or analysis, the agent can start a **Scratch** side session on any provider. Orbit copies selected files from the starting folder into a fresh workspace and returns a copy of the files in `output/` when the agent collects the reply. Revisions can use the same workspace. Earlier copies stay available. Once a collected session has been marked done and inactive for 90 days, Orbit can remove its working folder. Project work still defaults to the starting folder.
 
-On Mac, **Running in background** in the right panel shows each active job and its elapsed time. Select an agent or workflow to open its transcript when available. Jobs disappear when they finish. You can still find completed subagent conversations under **Finished**. Task steps stay above the reply box.
+On Mac, **Running in background** in the right panel lists the current session’s active jobs, with elapsed time when the start is known. It includes Claude and Codex subagents, Claude background commands, loops and workflows, and background terminals reported by the Codex server connected to Orbit. Interactive side sessions keep their own status groups. Select an agent or workflow to open its transcript when available. Jobs disappear when they finish. You can still find completed subagent conversations under **Finished**. Task steps stay above the reply box.
 
 Home and Plan show one card for a parent and its side sessions. If any of them needs a reply, the card moves to **Needs You**. Otherwise, it stays in **Working** while any of them is running. In Plan, **Pinned** also lets you open a side session you pinned directly.
 

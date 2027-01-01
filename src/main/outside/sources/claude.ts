@@ -7,7 +7,7 @@ import { isRecord } from '../../../shared/guards'
 import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { isMissing, isUnreadable } from '../../fsErrors'
-import { claudeProjectsDir, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
+import { claudeProjectsDir, pendingClaudeJobs, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
 import { describeJobs, subagentRecords } from '../../providers/claude/jobs'
 import { readClaudeSubagentPage, readClaudeSubagents } from '../../providers/claude/subagents'
 import type { ClaudeHead } from '../../providers/claude/history'
@@ -481,6 +481,8 @@ export function claudeSource(deps: {
     },
     recordPath: (ref) => claudeTranscriptPath(ref, env),
     subRecords: subagentRecords,
+    // The board watches jobs between turns. During a turn use the same incremental transcript scan.
+    liveJobs: async (ref, _runId, active, now) => active ? pendingClaudeJobs(ref, env, now) : [],
     subagents: async (ref, now) => {
       const path = await claudeTranscriptPath(ref, env)
       return path ? readClaudeSubagents(path, now) : []

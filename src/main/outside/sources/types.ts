@@ -158,6 +158,8 @@ export interface SessionSource {
    * ticket one creates, and the tokens it uses, are the session's. Optional: a provider without it has none.
    */
   subRecords?(recordPath: string, nativeRef: string): Promise<string[]>
+  /** Extra jobs visible to Orbit's own run, beyond the board's stored snapshot. */
+  liveJobs?(nativeRef: string, runId: string, active: boolean, now: number): Promise<BackgroundJob[]>
   /** Reads subagents for the requested session view. */
   subagents?(nativeRef: string, now: number): Promise<Subagent[]>
   subagentPage?(nativeRef: string, id: string, cursor: string | null): Promise<SubagentPage | null>

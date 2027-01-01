@@ -2127,7 +2127,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     sessions: {
-      subagents: async (ref) => clone(FIXTURE_SUBAGENTS[ref.id] ?? []),
+      providerActivity: async (ref) => ({ agents: clone(FIXTURE_SUBAGENTS[ref.id] ?? []), jobs: [] }),
       subagentPage: async (ref, id) => clone(fixtureSubagentPage(ref.id, id)),
       clearNotices: async (ref) => clearNotices(ref),
       list: async (ids) =>

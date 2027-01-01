@@ -2,7 +2,7 @@ import { Icon, Text, VisuallyHidden } from '@orbit/design-system'
 import { Repeat } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { formatElapsed, jobLabel, writesOwnRecords } from '../../shared/jobs'
-import { subagentsOfJob, type Subagent } from '../../shared/subagents'
+import type { Subagent } from '../../shared/subagents'
 import { plural } from '../../shared/text'
 import type { BackgroundJob } from '../../shared/types'
 import { useDocumentVisible } from '../state/attended'
@@ -15,17 +15,37 @@ import styles from './ConversationPanel.module.css'
 
 const KIND_LABEL: Record<BackgroundJob['kind'], string> = { agent: 'Agent', shell: 'Command', loop: 'Loop', workflow: 'Workflow' }
 
+export const agentTitle = (s: Subagent) => s.workflowRunId ? `${s.workflowRunId}: ${s.name}` : s.name
+
 export function backgroundRows(jobs: BackgroundJob[], agents: Subagent[] | null) {
-  // The transcript can finish before its parent receives the notification. A workflow can outlive any one agent.
-  return jobs.flatMap(job => {
-    const target = agents && subagentsOfJob(agents, job)[0]
-    if (job.kind === 'agent' && target && target.status !== 'working') return []
-    return [{ job, target: target?.id }]
-  })
+  const byId = new Map<string, Subagent>()
+  const workflows = new Map<string, Subagent>()
+  for (const agent of agents ?? []) {
+    byId.set(agent.id, agent)
+    // Newest first. Prefer a running transcript when a workflow has several.
+    const run = agent.workflowRunId
+    if (run && (!workflows.has(run) || (agent.status === 'working' && workflows.get(run)?.status !== 'working'))) workflows.set(run, agent)
+  }
+  const rows = new Map<string, { job: BackgroundJob; target?: string }>()
+  const listed = new Set<string>()
+  for (const job of jobs) {
+    const target = job.kind === 'agent' ? byId.get(job.id) : job.kind === 'workflow' && job.runId ? workflows.get(job.runId) : undefined
+    // The transcript can finish before its parent receives the notification. Workflows can outlive any one agent.
+    if (job.kind === 'agent' && target && target.status !== 'working') continue
+    if (target) listed.add(target.id)
+    rows.set(job.id, { job, target: target?.id })
+  }
+  // An Orbit-driven turn can have live children before there is a parent job snapshot.
+  for (const agent of byId.values()) {
+    if (agent.status !== 'working' || listed.has(agent.id)) continue
+    const { id, startedAt } = agent
+    rows.set(id, { job: { id, kind: 'agent', name: agentTitle(agent), startedAt, activity: null }, target: id })
+  }
+  return [...rows.values()]
 }
 
 /** Track only the displayed session's jobs. Tool activity alone does not change a compact row. */
-export function useBackgroundJobs(sessionId: string, agents: Subagent[] | null) {
+export function useBackgroundJobs(sessionId: string, agents: Subagent[] | null, live: BackgroundJob[] | null) {
   const [snapshot, setSnapshot] = useState<{ source: string; jobs: BackgroundJob[] } | null>(null)
   if (snapshot && snapshot.source !== sessionId) setSnapshot(null)
   const publish = useCallback((jobs: BackgroundJob[]) => {
@@ -49,7 +69,7 @@ export function useBackgroundJobs(sessionId: string, agents: Subagent[] | null) 
     }, Math.min(deadline - Date.now(), 2_147_483_647))
     return () => clearTimeout(timer)
   }, [snapshot, visible, covered])
-  const rows = useMemo(() => backgroundRows(snapshot?.jobs ?? [], agents), [snapshot, agents])
+  const rows = useMemo(() => backgroundRows([...(snapshot?.jobs ?? []), ...(live ?? [])], agents), [snapshot, live, agents])
   return { rows, publish }
 }
 

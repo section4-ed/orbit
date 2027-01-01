@@ -1121,7 +1121,7 @@ describe('registerIpc before the launch check finishes', () => {
   it('validates subagent IPC arguments before reading a session', async () => {
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS })
     const ref = { type: 'outside', id: 'unknown' }
-    await expect(call('orbit:sessions:subagents', { type: 'invalid', id: 'unknown' })).rejects.toThrow('Invalid session')
+    await expect(call('orbit:sessions:providerActivity', { type: 'invalid', id: 'unknown' })).rejects.toThrow('Invalid session')
     await expect(call('orbit:sessions:subagentPage', ref, {}, null)).rejects.toThrow('Invalid subagent page request')
     await expect(call('orbit:sessions:subagentPage', ref, 'a1', 0)).rejects.toThrow('Invalid subagent page request')
     await expect(call('orbit:sessions:subagentPage', ref, 'a1', null)).rejects.toThrow('Unknown outside session')

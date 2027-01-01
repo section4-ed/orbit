@@ -418,10 +418,11 @@ describe('App', () => {
       if (key === 'ui.sessionSidebar') await startup.promise
       return get(key)
     }
-    const subagents = restarted.sessions.subagents
-    restarted.sessions.subagents = async (ref) => {
-      const agents = await subagents(ref)
-      return ref.id === 'o16' && agents ? agents.map((agent) => ({ ...agent, status: 'finished' })) : agents
+    const subagents = restarted.sessions.providerActivity
+    restarted.sessions.providerActivity = async (ref) => {
+      const activity = await subagents(ref)
+      const { agents } = activity
+      return ref.id === 'o16' && agents ? { ...activity, agents: agents.map((agent) => ({ ...agent, status: 'finished' })) } : activity
     }
     await act(async () => { render(<App bridge={restarted} />) })
     expect(panel()).toBeNull()

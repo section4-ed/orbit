@@ -1098,6 +1098,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     codexSource({
       codex,
       readHistory: (nativeRef, through) => supervisor.readHistory('codex', nativeRef, undefined, through),
+      liveJobs: (ref, runId) => codexAdapter.backgroundTerminals(ref, runId),
       readLatestTurn: (nativeRef, turnId, signal) => readHistoryCapped({
         connected: () => codexAdapter.connected(),
         readHistory: (ref, stop) => codexAdapter.readLatestTurn(ref, turnId, stop),

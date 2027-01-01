@@ -1,4 +1,4 @@
-import type { Subagent, SubagentPage } from './subagents'
+import type { ProviderActivity, SubagentPage } from './subagents'
 import type { PluginSurfaceBridge } from './plugins/surface'
 import type { PluginSettingsBridge } from './plugins/install'
 import type { Activities, Preview } from './shell'
@@ -346,8 +346,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
     /** A live view can ask for only the rows changed since its last read. Null starts with a full snapshot. */
     threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean }): Promise<ThreadUpdate>
-    /** Subagents, newest started first. Null on a read failure so the view can keep its last list. */
-    subagents(ref: SessionRef): Promise<Subagent[] | null>
+    /** Subagents and additional live jobs for the displayed session. */
+    providerActivity(ref: SessionRef): Promise<ProviderActivity>
     /** A read-only transcript page, oldest first within the page. Null cursor requests the newest page. */
     subagentPage(ref: SessionRef, id: string, cursor: string | null): Promise<SubagentPage | null>
     /** An explicit visit clears this session's existing bell entries, including ones already marked read. */

@@ -38,7 +38,7 @@ function setup(read: (url: string, id?: string, offset?: number) => Promise<Sess
   const projects = vi.fn(read)
   const bridge = {
     links: { projects },
-    sessions: { subagents: async () => [] },
+    sessions: { providerActivity: async () => ({ agents: [], jobs: [] }) },
     onChange(callback: (event: ChangeEvent) => void) {
       listeners.add(callback)
       return () => listeners.delete(callback)

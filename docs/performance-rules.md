@@ -82,6 +82,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/git/workFolders.test.ts` checks cancellation during a fallback folder lookup.
   “Updates only the live job list” and “Expires a scheduled loop” in `tests/renderer/SubagentsPanel.test.tsx`
   count thread renders and subagent reads during elapsed ticks and expiry.
+  “Shares one visible poll” there counts activity reads while hidden and on return. “Lists only attached background
+  terminals” in `tests/main/providers/codex.test.ts` counts server starts, pages and unsupported requests.
+  “Reads live Claude commands incrementally” in `tests/main/providers/background.test.ts` checks file reads during and between turns.
   “Keeps polling for visible jobs” in `tests/renderer/SubagentsPanel.test.tsx` covers the shared job list.
   “Skips empty ticket pages” and “Does not repeat a declined project read” in
   `tests/main/store/nativeProjects.test.ts` check keyed ticket starts and connector counts.

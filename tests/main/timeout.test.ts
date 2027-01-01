@@ -1,5 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { waitAtMost } from '../../src/main/timeout'
+import { unlessAborted, waitAtMost } from '../../src/main/timeout'
+
+it('handles the failure of a promise whose signal had already aborted', async () => {
+  const unhandled = vi.fn()
+  process.on('unhandledRejection', unhandled)
+  try {
+    const onAbort = vi.fn()
+    const work = Promise.reject(new Error('Too late'))
+    await expect(unlessAborted(work, AbortSignal.abort(new Error('Stopped')), onAbort)).rejects.toThrow('Stopped')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(unhandled).not.toHaveBeenCalled()
+    expect(onAbort).toHaveBeenCalledTimes(1)
+  } finally {
+    process.off('unhandledRejection', unhandled)
+  }
+})
 
 describe('waitAtMost', () => {
   afterEach(() => vi.useRealTimers())

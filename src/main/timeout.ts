@@ -53,9 +53,10 @@ export function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal | unde
       onAbort?.()
       reject(signal.reason)
     }
-    if (signal.aborted) return abort()
-    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
     const settle = () => signal.removeEventListener('abort', abort)
+    // Followed even when already aborted, so its own failure is never left unhandled.
     promise.then(
       (v) => (settle(), resolve(v)),
       (err: unknown) => (settle(), reject(err)),

@@ -362,6 +362,8 @@ async function classifyParentRequest(
     return input
   }
   try {
+    // A launch that is already refused takes no model slot.
+    stop.throwIfAborted()
     const { value } = await unlessAborted(jobs.limited(() =>
       hk.run<{ direct: boolean; project: string | null }>('parent_request', current(), current, stop)), stop)
     current()
@@ -418,6 +420,8 @@ export async function directedStart(
     topLevel: boolean; sameFolder?: boolean; handoffJobs?: SessionsDeps['handoffJobs']; waits?: TurnWaits
     onExpired?: (project: ProjectGrant) => void
     checkAccess?: () => void; itemKey?: string; scopeProject?: string | null
+    /** The launch scope check, still running. Nothing starts or reaches the user until it passes. */
+    verified?: Promise<void>
   },
   signal?: AbortSignal,
 ) {
@@ -477,8 +481,9 @@ export async function directedStart(
       if (!start.handoffJobs || !start.waits || request?.model || request?.effort) return
       const intent = await classifyParentRequest(start.handoffJobs, start.waits.parentCheck(parent.id, words.turnSeq),
         text, checkLive, start.lifetimeMs, signal)
+      await start.verified
       if (!intent) return
-      // A project name may have become ambiguous while the model was running.
+      // A project name may have become ambiguous while either check was running.
       if (intent.project) return matchesRequestedProject(db, intent.project, folder, undefined, home) ? grant : undefined
     }
     if (start.sameFolder) return grant
@@ -497,6 +502,8 @@ export async function directedStart(
   }
   const began = Date.now()
   const approved = await requested()
+  // Most launches need no destination check, so this is where they wait for the scope check.
+  await start.verified
   if (words && approved) return launchGrant(db, parent, approved, words.seq, sameRequest, topLevel, signal, start.itemKey)
   signal?.throwIfAborted()
   if (topLevel) checkLive()

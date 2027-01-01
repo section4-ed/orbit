@@ -2319,6 +2319,160 @@ describe('automatic model delegation', () => {
       expect(newestRun().id).toBe(caller.id)
     })
 
+    describe('a launch that needs both model checks', () => {
+      const message = 'Start a new session to fix the folder picker.'
+      const scopeOf = (over: object = {}, intent = 'parent') =>
+        ({ value: { originalIntent: intent, followUps: [], projects: [{ ...selection('', 'picker'), project: null, ...over }] } })
+      const direct = (project: string | null = null) => ({ value: { direct: true, project } })
+      const settled = () => new Promise(resolve => setTimeout(resolve, 20))
+
+      /** Holds each check until the test answers it. */
+      function heldChecks() {
+        const scope = deferred<object>()
+        const destination = deferred<object>()
+        const run = classifier().mockImplementation((task: string) => task === 'launch_scope' ? scope.promise : destination.promise)
+        // The real limiter is asynchronous.
+        const limited = vi.fn(async (fn: () => Promise<unknown>) => fn())
+        deps.handoffJobs = { ...deps.handoffJobs!, limited: limited as NonNullable<typeof deps.handoffJobs>['limited'] }
+        const tasks = () => run.mock.calls.map(([task]) => task)
+        return { run, limited, scope, destination, tasks, both: () => vi.waitFor(() => expect(tasks()).toEqual(['launch_scope', 'parent_request'])) }
+      }
+
+      it.each(['scope', 'destination'] as const)('runs both at once and waits for both when the %s answers first', async first => {
+        const { run, scope, destination, both } = heldChecks()
+        const caller = await composerSession(message)
+        const before = adapters.claude.sessionsCreated
+        const launch = handoff(caller)
+        await both()
+        const answers = { scope: () => scope.resolve(scopeOf()), destination: () => destination.resolve(direct()) }
+        answers[first]()
+        await settled()
+        expect(adapters.claude.sessionsCreated).toBe(before)
+        expect(startProposals(db, caller.id)).toEqual([])
+        answers[first === 'scope' ? 'destination' : 'scope']()
+        await expect(launch).resolves.toContain('Started parent session')
+        expect(run).toHaveBeenCalledTimes(2)
+        expect(adapters.claude.sessionsCreated - before).toBe(1)
+      })
+
+      it.each([
+        ['a worker', scopeOf({}, 'worker'), 'could not be verified'],
+        ['restricted work', scopeOf({ limit: 'no_tools' }), 'start_parent_session'],
+      ])('stops the destination check when the scope is %s', async (_, answer, error) => {
+        const { run, limited, scope, both } = heldChecks()
+        const caller = await composerSession(message)
+        const before = adapters.claude.sessionsCreated
+        const launch = expect(handoff(caller)).rejects.toThrow(error)
+        await both()
+        scope.resolve(answer)
+        await launch
+        expect(run.mock.calls[1]![3].aborted).toBe(true)
+        // The refused scope still applies in this turn, so a retry asks neither model and takes no slot.
+        await expect(handoff(caller)).rejects.toThrow(error)
+        expect(run).toHaveBeenCalledTimes(2)
+        expect(limited).toHaveBeenCalledTimes(2)
+        expect(startProposals(db, caller.id)).toEqual([])
+        expect(adapters.claude.sessionsCreated).toBe(before)
+      })
+
+      it('refuses on a failed scope check even after the destination passed', async () => {
+        const { scope, destination, both } = heldChecks()
+        const caller = await composerSession(message)
+        const launch = expect(handoff(caller)).rejects.toThrow('Model unavailable')
+        await both()
+        destination.resolve(direct())
+        await settled()
+        scope.reject(new Error('Model unavailable'))
+        await launch
+        expect(newestRun().id).toBe(caller.id)
+        expect(startProposals(db, caller.id)).toEqual([])
+      })
+
+      it('asks first only once the scope is verified', async () => {
+        const { scope, destination, both } = heldChecks()
+        const caller = await composerSession(message)
+        const launch = handoff(caller)
+        await both()
+        destination.resolve({ value: { direct: false, project: null } })
+        await settled()
+        expect(startProposals(db, caller.id)).toEqual([])
+        scope.resolve(scopeOf())
+        await declined(caller.id, launch)
+      })
+
+      it('rechecks a project name that became ambiguous before the scope answered', async () => {
+        const { scope, destination, both } = heldChecks()
+        const target = join(root, 'reports')
+        mkdirSync(target)
+        await session({ folder: target })
+        // Named after the task, the project needs the destination check.
+        const caller = await composerSession('Start a new session to fix the folder picker in "Reports".')
+        const launch = handoff(caller, { folder: target })
+        await both()
+        destination.resolve(direct('Reports'))
+        await settled()
+        const twin = join(root, 'archive', 'reports')
+        mkdirSync(twin, { recursive: true })
+        await session({ folder: twin })
+        scope.resolve(scopeOf())
+        await declined(caller.id, launch)
+      })
+
+      it('stops both checks when the request changes', async () => {
+        const { run, scope, destination, both } = heldChecks()
+        const caller = await composerSession(message)
+        const launch = expect(handoff(caller)).rejects.toThrow()
+        await both()
+        await steer(caller, 'Never mind.')
+        expect(run.mock.calls.map(call => call[3].aborted)).toEqual([true, true])
+        scope.resolve(scopeOf())
+        destination.resolve(direct())
+        await launch
+        expect(startProposals(db, caller.id)).toEqual([])
+        expect(newestRun().id).toBe(caller.id)
+      })
+
+      it('never asks a model when the request changes while the checks wait for a slot', async () => {
+        const slot = deferred()
+        const { run, limited } = heldChecks()
+        limited.mockImplementation(async fn => { await slot.promise; return fn() })
+        const caller = await composerSession(message)
+        const launch = expect(handoff(caller)).rejects.toThrow()
+        await vi.waitFor(() => expect(limited).toHaveBeenCalledTimes(2))
+        await steer(caller, 'Never mind.')
+        await launch
+        slot.resolve()
+        await settled()
+        expect(run).not.toHaveBeenCalled()
+        expect(newestRun().id).toBe(caller.id)
+      })
+
+      it('reports the scope refusal instead of a folder error', async () => {
+        const { scope, tasks } = heldChecks()
+        const caller = await composerSession(message)
+        const launch = expect(handoff(caller, { folder: join(root, 'missing') })).rejects.toThrow('could not be verified')
+        await settled()
+        scope.resolve(scopeOf({}, 'worker'))
+        await launch
+        expect(tasks()).toEqual(['launch_scope'])
+      })
+
+      it.each(['Start a new session to fix the date picker.', 'Start a new session in "Field Notes" to fix the folder picker.'])(
+        'runs only the scope check, and waits for it, for: %s', async text => {
+          await exportProject()
+          const { scope, tasks } = heldChecks()
+          const caller = await composerSession(text)
+          const before = adapters.claude.sessionsCreated
+          const launch = handoff(caller)
+          await settled()
+          expect(adapters.claude.sessionsCreated).toBe(before)
+          expect(startProposals(db, caller.id)).toEqual([])
+          scope.resolve(scopeOf())
+          await expect(launch).resolves.toContain('Started parent session')
+          expect(tasks()).toEqual(['launch_scope'])
+        })
+    })
+
     it.each(['as soon as CI is green', 'as long as CI is green', 'provided CI is green', 'provided the tests pass', 'assuming I sign it first', 'the moment CI is green'])(
       'asks whether to wait when a launch says %s', async condition => {
         const target = join(root, 'field-notes')

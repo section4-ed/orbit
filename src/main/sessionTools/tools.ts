@@ -398,7 +398,8 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
 /** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
 async function startParentSession(
   deps: SessionsDeps, waits: TurnWaits, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>,
-  failed: (project: ProjectGrant) => void, signal?: AbortSignal, item?: LaunchItem, resolved?: Map<string, string>, tools?: 'none',
+  failed: (project: ProjectGrant) => void, signal: AbortSignal | undefined, verified: Promise<void> | undefined,
+  item?: LaunchItem, resolved?: Map<string, string>, tools?: 'none',
 ): Promise<string> {
   const { db } = deps
   if (!item && stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
@@ -425,7 +426,7 @@ async function startParentSession(
   await checkWorktree(folder)
   const directed = await directedStart(db, source, choice, words, {
     folder, given: destination, home: deps.home, itemKey: item?.id, scopeProject: item ? destination ?? null : undefined, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
-    topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits, onExpired: failed,
+    topLevel: true, sameFolder, handoffJobs: deps.handoffJobs, waits, onExpired: failed, verified,
 
     checkAccess: words.fromHome || item ? () => {
       if (deps.providerShown?.(choice.provider) === false ||
@@ -554,7 +555,7 @@ async function launchBatch(deps: SessionsDeps, waits: TurnWaits, caller: Run & {
   await Promise.all(tasks.map(async item => {
     try {
       const { tools, ...payload } = JSON.parse(item.payload!)
-      await startParentSession(deps, waits, caller, words, payload, () => {}, signal, item, resolved, tools)
+      await startParentSession(deps, waits, caller, words, payload, () => {}, signal, undefined, item, resolved, tools)
     } catch {
       const current = currentComposerRequest(db, getRun(db, caller.id) ?? caller, 'batch')
       const cancelled = current?.turnSeq !== words.turnSeq
@@ -1340,21 +1341,36 @@ export function sessionToolHandlers(
           previousParentRequest(deps.db, caller.id, words.seq)
         const checkTask = local && deps.handoffJobs && (local.task ||
           (context && !priorLaunch(deps.db, caller, context.seq, 'parent')))
-        if (checkTask || hasLaunchCheck(waits, caller, words)) {
-          const request = batchWords(deps, caller, words.seq)
-          if (!request) throw new Error('The request changed before launch.')
-          const scope = await interpretScope(deps, waits, caller, request, signal)
-          if (scope.action !== 'parent') throw new Error('The requested session could not be verified.')
-          if (scope.projects.length !== 1 || scope.projects[0]?.limit !== 'standard')
-            throw new Error(parentRoute(scope.projects.length))
+        const verifyScope = async () => {
+          if (checkTask || hasLaunchCheck(waits, caller, words)) {
+            const request = batchWords(deps, caller, words.seq)
+            if (!request) throw new Error('The request changed before launch.')
+            const scope = await interpretScope(deps, waits, caller, request, signal)
+            if (scope.action !== 'parent') throw new Error('The requested session could not be verified.')
+            if (scope.projects.length !== 1 || scope.projects[0]?.limit !== 'standard')
+              throw new Error(parentRoute(scope.projects.length))
+          }
+          if (!words.retryProject) failedParents.delete(runId)
         }
-        if (!words.retryProject) failedParents.delete(runId)
+        // The destination check runs at the same time. A refusal here stops it.
+        const refused = new AbortController()
+        const verified = verifyScope()
+        verified.catch(() => refused.abort())
+        // A project read locally needs no destination check. Look up its folder after the scope is verified.
+        if (local && local.project) await verified
         const failed = (project: ProjectGrant) => {
           if (words.retrySeq) return
           failedParents.set(runId, { ...project, seq: words.seq })
           if (failedParents.size > 128) failedParents.delete(failedParents.keys().next().value!)
         }
-        return await startParentSession(deps, waits, caller, words, args, failed, signal)
+        const stop = signal ? AbortSignal.any([signal, refused.signal]) : refused.signal
+        try {
+          return await startParentSession(deps, waits, caller, words, args, failed, stop, verified)
+        } catch (error) {
+          // A scope refusal tells the agent how to proceed, so it takes priority over a launch error.
+          await verified
+          throw error
+        }
       } finally {
         batches.delete(key)
         startingParents.delete(key)

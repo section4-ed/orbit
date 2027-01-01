@@ -212,6 +212,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   retry checks to 16 composer messages. “Claims two independent launches once” in
   `tests/main/sessionTools/handoffs.test.ts` counts interpretations and provider starts across concurrent calls,
   replay and lookup. “Binds numbered tasks” counts the same check through alternative launch routes.
+  A single launch that also needs its destination checked runs both checks at once. “Runs both at once” counts one
+  of each, and “runs only the scope check” counts launches that need no second check.
   “Wakes the batch” in `tests/main/sessionTools/receipts.test.ts` checks event-driven waits for all siblings.
   “Checks MCP authority” in `tests/main/restrictedSessionExecution.test.ts` counts one indexed read per live caller. Only an unmarked opening message needs
   a phone receipt lookup.

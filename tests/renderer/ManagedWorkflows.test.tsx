@@ -325,6 +325,31 @@ it('attributes a partial parallel run to recorded step positions', async () => {
   expect(onSession.mock.calls).toEqual([['scout-session'], ['analyst-session']])
 })
 
+it('asks for an answer on the step of the agent a run waits on, and only for that run', async () => {
+  const open: WorkflowRun = {
+    id: 'workflow-open', at: 3, state: 'waiting', answerIn: 'reviewer-session-open',
+    steps: [attempt('open-attempt', 'scout-session-open'), attempt('open-review', 'reviewer-session-open')],
+  }
+  const { api } = setup({ workflows: [{ ...workflow, runs: [open, { ...oldRun, state: 'waiting' }] }] })
+  const onSession = vi.fn()
+  render(<ManagedWorkflows api={api} onSession={onSession} />)
+  fireEvent.click(await screen.findByRole('button', { name: /Report flow.*Waiting/ }))
+  const latest = within(screen.getByRole('region', { name: 'Latest run' }))
+  // The step says what to do, in place of its outcome, and opens the session to answer in.
+  const step = latest.getByRole('button', { name: 'Open session for Reviewer' })
+  expect(step).toHaveAccessibleDescription('Answer the agent to continue.')
+  expect(latest.getByRole('button', { name: 'Open session for Scout' })).toHaveAccessibleDescription('Parent turn completed')
+  expect(latest.getAllByText('Answer the agent to continue.')).toHaveLength(1)
+  expect(latest.getAllByRole('button')).toHaveLength(2)
+  fireEvent.click(step)
+  expect(onSession.mock.calls).toEqual([['reviewer-session-open']])
+  // A run waiting on a report names no session to answer in.
+  const earlier = within(screen.getByRole('region', { name: 'Earlier runs' }))
+  fireEvent.click(earlier.getByRole('button', { name: /Waiting/ }))
+  expect(earlier.getByRole('button', { name: 'Open session for Scout' })).toHaveAccessibleDescription('Parent turn completed')
+  expect(earlier.queryByText('Answer the agent to continue.')).toBeNull()
+})
+
 it('shows the UTC budget and keeps Run now disabled when spent or scheduled-only', async () => {
   const limited: Workflow = { ...workflow, policy: { parallel: false, start: 'any', dailyLimit: 1 }, usedToday: 1 }
   const { api, setPage } = setup({ workflows: [limited] })

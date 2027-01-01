@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { StatementSync, type DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_RETENTION } from '../../../packages/events'
 import { eventBus } from '../../../src/main/automation/dispatch'
 import { ManagedWorkflows } from '../../../src/main/managedWorkflows'
 import { migrate, openDb } from '../../../src/main/store/db'
@@ -367,6 +368,174 @@ it('keeps a step’s last result after newer attempts evict it', () => {
   expect(runs()).toMatchObject([{ id: 'root', state: 'incomplete', steps: [
     { id: 'root', outcome: 'completed', runId: 'run-root' }, { id: 'last', outcome: 'completed', runId: null },
   ] }])
+})
+
+// An agent's own session and, for a step that reports onward, the connection its attempt may report to.
+function bind(agentId: string, runId: string, reporting?: string) {
+  db.prepare("UPDATE managed_runs SET binding = json_object('runId', ?) WHERE agent_id = ?").run(runId, agentId)
+  if (reporting) db.prepare("UPDATE managed_attempts SET audience = '[]' WHERE id = ?").run(reporting)
+}
+const shown = () => runs().map(({ id, state, answerIn }) => ({ id, state, answerIn }))
+
+it('waits on a first step that finished without a report, in the agent’s own session and until its agent runs again', () => {
+  save(['source', 'final'])
+  start('root')
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+  bind('source', 'run-root', 'root')
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+
+  // The agent works on the answer.
+  db.prepare("UPDATE runs SET status = 'running' WHERE id = 'run-root'").run()
+  expect(shown()).toEqual([{ id: 'root', state: 'running', answerIn: undefined }])
+  db.prepare("UPDATE runs SET status = 'idle' WHERE id = 'run-root'").run()
+  // A step that could never report has nothing to answer.
+  db.prepare("UPDATE managed_attempts SET audience = NULL WHERE id = 'root'").run()
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+  bind('source', 'another-session', 'root')
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+  bind('source', 'run-root')
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+
+  attempt('newer', 'source')
+  startTurn('newer', 'run-root')
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+})
+
+it('waits on an open step only while a report’s receipts would still be kept', () => {
+  save(['source', 'final'])
+  start('root')
+  bind('source', 'run-root', 'root')
+  const startedAt = db.prepare("UPDATE managed_attempts SET at = ? WHERE id = 'root'")
+  startedAt.run(createdAt - DEFAULT_RETENTION + 1)
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+  startedAt.run(createdAt - DEFAULT_RETENTION)
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+
+  // The last step stops waiting for its review at the same age.
+  step('root', 1, 'last')
+  const run = startTurn('last')
+  bind('final', run)
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: run }])
+  db.prepare("UPDATE managed_attempts SET at = ? WHERE id = 'last'").run(createdAt - DEFAULT_RETENTION)
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+})
+
+it.each(['report', 'next step'] as const)('no longer waits on a first step once its %s is recorded', kind => {
+  save(['source', 'final'])
+  start('root')
+  bind('source', 'run-root', 'root')
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+  // The next step outlives the report's receipts.
+  if (kind === 'report') receipt('root', 'source-final', 'final', 'claimed')
+  else step('root', 1, 'last')
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+})
+
+it('waits on a last step that finished without a review, until the review is written', () => {
+  save(['source', 'final'])
+  start('root')
+  step('root', 1, 'last')
+  const run = startTurn('last')
+  bind('final', run)
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: run }])
+
+  answer(run)
+  end(run)
+  expect(settle('last', run)).toMatchObject([{ runs: [{ id: 'root', state: 'review' }] }])
+  expect(api.pending(run)[0]!.runs[0]).not.toHaveProperty('answerIn')
+  expect(shown()).toEqual([{ id: 'root', state: 'review', answerIn: undefined }])
+})
+
+it('waits on an open branch beside its finished sibling, and never in place of a failure', () => {
+  save(['source', 'middle', 'other', 'final'], 'Synthetic branches', { parallel: true, start: 'any' })
+  start('root')
+  step('root', 1, 'first-branch')
+  const run = startTurn('first-branch')
+  answer(run)
+  end(run)
+  bind('middle', run, 'first-branch')
+  step('root', 2, 'second-branch')
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: run }])
+  db.prepare("UPDATE managed_attempts SET outcome = 'failed' WHERE id = 'second-branch'").run()
+  expect(shown()).toEqual([{ id: 'root', state: 'failed', answerIn: undefined }])
+})
+
+it('reads an open step as running while its session still has background work', () => {
+  save(['source', 'final'])
+  start('root')
+  bind('source', 'run-root', 'root')
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+  db.prepare(`INSERT INTO external_sessions (id, provider, native_ref, first_message, last_activity_at, created_at, run_id,
+    background_job_list, record_activity_at) VALUES ('session', 'claude', 'run-root', 'Test', ?1, ?1, 'run-root', ?2, ?1)`)
+    .run(Date.now(), JSON.stringify([{ id: 'job', kind: 'shell', name: 'Synthetic build', startedAt: null, activity: null }]))
+  expect(shown()).toEqual([{ id: 'root', state: 'running', answerIn: undefined }])
+  // Work last seen long ago no longer counts, and the step asks for its answer again.
+  db.prepare("UPDATE external_sessions SET record_activity_at = ? WHERE run_id = 'run-root'").run(Date.now() - 7 * 3_600_000)
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+})
+
+it('keeps a step open through later checks that never reached its session, however many', () => {
+  save(['source', 'final'])
+  start('root')
+  bind('source', 'run-root', 'root')
+  attempt('quiet', 'source', { outcome: 'quiet' })
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+  attempt('refused', 'source', { outcome: 'failed' })
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+  // More of them than an agent's attempt list holds.
+  for (let i = 0; i < 12; i++) attempt('quiet-' + i, 'source', { outcome: 'quiet' })
+  expect(shown()).toEqual([{ id: 'root', state: 'waiting', answerIn: 'run-root' }])
+
+  // The next check sent to the session closes the step, and the list is bounded again.
+  attempt('newer', 'source')
+  startTurn('newer', 'run-root')
+  expect(shown()).toEqual([{ id: 'root', state: 'incomplete', answerIn: undefined }])
+  attempt('latest', 'source', { outcome: 'quiet' })
+  expect(db.prepare("SELECT 1 FROM managed_attempts WHERE id = 'root'").get()).toBeUndefined()
+  expect(db.prepare("SELECT count(*) AS n FROM managed_attempts WHERE agent_id = 'source'").get()!.n).toBe(10)
+})
+
+it.each(['its review is written', 'a week has passed'] as const)('keeps a start beyond the recent ten while a step of it is open, until %s, in a bounded batch per start', release => {
+  save(['source', 'final'])
+  start('old')
+  step('old', 1, 'old-last')
+  const run = startTurn('old-last')
+  bind('final', run)
+  const DAY = 86_400_000
+  const kept = (root: string) => db.prepare('SELECT count(*) AS n FROM workflow_steps WHERE root = ?').get(root)!.n
+  const starts = () => db.prepare('SELECT count(*) AS n FROM workflow_steps WHERE position = 0').get()!.n
+  // An hourly check that stays quiet records a start each time.
+  for (let i = 1; i <= 40; i++) step('quiet-' + i, 0, 'quiet-' + i, { at: createdAt + 1 + i, outcome: 'quiet' })
+  expect(starts()).toBe(41)
+
+  // The next day's first start considers sixteen of the starts beyond the recent ten, the oldest first.
+  attempt('next-day', 'source', { at: DAY + 1, outcome: 'quiet' })
+  const spies = (['run', 'all', 'get'] as const).map(method => vi.spyOn(StatementSync.prototype, method))
+  recordStep(db, { id: workflow, root: 'next-day', position: 0 }, 'next-day', DAY + 1, 'scheduled')
+  const statements = spies.reduce((n, spy) => n + spy.mock.calls.length, 0)
+  const sweep = spies[0]!.mock.contexts.map(context => (context as StatementSync).sourceSQL).find(sql => sql.startsWith('DELETE'))!
+  for (const spy of spies) spy.mockRestore()
+  expect(statements).toBe(3)
+  // Each checked start reaches its steps, their attempts and what would close them through indexes.
+  const sweepPlan = db.prepare('EXPLAIN QUERY PLAN ' + sweep).all(workflow, '[]', 0).map(row => row.detail).join('\n')
+  expect(sweepPlan).not.toMatch(/SCAN (?!old)/)
+  expect(kept('old')).toBe(2)
+  expect(starts()).toBe(42 - 15)
+  // The same day's next start takes the next sixteen and leaves the checked one alone.
+  step('same-day', 0, 'same-day', { at: DAY + 2, outcome: 'quiet' })
+  expect(starts()).toBe(43 - 15 - 16)
+
+  if (release === 'its review is written') {
+    answer(run)
+    end(run)
+    expect(settle('old-last', run)).toMatchObject([{ runs: [{ id: 'old', state: 'review' }] }])
+    step('later', 0, 'later', { at: 2 * DAY + 1, outcome: 'quiet' })
+  } else {
+    step('later', 0, 'later', { at: createdAt + 1 + DEFAULT_RETENTION - 1, outcome: 'quiet' })
+    expect(kept('old')).toBe(2)
+    step('latest', 0, 'latest', { at: createdAt + 1 + DEFAULT_RETENTION + DAY, outcome: 'quiet' })
+  }
+  expect(kept('old')).toBe(0)
 })
 
 function spyReads() {

@@ -858,6 +858,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     return settledAgentIds
   }, RUN_BROADCAST_MS)
   const throttledSessions = sessionRows.change
+  const agentSettled = (agentId: string, runId: string) => afterCommit(db, () => {
+    settledAgents.add(agentId)
+    throttledSessions(runId)
+  })
   onSessionLinksMoved(db, move => broadcast({ kind: 'sessionLinksMoved', ...move }))
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
   // Todo and shift notifications do not identify every affected check or shift link across the two lists.
@@ -1005,10 +1009,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onManagedTurn: (agentId, runId, turn) => {
         // Delivery publication must commit or roll back with the matched turn.
         managed.runs.turnSettled(agentId, runId, turn)
-        afterCommit(db, () => {
-          settledAgents.add(agentId)
-          throttledSessions(runId)
-        })
+        agentSettled(agentId, runId)
+      },
+      onManagedSessionTurn: (runId) => {
+        const agentId = managed.runs.sessionTurnSettled(runId)
+        if (agentId) agentSettled(agentId, runId)
       },
       onHeartbeat: (id) => {
         sessionRows.include(id)

@@ -13,7 +13,7 @@ import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
 import { useAction } from '../state/useAction'
 import { latestRead } from '../state/useBridgeRead'
-import { OUTCOME } from './ManagedRunHistory'
+import { ANSWER_AGENT, OUTCOME } from './ManagedRunHistory'
 import { WorkflowDecisionForm } from './WorkflowDecisionForm'
 import styles from './ManagedWorkflows.module.css'
 
@@ -341,6 +341,8 @@ function RunDetails({ workflow, run, api, onSession, refresh }: {
   refresh(): void
 }) {
   const stepsId = useId()
+  // The last step in the session to answer in says so, in place of its outcome.
+  const answerAt = run.state === 'waiting' && run.answerIn ? run.steps.findLastIndex(step => step.runId === run.answerIn) : -1
   return <div className={styles.runDetails}>
     {run.state === 'review' && <WorkflowDecisionForm workflow={workflow} run={run} api={api} refresh={refresh} />}
     {run.steps.length ? <ol className={styles.attempts} aria-label="Run steps">{run.steps.map((attempt, index) => {
@@ -350,9 +352,11 @@ function RunDetails({ workflow, run, api, onSession, refresh }: {
       const outcomeId = `${stepsId}-${index}`
       const label = <span className={styles.identity}>
         <Text as="span" variant="body-emphasis-sm">{name}</Text>
-        <Text as="span" id={outcomeId} variant="body-xs" tone="secondary">{OUTCOME[attempt.outcome]}
-          {workflow.policy && workflow.agents[position] && ' · ' + providerName(workflow.agents[position].provider)}
-        </Text>
+        {index === answerAt
+          ? <Text as="span" id={outcomeId} variant="body-xs" tone="system-warning">{ANSWER_AGENT}</Text>
+          : <Text as="span" id={outcomeId} variant="body-xs" tone="secondary">{OUTCOME[attempt.outcome]}
+            {workflow.policy && workflow.agents[position] && ' · ' + providerName(workflow.agents[position].provider)}
+          </Text>}
       </span>
       return <li key={attempt.id} value={position + 1} className={styles.attempt}>
         {runId

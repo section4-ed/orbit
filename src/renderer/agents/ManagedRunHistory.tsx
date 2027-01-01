@@ -11,6 +11,9 @@ import { FailureBody, type useInvestigation } from './FailureDetails'
 import { managedDate } from './ManagedScheduleFields'
 import styles from './ManagedRunHistory.module.css'
 
+/** What a workflow run asks for while it waits on an agent (WorkflowRun.answerIn). */
+export const ANSWER_AGENT = 'Answer the agent to continue.'
+
 export const OUTCOME: Record<ManagedOutcome, string> = {
   quiet: 'No new Slack messages',
   filtered: 'No match in Slack',

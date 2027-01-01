@@ -34,7 +34,7 @@ interface Options {
   retentionMs?: number
 }
 
-const DEFAULT_RETENTION = 7 * 24 * 60 * 60 * 1000
+export const DEFAULT_RETENTION = 7 * 24 * 60 * 60 * 1000
 const BATCH = 100
 const MAX_RETRIES = 3
 

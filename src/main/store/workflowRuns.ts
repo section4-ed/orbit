@@ -8,9 +8,10 @@ export const WORKFLOW_WAITING = `(r.waits_on_you_at IS NOT NULL
         OR EXISTS (SELECT 1 FROM session_blockers b WHERE b.run_id = r.id))`
 
 // Steers and imported history do not start a new turn.
-export const nextPrompt = (run: string, after: string) => `SELECT seq FROM ${USER_EVENTS}
+export const promptsAfter = (run: string, after: string) => `FROM ${USER_EVENTS}
         WHERE run_id = ${run} AND seq > ${after} AND ${USER_MESSAGE}
-          AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL
+          AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL`
+export const nextPrompt = (run: string, after: string) => `SELECT seq ${promptsAfter(run, after)}
         ORDER BY seq LIMIT 1`
 
 // finalAnswerSince's prompt boundary and last-current-final lookup in one read. The matched

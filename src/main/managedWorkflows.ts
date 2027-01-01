@@ -93,7 +93,7 @@ export class ManagedWorkflows {
     saved.push(...decisions.runs)
     const ids = new Set(saved.map(r => r.id))
     // Only a verified snapshot taken at settlement can request a decision.
-    const recent = policyRuns(this.db, d.id, d.agents, this.runtime.preparing).filter(r => !ids.has(r.id))
+    const recent = policyRuns(this.db, d.id, d.agents, this.runtime.preparing, undefined, this.now()).filter(r => !ids.has(r.id))
     const runs = [...saved, ...recent].sort((a, b) => b.at - a.at)
     // The project drawer only needs the latest run and pending decisions.
     if (count === 1) return { runs: runs.filter((r, i) => !i || (r.state === 'review' && !r.decision)) }
@@ -262,22 +262,24 @@ export class ManagedWorkflows {
     return (stmt(this.db, 'SELECT definition FROM managed_workflows WHERE reviewer=?').all(agentId) as Saved[]).map(read)
   }
 
-  private verifiedRun(d: Definition, attempt: string, runId: string) {
-    const [run] = policyRuns(this.db, d.id, d.agents, this.runtime.preparing, attempt)
+  private verifiedRun(d: Definition, attempt: string, runId: string, answeredAfter?: number) {
+    const [run] = policyRuns(this.db, d.id, d.agents, this.runtime.preparing, attempt, this.now())
     if (!run || run.steps.length !== d.agents.length || run.steps.some(step => step.outcome !== 'completed' || !step.runId))
       return
     try { this.live(d) } catch { return }
     const last = stmt(this.db, `SELECT run_id AS runId, after_seq AS afterSeq FROM managed_attempts
       WHERE id=? AND run_id=? AND trigger='event' AND message_seq IS NULL AND after_seq IS NOT NULL`)
       .get(attempt, runId) as { runId: string; afterSeq: number } | undefined
-    if (!last || !confirmedAnswer(this.db, last)) return
+    if (!last || !confirmedAnswer(this.db, { runId, afterSeq: answeredAfter ?? last.afterSeq })) return
     run.state = 'review'
+    delete run.answerIn
     return run
   }
 
-  complete(paths: Definition[], attempt: string, runId: string, answer: string) {
+  /** `answeredAfter` is where the later turn began that finished a step which first ended without a review. */
+  complete(paths: Definition[], attempt: string, runId: string, answer: string, answeredAfter?: number) {
     for (const d of paths) {
-      const run = this.verifiedRun(d, attempt, runId)
+      const run = this.verifiedRun(d, attempt, runId, answeredAfter)
       if (!run || !answer) continue
       run.brief = maskCredentials(answer).slice(0, 4000)
       // The existing settlement notification includes the reviewer session.

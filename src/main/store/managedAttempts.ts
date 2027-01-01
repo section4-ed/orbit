@@ -19,6 +19,13 @@ function failureText(message: string | null | undefined): string | null {
   return oneLine(text, FAILURE_LIMIT) || null
 }
 
+/**
+ * The newest attempt of the agent that the SQL expression `agent` names. With `sent`, the newest whose prompt went to
+ * a session: a check that stayed quiet or was refused first leaves the earlier one in place.
+ */
+export const latestAttempt = (agent: string, sent = false) => `(SELECT id FROM managed_attempts
+    WHERE agent_id = ${agent}${sent ? ' AND after_seq IS NOT NULL' : ''} ORDER BY rowid DESC LIMIT 1)`
+
 export function claimManagedAttempt(
   db: DatabaseSync, agentId: string, binding: Pick<ManagedConfig, 'folder' | 'provider' | 'model'> & { folderId?: string },
   attempt: Pick<ManagedAttempt, 'id' | 'at' | 'trigger'> & { audience?: SettledTurn['audience'] },
@@ -27,8 +34,9 @@ export function claimManagedAttempt(
   stmt(db, `INSERT INTO managed_attempts (id, agent_id, folder, folder_id, provider, model, at, trigger, outcome, audience)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?)`).run(attempt.id, agentId, folder, folderId ?? null, provider, model, attempt.at, attempt.trigger,
       attempt.audience?.length ? JSON.stringify(attempt.audience) : null)
-  stmt(db, `DELETE FROM managed_attempts WHERE rowid IN
-    (SELECT rowid FROM managed_attempts WHERE agent_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)`)
+  // The attempt last sent to a session outlives the list: a workflow step can still be open on it.
+  stmt(db, `DELETE FROM managed_attempts WHERE id IS NOT ${latestAttempt('?1', true)} AND rowid IN
+    (SELECT rowid FROM managed_attempts WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT -1 OFFSET ?2)`)
     .run(agentId, HISTORY_LIMIT)
 }
 
@@ -89,7 +97,7 @@ export function finishManagedTurn(
   const untimed = replayedAt !== undefined && !Number.isFinite(replayedAt)
   // A follow-up steered into this turn can be the last prompt recovered. Only a new turn supersedes the attempt.
   const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq, a.message_seq AS messageSeq, a.at AS startedAt, a.audience, a.trigger,
-    a.id = (SELECT id FROM managed_attempts WHERE agent_id = a.agent_id ORDER BY rowid DESC LIMIT 1) AS latest,
+    a.id = ${latestAttempt('a.agent_id')} AS latest,
     a.dispatch_token AS dispatchToken, msg.at, json_extract(msg.payload, '$.requestId') AS requestId
     FROM managed_attempts a JOIN events msg ON msg.run_id = a.run_id AND msg.seq = a.message_seq
     WHERE a.run_id = ?1 AND a.message_seq IS NOT NULL AND NOT EXISTS (
@@ -176,7 +184,7 @@ export function managedHistory(db: DatabaseSync, agentId: string, preparing: str
 /** Adds each failed attempt's saved text for a session to read, masked and bounded again on the way out. */
 export function withFailureText(db: DatabaseSync, agentId: string, history: readonly ManagedAttempt[]) {
   if (!history.some(attempt => attempt.outcome === 'failed')) return history
-  // An agent keeps at most HISTORY_LIMIT attempts.
+  // An agent keeps at most one attempt beyond HISTORY_LIMIT.
   const rows = stmt(db, "SELECT id, failure FROM managed_attempts WHERE agent_id = ? AND outcome = 'failed' AND failure IS NOT NULL")
     .all(agentId) as { id: string; failure: string }[]
   const saved = new Map(rows.map(row => [row.id, failureText(row.failure)]))

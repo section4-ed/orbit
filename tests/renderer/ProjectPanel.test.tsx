@@ -675,6 +675,28 @@ it('reads workflows only on the selected project tab and opens the exact step se
   expect(project).toHaveBeenCalledTimes(1)
 })
 
+it('says to answer the agent a project workflow waits on, and opens that agent’s session', async () => {
+  const { View, bridge, visit } = setup(async (_, id) => id ? page([]) : page([entry(winter)]))
+  const agents = [{ id: 'worker', name: 'Evidence scout' }, { id: 'judge', name: 'Reviewer' }]
+  const steps = [{ runId: 'discovery', outcome: 'completed' }, { runId: 'verdict', outcome: 'completed' }]
+  const project = vi.fn(async () => [
+    { id: 'one', name: 'Product trial', ready: true, agents, runs: [{ id: 'first', state: 'waiting', answerIn: 'verdict', at: 100, steps }] },
+    { id: 'two', name: 'Report join', ready: true, agents, runs: [{ id: 'second', state: 'waiting', at: 100, steps: steps.slice(0, 1) }] },
+  ])
+  bridge.portable = { managed: { workflows: { project } } } as unknown as OrbitBridge['portable']
+  render(<View />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Workflows' }))
+  const open = within((await screen.findByRole('heading', { name: 'Product trial' })).closest('section')!)
+  expect(open.getByText(/ · Answer the agent to continue\.$/)).toBeVisible()
+  expect(open.getByRole('button', { name: /Evidence scout/ })).toHaveAccessibleName('Evidence scout · Parent turn completed')
+  fireEvent.click(open.getByRole('button', { name: 'Reviewer · Answer the agent to continue.' }))
+  expect(visit).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: 'verdict' })
+  // A run waiting on a report keeps its plain state.
+  const joining = within(screen.getByRole('heading', { name: 'Report join' }).closest('section')!)
+  expect(joining.getByText(/ · waiting$/)).toBeVisible()
+  expect(joining.queryByText(/Answer the agent/)).toBeNull()
+})
+
 it('opens the chosen Home project only when the parent or child actually belongs', async () => {
   const { View, projects } = setup(async (url, id) => id ? page([]) :
     page([entry(url === link('origin') ? winter : atlas)]))

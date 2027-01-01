@@ -21,6 +21,7 @@ import * as calendar from '../../src/main/agents/calendar'
 import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
 import { CALENDAR_SNAPSHOT_READY } from '../../src/main/automation/calendar'
+import { DEFAULT_RETENTION } from '../../packages/events'
 import { eventBus } from '../../src/main/automation/dispatch'
 import { RECEIVER_BUSY as BUSY } from '../../src/main/automation/reportGroups'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
@@ -94,6 +95,7 @@ function openEngine() {
       onManagedTurn(id, runId)
       managed.turnSettled(id, runId, turn)
     },
+    onManagedSessionTurn: runId => managed.sessionTurnSettled(runId),
   })
   managed = service()
 }
@@ -4365,7 +4367,418 @@ it.each(['question', 'replay'])('only shows the current turn’s workflow blocke
   }
   await supervisor.continueRun(runId, { text: 'Separate reply.', images: [] })
   db.prepare("INSERT INTO session_blockers (id,run_id,blocker,action,ticket) VALUES ('later',?,'Test','Test','')").run(runId)
-  expect(state()).toBe('incomplete')
+  // The agent that asked is working on the reply. A replayed end settled nothing to reply to.
+  expect(state()).toBe(kind === 'question' ? 'running' : 'incomplete')
+})
+
+// A two-step workflow whose first agent has started. Only this workflow's Run now starts a run of it.
+async function startTwoSteps(name: string) {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  const workflow = savePolicyWorkflow(name, [source, reviewer], { parallel: false, start: 'workflow' })
+  managed.start()
+  await api.run(workflow)
+  const root = managed.state(source).history[0].id
+  const run = () => api.list().workflows[0].runs[0]
+  // The state of the run and, while it waits on an agent, the session to answer in.
+  const shown = () => {
+    const { state, answerIn } = run()
+    return { state, answerIn }
+  }
+  return { source, reviewer, api, workflow, root, sourceRun: managed.state(source).runId!, run, shown }
+}
+
+async function reply(runId: string, text: string) {
+  clock++
+  await supervisor.continueRun(runId, { text, images: [] })
+}
+
+const reports = () => db.prepare("SELECT id FROM local_events WHERE topic='agent.output.ready'").all().map(row => row.id)
+const promptsTo = (runId: string) => [
+  ...provider.callsOf('start').filter(call => call.cfg.runId === runId).map(call => call.firstMessage),
+  ...provider.callsOf('send').filter(call => call.runId === runId).map(call => call.text),
+]
+// The read that finds the step a managed session's agent left open.
+const openStepLookup = (statement: unknown) => (statement as StatementSync).sourceSQL.includes('FROM managed_runs m')
+
+it('runs the next agent once and reaches a decision after a step asks, is answered and finishes with the success line', async () => {
+  const { reviewer, api, root, sourceRun } = await startTwoSteps('Answered question')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(reviewer).history).toEqual([])
+  const gate = () => db.prepare('SELECT report_gate FROM managed_attempts WHERE id = ?').get(root)!.report_gate
+  expect(gate()).toBe('missing_report_or_marker')
+
+  await reply(sourceRun, 'Use the synthetic sample.')
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  // The finished report goes out under the attempt that asked.
+  expect(reports()).toEqual([root])
+  expect(gate()).toBeNull()
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+  const reviewId = managed.state(reviewer).runId!
+  expect(promptsTo(reviewId)).toHaveLength(1)
+  expect(promptsTo(reviewId)[0]).toContain('<report>\nSample evidence\n</report>')
+  expect(promptsTo(reviewId)[0]).not.toContain('Which sample')
+
+  clock++
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{
+    id: root, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: [{ id: root, trigger: 'manual', outcome: 'completed' }, { trigger: 'event', outcome: 'completed' }],
+  }] }])
+  expect(decisionRequests()).toEqual([expect.objectContaining({ root, decision: null })])
+})
+
+it('writes exactly one decision after the reviewer asks, is answered and finishes with the success line', async () => {
+  const { reviewer, api, root, sourceRun } = await startTwoSteps('Reviewer question')
+  completeReport(sourceRun)
+  await deliverWorkflowReports()
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  completeReport(reviewId, 'Which budget applies?')
+  expect(decisionRequests()).toEqual([])
+  expect(api.pending(reviewId)).toEqual([])
+
+  await reply(reviewId, 'The synthetic pilot budget.')
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{
+    id: root, state: 'review', brief: 'Recommend a synthetic trial.',
+    steps: [{ id: root, outcome: 'completed' }, { trigger: 'event', outcome: 'completed' }],
+  }] }])
+  expect(api.pending(reviewId)[0].runs[0]).not.toHaveProperty('answerIn')
+  expect(decisionRequests()).toEqual([expect.objectContaining({ root, decision: null })])
+  expect(placement(reviewId)?.column).toBe('needs_you')
+})
+
+it('forwards nothing for a follow-up turn that ends without the success line', async () => {
+  const { reviewer, sourceRun, shown } = await startTwoSteps('Unrelated follow-up')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'What does this agent do?')
+  completeReport(sourceRun, 'It gathers synthetic evidence.')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(reviewer).history).toEqual([])
+  // The step stays open for a later finish.
+  expect(shown()).toEqual({ state: 'waiting', answerIn: sourceRun })
+})
+
+it('forwards nothing more for a second finish with the success line in the same session', async () => {
+  const { reviewer, api, root, sourceRun } = await startTwoSteps('Repeated finish')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  await deliverWorkflowReports()
+  await reply(sourceRun, 'Summarize it again.')
+  completeReport(sourceRun, 'The same evidence again\nRun complete.')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([root])
+  expect(managed.state(reviewer).history).toHaveLength(1)
+  const reviewId = managed.state(reviewer).runId!
+  expect(promptsTo(reviewId)).toHaveLength(1)
+
+  clock++
+  completeReport(reviewId, 'Which budget applies?')
+  await reply(reviewId, 'The synthetic pilot budget.')
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  await reply(reviewId, 'Say that again.')
+  completeReport(reviewId, 'Recommend a longer trial.\nRun complete.')
+  expect(decisionRequests()).toEqual([expect.objectContaining({ root, decision: null })])
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{ brief: 'Recommend a synthetic trial.' }] }])
+  expect(managed.state(reviewer).history).toHaveLength(1)
+  expect(promptsTo(sourceRun).filter(text => text.includes('<report>'))).toEqual([])
+})
+
+it('asks for the decision on the reviewer’s next marked turn when its first ended as the session was stopping', async () => {
+  const { reviewer, api, root, sourceRun, shown } = await startTwoSteps('Stopped review')
+  completeReport(sourceRun)
+  await deliverWorkflowReports()
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  // A Stop that begins as the turn settles leaves a completed attempt without a decision.
+  onManagedTurn.mockImplementationOnce(() => setRunStopping(db, reviewId, true))
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(managed.state(reviewer).history).toMatchObject([{ outcome: 'completed' }])
+  expect(decisionRequests()).toEqual([])
+  setRunStopping(db, reviewId, false)
+  expect(shown()).toEqual({ state: 'waiting', answerIn: reviewId })
+
+  await reply(reviewId, 'Please finish the review.')
+  completeReport(reviewId, 'Recommend a shorter synthetic trial.\nRun complete.')
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{ id: root, state: 'review', brief: 'Recommend a shorter synthetic trial.' }] }])
+  expect(decisionRequests()).toEqual([expect.objectContaining({ root, decision: null })])
+})
+
+it('closes an open step when its agent runs again and never forwards the old report', async () => {
+  const { source, reviewer, root, sourceRun, run, shown } = await startTwoSteps('Superseded question')
+  completeReport(sourceRun, 'Which sample should I use?')
+  expect(shown()).toEqual({ state: 'waiting', answerIn: sourceRun })
+
+  // The agent's own Run now stays outside this workflow.
+  clock++
+  await managed.runNow(source, token(source))
+  expect(shown()).toEqual({ state: 'incomplete', answerIn: undefined })
+  completeReport(sourceRun, 'Which sample should I use this time?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(reviewer).history).toEqual([])
+  expect(run().id).toBe(root)
+  expect(shown()).toEqual({ state: 'incomplete', answerIn: undefined })
+})
+
+it('keeps a step open when its agent’s next check is refused because the session is busy with the answer', async () => {
+  const { source, reviewer, root, sourceRun, shown } = await startTwoSteps('Refused check')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  clock++
+  await expect(managed.runNow(source, token(source))).rejects.toThrow(/busy/)
+  expect(managed.state(source).history).toMatchObject([{ outcome: 'failed' }, { id: root, outcome: 'completed' }])
+  expect(shown()).toEqual({ state: 'running', answerIn: undefined })
+
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  expect(reports()).toEqual([root])
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toMatchObject([{ trigger: 'event', outcome: 'handed_off' }])
+})
+
+// A provider can start a turn by itself, as when work it left in the background ends. No prompt is recorded for it.
+const selfStarted = (runId: string, text: string) => {
+  clock++
+  provider.emit(runId, { type: 'turn.started' })
+  completeReport(runId, text)
+}
+
+it('finishes an open step on a later turn its provider starts without a prompt, once', async () => {
+  const { reviewer, api, root, sourceRun } = await startTwoSteps('Self-started finish')
+  completeReport(sourceRun, 'The build is still running.')
+  expect(reports()).toEqual([])
+  selfStarted(sourceRun, 'The build is still running, half way.')
+  expect(reports()).toEqual([])
+  selfStarted(sourceRun, 'Build evidence\nRun complete.')
+  expect(reports()).toEqual([root])
+  await deliverWorkflowReports()
+  selfStarted(sourceRun, 'The same evidence again\nRun complete.')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([root])
+  const reviewId = managed.state(reviewer).runId!
+  expect(promptsTo(reviewId)).toHaveLength(1)
+  expect(promptsTo(reviewId)[0]).toContain('<report>\nBuild evidence\n</report>')
+
+  // The reviewer's own later turn records the review the same way.
+  clock++
+  completeReport(reviewId, 'Checking the budget in the background.')
+  expect(decisionRequests()).toEqual([])
+  selfStarted(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{ id: root, state: 'review', brief: 'Recommend a synthetic trial.' }] }])
+  expect(decisionRequests()).toEqual([expect.objectContaining({ root, decision: null })])
+})
+
+it('finishes an answered step on a turn its provider starts after the answer’s own turn', async () => {
+  const { root, sourceRun } = await startTwoSteps('Self-started after answer')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  completeReport(sourceRun, 'Gathering it in the background.')
+  expect(reports()).toEqual([])
+  selfStarted(sourceRun, 'Sample evidence\nRun complete.')
+  expect(reports()).toEqual([root])
+})
+
+it.each(['', ' after an earlier end read back from the provider’s record'])('never finishes a step from its own first turn, which a steer made a conversation%s', async replay => {
+  const { reviewer, sourceRun, shown } = await startTwoSteps('Steered first turn')
+  if (replay) provider.emit(sourceRun, { type: 'turn.completed', replayed: true, completedAt: new Date(clock - 60_000).toISOString() })
+  runsStore.appendEvent(db, sourceRun, { type: 'message', role: 'user', text: 'Explain', steer: true, final: true })
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(reviewer).history).toEqual([])
+  expect(shown()).toEqual({ state: 'waiting', answerIn: sourceRun })
+})
+
+it.each(['failed', 'interrupted', 'replayed'] as const)('does not resume an open step on a later %s turn', async ending => {
+  const { reviewer, sourceRun, run } = await startTwoSteps('Later ' + ending + ' turn')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  provider.emit(sourceRun, { type: 'message', role: 'assistant', text: 'Sample evidence\nRun complete.', final: true })
+  if (ending === 'failed') provider.emit(sourceRun, { type: 'run.failed', message: 'Temporarily unavailable' })
+  else if (ending === 'interrupted') provider.emit(sourceRun, { type: 'turn.completed', interrupted: true })
+  // An end read back from the provider's record is no live finish.
+  else provider.emit(sourceRun, { type: 'turn.completed', replayed: true, completedAt: new Date(clock).toISOString() })
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(reviewer).history).toEqual([])
+  expect(run().state).not.toBe('review')
+})
+
+it('holds a later report behind a queued reply and still records a later review', async () => {
+  let queued = false
+  managed = new ManagedRuns(agents, { ...sessions(), waitingFor: () => queued ? [{ text: 'Queued', images: [], shells: [], error: null }] : [] }, onChange, () => quitting, () => clock)
+  const { reviewer, api, root, sourceRun, shown } = await startTwoSteps('Queued reply')
+  completeReport(sourceRun, 'Which sample should I use?')
+  await reply(sourceRun, 'Use the synthetic sample.')
+  queued = true
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  expect(reports()).toEqual([])
+  expect(shown()).toEqual({ state: 'waiting', answerIn: sourceRun })
+  queued = false
+  await reply(sourceRun, 'And the second sample?')
+  completeReport(sourceRun, 'Both samples\nRun complete.')
+  expect(reports()).toEqual([root])
+  await deliverWorkflowReports()
+
+  const reviewId = managed.state(reviewer).runId!
+  clock++
+  completeReport(reviewId, 'Which budget applies?')
+  await reply(reviewId, 'The synthetic pilot budget.')
+  queued = true
+  db.prepare("INSERT INTO outbox (kind,key,message,created_at) VALUES ('run',?,'{}',?)").run(reviewId, clock)
+  completeReport(reviewId, 'Recommend a synthetic trial.\nRun complete.')
+  // The answer is kept before the queued reply can replace it. The decision waits for the queue.
+  expect(runsStore.hasWorkflowReview(db, reviewId)).toBe(true)
+  expect(api.pending(reviewId)).toEqual([])
+  queued = false
+  db.prepare('DELETE FROM outbox WHERE key=?').run(reviewId)
+  expect(api.pending(reviewId)).toMatchObject([{ runs: [{ id: root, state: 'review', brief: 'Recommend a synthetic trial.' }] }])
+})
+
+// A step stays open for as long as the event bus keeps a report's receipts.
+it.each([['only inside', -2, 1], ['never past', 0, 0]] as const)('forwards a late report %s the week its step stays open', async (_, offset, forwarded) => {
+  const { source, reviewer, sourceRun, shown } = await startTwoSteps('Late answer')
+  completeReport(sourceRun, 'Which sample should I use?')
+  clock = managed.state(source).history[0].at + DEFAULT_RETENTION + offset
+  expect(shown()).toEqual(forwarded ? { state: 'waiting', answerIn: sourceRun } : { state: 'incomplete', answerIn: undefined })
+
+  await reply(sourceRun, 'Use the synthetic sample.')
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  expect(reports()).toHaveLength(forwarded)
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toHaveLength(forwarded)
+  if (!forwarded) expect(shown()).toEqual({ state: 'incomplete', answerIn: undefined })
+})
+
+it('shows a run as waiting on its open step, as running while the agent works on the answer, then on its way again', async () => {
+  const { reviewer, root, sourceRun, run, shown } = await startTwoSteps('Waiting state')
+  expect(shown()).toEqual({ state: 'running', answerIn: undefined })
+  completeReport(sourceRun, 'Which sample should I use?')
+  expect(run()).toEqual({ id: root, at: expect.any(Number), state: 'waiting', answerIn: sourceRun, steps: [
+    expect.objectContaining({ id: root, position: 0, outcome: 'completed', runId: sourceRun }),
+  ] })
+  // The detected question keeps the same session to answer in.
+  db.prepare('UPDATE runs SET waits_on_you_at=? WHERE id=?').run(clock, sourceRun)
+  expect(shown()).toEqual({ state: 'waiting', answerIn: sourceRun })
+  db.prepare('UPDATE runs SET waits_on_you_at=NULL WHERE id=?').run(sourceRun)
+
+  await reply(sourceRun, 'Use the synthetic sample.')
+  expect(shown()).toEqual({ state: 'running', answerIn: undefined })
+  completeReport(sourceRun, 'Sample evidence\nRun complete.')
+  // The report waits for the next agent, not for an answer.
+  expect(shown()).toEqual({ state: 'waiting', answerIn: undefined })
+  await deliverWorkflowReports()
+  expect(managed.state(reviewer).history).toMatchObject([{ outcome: 'handed_off' }])
+  expect(shown()).toEqual({ state: 'running', answerIn: undefined })
+})
+
+it('leaves a scheduled agent outside any workflow as it was after a question and a later marked finish', async () => {
+  const source = approve(true)
+  const target = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(target, token(target), source, true)
+  managed.start()
+  clock = local(18, 9, 15)
+  await managed.tick()
+  expect(managed.state(source).history).toMatchObject([{ trigger: 'scheduled', outcome: 'handed_off' }])
+  const id = managed.state(source).runId!
+  completeReport(id, 'Which sample should I use?')
+  await reply(id, 'Use the synthetic sample.')
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  try {
+    completeReport(id, 'Sample evidence\nRun complete.')
+    const lookups = gets.mock.results.filter((_, i) => openStepLookup(gets.mock.contexts[i]))
+    expect(lookups.map(result => result.value)).toEqual([undefined])
+  } finally {
+    gets.mockRestore()
+  }
+  await deliverWorkflowReports()
+  expect(reports()).toEqual([])
+  expect(managed.state(target).history).toEqual([])
+  expect(managed.state(source).history).toMatchObject([{ trigger: 'scheduled', outcome: 'completed' }])
+  const project = projectFolder(config.folder)
+  expect(managed.explain(project, eventBus(db).forScope(project.folderId)[0].id)).toMatchObject({
+    delivery: 'no_retained_delivery', latestSource: { reportGate: 'missing_report_or_marker', matchesDelivery: false },
+  })
+  expect(placement(id)).toMatchObject({ column: 'recent', done: false })
+})
+
+it('looks up an open step with one indexed read per settled turn of a managed session and none for another session', async () => {
+  const { sourceRun } = await startTwoSteps('Counted lookup')
+  const ordinary = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'An ordinary session',
+  })
+  // Many other agents, sessions and attempts leave the lookup on its indexes.
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO managed_runs (agent_id, binding) SELECT 'other-' || i, json_object('runId', 'other-run-' || i) FROM n`)
+  db.exec(`INSERT INTO managed_attempts (id, agent_id, folder, folder_id, at, trigger, outcome, run_id, after_seq)
+    SELECT 'other-attempt-' || agent_id, agent_id, '/synthetic/other', 'other-folder', 1, 'manual', 'completed',
+      json_extract(binding, '$.runId'), 1 FROM managed_runs WHERE agent_id LIKE 'other-%'`)
+  db.exec('ANALYZE')
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  const writes = vi.spyOn(StatementSync.prototype, 'run')
+  const lookups = () => [...gets.mock.contexts, ...all.mock.contexts].filter(openStepLookup) as StatementSync[]
+  // Every statement each settled turn costs, the lookup included.
+  const statements = () => gets.mock.calls.length + all.mock.calls.length + writes.mock.calls.length
+  const spent: number[] = []
+  const settle = managed.sessionTurnSettled.bind(managed)
+  vi.spyOn(managed, 'sessionTurnSettled').mockImplementation(runId => {
+    const before = statements()
+    try {
+      return settle(runId)
+    } finally {
+      spent.push(statements() - before)
+    }
+  })
+  try {
+    completeReport(ordinary.id, 'An ordinary answer\nRun complete.')
+    await reply(ordinary.id, 'Thanks.')
+    completeReport(ordinary.id, 'Another ordinary answer\nRun complete.')
+    expect(lookups()).toHaveLength(0)
+    expect(spent).toEqual([])
+
+    completeReport(sourceRun, 'Which sample should I use?')
+    expect(lookups()).toHaveLength(1)
+    expect(spent).toEqual([1])
+    // A follow-up without the success line costs the lookup and its answer.
+    await reply(sourceRun, 'What does this agent do?')
+    completeReport(sourceRun, 'It gathers synthetic evidence.')
+    expect(lookups()).toHaveLength(2)
+    expect(spent).toEqual([1, 2])
+    await reply(sourceRun, 'Use the synthetic sample.')
+    completeReport(sourceRun, 'Sample evidence\nRun complete.')
+    expect(lookups()).toHaveLength(3)
+    expect(reports()).toHaveLength(1)
+    // Nothing is left open, so a later turn costs the lookup alone.
+    await reply(sourceRun, 'Thanks.')
+    completeReport(sourceRun, 'You are welcome.')
+    expect(lookups()).toHaveLength(4)
+    expect(spent.at(-1)).toBe(1)
+    // A failed or interrupted turn reads nothing.
+    await reply(sourceRun, 'Once more.')
+    provider.emit(sourceRun, { type: 'run.failed', message: 'Temporarily unavailable' })
+    expect(lookups()).toHaveLength(4)
+    expect(spent).toHaveLength(4)
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + lookups()[0].sourceSQL).all(sourceRun, 0).map(row => row.detail).join('\n')
+    expect(plan).toMatch(/SEARCH m USING INDEX idx_managed_runs_session/)
+    // Either index reaches the agent's few attempts.
+    expect(plan).toMatch(/SEARCH a USING INDEX (?:sqlite_autoindex_managed_attempts_1 \(id=\?\)|idx_managed_attempts_session \(run_id=\?\))/)
+    expect(plan).toMatch(/SEARCH s USING (?:COVERING )?INDEX idx_workflow_attempt \(attempt=\?\)/)
+    expect(plan).not.toMatch(/\bSCAN\b/)
+  } finally {
+    gets.mockRestore()
+    all.mockRestore()
+    writes.mockRestore()
+  }
 })
 
 it('keeps policy outcomes through eviction and bounds old claims without resetting the daily limit', async () => {

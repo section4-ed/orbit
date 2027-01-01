@@ -1,14 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { DELIVERY_COLUMNS, type Delivery } from '../../../packages/events'
+import { DEFAULT_RETENTION, DELIVERY_COLUMNS, type Delivery } from '../../../packages/events'
 import type { ManagedAttempt } from '../../shared/managedRuns'
 import type { WorkflowPolicy, WorkflowRun } from '../../shared/managedWorkflows'
-import { liveBackgroundJobs } from '../../shared/status'
+import { ACTIVE_STATUSES, liveBackgroundJobs } from '../../shared/status'
 import { eventBus } from '../automation/dispatch'
 import { liveJobs, RUN_SESSION_JOIN } from './external'
-import { attemptOutcome } from './managedAttempts'
+import { attemptOutcome, latestAttempt } from './managedAttempts'
 import { hasManagedReview } from '../managedRequests'
-import { nextPrompt, WORKFLOW_WAITING } from './workflowRuns'
-import { groupBy, iso, stmt } from './sqlite'
+import { nextPrompt, promptsAfter, WORKFLOW_WAITING } from './workflowRuns'
+import { groupBy, iso, sqlList, stmt } from './sqlite'
 
 const DAY = 86_400_000
 const WAIT = 'Waiting for parallel reports.'
@@ -49,7 +49,7 @@ export function recordStep(db: DatabaseSync, step: Admission, attempt: string, a
   stmt(db, 'INSERT INTO workflow_steps(workflow_id,root,position,attempt,at,trigger,check_at) VALUES(?,?,?,?,?,?,?)')
     .run(step.id, step.root, step.position, attempt, at, trigger, step.position ? null : at)
   if (step.position !== 0) return
-  // Consider a bounded batch beyond recent history. Leave active attempts,
+  // Consider a bounded batch beyond recent history. Leave active attempts, open steps,
   // pending joins and current UTC reservations alone. Decisions live separately.
   const batch = stmt(db, `UPDATE workflow_steps SET check_at=?1 WHERE rowid IN (
     SELECT rowid FROM workflow_steps WHERE workflow_id=?2 AND position=0 AND check_at < ?3
@@ -61,11 +61,11 @@ export function recordStep(db: DatabaseSync, step: Admission, attempt: string, a
     SELECT old.value FROM json_each(?2) old WHERE NOT EXISTS (
       SELECT 1 FROM workflow_steps s LEFT JOIN managed_attempts a ON a.id=s.attempt
       WHERE s.workflow_id=?1 AND s.root=old.value AND
-        (a.outcome IN ('starting','handed_off') OR EXISTS (
+        (a.outcome IN ('starting','handed_off') OR (${openNow('?3')}) OR EXISTS (
           SELECT 1 FROM local_event_deliveries d WHERE d.event=s.attempt AND d.state='pending'
         ))
     )
-  )`).run(step.id, JSON.stringify(batch.map(row => row.root)))
+  )`).run(step.id, JSON.stringify(batch.map(row => row.root)), at - DEFAULT_RETENTION)
 }
 
 export type Handoff = Admission & { inputs: Delivery[]; deadline?: number }
@@ -117,15 +117,63 @@ export function claimHandoff(db: DatabaseSync, handoff: Handoff, attempt: string
   recordStep(db, handoff, attempt, at, 'event')
 }
 
+// A step `s` of attempt `a` is open when the attempt completed and left neither a report nor, for the reviewer,
+// a review. Only a step that may report onward can publish one, and the next step outlives the report's receipts.
+// It stays open for as long as the event bus keeps those receipts: `since` is the earliest start that still counts.
+const unreported = (since: string) => `a.outcome = 'completed' AND a.after_seq IS NOT NULL AND a.at > ${since}
+      AND CASE WHEN a.agent_id = (SELECT reviewer FROM managed_workflows WHERE id = s.workflow_id)
+      THEN NOT EXISTS (SELECT 1 FROM workflow_reviews WHERE workflow_id = s.workflow_id AND root = s.root)
+      ELSE a.audience IS NOT NULL AND NOT EXISTS (SELECT 1 FROM local_events WHERE id = a.id)
+        AND NOT EXISTS (SELECT 1 FROM workflow_edges x JOIN workflow_steps n
+          ON n.workflow_id = x.workflow_id AND n.root = s.root AND n.position = x.target
+          WHERE x.workflow_id = s.workflow_id AND x.source = s.position) END`
+// It is open now while its attempt is the last one sent to the agent's session, which the agent still uses.
+// The agent's next check to reach the session closes it. One that stayed quiet or was refused does not.
+const openNow = (since: string) => `a.id = ${latestAttempt('a.agent_id', true)}
+      AND a.run_id = (SELECT json_extract(binding, '$.runId') FROM managed_runs WHERE agent_id = a.agent_id)
+      AND ${unreported(since)}`
+
+export type OpenStep = {
+  id: string; agentId: string; trigger: ManagedAttempt['trigger']; audience: string | null; reported: number
+  /** The project of the agent's saved settings, as stored. */
+  folderId: unknown
+  /**
+   * Where the session's latest turn began: the latest prompt after the step's own, or the end of the turn before
+   * when the provider started that turn by itself. Only an end seen live counts as that end, never one read back
+   * from the provider's record. 0 while the step's own turn is the only one.
+   */
+  afterSeq: number
+}
+
+/**
+ * The workflow step the agent bound to session `runId` left open, and where the session's latest turn began.
+ * Only the attempt last sent to the session counts, so the agent's next run there closes the step.
+ */
+export function openStep(db: DatabaseSync, runId: string, now: number) {
+  return stmt(db, `SELECT a.id, a.agent_id AS agentId, a.trigger, a.audience,
+      EXISTS (SELECT 1 FROM local_events WHERE id = a.id) AS reported,
+      json_extract(m.binding, '$.folderId') AS folderId,
+      max(coalesce((SELECT max(seq) ${promptsAfter('a.run_id', 'a.after_seq')}), 0),
+        coalesce((SELECT seq FROM events WHERE run_id = a.run_id AND type = 'turn.completed' AND seq > a.after_seq
+          AND json_extract(payload, '$.replayed') IS NULL AND json_extract(payload, '$.historical') IS NULL
+          ORDER BY seq DESC LIMIT 1 OFFSET 1), 0)) AS afterSeq
+    FROM managed_runs m
+    CROSS JOIN managed_attempts a ON a.id = ${latestAttempt('m.agent_id', true)}
+    CROSS JOIN workflow_steps s INDEXED BY idx_workflow_attempt ON s.attempt = a.id
+    WHERE json_extract(m.binding, '$.runId') = ?1 AND a.run_id = ?1 AND ${unreported('?2')}
+    LIMIT 1`).get(runId, now - DEFAULT_RETENTION) as OpenStep | undefined
+}
+
 type Row = Omit<ManagedAttempt, 'sessionLink'> & {
   root: string; position: number; pending: number; failed: number; waiting: number; currentTurn: number
-  jobs: string | null; jobActivity: number | null
+  jobs: string | null; jobActivity: number | null; open: number; active: number
 }
 
 // Use the same indexed steps for the last ten starts and for the exact
 // reviewer settling now. A recorded step outlives the recent attempt list and the report's receipts.
+// `at` is the caller's clock, which decides how long a step stays open.
 export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[], preparing: ReadonlyMap<string, string>,
-  reviewer?: string): WorkflowRun[] {
+  reviewer?: string, at = Date.now()): WorkflowRun[] {
   const roots = reviewer
     ? 'SELECT root FROM workflow_steps WHERE workflow_id=? AND attempt=? AND position=?'
     : 'SELECT root FROM workflow_steps WHERE workflow_id=? AND position=0 ORDER BY at DESC,root DESC LIMIT 10'
@@ -135,6 +183,7 @@ export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[],
       -- after_seq survives settlement, including questions detected after turn.completed.
       a.after_seq IS NOT NULL AND NOT EXISTS (${nextPrompt('a.run_id', 'a.after_seq')}) AS currentTurn,
       ${WORKFLOW_WAITING} AS waiting, es.background_job_list AS jobs, es.record_activity_at AS jobActivity,
+      ${openNow('?')} AS open, r.status IN (${sqlList(ACTIVE_STATUSES)}) AS active,
       max(d.state='pending') AS pending, max(d.state='failed') AS failed
     FROM roots roots_page CROSS JOIN workflow_steps s ON s.root=roots_page.root AND s.workflow_id=?
     LEFT JOIN managed_attempts a ON a.id=s.attempt
@@ -142,8 +191,10 @@ export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[],
     LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
     LEFT JOIN local_event_deliveries d ON d.event=s.attempt AND d.sub IN
       (SELECT sub FROM workflow_edges WHERE workflow_id=s.workflow_id AND source=s.position)
-    GROUP BY s.root,s.position ORDER BY s.position`).all(id, ...(reviewer ? [reviewer, agents.length - 1] : []), id) as unknown as Row[]
+    GROUP BY s.root,s.position ORDER BY s.position`)
+    .all(id, ...(reviewer ? [reviewer, agents.length - 1] : []), at - DEFAULT_RETENTION, id) as unknown as Row[]
   const now = Date.now()
+  const jobsLive = (r: Row) => liveBackgroundJobs(liveJobs(r.jobs, null), iso(r.jobActivity), now).length > 0
   return Array.from(groupBy(rows, r => r.root).values(), group => {
     const first = group[0]!
     const last = group.at(-1)!
@@ -151,13 +202,16 @@ export function policyRuns(db: DatabaseSync, id: string, agents: {id: string}[],
       id, position, trigger, at, runId,
       outcome: attemptOutcome(id, outcome, preparing.get(agents[position]!.id)),
     }))
+    // An open step waits for an answer in its agent's session, unless the agent still works there.
+    const open = group.find(r => r.open)
     const state = group.some(r => r.failed) || steps.some(s => s.outcome === 'failed' || s.outcome === 'interrupted') ? 'failed'
       : group.some(r => r.currentTurn && (r.waiting || (r.runId && hasManagedReview(db, r.runId)))) ? 'waiting'
       : steps.some((s, i) => s.outcome === 'starting' || (s.outcome === 'handed_off' && group[i].currentTurn)) ? 'running'
-      : group.some(r => r.pending) ? 'waiting'
+      : open && (open.active || jobsLive(open)) ? 'running'
+      : open || group.some(r => r.pending) ? 'waiting'
       // The last step's turn can end while the work it started in the background goes on.
-      : last.currentTurn && liveBackgroundJobs(liveJobs(last.jobs, null), iso(last.jobActivity), now).length ? 'running'
+      : last.currentTurn && jobsLive(last) ? 'running'
       : 'incomplete'
-    return { id: first.root, at: first.at, state, steps }
+    return { id: first.root, at: first.at, state, ...(state === 'waiting' && open?.runId && { answerIn: open.runId }), steps }
   })
 }

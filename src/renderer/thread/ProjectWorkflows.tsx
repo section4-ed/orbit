@@ -4,7 +4,7 @@ import type { Workflow, WorkflowBridge } from '../../shared/managedWorkflows'
 import type { SessionRef } from '../../shared/thread'
 import { errorMessage } from '../../shared/errors'
 import { StatusIcon } from '../board/status'
-import { OUTCOME } from '../agents/ManagedRunHistory'
+import { ANSWER_AGENT, OUTCOME } from '../agents/ManagedRunHistory'
 import { WorkflowDecisionForm } from '../agents/WorkflowDecisionForm'
 import styles from './ConversationPanel.module.css'
 
@@ -38,16 +38,19 @@ export const ProjectWorkflows = memo(function ProjectWorkflows({ active, api, pr
       : items.map(workflow => {
         const run = workflow.runs[0]
         const reviews = workflow.runs.filter(r => r.state === 'review' && !r.decision)
+        // A run waiting on an agent says so, on the run and on the last step in the session to answer in.
+        const answerIn = run?.state === 'waiting' ? run.answerIn : undefined
+        const answerStep = answerIn ? run?.steps.findLast(item => item.runId === answerIn) : undefined
         return <section className={styles.others} key={workflow.id}>
           <Text as="h4" variant="body-emphasis-sm">{workflow.name}</Text>
           <Text variant="body-xs" tone="secondary">{!workflow.ready && 'Check triggers · '}
-            {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : run.state)].join(' · ') : 'No recent runs'}
+            {run ? [new Date(run.at).toLocaleString(), run.decision ?? (run.state === 'review' ? 'Needs you' : answerIn ? ANSWER_AGENT : run.state)].join(' · ') : 'No recent runs'}
           </Text>
           {workflow.agents.map((agent, i) => {
             const step = run?.steps.find((item, index) => (item.position ?? index) === i)
             const id = step?.runId
             const status = step?.outcome
-            const label = status ? OUTCOME[status] : 'Not started'
+            const label = step && step === answerStep ? ANSWER_AGENT : status ? OUTCOME[status] : 'Not started'
             return <button key={agent.id} type="button" className={styles.row} disabled={!id}
               title={label} aria-label={agent.name + ' · ' + label} onClick={() => id && onSession({type: 'run', id})}>
               <StatusIcon status={!status ? 'ready' : status === 'completed' ? 'done'

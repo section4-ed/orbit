@@ -46,6 +46,7 @@ interface RunRow {
   waits_on_you: number
   has_blockers: number
   managed_result: 'done' | 'failed' | null
+  started_by_managed_agent: number
   /** Joined from the run's session row (external_sessions); null when it has none. */
   outside_started_in: string | null
   outside_last_turn: string | null
@@ -122,6 +123,7 @@ function toRun(r: RunRow): Run {
     waitsOnYou: r.waits_on_you === 1,
     ...(r.has_blockers && { hasBlockers: true as const }),
     ...((r.managed_result === 'done' || r.managed_result === 'failed') && { managedResult: r.managed_result }),
+    ...(r.started_by_managed_agent === 1 && { startedByManagedAgent: true as const }),
     // The run's session row: a filed outside session, or a Claude session Orbit started (driven until continued
     // elsewhere). Its jobs and step count while its record is read (recordRead): observed, or driven with no turn in Orbit.
     outside:
@@ -1257,7 +1259,6 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   ).all(...(runIds ? [JSON.stringify(runIds)] : [])) as unknown as (RunRow & TurnStepRow & {
     done_at: number | null
     done_revision: number
-    started_by_managed_agent: number
     workflow_decision: number | null
     reports_to_agent: number
     approval_id: string | null
@@ -1282,7 +1283,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
       instruction: r.instruction,
       ...(r.reports_to_agent === 1 ? { reportsToAgent: true as const } : {}),
       ...(r.workflow_decision === 1 ? { workflowDecision: true as const } : {}),
-      ...(r.started_by_managed_agent === 1 ? { startedByManagedAgent: true as const } : {}),
+      ...(run.startedByManagedAgent ? { startedByManagedAgent: true as const } : {}),
       doneAt: effectiveDoneAt(run, r.done_at),
       doneRevision: r.done_revision,
       ...(waitingReason ? { waitingReason } : {}),

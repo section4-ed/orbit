@@ -607,6 +607,8 @@ export interface Run {
   waitsOnYou: boolean
   hasBlockers?: true
   managedResult?: 'done' | 'failed'
+  /** The session was started by an Orbit Managed agent. */
+  startedByManagedAgent?: true
   /**
    * The run's session as its own record shows it: a filed outside session (origin 'external'), or a Claude session
    * Orbit started. Observed (not driven) while it runs outside Orbit; driven while Orbit runs it. Null when it has no

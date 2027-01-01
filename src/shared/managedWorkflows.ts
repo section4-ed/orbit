@@ -22,6 +22,8 @@ export interface WorkflowRun {
   at: number
   steps: (Omit<ManagedAttempt, 'sessionLink'> & { position?: number })[]
   state: 'running' | 'waiting' | 'failed' | 'incomplete' | 'review'
+  /** The session whose agent the run waits on: answering it there lets the run continue. */
+  answerIn?: string
   decision?: WorkflowDecision
   decisions?: { at?: number; choice: WorkflowDecision; note: string }[]
   outcomeAt?: number

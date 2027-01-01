@@ -1,4 +1,5 @@
-import { claimHandoff, routeFor, type Handoff } from './store/workflowPolicy'
+import { claimHandoff, openStep, routeFor, type Handoff } from './store/workflowPolicy'
+import { confirmedAnswer } from './store/workflowRuns'
 import { ManagedWorkflows } from './managedWorkflows'
 import { publishCalendarSnapshot } from './automation/calendar'
 import { eventSources, explainDelivery } from './automation/inspection'
@@ -84,6 +85,10 @@ interface LocalRun extends ManagedConfig {
 }
 
 const SUCCESS_LINE = 'Run complete.'
+/** A finished answer without its closing success line. Undefined when the line is missing. */
+function markedReport(answer: string | null | undefined) {
+  return answer?.endsWith('\n' + SUCCESS_LINE) ? answer.slice(0, -SUCCESS_LINE.length).trim() : undefined
+}
 // A delivery waits this long for a busy receiver or source, counted from its creation like a parallel join.
 const HOLD_MS = 86_400_000
 // A completed turn releases a held delivery at once. This recheck finds a wait that ends any other way.
@@ -1141,14 +1146,14 @@ export class ManagedRuns {
     const paths = turn.trigger === 'event' && !calendar && turn.outcome === 'completed' ? this.workflows.reviewers(id) : []
     if (!calendar && !auto && !audience && !paths.length && turn.outcome === 'completed') return
     const run = getRun(db, runId)
-    if (!run || isObserved(run) || run.stopping || runWorking(run, this.now()) || lastMessageSeq(db, runId) !== turn.messageSeq) return
+    if (!run || !this.betweenTurns(run) || lastMessageSeq(db, runId) !== turn.messageSeq) return
     if (turn.outcome === 'failed') {
       if (!calendar && audience && binding.folderId && !turn.unconfirmed)
         this.events.bus.publish({ id: 'failure:' + turn.id, scope: binding.folderId, source: id,
           topic: 'agent.run.failed', resultRef: turn.id }, audience)
       return setManagedResult(db, runId, 'failed')
     }
-    if (run.status !== 'idle' || run.error || run.stopUnfinished || hasManagedReview(db, runId)) return
+    if (!this.endedClean(run)) return
     if (calendar) {
       if (binding.enabledAt === null || binding.enabledAt > turn.at) return
       const { dispatchToken } = turn
@@ -1173,29 +1178,72 @@ export class ManagedRuns {
     // before a later prompt can replace its answer, without forwarding it.
     if (!calendar && !turn.unconfirmed && (paths.length || (confirmed && (audience || (markDone && canAutoDone(db, runId)))))) {
       const answer = finalAnswerSince(db, runId, turn.afterSeq, true)?.trim()
-      const marked = answer?.endsWith('\n' + SUCCESS_LINE)
-      if (paths.length && marked && answer && !hasOpenPendingForRun(db, runId)) {
-        this.workflows.complete(paths, turn.id, runId, answer.slice(0, -SUCCESS_LINE.length).trim())
-      }
+      const report = markedReport(answer)
+      if (paths.length && report && !hasOpenPendingForRun(db, runId)) this.workflows.complete(paths, turn.id, runId, report)
       if (!confirmed) return
-      if (audience && !marked)
+      if (audience && !report)
         stmt(db, "UPDATE managed_attempts SET report_gate = 'missing_report_or_marker' WHERE id = ?").run(turn.id)
-      if (audience && binding.folderId && marked && answer && !hasOpenPendingForRun(db, runId)) {
-        const hash = createHash('sha256').update(answer).digest('hex')
-        // A personal follow-up can overlap this check's children. Later checks can start unrelated work.
-        const active = this.activeSideSessions(run)
-        const children = active.length ? Object.fromEntries(active.map(child => [child.id, lastEventSeq(db, child.id)])) : undefined
-        this.events.bus.publish({
-          id: turn.id, scope: binding.folderId, source: id, topic: OUTPUT_READY,
-          resultRef: JSON.stringify({ runId, afterSeq: turn.afterSeq, children, hash, publishedAt: this.now() }),
-        }, audience)
-      }
+      if (audience && binding.folderId && report && answer && !hasOpenPendingForRun(db, runId))
+        this.publishReport(id, binding.folderId, turn.id, run, turn.afterSeq, answer, audience)
       if (turn.latest && (answer !== SUCCESS_LINE && !answer?.endsWith('\n' + SUCCESS_LINE))) return
     }
     // A later failed preflight affects the card, never the matched report.
     if (!turn.latest && managedHistory(db, id, this.preparing.get(id), undefined, 1)[0]?.outcome === 'failed')
       return setManagedResult(db, runId, 'failed')
     if (markDone) setManagedResult(db, runId, 'done')
+  }
+
+  /** Orbit drives the session and none of its turns is under way. */
+  private betweenTurns(run: Run) {
+    return !isObserved(run) && !run.stopping && !runWorking(run, this.now())
+  }
+
+  /** Its last turn ended without an error and nothing in its composer waits on the person. */
+  private endedClean(run: Run) {
+    return run.status === 'idle' && !run.error && !run.stopUnfinished && !hasManagedReview(this.sessions.db, run.id)
+  }
+
+  /** The report of attempt `attempt` is the answer that follows event `afterSeq` of the agent's session. */
+  private publishReport(id: string, folderId: string, attempt: string, run: Run, afterSeq: number, answer: string,
+    audience: NonNullable<SettledTurn['audience']>) {
+    const { db } = this.sessions
+    const hash = createHash('sha256').update(answer).digest('hex')
+    // A personal follow-up can overlap this check's children. Later checks can start unrelated work.
+    const active = this.activeSideSessions(run)
+    const children = active.length ? Object.fromEntries(active.map(child => [child.id, lastEventSeq(db, child.id)])) : undefined
+    this.events.bus.publish({
+      id: attempt, scope: folderId, source: id, topic: OUTPUT_READY,
+      resultRef: JSON.stringify({ runId: run.id, afterSeq, children, hash, publishedAt: this.now() }),
+    }, audience)
+  }
+
+  /**
+   * A completed turn of a managed agent's session. A workflow step that ended without its report or review, after
+   * a question or without the success line, finishes when a later turn in the same session ends with that line,
+   * whether a prompt or the provider itself started that turn: the report or review then goes out under the step's
+   * own attempt, once. The step's own turn is turnSettled's alone.
+   */
+  sessionTurnSettled(runId: string): string | undefined {
+    const { db } = this.sessions
+    const step = openStep(db, runId, this.now())
+    if (!step?.afterSeq) return
+    const { id, agentId, folderId, afterSeq } = step
+    // Most later turns are conversation. Read no more than their answer.
+    const answer = finalAnswerSince(db, runId, afterSeq, true)?.trim()
+    const report = markedReport(answer)
+    if (!answer || !report || agentId === getSetting(db, CALENDAR_KEY)) return
+    const run = getRun(db, runId)
+    if (!run || !this.betweenTurns(run) || !this.endedClean(run) || hasOpenPendingForRun(db, runId)) return
+    // From here as turnSettled does: a queued reply delays the report, never the review.
+    const paths = step.trigger === 'event' ? this.workflows.reviewers(agentId) : []
+    if (paths.length) this.workflows.complete(paths, id, runId, report, afterSeq)
+    // The review confirms its own answer. A report has no matched turn to rely on.
+    if (step.audience && !step.reported && typeof folderId === 'string' && folderId && !this.sessions.waitingFor?.(runId).length &&
+        confirmedAnswer(db, { runId, afterSeq })) {
+      this.publishReport(agentId, folderId, id, run, afterSeq, answer, JSON.parse(step.audience))
+      stmt(db, 'UPDATE managed_attempts SET report_gate = NULL WHERE id = ?').run(id)
+    }
+    return agentId
   }
 
   schedule(ref: Revision, token: unknown, enabled: unknown) {

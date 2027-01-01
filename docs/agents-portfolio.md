@@ -69,7 +69,13 @@ Configure and approve each missing agent, then continue to setup and check the m
 The team menu in Overview filters workflows by participating agents. Team grouping grants no access.
 
 Open a workflow to see its recent attempts. Select a step to open its conversation. Refresh
-for updates. A missing report or a missing answer can leave a run incomplete.
+for updates. If an agent asks a question or ends without its report, the run shows **Waiting**
+with **Answer the agent to continue.** It shows **Running** while the agent still has background
+work. Reply in that conversation. The run continues once the agent finishes with its final line,
+in a reply or by itself when that work ends. The step waits 7 days from its start. After that, or
+once another check of that agent reaches the conversation, the run is incomplete and a later finish
+does not continue it. A check that stays quiet or is refused while the conversation is busy leaves
+the step waiting.
 Each agent must allow a final line reading “Run complete.” A strict JSON format prevents that signal.
 Orbit tracks the ten most recent starts. Use **Load earlier decisions** for older trials and decisions.
 Blockers and queued replies hold a verified decision until they clear.

@@ -369,6 +369,8 @@ export interface SupervisorOptions {
   replyDraftChanged?: (runId: string, revision: string) => void
   /** Settle managed board state inside the turn transaction. Publish changes only after commit. */
   onManagedTurn?: (agentId: string, runId: string, turn: SettledTurn) => void
+  /** A turn of a session a managed agent started ended complete, seen live. Called inside the turn transaction, for no other session. */
+  onManagedSessionTurn?: (runId: string) => void
   /** A heartbeat advanced this row's activity. Include it the next time the board refreshes. */
   onHeartbeat?: (runId: string) => void
   /** Default AWAY_RECHECK_MS; tests shorten it. */
@@ -2975,6 +2977,7 @@ export class RunSupervisor {
       if (e.type === 'turn.completed') {
         if (ended?.completed && !e.interrupted && !run.stopping) publishRunTurn(this.db, run, seq, e, expectsAnswer)
         finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', this.opts.onManagedTurn, e)
+        if (run.startedByManagedAgent && !e.interrupted && !e.replayed && !run.stopping) this.opts.onManagedSessionTurn?.(runId)
       } else if (e.type === 'run.failed') {
         finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)
       }

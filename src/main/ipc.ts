@@ -97,7 +97,7 @@ import { forgetGitPointersIn } from './git/pointer'
 import { isMissing } from './fsErrors'
 import { readWorkFolder } from './git/workFolders'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
-import { composerFolders } from './recentFolders'
+import { composerFolderPaths } from './recentFolders'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
 import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionProviderActivity, sessionThread, projectRequests, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
@@ -1544,7 +1544,7 @@ export function registerIpc(
     if (!getRun(db, ref.id)) throw new Error('Unknown run')
     completion.save([ref], done)
   })
-  handle('orbit:sessions:folders', async () => (await composerFolders(db)).map(row => row.folder))
+  handle('orbit:sessions:folders', () => composerFolderPaths(db))
   handle('orbit:sessions:checkFolder', (_e, folder: unknown, text: unknown) => {
     if (typeof folder !== 'string' || typeof text !== 'string') throw new Error('Invalid folder check')
     return checkFolder(db, folder, text)

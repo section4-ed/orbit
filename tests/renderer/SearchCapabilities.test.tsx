@@ -121,6 +121,7 @@ it('explains the session prerequisite and returns to Home without starting a ses
   await screen.findByRole('tab', { name: 'Home' })
   fireEvent.keyDown(window, { key: 'k', metaKey: true })
   const input = typeSearch('open terminal')
+  expect(group().getAllByRole('option')[0]).toHaveTextContent('Run a command on Home')
   expect(group().getAllByRole('option')[0]).toHaveTextContent('session with a project folder')
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(await screen.findByRole('region', { name: 'Needs you' })).toBeVisible()

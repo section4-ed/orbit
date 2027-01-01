@@ -9,6 +9,7 @@ import type { NewSession } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isPermissionProfile } from '../../shared/types'
 import type { AgentChoice, OrbitBridge, PermissionProfile } from '../../shared/types'
+import { shellCommand } from '../../shared/shell'
 import { folderName } from '../board/folders'
 import { errorMessage } from '../../shared/errors'
 import { isHiddenProvider } from '../../shared/agents'
@@ -45,7 +46,10 @@ type StartHow = 'fresh' | 'fork'
 /** The board's composer: model, folder and permission pickers; sends start a session (under a card, in child mode). */
 export function StartComposer({ mode, blocked = null, note = null, draft, ...shell }: ShellProps & { mode: StartComposerMode }) {
   const action = useAction()
-  const picks = useStartPicks(mode)
+  const kept = useDraftHolder(draft)
+  const homeCommand = mode.homeCommand
+  const commandMode = useDraftSnapshot(kept, () => !!homeCommand && shellCommand(kept.text) !== null)
+  const picks = useStartPicks(mode, kept, commandMode)
   const copilot = picks.choice.provider === 'copilot'
   useEndSessionVoice()
   const child = mode.child ?? null
@@ -81,7 +85,6 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
   const folder = traits.local ? picks.folder : SCRATCH
   // Extra folders live in the draft until a session takes them. A child's draft starts with its top session's folders.
-  const kept = useDraftHolder(draft)
   const draftSending = useDraftValue(kept, 'sending')
   const sending = action.busy || draftSending
   // Definition review runs locally even when the selected provider cannot start interviews.
@@ -139,11 +142,18 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   return (
     <ComposerShell
       {...shell}
+      {...(homeCommand && {
+        homeShell: picks.ready && picks.folder && picks.folder !== SCRATCH ? picks.folder : '',
+        onShell: (command: string) => {
+          if (!picks.ready || !picks.folder || picks.folder === SCRATCH) throw new Error('Choose a project folder to run this command.')
+          return homeCommand(picks.folder, command)
+        },
+      })}
       agentDesign={mode.interview}
       confirmSend={mode.pluginDraft ? 'Send with context' : undefined}
       draft={kept}
       action={action}
-      blocked={blocked ?? ((mode.pluginDraft || mode.investigation) && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? (localReview ? null : dotReason) ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? ((mode.pluginDraft || mode.investigation) && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? (localReview || commandMode ? null : dotReason) ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
@@ -201,9 +211,9 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
             disabled={sending}
             onPick={(effort) => picks.setPicked({ ...picks.choice, effort })}
           />
-          {traits.local && (
+          {(traits.local || commandMode) && (
             <>
-              {!child && !copilot && <DelegationPicker choice={picks.choice} disabled={sending} strategy={delegation} onPick={(next) => updateDraft(kept, { delegation: next })} />}
+              {!commandMode && !child && !copilot && <DelegationPicker choice={picks.choice} disabled={sending} strategy={delegation} onPick={(next) => updateDraft(kept, { delegation: next })} />}
               <FolderPicker
                 value={picks.folder}
                 recent={picks.recent}
@@ -216,7 +226,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
                   })
                 }
               />
-              <PermissionPicker value={picks.permission} provider={picks.choice.provider} disabled={sending} onChange={picks.setPermission} />
+              {!commandMode && <PermissionPicker value={picks.permission} provider={picks.choice.provider} disabled={sending} onChange={picks.setPermission} />}
             </>
           )}
           {child && (
@@ -333,7 +343,7 @@ export const readPermission = async (settings: Settings): Promise<PermissionProf
  * the newest recent one) and the permission profile (remembered, else Auto). Folder and permission are saved as they
  * change; a failed save puts the pick back; `error` is why a remembered pick could not be read or saved.
  */
-function useStartPicks(mode: StartComposerMode) {
+function useStartPicks(mode: StartComposerMode, draft: Draft, commandMode: boolean) {
   const child = mode.child?.defaults ?? mode.handoff?.defaults ?? null
   const { preferred, saved, hidden } = useAgents()
   // Follows the preferred agent and the default stored in Settings (detection can settle it after mount, and Settings can
@@ -352,6 +362,17 @@ function useStartPicks(mode: StartComposerMode) {
   const recentLoaded = read !== null
   const recent = read === null ? NO_FOLDERS : child?.folder && !read.includes(child.folder) ? [child.folder, ...read] : read
   const folder = useSettingsChoice<string | null>(mode.settings, null, localPick ? noFolder : readHomeFolder)
+  // A command can survive navigation. Pin even an implicit pick before recent folders can reorder.
+  const pinned = useDraftValue(draft, 'commandFolder')
+  const desired = commandMode ? pinned ?? folder.value : folder.value
+  const ready = recentLoaded && folder.ready
+  const selected = desired === SCRATCH || (desired !== null && recent.includes(desired))
+    ? desired
+    : commandMode && (desired !== null || folder.error) ? SCRATCH : (recent[0] ?? SCRATCH)
+  useLayoutEffect(() => {
+    if (!commandMode && pinned !== undefined) updateDraft(draft, { commandFolder: undefined })
+    if (commandMode && ready && pinned === undefined) updateDraft(draft, { commandFolder: selected })
+  }, [draft, commandMode, ready, pinned, selected])
   const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
 
   return {
@@ -359,19 +380,14 @@ function useStartPicks(mode: StartComposerMode) {
     /** A model (or effort) was picked here and shows: the shown choice is Chad's, not the default's (or, hidden, the preferred agent's). */
     picked: picked !== null && !isHiddenProvider(hidden, picked.provider),
     setPicked,
-    // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
-    // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.
-    folder: localPick
-      ? (localFolder ?? recent[0] ?? null)
-      : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
-        ? folder.value
-        : (recent[0] ?? SCRATCH),
+    folder: localPick ? (localFolder ?? recent[0] ?? null) : selected,
     recent,
     // Copilot maps the standard profile to manual approvals in its adapter.
     permission: choice.provider === 'copilot' ? 'auto' : permission.value,
-    ready: recentLoaded && folder.ready,
+    ready,
     error: folder.error ?? (choice.provider === 'copilot' ? null : permission.error),
     setFolder: (next: string) => {
+      if (commandMode) updateDraft(draft, { commandFolder: next })
       if (next !== SCRATCH) setRead((list) => (list?.includes(next) ? list : [next, ...(list ?? [])]))
       if (localPick) setLocalFolder(next)
       else folder.write(next, [[FOLDER_KEY, next]])

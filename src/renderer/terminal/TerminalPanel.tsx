@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { errorMessage } from '../../shared/errors'
-import type { TerminalKind } from '../../shared/terminal'
+import type { TerminalInfo, TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { OrbitBridge } from '../../shared/types'
 import { setTerminalHeight } from '../usage/terminalHeight'
@@ -24,7 +24,8 @@ const savedHeight = (): number => {
 
 export interface TerminalPanelProps {
   bridge: OrbitBridge
-  sessionRef: SessionRef
+  sessionRef: SessionRef | null
+  home?: TerminalInfo
   /** The session's key as main's terminal events name it (terminalKey). */
   terminalKey: string
   /** The session's agent TUI by name ("Codex"), when it can open one; null offers only the shell. */

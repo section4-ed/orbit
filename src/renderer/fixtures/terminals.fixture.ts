@@ -1,4 +1,4 @@
-import { TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
+import { HOME_TERMINAL, TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 
@@ -51,7 +51,13 @@ export function fixtureTerminals(emit: (e: ChangeEvent) => void): OrbitBridge['t
     return started
   }
   return {
-    list: async (ref: SessionRef) => listOf(sessionKey(ref)),
+    list: async ref => listOf(ref ? sessionKey(ref) : HOME_TERMINAL),
+    home: async (folder, command) => {
+      const t = create(HOME_TERMINAL, 'shell')
+      write(t.id, command + '\r\n')
+      terminals.set(t.id, { ...t, homeFolder: folder, running: false, exitCode: 0 })
+      changed(HOME_TERMINAL)
+    },
     open: async (ref: SessionRef, kind: TerminalKind) => {
       const key = sessionKey(ref)
       const running = listOf(key).find((t) => t.kind === kind && t.running)

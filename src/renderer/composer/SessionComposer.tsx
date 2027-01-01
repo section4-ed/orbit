@@ -36,6 +36,7 @@ export type ComposerMode =
       kind: 'start'
       /** Retain model, effort and folder choices when another Tasks input is visible. */
       active?: boolean
+      homeCommand?: OrbitBridge['terminals']['home']
       pluginDraft?: boolean
       handoff?: { ticketId?: string; defaults: ChildDefaults; onCancel(): void }
       /**

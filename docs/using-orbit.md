@@ -93,6 +93,8 @@ If Orbit cannot verify a shared connection, continue in the original window. Ses
 
 ## Watch a check or open a local preview
 
+On Home, choose a project folder and type `!` followed by a command. Select **Run** or press Enter. The command runs in the Home terminal without starting an agent session. Scratch requires a folder first. Hide the terminal to keep working, or use **End this terminal** to stop the command. The next Home command replaces the previous output.
+
 Type a command starting with `!` in a session, then choose **Watch**. You can also choose **Watch** on a runnable shell snippet. The command runs in the session folder. Home shows running checks and failures. Passing output folds up. Expand a result to read it or choose **Dismiss** to remove it. A newer result for the same command replaces the previous one on Home.
 
 Enter still runs an ordinary `!` command and includes the output with your next message. Watched results stay local until you choose what to share. **Draft a fix** adds the failed command and the end of its output to your draft. **Copy handoff** lets you paste that request into another session. Review it before sending. Quitting Orbit ends checks and clears their results.

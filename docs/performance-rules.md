@@ -171,6 +171,11 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Plugin update checks pause while hidden and share one release listing per repository and access mode.
   `tests/main/plugins/updates.test.ts`, `tests/renderer/quietUpdates.test.tsx`, `tests/main/tickets/refresh.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
+  Home starts one terminal per submitted command and never feeds another command to a busy terminal.
+  “Does not reread session activity” in `tests/renderer/App.test.tsx` counts board reads on Home terminal events.
+  “Keeps Home input and progress local” in `tests/main/terminal/manager.test.ts` counts probes and card updates.
+  “Never polls Home commands” in `tests/main/terminal/ptyHost.test.ts` counts activity reads and timers.
+  Count starts in `tests/main/terminal/sessionTerminals.test.ts` and `tests/renderer/SessionComposer.test.tsx`.
 - **Local event delivery follows subscriptions.** Match the project, source and topic by index. Keep one deadline
   across pending retries, report windows and scheduled Night shifts. Cache the earliest recurring deadline
   between changes and drain indexed batches when due. See “seeks indexed deadlines and processes a bounded

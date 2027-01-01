@@ -626,7 +626,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   /** A session's terminal panel (shared/terminal.ts). */
   terminals: {
     /** The session's terminals. */
-    list(ref: SessionRef): Promise<TerminalInfo[]>
+    list(ref: SessionRef | null): Promise<TerminalInfo[]>
+    home(folder: string, command: string): Promise<void>
     /** Opens the session's terminal of `kind` at this size, or returns the one that runs; rejects with why it cannot. */
     open(ref: SessionRef, kind: TerminalKind, cols: number, rows: number): Promise<TerminalInfo>
     /** Cancels the session's agent terminal while it is starting: its open rejects (TERMINAL_CANCELLED). */

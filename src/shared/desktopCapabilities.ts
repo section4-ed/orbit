@@ -119,7 +119,7 @@ export const desktopCapabilities = [
   feature('thread-navigation', 'Orbit', 'Navigate a long conversation', 'go to beginning last response previous prompt scroll transcript', 'thread',
     'Jump to the start, the previous prompt or the last response.', 'Scroll through an open conversation to reveal the controls.',
     'Only available messages can be shown.', 'none', ['conversation-style']),
-  feature('session-terminal', 'Orbit', 'Open a terminal', 'shell console command line', 'session-terminal',
-    'Choose Terminal in a session with a project folder.', 'Open a session with a folder, then choose Terminal in its toolbar.',
-    'Selecting a search result never starts a shell or runs a command.', 'scope', ['conversation-style']),
+  feature('session-terminal', 'Orbit', 'Open a terminal', 'shell console command line Home !', 'session-terminal',
+    'Run a command on Home or open Terminal in a session with a project folder.', 'On Home, select a folder, type ! followed by a command and choose Run. In a session, choose Terminal in its toolbar.',
+    'Selecting a search result never starts a shell or runs a command.', 'scope', ['conversation-style'], 2),
 ] as const

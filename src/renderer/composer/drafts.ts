@@ -24,6 +24,8 @@ interface DraftState {
   files: PendingAttachment[]
   /** A start box's extra folders; null until it picks any (a child's box then shows its top session's). */
   extraFolders: string[] | null
+  /** Local to a pending Home command, including across navigation. */
+  commandFolder?: string
   delegation: DelegationStrategy | undefined
   reading: { count: number; bytes: number }
   problem: string | null

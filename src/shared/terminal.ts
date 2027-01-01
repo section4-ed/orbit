@@ -29,6 +29,8 @@ export const TERMINAL_RECHECK_MAX_MS = 5_000
 export const TERMINAL_PROMPT_WAIT_MS = 30_000
 
 // An attachment never resumes a session or takes over its lifecycle, even if the holder exits during the open.
+export const HOME_TERMINAL = 'home-command'
+
 export type TerminalKind = 'agent' | 'shell' | 'attach'
 
 export const isTerminalKind = (v: unknown): v is TerminalKind => v === 'agent' || v === 'shell' || v === 'attach'
@@ -38,6 +40,7 @@ export interface TerminalInfo {
   id: string
   /** The session it belongs to (main's shellKey for the session). */
   key: string
+  homeFolder?: string
   kind: TerminalKind
   running: boolean
   /** How it ended once it did: its exit code, or the signal that ended it; null while it runs. */

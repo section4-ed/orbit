@@ -15,6 +15,18 @@ it('refuses an agent terminal whose folder changed while its launch was queued',
   expect(spawn).not.toHaveBeenCalled()
 })
 
+it('never polls Home commands that remain busy until exit', async () => {
+  vi.useFakeTimers()
+  const children = vi.fn(async () => new Map<number, number>())
+  const host = new PtyHost(() => ({ pid: 42, onData() {}, onExit() {} }) as unknown as IPty, () => {}, children)
+  host.handle({ type: 'spawn', id: 'home', busyUntilExit: true, file: 'fixture', args: [], cwd: process.cwd(), env: {}, cols: 80, rows: 24 })
+  host.handle({ type: 'visibility', id: 'home', visible: true })
+  host.handle({ type: 'visibility', id: 'home', visible: false })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(children).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('slows only hidden idle shells, probing on show and before cleanup', async () => {
   vi.useFakeTimers()
   const jobs = new Map<number, number>()

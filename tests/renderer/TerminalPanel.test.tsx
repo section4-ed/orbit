@@ -28,6 +28,30 @@ async function openOn(row: OutsideRow) {
   return bridge
 }
 
+it('shows the Home terminal without starting a session or rerunning a command on reopen', async () => {
+  const bridge = createFixtureBridge({ runs: [run({ id: 'home-command-test', provider: 'claude', folder: '/work/harbor' })] })
+  const start = vi.spyOn(bridge.sessions, 'start')
+  const open = vi.spyOn(bridge.terminals, 'open')
+  const home = vi.spyOn(bridge.terminals, 'home')
+  const list = vi.spyOn(bridge.terminals, 'list')
+  render(<App bridge={bridge} />)
+  await screen.findByRole('button', { name: 'Folder: harbor' })
+  const input = screen.getByRole('combobox', { name: 'Message' })
+  fireEvent.change(input, { target: { value: '!pwd' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await screen.findByText('Home command')
+  fireEvent.click(screen.getByRole('button', { name: 'Hide terminal' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show Home terminal' }))
+  await screen.findByText('Home command')
+  expect(home).toHaveBeenCalledExactlyOnceWith('/work/harbor', 'pwd')
+  expect(open).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+  expect(list).toHaveBeenCalledExactlyOnceWith(null)
+  const panel = screen.getByRole('region', { name: 'Terminal' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Dismiss' }))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Terminal' })).toBeNull())
+})
+
 describe('the thread view terminal panel', () => {
   it('hands the current Copilot session off through its agent terminal', async () => {
     const r = run({ id: 'copilot-handoff', provider: 'copilot', model: 'copilot-default', title: 'Copilot handoff' })

@@ -16,7 +16,7 @@ import { TerminalManager, type HostChannel } from '../../../src/main/terminal/ma
 import type { ToHost } from '../../../src/main/terminal/protocol'
 import { SessionTerminals } from '../../../src/main/terminal/sessionTerminals'
 import { endsWithOrbitCount } from '../../../src/main/wiring'
-import { runOfTerminalKey, TERMINAL_CANCELLED } from '../../../src/shared/terminal'
+import { HOME_TERMINAL, runOfTerminalKey, TERMINAL_CANCELLED } from '../../../src/shared/terminal'
 import type { SessionRef } from '../../../src/shared/thread'
 import { msg } from '../helpers'
 
@@ -83,6 +83,23 @@ function holdStepAside() {
 }
 
 const spawns = () => posted.filter((m) => m.type === 'spawn')
+
+it('starts only the requested Home command in the selected directory and never types into a running process', () => {
+  for (const folder of [null, 'scratch', '.', root + '/missing', root + '\0']) {
+    expect(() => sessions.home(folder, 'pwd')).toThrow()
+  }
+  for (const command of [null, '  ', 'pwd\0']) expect(() => sessions.home(root, command)).toThrow()
+  expect(spawns()).toHaveLength(0)
+  sessions.home(root, '  printf "hello world"  ')
+  const [spawn] = spawns()
+  expect(spawn).toMatchObject({ busyUntilExit: true, cwd: root, cwdId: expect.any(String), cols: 80, rows: 24 })
+  expect(spawn!.args.at(-1)).toBe('printf "hello world"')
+  expect(spawn!.env).not.toHaveProperty('ORBIT_HOME')
+  expect(terminals.list(HOME_TERMINAL)).toMatchObject([{ homeFolder: root, running: true, kind: 'shell' }])
+  expect(terminals.busyCount()).toBe(1)
+  expect(() => sessions.home(root, 'second')).toThrow('Wait')
+  expect(posted.map(m => m.type)).toEqual(['spawn'])
+})
 
 describe('SessionTerminals agent start', () => {
   it('attaches to the exact Codex daemon and refuses a lost thread without a local resume', async () => {

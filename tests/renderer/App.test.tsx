@@ -750,6 +750,34 @@ describe('App', () => {
     expect(folders).toHaveBeenCalledTimes(1)
   })
 
+  it('does not reread session activity when the Home terminal changes', async () => {
+    const bridge = homeBridge()
+    const activity = vi.spyOn(bridge.sessions, 'activity')
+    await renderHome(bridge)
+    const reads = activity.mock.calls.length
+    expect(reads).toBeGreaterThan(0)
+    await act(async () => bridge.terminals.home('/work/example', 'pwd'))
+    expect(activity).toHaveBeenCalledTimes(reads)
+  })
+
+  it('keeps a Home task beginning with ! in the agent prompt', async () => {
+    const bridge = createFixtureBridge({
+      ...sampleSeed(),
+      settings: { ...SETTLED, [OPEN_STARTED_KEY]: STAY },
+      todos: [todo({ id: 'agent', kind: 'agent', text: '!pwd' })],
+    })
+    const start = vi.spyOn(bridge.sessions, 'start')
+    const run = vi.spyOn(bridge.terminals, 'home')
+    await renderHome(bridge)
+    fireEvent.click(screen.getByRole('button', { name: 'Show Tasks' }))
+    fireEvent.click(screen.getByRole('button', { name: /Agent backlog 1/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on !pwd' }))
+    expect(homeBox()).toHaveValue('Task\n!pwd')
+    fireEvent.keyDown(homeBox(), { key: 'Enter' })
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('drafts tasks from the Home drawer and starts one session only when sent', async () => {
     const agentTask = 'Check the invoice totals\n\nFlag discrepancies'
     const bridge = createFixtureBridge({

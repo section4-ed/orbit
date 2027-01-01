@@ -13,7 +13,7 @@ import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { isInside } from '../paths'
 import { waitAtMost } from '../timeout'
-import { TERMINAL_CONFIRM_MS, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
+import { HOME_TERMINAL, TERMINAL_CONFIRM_MS, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { FromHost, ToHost } from './protocol'
 
 /** The terminal host as the manager drives it: a utility process in Orbit, an in-process PtyHost in tests. */
@@ -223,7 +223,8 @@ export class TerminalManager {
     const ended = new Promise<void>((resolve) => (end = resolve))
     const rec: Rec = {
       status: new ProgramStatus(),
-      info: { id, key, kind, running: true, exitCode: null, signal: null, error: null, closed: false, busy: kind === 'agent' },
+      info: { id, key, kind, running: true, exitCode: null, signal: null, error: null, closed: false, busy: kind === 'agent' || key === HOME_TERMINAL,
+        ...(key === HOME_TERMINAL && { homeFolder: spec.cwd }) },
       cwd: spec.cwd,
       pid: null,
       unconfirmed: false,
@@ -237,7 +238,8 @@ export class TerminalManager {
     }
     this.starts++
     this.recs.set(id, rec)
-    host.post({ type: 'spawn', id, file: spec.file, args: spec.args, cwd: spec.cwd, cwdId: spec.cwdId, env: spec.env, ...size })
+    host.post({ type: 'spawn', id, file: spec.file, args: spec.args, cwd: spec.cwd, cwdId: spec.cwdId, env: spec.env,
+      ...(key === HOME_TERMINAL && { busyUntilExit: true }), ...size })
     this.changed(key)
     return { ...rec.info }
   }
@@ -254,6 +256,7 @@ export class TerminalManager {
     const rec = this.recs.get(id)
     if (!rec?.info.running) return
     this.host?.post({ type: 'input', id, data })
+    if (rec.info.key === HOME_TERMINAL) return // Busy until exit, with no session to probe.
     // What was typed into a shell may have started a job: unconfirmed (busy to a quit) until the host reads what it runs
     // again. Into an agent's TUI, only a prompt (a bare Enter; Option+Enter or a paste adds a line) starts a turn: its
     // run counts it (agentSubmit), not busyCount.
@@ -463,13 +466,13 @@ export class TerminalManager {
       case 'failed':
         return this.finish(rec, { exitCode: null, signal: null, error: msg.message })
       case 'data':
-        if (rec.status.feed(msg.data)) this.report(rec.info.key)
+        if (rec.info.key !== HOME_TERMINAL && rec.status.feed(msg.data)) this.report(rec.info.key)
         this.keep(rec, msg.data)
         return this.events.data(msg.id, msg.data)
       case 'activity': {
         // An agent's TUI is always busy; a shell is while another program is in front or it has children of its own
         // (a script it runs, a background job, an editor stopped with Ctrl+Z).
-        const busy = rec.info.kind === 'agent' || basename(msg.foreground) !== rec.program || msg.children
+        const busy = rec.info.key === HOME_TERMINAL || rec.info.kind === 'agent' || basename(msg.foreground) !== rec.program || msg.children
         if (!busy && rec.status.end()) this.report(rec.info.key)
         if (busy === rec.info.busy) return
         rec.info.busy = busy

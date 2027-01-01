@@ -52,6 +52,100 @@ const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 
 describe('SessionComposer', () => {
+  it('runs Home commands only on explicit submission and keeps the next prompt separate', async () => {
+    const homeCommand = vi.fn(async () => {})
+    const mode = startMode({ homeCommand })
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type(' !  pwd ')
+    expect(screen.queryByRole('button', { name: 'Watch' })).toBeNull()
+    expect(homeCommand).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(box()).toHaveValue(''))
+    expect(homeCommand).toHaveBeenCalledExactlyOnceWith('/Users/me/work/harbor', 'pwd')
+    expect(mode.onStart).not.toHaveBeenCalled()
+    type('normal prompt')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledTimes(1))
+    expect(homeCommand).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the local folder and runs Home commands even with a remote model selected', async () => {
+    const bridge = createFixtureBridge({ settings: { 'agent.preferred': 'claude' }, agents: everyAgent('installed'), dot: DOT_PREVIEWS.ready })
+    const homeCommand = vi.fn(async () => {})
+    render(
+      <AgentsProvider bridge={bridge}>
+        <DotProvider bridge={bridge}>
+          <SessionComposer mode={startMode({ homeCommand, settings: bridge.settings })} />
+        </DotProvider>
+      </AgentsProvider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(await screen.findByRole('option', { name: dotDisplayName(DOT_PREVIEWS.ready!) }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Folder: / })).toBeNull())
+    type('!pwd')
+    expect(screen.getByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(homeCommand).toHaveBeenCalledExactlyOnceWith('/Users/me/work/harbor', 'pwd'))
+  })
+
+  it('retains the implicit folder with an unsent Home command across recent folder reordering', async () => {
+    const draft = newDraft()
+    const homeCommand = vi.fn(async () => {})
+    const mode = startMode({ homeCommand })
+    const first = render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('!pwd')
+    first.unmount()
+    const reordered = { ...mode, folders: async () => ['/Users/me/notes', '/Users/me/work/harbor'] }
+    render(<SessionComposer mode={reordered} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(homeCommand).toHaveBeenCalledExactlyOnceWith('/Users/me/work/harbor', 'pwd'))
+    await screen.findByRole('button', { name: 'Folder: notes' })
+    expect(draft.commandFolder).toBeUndefined()
+  })
+
+  it('requires a new choice before running a command when the remembered folder disappeared', async () => {
+    const homeCommand = vi.fn(async () => {})
+    const mode = startMode({ homeCommand, settings: fakeSettings({ 'composer.folder': '/Users/me/deleted' }) })
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('!pwd')
+    expect(screen.getByRole('button', { name: 'Folder: Scratch' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(homeCommand).not.toHaveBeenCalled()
+    expect(mode.onStart).not.toHaveBeenCalled()
+  })
+
+  it('keeps a Home command in Scratch and never sends it as a prompt', async () => {
+    const homeCommand = vi.fn(async () => {})
+    const mode = startMode({ homeCommand, folders: async () => [] })
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: Scratch' })
+    type('!pwd')
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('!pwd')
+    expect(homeCommand).not.toHaveBeenCalled()
+    expect(mode.onStart).not.toHaveBeenCalled()
+  })
+
+  it('keeps a rejected Home command and never dispatches it to the model', async () => {
+    const mode = startMode({ homeCommand: async () => { throw new Error('Home busy') } })
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('!')
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled()
+    type('!pwd')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByText('Home busy')).toBeInTheDocument()
+    expect(box()).toHaveValue('!pwd')
+    expect(mode.onStart).not.toHaveBeenCalled()
+  })
+
   it('Enter sends with the picked model, folder and permissions; Shift+Enter does not', async () => {
     const mode = startMode()
     render(<SessionComposer mode={mode} placeholder="Ask Claude, Codex or Gemini to do anything" />)

@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs'
 import { access } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isScratchName } from '../shared/thread'
 import { type Access, mayTouch } from './backgroundAccess'
 import { isInside, orbitHome } from './paths'
+import { getSetting } from './store/settings'
 import { folderPage, folderRevision, refreshFolders, type RecentFolder } from './store/folderIndex'
 
 export const RECENT_FOLDERS = 12
@@ -32,6 +33,15 @@ export function recentFolders(db: DatabaseSync, mode: Access, limit = RECENT_FOL
     if (rows.length < size) break
   }
   return out
+}
+
+// A chosen folder can have no sessions yet, for example after running only a Home command.
+export async function composerFolderPaths(db: DatabaseSync): Promise<string[]> {
+  const folders = (await composerFolders(db)).map(row => row.folder)
+  const saved = getSetting(db, 'composer.folder')
+  if (saved && isAbsolute(saved) && eligible(saved) && !folders.includes(saved) &&
+      (!mayTouch('background', saved) || await access(saved).then(() => true, () => false))) folders.push(saved)
+  return folders
 }
 
 /** A protected destination stays listed unchecked. Never hold a SQLite cursor over an await. */

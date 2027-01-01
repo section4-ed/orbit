@@ -53,6 +53,7 @@ const ACTIVITY_POLL_MS = 1000
 const IDLE_POLL_MS = 10_000
 
 interface Live {
+  trackActivity: boolean
   program: string
   visible: boolean
   idle: boolean
@@ -66,6 +67,7 @@ interface Live {
 export class PtyHost {
   private readonly live = new Map<string, Live>()
   /** Reads what the terminals run while any runs; none with no terminal, so an idle host never wakes. */
+  private tracked = 0
   private poll: NodeJS.Timeout | null = null
   /** Reads run one at a time, in order: a probe waits for the read under way, then reads again. */
   private reads: Promise<void> = Promise.resolve()
@@ -87,7 +89,7 @@ export class PtyHost {
         const live = this.live.get(msg.id)
         if (!live || live.visible === msg.visible) return
         live.visible = msg.visible
-        if (live.visible) void this.readActivity()
+        if (live.visible && live.trackActivity) void this.readActivity()
         return
       }
       case 'input': {
@@ -139,10 +141,10 @@ export class PtyHost {
     } catch (err) {
       return this.send({ type: 'failed', id: msg.id, message: errorMessage(err) })
     }
-    const live: Live = { program: basename(msg.file), visible: false, idle: false, pty, pending: '', timer: null, activity: '' }
+    const live: Live = { trackActivity: !msg.busyUntilExit, program: basename(msg.file), visible: false, idle: false, pty, pending: '', timer: null, activity: '' }
     this.live.set(msg.id, live)
     this.send({ type: 'spawned', id: msg.id, pid: pty.pid })
-    if (!this.poll) {
+    if (live.trackActivity && ++this.tracked === 1) {
       // A tick never queues behind a read still under way.
       this.poll = setInterval(() => {
         if (this.reading === 0) void this.readActivity(false)
@@ -157,7 +159,7 @@ export class PtyHost {
     pty.onExit(({ exitCode, signal }) => {
       this.flush(msg.id, live)
       this.live.delete(msg.id)
-      if (this.live.size === 0 && this.poll) {
+      if (live.trackActivity && --this.tracked === 0 && this.poll) {
         clearInterval(this.poll)
         this.poll = null
       }
@@ -205,7 +207,7 @@ export class PtyHost {
     const now = Date.now()
     const all = force || now >= this.idlePollAt
     if (all) this.idlePollAt = now + IDLE_POLL_MS
-    const due = [...this.live].filter(([, live]) => all || live.visible || !live.idle)
+    const due = [...this.live].filter(([, live]) => live.trackActivity && (all || live.visible || !live.idle))
     if (!due.length) return
     // A table that cannot be read reads as children: a terminal whose state is unknown is never taken for idle.
     const counts = await this.children().catch(() => null)

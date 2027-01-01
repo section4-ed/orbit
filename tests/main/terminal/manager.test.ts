@@ -4,7 +4,7 @@ import type { FromHost, ToHost } from '../../../src/main/terminal/protocol'
 import { ptyEnv } from '../../../src/main/terminal/env'
 import { ARTIFACT_TOOLS_VAR, claudeSessionEnv } from '../../../src/main/providers/claude/binary'
 import { cleanUpWithTerminals } from '../../../src/main/terminal/cleanup'
-import type { TerminalInfo } from '../../../src/shared/terminal'
+import { HOME_TERMINAL, type TerminalInfo } from '../../../src/shared/terminal'
 import type { WorktreeCleanup } from '../../../src/shared/types'
 
 /**
@@ -443,6 +443,29 @@ describe('cleanUpWithTerminals', () => {
     expect(await cleanUpWithTerminals('/wt', false, cleanUp, { closeInside: async () => 0 })).toBe(result)
     expect(cleanUp).toHaveBeenCalledTimes(1)
   })
+})
+
+it('keeps Home input and progress local without probing other terminals or reporting card activity', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, manager, data, changes } = setUp()
+    manager.open('run:r1', 'shell', spec(), SIZE)
+    const { id } = manager.open(HOME_TERMINAL, 'shell', spec(), SIZE)
+    const probe = vi.spyOn(manager, 'probe')
+    changes.length = 0
+    for (let i = 1; i <= 3; i++) {
+      manager.input(id, 'a')
+      host.say({ type: 'data', id, data: `\x1b]7501;state=working:id=test:progress=${i}\x07` })
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(data).toHaveLength(3)
+    expect(host.posted.filter(msg => msg.type === 'input')).toHaveLength(3)
+    expect(probe).not.toHaveBeenCalled()
+    expect(changes).toHaveLength(0)
+    expect(manager.activity()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('tracks a reported subtask in its terminal until exit, without consuming the terminal data', () => {

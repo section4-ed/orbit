@@ -6,14 +6,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { TERMINAL_CANCELLED, TERMINAL_NO_AGENT, TERMINAL_NOT_LOCAL, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
+import { basename, isAbsolute } from 'node:path'
+import { EMPTY_COMMAND } from '../../shared/shell'
+import { HOME_TERMINAL, TERMINAL_CANCELLED, TERMINAL_NO_AGENT, TERMINAL_NOT_LOCAL, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { Run } from '../../shared/types'
 import { claudeSessionEnv, resolveClaudeBin } from '../providers/claude/binary'
 import { type LiveSessions, agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
 import { codexBinPath } from '../providers/codex/binary'
 import { CODEX_MOVED, type SharedCodex } from '../providers/codex/sharedTerminal'
-import { loginShell } from '../shell'
+import { loginShell, SHELL_SCRIPT } from '../shell'
 import { externalSessionOfRun } from '../store/external'
 import { assertFolder, type RunSupervisor } from '../supervisor'
 import { stoppableByKey } from '../serial'
@@ -45,6 +47,19 @@ export class SessionTerminals {
 
   get busy(): boolean {
     return this.starting.busy
+  }
+
+  /** One command per explicit Home submission. Never feed a second command into a running program. */
+  home(folder: unknown, command: unknown): void {
+    if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0')) throw new Error('Choose a folder to run this command')
+    if (typeof command !== 'string' || !command.trim() || command.includes('\0')) throw new Error(EMPTY_COMMAND)
+    const { terminals } = this.deps
+    if (terminals.find(HOME_TERMINAL, 'shell')?.running) throw new Error('Wait for the Home command to finish or end it in Terminal.')
+    const file = loginShell()
+    terminals.open(HOME_TERMINAL, 'shell', {
+      file, args: ['-c', SHELL_SCRIPT, basename(file), command.trim()],
+      cwd: folder, cwdId: assertFolder(folder), env: ptyEnv(claudeSessionEnv()),
+    }, { cols: 80, rows: 24 })
   }
 
   /** The session's terminals now. */

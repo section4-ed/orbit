@@ -3365,6 +3365,11 @@ describe('session channels', () => {
       await call('orbit:sessions:start', VALID(project))
       await call('orbit:sessions:start', VALID(root))
       expect(await call('orbit:sessions:folders')).toEqual([project])
+      const picked = mkdtempSync(join(project, 'picked-'))
+      await call('orbit:settings:set', 'composer.folder', picked)
+      expect(await call('orbit:sessions:folders')).toEqual([project, picked])
+      rmSync(picked, { recursive: true })
+      expect(await call('orbit:sessions:folders')).toEqual([project])
     } finally {
       rmSync(project, { recursive: true, force: true })
     }

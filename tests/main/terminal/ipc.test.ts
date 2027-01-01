@@ -255,20 +255,25 @@ describe('registerTerminalIpc senders', () => {
   it('answers and listens only to the main frame of Orbit’s page', async () => {
     ipcHandlers.clear()
     ipcListeners.clear()
-    const sessions = { list: vi.fn(async () => []) }
+    const sessions = { list: vi.fn(async () => []), home: vi.fn() }
     const terminals = { input: vi.fn() }
     registerTerminalIpc(Promise.resolve(), sessions as never, terminals as never)
+    const home = ipcHandlers.get('orbit:terminals:home')!
     const list = ipcHandlers.get('orbit:terminals:list')!
     const input = ipcListeners.get('orbit:terminals:input')!
     const ref = { type: 'run', id: 'run-1' }
     for (const e of strangerEvents()) {
       expect(await list(e, ref)).toBeUndefined()
+      await home(e, '/example', 'pwd')
       input(e, TERM_ID, 'ls\r')
     }
+    expect(sessions.home).not.toHaveBeenCalled()
     expect(sessions.list).not.toHaveBeenCalled()
     expect(terminals.input).not.toHaveBeenCalled()
     const { event } = fakeSender()
     await list(event, ref)
+    await home(event, '/example', 'pwd')
+    expect(sessions.home).toHaveBeenCalledExactlyOnceWith('/example', 'pwd')
     input(event, TERM_ID, 'ls\r')
     expect(sessions.list).toHaveBeenCalledTimes(1)
     expect(terminals.input).toHaveBeenCalledWith(TERM_ID, 'ls\r')

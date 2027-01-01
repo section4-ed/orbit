@@ -23,7 +23,7 @@ const CANCELLED = 'Cancelled'
  * stays on screen with how it ended until it is started again.
  */
 export function TerminalPanelContent({
-  bridge, sessionRef, terminalKey, agent, attach, kind, onKindChange, hideButton,
+  bridge, sessionRef, home, terminalKey, agent, attach, kind, onKindChange, hideButton,
 }: Omit<TerminalPanelProps, 'onHide'> & { kind: TerminalKind; onKindChange(kind: TerminalKind): void; hideButton: ReactNode }) {
   const openUrl = useContext(OpenExternal)
   const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null)
@@ -39,13 +39,14 @@ export function TerminalPanelContent({
   /** Why the session's terminals could not be read. */
   const [listError, setListError] = useState<string | null>(null)
   const screen = useRef<HTMLDivElement>(null)
-  const shown = terminals?.find((t) => t.kind === kind) ?? null
+  const shown = home ?? terminals?.find((t) => t.kind === kind) ?? null
   const error = listError ?? (failure?.kind === kind ? failure.message : null)
   /** An error to raise as one: anything but a cancel. */
   const alarm = error !== null && error !== CANCELLED
 
   // The session's terminals, and their changes as main tells them.
   useEffect(() => {
+    if (!sessionRef) return
     let live = true
     setTerminals(null)
     void bridge.terminals.list(sessionRef).then(
@@ -62,6 +63,7 @@ export function TerminalPanelContent({
   // Opens one; what it opened arrives as a change event, like every other change to the session's terminals.
   const open = useCallback(
     (which: TerminalKind) => {
+      if (!sessionRef) return
       setFailure(null)
       setListError(null)
       setOpening(which)
@@ -133,13 +135,13 @@ export function TerminalPanelContent({
           />
         ) : (
           <Text variant="body-sm" tone="secondary">
-            {SHELL_LABEL}
+            {home ? 'Home command' : SHELL_LABEL}
           </Text>
         )}
         <Text variant="body-sm" tone={shown?.error || alarm ? 'system-destructive' : 'tertiary'} className={styles.status} role={alarm ? 'alert' : undefined}>
-          {error ?? status ?? (opening ? 'Starting…' : '')}
+          {home ? `${status ?? 'Running'} · ${home.homeFolder}` : error ?? status ?? (opening ? 'Starting…' : '')}
         </Text>
-        {opening === kind && kind !== 'shell' && (
+        {sessionRef && opening === kind && kind !== 'shell' && (
           <Button
             hierarchy="ghost"
             size="xs"
@@ -148,10 +150,13 @@ export function TerminalPanelContent({
             Cancel
           </Button>
         )}
-        {(error || gone || (shown && !shown.running)) && (
+        {sessionRef && (error || gone || (shown && !shown.running)) && (
           <Button hierarchy="ghost" size="xs" startIcon={<RotateCcw />} disabled={opening !== null} onClick={() => open(kind)}>
             Start again
           </Button>
+        )}
+        {home && !home.running && (
+          <Button hierarchy="ghost" size="xs" onClick={() => void bridge.terminals.close(home.id)}>Dismiss</Button>
         )}
         {shown?.running && (
           <HoverTooltip content="End this terminal" focusable={false}>

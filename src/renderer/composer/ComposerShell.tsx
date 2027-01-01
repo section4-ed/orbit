@@ -75,6 +75,7 @@ export interface ComposerShellProps extends ShellProps {
    */
   onSend(text: string, images: Attachment[], command?: string): Promise<unknown>
   /** Runs a `!` message's command instead of sending it (replying); the attached files stay for the next send. */
+  homeShell?: string
   onShell?: ((command: string, watched?: boolean) => Promise<unknown>) | undefined
   warmShell?: (() => void) | undefined
   /** False while the mode is not ready to send, without a reason to show. */
@@ -126,6 +127,7 @@ export function ComposerShell({
   cost = null,
   onSend,
   onShell,
+  homeShell,
   warmShell,
   canSend: modeReady = true,
   settingsError = null,
@@ -159,6 +161,7 @@ export function ComposerShell({
     return kept.text.trim() ? 'message' : 'empty'
   })
   const typingShell = kind === 'command' || kind === 'empty-command'
+  const homeCommand = typingShell && homeShell !== undefined
   const clearIfUnchanged = (typed: string) => {
     if (kept.text === typed) updateDraft(kept, { text: '' }, 'local')
   }
@@ -172,7 +175,7 @@ export function ComposerShell({
   const empty = kind === 'empty' && attachments.files.length === 0
   // One way out at a time: a send and an Add to a shift never take the same words together.
   const readyToSend = attachments.canSend(true) && !sending && !shiftAdd.busy && !blocked && modeReady
-  const canSend = readyToSend && !empty
+  const canSend = readyToSend && !empty && (!homeCommand || (!!homeShell && kind === 'command'))
   const showStop = (stopping || working) && !!onStop && empty
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
@@ -231,6 +234,8 @@ export function ComposerShell({
       return
     }
     const message = joinWords(kept.text, words).trim()
+    // A dictated Home command stays editable until the user runs it explicitly.
+    if (homeShell !== undefined && shellCommand(message) !== null) return addToBox(words)
     if (!ready || !onVoiceStart || !attachments.canSend(!!message)) return addToBox(words)
     let retained = false
     const retainWords = () => {
@@ -324,7 +329,7 @@ export function ComposerShell({
               on the row's first line however the controls before it wrap (extra-folder chips), so it never moves. */}
           <HStack gap="gap-sm" align="center" className={styles.actions}>
             {cost}
-            {shift && (
+            {shift && !homeCommand && (
               <HoverTooltip inline focusable={false} content="Add to a shift">
                 <Button
                   hierarchy="ghost"
@@ -337,7 +342,7 @@ export function ComposerShell({
                 />
               </HoverTooltip>
             )}
-            {kind === 'command' && (
+            {kind === 'command' && !homeCommand && (
               <Button size="xs" hierarchy="ghost" disabled={!canSend} title="Run as a check. Keep output local and show failures on Home." onClick={() => input.current?.send(true)}>
                 Watch
               </Button>
@@ -356,6 +361,8 @@ export function ComposerShell({
                   onClick={onStop}
                 />
               </HoverTooltip>
+            ) : homeCommand ? (
+              <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={() => input.current?.send()}>Run</Button>
             ) : confirmSend ? (
               <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={() => input.current?.send()}>{confirmSend}</Button>
             ) : (
@@ -388,7 +395,8 @@ export function ComposerShell({
       ) : (
         (typingShell || note) && (
           <Text variant="body-xs" tone="tertiary" className={styles.line}>
-            {typingShell ? <><span>{SHELL_NOTE}</span>{kind === 'command' && " · Watch keeps the output here instead."}</> : note}
+            {homeCommand ? (homeShell ? `Run in Terminal in ${homeShell}. No message goes to an agent.` : 'Choose a project folder to run this command.')
+              : typingShell ? <><span>{SHELL_NOTE}</span>{kind === 'command' && " · Watch keeps the output here instead."}</> : note}
           </Text>
         )
       )}

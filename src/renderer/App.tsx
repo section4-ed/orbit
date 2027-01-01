@@ -80,6 +80,8 @@ import { DraftDiscoveryContext, useReplyDraftDiscovery } from './composer/draftD
 import { moveBookmarks } from './tabs/bookmarks'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
+import { shellCommand } from '../shared/shell'
+import { HomeTerminal } from './terminal/HomeTerminal'
 import { readHomeFolder, readPermission, SessionComposer } from './composer/SessionComposer'
 import type { ComposerMode, ShiftTarget } from './composer/SessionComposer'
 import { sessionKey } from '../shared/thread'
@@ -201,6 +203,7 @@ function StartDock({
       <div ref={dockRef} className={composerStyles.dock}>
         <div className={styles.measure}>{composerContext}{composer}</div>
       </div>
+      {mode.kind === 'start' && mode.homeCommand && <HomeTerminal bridge={voice} />}
     </div>
   )
 }
@@ -221,16 +224,18 @@ function focusDock(dock: RefObject<HTMLDivElement>) {
 }
 
 /** Play adds a new paragraph to this page's draft and leaves the prompt ready for review. */
-function useTaskStarter(draft: Draft, dock: RefObject<HTMLDivElement>) {
+function useTaskStarter(draft: Draft, dock: RefObject<HTMLDivElement>, home = false) {
   return useCallback((text: string) => {
     if (draft.sending) return
     // Compare whole paragraphs, including tasks that span more than one.
     const block = (value: string) => ['', ...value.split(/\n\s*\n/).map(part => part.trim()), ''].join('\n\n')
     if (!block(draft.text).includes(block(text))) {
-      updateDraft(draft, { text: joinParagraphs(draft.text.trimEnd(), text) })
+      const next = joinParagraphs(draft.text.trimEnd(), text)
+      // A task can be written by an agent. Never turn it (or an appended paragraph) into executable input.
+      updateDraft(draft, { text: home && shellCommand(next) !== null ? 'Task\n' + next : next })
     }
     focusDock(dock)
-  }, [draft, dock])
+  }, [draft, dock, home])
 }
 
 const Tasks = memo(ForYou)
@@ -308,7 +313,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
   const homeDock = useRef<HTMLDivElement>(null)
-  const startHomeTask = useTaskStarter(homeDraft, homeDock)
+  const startHomeTask = useTaskStarter(homeDraft, homeDock, true)
   const [planDraft] = useState(newDraft)
   const planRequest = useRef<{ text: string; destination: ReplyTarget }>()
   const planDock = useRef<HTMLDivElement>(null)
@@ -366,6 +371,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     settings: bridge.settings,
     shift: shiftTarget,
   } satisfies ComposerMode), [startSession, folders, chooseFolder, checkFolder, bridge.settings, shiftTarget])
+  const homeMode = useMemo(() => ({ ...startMode, homeCommand: bridge.terminals?.home }), [startMode, bridge.terminals])
   const taskSession = useCallback((active: boolean) => (
     <div ref={tasksDock}>
       <SessionComposer mode={{ ...startMode, active }} draft={tasksDraft} voice={bridge} placeholder="Start a new session" />
@@ -1276,7 +1282,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'session' ? (
                     sessionPane
                   ) : (
-                    <StartDock key="board" mode={startMode} draft={homeDraft} dockRef={homeDock} voice={bridge}>
+                    <StartDock key="board" mode={homeMode} draft={homeDraft} dockRef={homeDock} voice={bridge}>
                       <Board
                         {...sessionCards}
                         clockAt={projection.clockAt}

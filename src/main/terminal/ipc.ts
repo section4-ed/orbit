@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { BrowserWindow, clipboard, Menu, type WebContents } from 'electron'
 import { isUuid } from '../../shared/guards'
 import {
+  HOME_TERMINAL,
   checkTerminalSize,
   isTerminalKind,
   TERMINAL_ACTION_CHANNEL,
@@ -33,7 +34,11 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
     if (!isUuid(id)) throw new Error('Invalid terminal')
     return id
   }
-  handle('orbit:terminals:list', (ref) => sessions.list(parseSessionRef(ref)))
+  handle('orbit:terminals:list', (ref) => ref === null ? terminals.list(HOME_TERMINAL) : sessions.list(parseSessionRef(ref)))
+  handle('orbit:terminals:home', (folder, command) => {
+    if (quitting()) throw new Error(QUITTING)
+    sessions.home(folder, command)
+  })
   handle('orbit:terminals:open', (ref, kind, cols, rows) => {
     if (quitting()) throw new Error(QUITTING)
     if (!isTerminalKind(kind)) throw new Error('Invalid terminal kind')

@@ -382,6 +382,7 @@ const orbit: OrbitBridge = {
     get: () => ipcRenderer.invoke('orbit:hours:get'),
   },
   terminals: {
+    home: (folder, command) => ipcRenderer.invoke('orbit:terminals:home', folder, command),
     list: (ref) => ipcRenderer.invoke('orbit:terminals:list', ref),
     open: (ref, kind, cols, rows) => ipcRenderer.invoke('orbit:terminals:open', ref, kind, cols, rows),
     cancel: (ref) => ipcRenderer.invoke('orbit:terminals:cancel', ref),

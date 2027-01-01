@@ -31,6 +31,12 @@ const isCanUseTool = (m: Json) =>
  */
 let nextPid = 90_000
 
+export function liveModelFixture() {
+  const fixture = loadClaudeFixture('two-turns')
+  fixture[0] = { type: 'control_response', response: { request_id: 'init', subtype: 'success', response: { claude_code_version: '2.1.358' } } }
+  return fixture
+}
+
 export class FakeClaude extends EventEmitter implements ChildLike {
   /** A pid of its own, as a started process has. */
   readonly pid = ++nextPid
@@ -49,6 +55,8 @@ export class FakeClaude extends EventEmitter implements ChildLike {
    * bridge_state ready and connected), with an error, or never.
    */
   remoteControl: 'ack' | 'refuse' | 'ignore' = 'ack'
+  /** Opt-in model controls. Unversioned fixtures exercise legacy resume. */
+  modelReply: 'ack' | 'refuse' | 'mismatch' | 'ignore' = 'ack'
   private cursor = 0
   private queue: Json[] = []
   /** User messages written mid-turn that start a turn each once it ends (queueMidTurn): each one's uuid, if it had one. */
@@ -147,6 +155,12 @@ export class FakeClaude extends EventEmitter implements ChildLike {
         const first = this.fixture.findIndex(isInit)
         this.cursor = first === -1 ? this.fixture.length : first
         this.queue.push(...this.fixture.slice(0, this.cursor))
+      } else if (request['subtype'] === 'set_model' && this.modelReply !== 'ignore') {
+        const request_id = m['request_id']
+        const model = this.modelReply === 'mismatch' ? 'different' : request.model
+        this.emitLine({ type: 'control_response', response: this.modelReply === 'refuse'
+          ? { subtype: 'error', request_id, error: 'model refused' }
+          : { subtype: 'success', request_id, response: { model } } })
       } else if (request['subtype'] === 'reload_skills' && this.reloads !== 'ignore') {
         const id = m['request_id']
         this.emitLine({

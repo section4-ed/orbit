@@ -28,7 +28,7 @@ import { attachmentHashInput, mobileComposerSupport, mobileMessage } from './mes
 import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { proposalLabel } from './planReview'
 import { mobileTheme } from './theme'
-import { transcriptWindow } from './transcript'
+import { transcriptWindow, visibleMessage } from './transcript'
 import { type CompletedThread, homeComposerFields, type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
 import { mobileTickets } from './tickets'
 import { mobileDay } from './day'
@@ -958,7 +958,7 @@ function resultStamp(deps: MobileDeps, run: Run) {
   if (!unreadResult(run)) return
   return stmt(deps.db, `SELECT m.seq, ${resultFence}
     FROM runs r JOIN events m ON m.run_id = r.id AND m.seq = (
-      SELECT seq FROM events WHERE run_id = r.id AND type = 'message' ORDER BY seq DESC LIMIT 1
+      SELECT seq FROM events WHERE run_id = r.id AND ${visibleMessage} ORDER BY seq DESC LIMIT 1
     )
     WHERE r.id = ? AND json_extract(m.payload, '$.role') = 'assistant'
       AND json_extract(m.payload, '$.final') = 1 AND json_extract(m.payload, '$.historical') IS NULL`).get(run.id)

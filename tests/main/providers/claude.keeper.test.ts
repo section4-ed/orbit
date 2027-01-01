@@ -905,6 +905,43 @@ describe('claude adapter through a keeper', () => {
     expect(dirsOf(r.spawned[1]!.args)).toEqual(['/work/b'])
   })
 
+  it('retains a legacy keeper’s known model if reinitialization times out with a job running', async () => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('ignore-reattach'))
+    r.jobs.adapter.set(nativeRef, 1)
+    await waitUntil(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    await a.dispose()
+    const b = r.make({ controlTimeoutMs: 300 })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await b.send(run.runId, { ...msg('next'), beforeWrite: () => {} })
+    await waitUntil(() => expect(messages(r.events[1]!).map(m => m.text)).toContain('echo: next'))
+    expect(r.spawned).toHaveLength(1)
+  })
+
+  it.each(['hi', 'ignore-reattach'])('reconciles a live model switch across keeper reattachment with a background job (%s)', async first => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = { ...newRun(), model: 'claude-fable-5-2', effort: 'high' }
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg(first))
+    r.jobs.adapter.set(nativeRef, 1)
+    await waitUntil(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    await a.setModel(run.runId, 'claude-opus-5-5')
+    await a.dispose()
+    // The launch file still says Fable. A switch back must reach the actual Opus process.
+    const b = r.make(first === 'ignore-reattach' ? { controlTimeoutMs: 300 } : {})
+    expect(await b.reattach({ ...run, nativeRef, model: 'claude-opus-5-5' })).toBe('attached')
+    await b.send(run.runId, { ...msg('report-model'), beforeWrite: () => {} })
+    await waitUntil(() => expect(messages(r.events[1]!).map(m => m.text)).toContain('claude-opus-5-5'))
+    await b.setModel(run.runId, run.model)
+    await b.send(run.runId, msg('report-model'))
+    await waitUntil(() => expect(messages(r.events[1]!).map(m => m.text)).toContain(run.model))
+    expect(r.spawned).toHaveLength(1)
+  })
+
   it('a reattached child keeps the model it launched on: a model switch pending at the quit relaunches it once its turn ends', async () => {
     const r = rig()
     const run = newRun()

@@ -212,12 +212,12 @@ export function homeComposerFields(deps: MobileDeps) {
 async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNullable<ReturnType<typeof mobileMessage>>,
   homeCard: string | undefined, guard: DeliveryGuard, restoreCancelled = false, resumeSignal?: AbortSignal) {
   const images = await saveAttachments(message.images).catch(() => undefined)
-  if (!images) return false // No send was attempted. A queued draft can safely be restored.
+  if (!images) return 'invalid' // No send was attempted. A queued draft can safely be restored.
   try {
     guard()
   } catch {
     await discardAttachments(images)
-    return false
+    return 'invalid'
   }
   // A pairing limited to one conversation cannot authorize a new independent session.
   const stored = { text: message.text, images, ...(homeCard && homeComposerFields(deps)) }
@@ -233,10 +233,12 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
   try {
     await sendOrDiscard(stored, () => oneDiscoveryPerAction(() => sendInOrbit(deps, run, stored, check)), isRecorded)
   } catch (err) {
-    if (restoreCancelled && !dispatched && err instanceof DeliveryCancelledError) return false
+    if (restoreCancelled && !dispatched && err instanceof DeliveryCancelledError) {
+      return 'stale'
+    }
     throw err
   }
-  return dispatched
+  return dispatched ? 'accepted' : 'invalid'
 }
 
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
@@ -382,7 +384,9 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
             status = 'updated'
           } catch { /* A provider refusal rolls the change back in the supervisor. */ }
           pending.delete(id)
-          if (active()) stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+          // A peer can reconnect after dispatch but before acknowledgement.
+          // Complete only the original reservation, never a replacement grant's request.
+          stmt(db, "UPDATE mobile_receipts SET status = ? WHERE id = ? AND hash = ? AND status = 'unknown'").run(status, id, hash)
         }
         // The gateway handles one request at a time. Leave it free for Stop during a slow provider update.
         const settled = await waitAtMost(apply(), 250)
@@ -422,7 +426,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
           replaceReplyDraft(db, run, cleared, text, deps.replyDraftChanged)
         } : undefined
         queueFollowUp(deps, run.id, id, turn.start, active, interactiveRun, (next, guard) =>
-          deliverMobileMessage(deps, next, queuedMessage, card, guard, true), restore)
+          deliverMobileMessage(deps, next, queuedMessage, card, guard, true).then(status => status === 'accepted'), restore)
         return { status: 'queued' }
       }
       const sameTurn = () => {
@@ -487,14 +491,13 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     if (message) return withDeliveryReceipt(db, key, run.id, raw.pendingReceipt, active, async lease => {
       let status = 'unknown'
       try {
-        const sent = await deliverMobileMessage(deps, run, message, card, dispatch => {
+        status = await deliverMobileMessage(deps, run, message, card, dispatch => {
           lease.signal.throwIfAborted()
           if (!current() || deps.controlRevision?.() !== revision || hasManagedReview(db, run.id) || listOpenPendingForRun(db, run.id).length) {
             throw new DeliveryCancelledError('Mobile session unavailable')
           }
           if (dispatch) lease.dispatched()
         }, raw.pendingReceipt === true, lease.signal)
-        status = sent ? 'accepted' : 'invalid'
       } catch { /* An attempted write may have reached the provider. */ }
       finally { release?.() }
       if (lease.signal.aborted) return denied

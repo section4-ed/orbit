@@ -16,6 +16,10 @@ import { mobileHome } from '../../../src/main/mobile/home'
 import * as mobileMessages from '../../../src/main/mobile/message'
 import { mobileRun, selected, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { approval as copilotApproval, form as copilotForm } from '../../../src/main/providers/copilot/requests'
+import { DeliveryCancelledError } from '../../../src/main/providers/types'
+import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
+import { FakeClaude, liveModelFixture } from '../providers/fakeClaude'
+import { noSkills } from '../providers/fakeAppServer'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { currentComposerRequest } from '../../../src/main/sessionTools/directedChild'
 import { openDb } from '../../../src/main/store/db'
@@ -674,6 +678,96 @@ it('keeps a dropped follow-up receipt accessible after archiving its card', asyn
   expect(await h.home('phone', receipt)).toEqual({ status: 'denied' })
 })
 
+it.each(['queue', 'reply'])('delivers one phone %s on the confirmed Claude model while background work continues', async action => {
+  const root = mkdtempSync('/private/tmp/orbit-model-')
+  vi.stubEnv('ORBIT_HOME', root)
+  const db = openDb(join(root, 'state.db'))
+  const child = new FakeClaude(liveModelFixture(), { holdAfter: m => m.type === 'system' })
+  const spawn = vi.fn(() => child)
+  const claude = new ClaudeAdapter({ spawn, binPath: '/fake/claude', env: {}, injectSkills: noSkills,
+    pendingJobs: async () => [{ id: 'job', kind: 'agent', name: 'Review', startedAt: null, activity: null }] })
+  onTestFinished(async () => {
+    await claude.dispose()
+    db.close()
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const wake = (id: string) => wakeFollowUps(db, [id])
+  const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'),
+    copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, wake, {}, { onDeliveryIdle: wake })
+  const from = 'claude-fable-5-2'
+  const model = 'claude-opus-5-5'
+  const run = await supervisor.startRun('claude', msg('Make a plan'), { folder: root, model: from, effort: 'high' })
+  await vi.waitFor(() => expect(child.holding).toBe(true))
+  const handle = mobileRun({ db, supervisor, home: root, sources: [], folderChecks: macOSBlocks(), claude, interactive: () => true },
+    targetOf(run, true)!, 'phone', () => true, 'card')
+  const send = (request: object) => handle('phone', { session: 'card', ...request })
+  const page = await send({ action: 'read' })
+  if (!('settings' in page) || !page.settings || !page.controls) throw Error('Missing settings')
+  const follow = { action, text: 'Check the plan', id: 'follow', ...(action === 'queue' ? { generation: page.controls.generation } : {}) }
+  if (action === 'queue') expect(await send(follow)).toEqual({ status: 'queued' })
+  child.modelReply = 'ignore'
+  const switching = send({ action: 'sessionSetting', model, generation: page.settings.generation, id: 'pick' })
+  await vi.waitFor(() => expect(child.controlRequests('set_model')).toHaveLength(1))
+  expect(await send({ action: 'read' })).toMatchObject({ settings: { model: from } })
+  const control = child.controlRequests('set_model')[0]!
+  expect(control.request).toMatchObject({ model })
+  child.emitLine({ type: 'control_response', response: { request_id: control.request_id, subtype: 'success', response: { model } } })
+  await switching
+  await vi.waitFor(async () => expect(await send({ action: 'receipt', id: 'pick' })).toEqual({ status: 'updated' }))
+  expect(await send({ action: 'read' })).toMatchObject({ settings: { model, effort: 'high' } })
+  child.release()
+  if (action === 'reply') {
+    await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
+    expect(await send(follow)).toEqual({ status: 'accepted' })
+  }
+  await vi.waitFor(async () => expect(await send({ action: 'receipt', id: 'follow' })).toEqual({ status: 'accepted' }))
+  expect(await send(follow)).toEqual({ status: 'accepted' })
+  expect(child.userMessages).toHaveLength(2)
+  expect(spawn).toHaveBeenCalledOnce()
+  expect(child.killed).toBe(false)
+  expect(getRun(db, run.id)?.nativeRef).toBe(run.nativeRef)
+})
+
+it('reports a guarded model race as stale without repeating or clearing a phone draft', async () => {
+  const h = await setup('codex')
+  h.emit({ type: 'turn.completed' })
+  h.deps.replyDrafts = () => true
+  const text = 'Check the totals again'
+  const saved = await h.send({ action: 'saveDraft', draftRevision: 'empty', text })
+  if (!('replyDraft' in saved) || !saved.replyDraft) throw Error('Missing draft')
+  const send = vi.spyOn(h.agent, 'send').mockRejectedValue(new DeliveryCancelledError('Settings changed'))
+  const request = { action: 'reply', id: 'changed', text, draftRevision: saved.replyDraft.revision, pendingReceipt: true }
+  expect(await h.send(request)).toEqual({ status: 'stale' })
+  expect(await h.send(request)).toEqual({ status: 'stale' })
+  expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'stale' })
+  expect(await h.send({ action: 'read', draftRevision: '' })).toMatchObject({ replyDraft: { text }, messages: ['Check the totals'] })
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('removes a withheld reply from cached and fresh phone transcripts without rereading messages', async () => {
+  const { deps, target, run } = await setup('claude')
+  const handle = mobileRun(deps, target, 'phone', () => true, 'card')
+  const read = { session: 'card', action: 'read', trackTranscript: true }
+  const messageSeq = appendEvent(deps.db, run.id, { type: 'message', role: 'user', text: 'Withheld', final: true })
+  const page = await handle('phone', read)
+  if (!('transcriptDigest' in page)) throw Error('Missing transcript')
+  expect(page).toMatchObject({ messages: ['Check the totals', 'Withheld'] })
+  appendEvent(deps.db, run.id, { type: 'delivery.uncertain', resend: 'none', messageSeq, text: 'Withheld' })
+  appendEvent(deps.db, run.id, { type: 'delivery.resolved', withheldMessageSeq: messageSeq })
+  const details = vi.spyOn(mobileMessages, 'messageDetail')
+  onTestFinished(() => { details.mockRestore() })
+  const changed = await handle('phone', { ...read, transcriptDigest: page.transcriptDigest })
+  expect(changed).toMatchObject({ messages: ['Check the totals'] })
+  expect(details).not.toHaveBeenCalled()
+  expect(await mobileRun(deps, target, 'phone', () => true, 'card')('phone', read)).toMatchObject({ messages: ['Check the totals'] })
+  // Dismissing an uncertain delivery does not prove that the provider never received it.
+  const unknown = appendEvent(deps.db, run.id, { type: 'message', role: 'user', text: 'Uncertain', final: true })
+  appendEvent(deps.db, run.id, { type: 'delivery.uncertain', resend: 'none', messageSeq: unknown, text: 'Uncertain' })
+  appendEvent(deps.db, run.id, { type: 'delivery.resolved' })
+  expect(await handle('phone', read)).toMatchObject({ messages: ['Check the totals', 'Uncertain'] })
+})
+
 it('changes only the offered session model and effort while working and idle, once per request', async () => {
   const h = await setup()
   const read = async () => {
@@ -768,6 +862,24 @@ it('reports a dropped follow-up if the attachment store fails before dispatch', 
   h.emit({ type: 'turn.completed' })
   await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'dropped' }))
   expect(h.agent.callsOf('send')).toHaveLength(0)
+})
+
+it('keeps the confirmed settings receipt when the phone reconnects during the provider write', async () => {
+  const h = await setup()
+  const page = await h.send({ action: 'read' })
+  if (!('settings' in page) || !page.settings) throw Error('Missing settings')
+  const model = page.settings.models.find(m => m.id !== h.run.model)!.id
+  const hold = deferred()
+  const writing = deferred()
+  h.agent.setModel = () => { writing.resolve(); return hold.promise }
+  const pick = h.send({ action: 'sessionSetting', id: 'pick', model, generation: page.settings.generation })
+  await writing.promise
+  h.revoke()
+  hold.resolve()
+  await pick
+  const reconnect = mobileRun(h.deps, h.target, 'phone', () => true, 'opaque-card')
+  await vi.waitFor(async () => expect(await reconnect('phone', { session: 'opaque-card', action: 'receipt', id: 'pick' }))
+    .toEqual({ status: 'updated' }))
 })
 
 it('keeps the gateway available for Stop while a model change awaits its provider', async () => {

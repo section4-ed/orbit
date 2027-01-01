@@ -285,6 +285,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   “Reuses clipped messages” in `tests/main/mobile/home.test.ts` and the large approval check in `tests/main/mobile/controls.test.ts`
   count payload reads, conversions and result checks. The Search recovery checks in `tests/main/mobile/ReceiptTests.swift`
   count replacement reads and verify the retry limit.
+  “Removes a withheld reply” in `tests/main/mobile/controls.test.ts` counts zero message decodes when cancellation follows a cached reply.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Count impact reads only on Save draft in `tests/renderer/ManagedAgents.test.tsx`.
   Count at most 24 candidate checks per source page in `tests/main/sessionTools/managedPlans.test.ts`
@@ -345,6 +346,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/models/service.test.ts` and `tests/main/skills/catalog.test.ts`.
   “Pauses only the affected schedule” in `tests/main/managedRuns.test.ts` counts Slack reads and provider calls after denial.
   The 51-notice check in `tests/main/notices.test.ts` verifies one navigation per click, including restored notifications.
+  “Delivers one phone reply” in `tests/main/mobile/controls.test.ts` counts one Claude process and one native model request across a live switch.
 - **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the
   same under any load; a wall-clock assertion fails on this machine for reasons that are not the code's.
 

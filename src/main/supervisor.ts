@@ -1915,7 +1915,7 @@ export class RunSupervisor {
           restoreRun(this.db, runId, run, { unmovedSince: recordedSeq })
           this.recordUncertain(runId, message.text, { messageSeq: recordedSeq, resend: 'none' })
           // A withdrawn approval proves this turn was withheld. Keep its unsent marker without asking for a resend decision.
-          if (err instanceof DeliveryCancelledError) appendEvent(this.db, runId, { type: 'delivery.resolved' })
+          if (err instanceof DeliveryCancelledError) appendEvent(this.db, runId, { type: 'delivery.resolved', withheldMessageSeq: recordedSeq })
         })
         undoTakeover()
         this.broadcast(runId)
@@ -2497,8 +2497,8 @@ export class RunSupervisor {
   /**
    * Switches a run's next messages to another model of its provider (switchableModels), mid-session: its model, and the
    * effort and speed that follow it (choiceForModel: a level the new model does not take goes to the model's own
-   * default, Fast drops on a model without it), are stored first, as setEffort, so a session being started or resumed
-   * meanwhile reads them (syncLaunch); then the adapter hears the model (Claude relaunches its process once that is safe,
+   * default, Fast drops on a model without it), are stored first for a launch or a compound change, so a session being started or resumed
+   * meanwhile reads them (syncLaunch); then the adapter hears the model (Claude switches live when supported,
    * Codex names it from the next turn, Gemini sets the live session's model), and the speed and effort it changed. The
    * model and its effort are one change: a CLI that refuses either rejects, and the run goes back to the model, effort
    * and speed it had, in the store and in the session, so it never runs a model at a level the model does not take. In
@@ -2542,8 +2542,17 @@ export class RunSupervisor {
     }
     if (run.model === model) return
     const next = choiceForModel(model, run.fast, run, run.provider)
-    this.storeSettings(run, next)
     const adapter = this.adapters[run.provider]
+    // Keep both pickers on the confirmed model while the live provider answers.
+    // Starts and compound changes still need the whole choice stored up front.
+    if (run.nativeRef && adapter.runsAgent?.(runId) && next.fast === run.fast && next.effort === run.effort) {
+      await adapter.setModel?.(runId, model, beforeWrite)
+      const dropFast = this.requireRun(runId).fast && !supportsFast(model, run.provider)
+      this.storeSettings(run, { model, ...(dropFast && { fast: false }) })
+      if (dropFast) adapter.setFast?.(runId, false)
+      return
+    }
+    this.storeSettings(run, next)
     let modelTold = false
     try {
       await adapter.setModel?.(runId, model, beforeWrite)

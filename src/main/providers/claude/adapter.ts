@@ -52,7 +52,7 @@ import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
 import { assertClaudeBin, claudeChildEnv, claudeSessionEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
-import { fastUnavailable, findModel, SPEED_WAITS } from '../../../shared/models'
+import { choiceForModel, fastUnavailable, findModel, SPEED_WAITS, versionAtLeast } from '../../../shared/models'
 import {
   controlError,
   controlRequest,
@@ -195,7 +195,7 @@ export const FAST_DECLINED =
 export const fastNeedsCli = (needs: string, has: string): string =>
   `Claude Code is running this session at standard speed: fast mode on this model needs Claude Code ${needs} or later, and this Mac has ${has}.`
 /**
- * The launch settings a child runs at for its whole life: --model, fastMode, --effort (null: none passed) and, when
+ * The initial settings for a child: --model, fastMode, --effort (null: none passed) and, when
  * known, the skills folder it was given (--add-dir; null: none).
  */
 interface Launch {
@@ -303,8 +303,10 @@ interface Proc {
    * until it has ('delivered'), so a crash before that settles as delivery uncertain, never as a turn that died.
    */
   busyUndelivered: boolean
-  /** The --model it launched with, judged as `fast` is. */
-  model: string
+  /** Confirmed model. A lost acknowledgement requires reconciliation before another prompt. */
+  model: string | null
+  liveModel?: boolean
+  modelChange?: Promise<void>
   /** The fastMode it launched with: a child at another speed than its session asks is stopped once safe (launchStale). */
   fast: boolean
   /** The --effort it launched with (null: none), judged as `fast` is. */
@@ -371,6 +373,8 @@ interface RemoteBridge {
 /** A kept run's turn state, as of the last line handled of its keeper `gen`. */
 export interface KeptTurn {
   gen: string
+  /** This generation supports changing its model after launch. */
+  liveModel?: true
   busy: boolean
   heldText: string | null
   dropping: boolean
@@ -453,7 +457,6 @@ export class ClaudeAdapter implements ProviderAdapter {
   private env: NodeJS.ProcessEnv
   /** The claude binary: opts.binPath, else looked up once (resolveClaudeBin) and again after a failed lookup. */
   private bin = retryingLookup(() => (this.opts.binPath ? Promise.resolve(this.opts.binPath) : resolveClaudeBin(this.env)))
-  private controlSeq = 0
   private readonly keeperState: KeeperStateStore
   /**
    * Runs whose keeper runs on out of this Orbit's reach (unreachable), with that keeper's child pid: Orbit still holds
@@ -602,6 +605,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     const skills = await this.inject(session.cfg)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
     if (session.proc) this.markBlind(session, session.proc, skills)
+    if (session.proc?.modelChange) await session.proc.modelChange
+    const live = session.proc
+    if (live?.liveModel && live.model === null && this.compatibleModel(live, session.cfg.model)) {
+      // A prior switch lost its acknowledgement. Reassert the saved choice before any
+      // prompt, even when the picker has not moved and no new selection will arrive.
+      message.beforeCreate?.()
+      assertNotStopped(signal)
+      await this.trackModel(live, this.writeModel(session, live, session.cfg.model)).catch(() => {})
+    }
     await this.dropStaleIdle(session)
     if (!session.proc) await this.respawn(session, skills, signal, message.beforeCreate)
     else if (!session.proc.blind) await this.reloadSkills(session, session.proc, skills)
@@ -611,6 +623,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     assertNotStopped(signal)
     // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
     const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0 || !!proc.pendingPrompt
+    if (proc.modelChange || proc.model === null) {
+      throw new DeliveryCancelledError('Claude has not confirmed the selected model. Try again after the session settles.')
+    }
     if (message.beforeWrite) {
       if (held) throw new Error('The worker is still busy. Wait for it to finish.')
       const pendingSettings = waitNotice(session, proc)
@@ -672,7 +687,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   private async dropStaleIdle(session: Session): Promise<void> {
     const proc = session.proc
-    const held = () => session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0 || !!proc?.pendingPrompt
+    const held = () => !!proc?.modelChange || session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0 || !!proc?.pendingPrompt
     if (!proc || !launchStale(session, proc) || held()) return
     const jobs = await this.readJobs(session.cfg)
     // Something moved while the record was read: that path owns the child now.
@@ -846,14 +861,32 @@ export class ClaudeAdapter implements ProviderAdapter {
     // The first Orbit took the answer to its initialize: asked again, so the run's commands are known (commands), and
     // its Remote Control is brought to the setting (initialized).
     if (session.proc === proc) {
-      this.control(proc, { subtype: 'initialize' }).then(
-        (answer) => this.initialized(session, proc, answer),
-        (err: unknown) => {
-          if (session.proc === proc) console.warn(`[orbit] claude run ${cfg.runId} taken back did not list its commands: ${errorMessage(err)}`)
-        },
-      )
+      // The keeper records launch arguments, which can predate a live switch.
+      void this.trackModel(proc, this.restoreModel(session, proc))
     }
     return 'attached'
+  }
+
+  private async restoreModel(session: Session, proc: Proc): Promise<void> {
+    try {
+      const info = await this.control(proc, { subtype: 'initialize' })
+      this.initialized(session, proc, info)
+      if (!proc.liveModel || session.proc !== proc) return
+      this.storeState(session, proc)
+      const settings = await this.control(proc, { subtype: 'get_settings' })
+      const applied = isRecord(settings) && settings.applied
+      proc.model = isRecord(applied) && typeof applied.model === 'string' ? applied.model : null
+      const { model } = session.cfg
+      if (proc.model !== model && this.compatibleModel(proc, model)) await this.writeModel(session, proc, model)
+      if (proc.model === model && isLaunchWait(session.speedNotice) && !waitNotice(session, proc)) session.speedNotice = null
+    } catch (err) {
+      if (session.proc === proc) {
+        // Legacy children cannot change models after launch. A failed command listing
+        // must not invalidate their known model while a job keeps the child alive.
+        if (proc.liveModel) proc.model = null
+        console.warn(`[orbit] could not verify the model of the reattached Claude session: ${errorMessage(err)}`)
+      }
+    }
   }
 
   /** The model, fastMode, effort and skills folder keeper `gen`'s child launched with; the run's own (its folder unknown) when its config cannot say. */
@@ -1493,12 +1526,46 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.relaunchWith(runId, { effort })
   }
 
-  /**
-   * Chad switched the run to another Claude model. --model is a launch argument, so the session resumes in a new child
-   * on it exactly as at a new speed (setFast): the transcript carries the conversation across.
-   */
-  setModel(runId: string, model: string): void {
+  /** Switch the next message in place. A change of launch-only settings still requires a safe resume. */
+  async setModel(runId: string, model: string, beforeWrite?: () => void): Promise<void> {
+    const session = this.sessions.get(runId)
+    if (!session) return
+    const proc = session.proc
+    if (proc?.modelChange) await proc.modelChange
+    beforeWrite?.()
+    if (proc && proc !== session.proc) throw new Error('Claude session changed')
+    if (proc?.liveModel && this.compatibleModel(proc, model) && proc.model !== model) {
+      await this.trackModel(proc, this.writeModel(session, proc, model))
+    }
     this.relaunchWith(runId, { model })
+  }
+
+  private compatibleModel(proc: Proc, model: string): boolean {
+    if (!findModel(model, 'claude')) return false
+    const next = choiceForModel(model, proc.fast, proc, 'claude')
+    return next.fast === proc.fast && next.effort === proc.effort
+  }
+
+  /** A send waits for settlement. Only the picker receives the error of a refused change. */
+  private trackModel(proc: Proc, change: Promise<void>): Promise<void> {
+    const clear = () => { delete proc.modelChange }
+    proc.modelChange = change.then(clear, clear)
+    return change
+  }
+
+  private async writeModel(session: Session, proc: Proc, model: string): Promise<void> {
+    const runId = session.cfg.runId
+    if (!this.holdsLive(runId) || session.proc !== proc) throw new Error('Claude session changed')
+    try {
+      const reply = await this.control(proc, { subtype: 'set_model', model })
+      if (!isRecord(reply) || reply.model !== model) throw new Error('Claude did not confirm the requested model')
+      if (session.proc !== proc || !this.holdsLive(runId)) throw new Error('Claude session changed')
+      proc.model = model
+    } catch (err) {
+      // An explicit refusal leaves the old model intact. A timeout may have changed it.
+      if (!(err instanceof ControlRefused)) proc.model = null
+      throw err
+    }
   }
 
   /**
@@ -1592,6 +1659,9 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** A child's initialize answered: its Remote Control availability is recorded, then brought to the setting. */
   private initialized(session: Session, proc: Proc, answer: unknown): void {
     if (session.proc !== proc) return
+    // Use the version reported by this process, including a keeper from before a CLI update.
+    const version = isRecord(answer) && answer.claude_code_version
+    proc.liveModel ||= typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && versionAtLeast(version, '2.1.358')
     const reported = isRecord(answer) ? answer['remote_control_available'] : undefined
     proc.remote.available = typeof reported === 'boolean' ? reported : null
     // A tool-less run starts in safe mode, so its answer is not the account's.
@@ -1848,7 +1918,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const jobs = (await this.readJobs(session.cfg)) ?? []
     // Something moved while the record was read (a send, a turn, a stop): that path owns the child now.
     if (session.proc !== proc || this.sessions.get(session.cfg.runId) !== session || session.idleTimer) return
-    if (session.busy || proc.requests.size > 0) return this.armIdle(session, this.recheckMs(session, idleMs))
+    if (proc.modelChange || session.busy || proc.requests.size > 0) return this.armIdle(session, this.recheckMs(session, idleMs))
     const now = Date.now()
     session.jobsPending = jobs.length > 0
     if (session.jobsPending) {
@@ -1978,6 +2048,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       terminalCommands: null,
       skills: null,
       model: launch.model,
+      liveModel: kept?.liveModel,
       fast: launch.fast,
       effort: launch.effort,
       skillsDir: launch.skillsDir,
@@ -2067,6 +2138,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       const replayable = handle() || this.emitted !== emitted
       const turn: KeptTurn = {
         gen: proc.gen!,
+        ...(proc.liveModel && { liveModel: true }),
         busy: session.busy && !proc.busyUndelivered,
         heldText: session.heldText,
         dropping: session.dropping,
@@ -2147,7 +2219,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** Resolves with the answer's body (undefined when it has none). */
   private control(proc: Proc, request: { subtype: string; [field: string]: unknown }, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(signal.reason)
-    const id = `orbit-${request.subtype}-${++this.controlSeq}`
+    const id = `orbit-${request.subtype}-${randomUUID()}`
     const timeoutMs = this.opts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
     const answer = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -2624,7 +2696,7 @@ const claudeCommands = (list: unknown): ReportedCommand[] | null =>
 const freshState = (gen: string): KeptState => ({ gen, busy: false, heldText: null, dropping: false, speedNotice: null, handled: {} })
 
 const sameTurn = (a: KeptTurn, b: KeptTurn | null): boolean =>
-  b !== null && a.gen === b.gen && a.busy === b.busy && a.heldText === b.heldText && a.dropping === b.dropping && a.speedNotice === b.speedNotice
+  b !== null && a.gen === b.gen && a.liveModel === b.liveModel && a.busy === b.busy && a.heldText === b.heldText && a.dropping === b.dropping && a.speedNotice === b.speedNotice
 
 /** A stored state as KeptState; a missing or malformed one reads as a new turn state of no keeper, nothing handled. */
 function readKeptState(state: unknown): KeptState {
@@ -2632,6 +2704,7 @@ function readKeptState(state: unknown): KeptState {
   const text = (v: unknown) => (typeof v === 'string' ? v : null)
   return {
     gen: text(s['gen']) ?? '',
+    ...(s['liveModel'] === true && { liveModel: true }),
     busy: s['busy'] === true,
     heldText: text(s['heldText']),
     dropping: s['dropping'] === true,

@@ -8,6 +8,13 @@ import { threadTickets } from './tickets'
 
 const limit = 12
 
+// Apply the same exclusion before limiting the window and when acknowledging its newest answer.
+// Both sides seek by (run_id, type, seq). A dismissal alone says nothing about dispatch.
+export const visibleMessage = `events.type = 'message' AND NOT EXISTS (
+  SELECT 1 FROM events d WHERE d.run_id = events.run_id AND d.type = 'delivery.resolved'
+    AND d.seq > events.seq AND json_extract(d.payload, '$.withheldMessageSeq') = events.seq
+)`
+
 function displayMessage(session: string, revision: number | undefined, seq: number, payload: string, first: unknown) {
   const event = JSON.parse(payload)
   const { role, images } = event
@@ -34,11 +41,11 @@ export function transcriptWindow() {
   let scope: string | undefined
   let nonce = ''
   let latest = 0
-  let rows: ReturnType<typeof displayMessage>[] = []
+  let cache = new Map<number, ReturnType<typeof displayMessage>>()
   const clear = () => {
     scope = undefined
     latest = 0
-    rows = []
+    cache.clear()
   }
   function read<T extends { session: string }>(db: DatabaseSync, run: Run, revision: number | undefined,
     page: T, request: Record<string, unknown>, resultProof?: (seq: number) => string | undefined) {
@@ -48,14 +55,28 @@ export function transcriptWindow() {
       scope = identity
       nonce = randomUUID()
     }
-    const updates = stmt(db, `SELECT seq, payload, ${instructionColumn} FROM events
-      WHERE run_id = ? AND type = 'message' AND seq > ? ORDER BY seq DESC LIMIT ${limit}`).all(run.id, latest)
-    if (updates.length) {
-      rows = updates.map(row => displayMessage(page.session, revision, Number(row.seq), String(row.payload), row.first))
-        .concat(rows).slice(0, limit)
-      latest = Number(updates[0]!.seq)
+    // A cancellation may follow a message the phone already cached. On either change,
+    // refill the visible window by key, fetching only excerpts missing from the cache.
+    const tail = stmt(db, `SELECT max(
+      coalesce((SELECT max(seq) FROM events WHERE run_id = ? AND type = 'message'), 0),
+      coalesce((SELECT max(seq) FROM events WHERE run_id = ? AND type = 'delivery.resolved'), 0)
+    ) AS seq`).get(run.id, run.id)
+    if (tail && Number(tail.seq) > latest) {
+      const keys = stmt(db, `SELECT seq FROM events WHERE run_id = ? AND ${visibleMessage}
+        ORDER BY seq DESC LIMIT ${limit}`).all(run.id).map(row => Number(row.seq))
+      const missing = keys.filter(seq => !cache.has(seq))
+      if (missing.length) {
+        const updates = stmt(db, `SELECT seq, payload, ${instructionColumn} FROM events
+          WHERE run_id = ? AND seq IN (SELECT value FROM json_each(?))`).all(run.id, JSON.stringify(missing))
+        for (const row of updates) {
+          const seq = Number(row.seq)
+          cache.set(seq, displayMessage(page.session, revision, seq, String(row.payload), row.first))
+        }
+      }
+      cache = new Map(keys.map(seq => [seq, cache.get(seq)]))
+      latest = Number(tail.seq)
     }
-
+    const rows = [...cache.values()]
     const messages: string[] = []
     const roles: string[] = []
     const details: (MessageDetail | null)[] = []

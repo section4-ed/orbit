@@ -330,6 +330,27 @@ it('acknowledges only a current displayed result and refreshes that run on the b
   expect(stampReads()).toBe(acknowledged)
 })
 
+it('keeps a visible answer readable and acknowledges it after a window of withheld replies', async () => {
+  const h = await setup()
+  h.controls(true)
+  const { db } = h.deps
+  const session = h.page.cards[0]!.session
+  const read = { action: 'read', session, trackTranscript: true, trackResultSeen: true }
+  const before = await h.send(read) as { status: string; messages: string[]; resultSeenToken: string }
+  expect(before.resultSeenToken).toBeDefined()
+  for (let i = 0; i < 12; i++) {
+    const messageSeq = appendEvent(db, h.runId, { type: 'message', role: 'user', text: 'Withheld', final: true })
+    appendEvent(db, h.runId, { type: 'delivery.uncertain', resend: 'none', messageSeq, text: 'Withheld' })
+    appendEvent(db, h.runId, { type: 'delivery.resolved', withheldMessageSeq: messageSeq })
+  }
+  const page = await h.send(read) as typeof before
+  expect(page.messages).toEqual(before.messages)
+  expect(await h.connect()('phone', read)).toMatchObject({ messages: before.messages })
+  expect(page.resultSeenToken).toBeDefined()
+  expect(page.resultSeenToken).not.toBe(before.resultSeenToken)
+  expect(await h.send({ action: 'resultSeen', session, generation: page.resultSeenToken })).toEqual({ status: 'ok' })
+})
+
 it('reuses clipped messages and unread answer metadata across polls, controls and appends', async () => {
   const h = await setup()
   h.controls(true)

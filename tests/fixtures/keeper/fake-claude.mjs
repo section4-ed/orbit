@@ -31,6 +31,10 @@ function ask() {
   out({ type: 'control_request', request_id: open, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } })
 }
 
+// Opt in with a Fable launch so the older CLI fixtures retain their original protocol.
+let ignoreReattach = false
+let liveModel = process.argv.includes('claude-fable-5-2') ? 'claude-fable-5-2' : undefined
+
 function onUser(text) {
   out({ type: 'system', subtype: 'init', session_id: 'fake-session' })
   const [word, arg] = text.split(' ')
@@ -49,6 +53,8 @@ function onUser(text) {
     } else process.once('SIGUSR2', finish)
     return say(`echo: ${text}`)
   }
+  if (word === 'ignore-reattach') ignoreReattach = true
+  if (word === 'report-model') return result(liveModel)
   say(`echo: ${text}`)
   if (word === 'ask') return arg ? setTimeout(ask, Number(arg)) : ask()
   if (word === 'askcancel') {
@@ -100,7 +106,14 @@ rl.on('line', (line) => {
   } else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && refuseReloads) {
     out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'no reload' } })
   } else if (m.type === 'control_request') {
-    const answer = m.request?.subtype === 'initialize' ? { commands: COMMANDS, ...(reportsRemote ? { remote_control_available: true } : {}) } : {}
+    if (ignoreReattach && m.request?.subtype === 'initialize') return
+    let answer = {}
+    if (m.request?.subtype === 'initialize') {
+      answer = { commands: COMMANDS, ...(reportsRemote ? { remote_control_available: true } : {}), ...(liveModel && { claude_code_version: '2.1.358' }) }
+    } else if (liveModel && m.request?.subtype === 'set_model') {
+      liveModel = m.request.model
+      answer = { model: liveModel }
+    } else if (liveModel && m.request?.subtype === 'get_settings') answer = { applied: { model: liveModel } }
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: answer } })
   }
   else if (m.type === 'control_response' && m.response?.request_id === open) {

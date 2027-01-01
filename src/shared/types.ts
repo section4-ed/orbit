@@ -804,8 +804,8 @@ export type NormalizedEvent = (
    * unreadable, and when it is found again after either.
    */
   | { type: 'recovery.record'; record: RecoveryRecord }
-  /** Chad resolved an uncertain delivery (sent it again or dismissed it). */
-  | { type: 'delivery.resolved'; savedMessageSeq?: number }
+  /** A retry or dismissal, or a guard that definitively withheld a recorded message before dispatch. */
+  | { type: 'delivery.resolved'; savedMessageSeq?: number; withheldMessageSeq?: number }
   /**
    * Chad continued a filed outside session in Orbit: from here Orbit drives it. model is the one it continues on;
    * defaultModel when the outside session's model was unknown and the provider's default was used.

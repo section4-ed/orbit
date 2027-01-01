@@ -487,8 +487,8 @@ export interface ProviderAdapter {
   setEffort?(runId: string, effort: string | null, beforeWrite?: () => void): void | Promise<void>
   /**
    * Chad switched the run to another model of the same provider mid-session: the session's next messages run on it as
-   * soon as the CLI can (Codex: every turn from the next; Claude: a relaunch, as for speed; Gemini: the live session's
-   * model option, set at once). The supervisor tells setFast and setEffort separately when the switch changes them.
+   * soon as the CLI can (Codex: every turn from the next; Claude: live for compatible changes, else safe resume;
+   * Gemini: the live session's model option, set at once). The supervisor tells setFast and setEffort separately when the switch changes them.
    * Rejects when the CLI refuses it, and the run keeps its model. A no-op when no session is live: the next launch reads
    * the run's model. Absent: the model is fixed for the session.
    */

@@ -14,7 +14,7 @@ import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
 import { DeliveryCancelledError, RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeClaude, loadClaudeFixture } from './fakeClaude'
+import { FakeClaude, liveModelFixture, loadClaudeFixture } from './fakeClaude'
 import { noSkills } from './fakeAppServer'
 import { EventHub } from '../../../src/main/providers/common'
 import { msg } from '../helpers'
@@ -1982,6 +1982,53 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned[0]!.child.killed).toBe(false)
     await adapter.send('run-1', msg('second'))
     expect(spawned).toHaveLength(1)
+  })
+
+  it('checks authority at the live model write and keeps the old model after a refusal', async () => {
+    const { adapter, child, types, waitFor } = setup(liveModelFixture())
+    await adapter.start(cfg({ model: 'claude-fable-5-2', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    const model = 'claude-opus-5-5'
+    await expect(adapter.setModel('run-1', model, () => { throw Error('revoked') })).rejects.toThrow('revoked')
+    expect(child().controlRequests('set_model')).toHaveLength(0)
+    child().modelReply = 'refuse'
+    await expect(adapter.setModel('run-1', model)).rejects.toThrow('model refused')
+    await adapter.send('run-1', { ...msg('second'), beforeWrite: vi.fn() })
+    expect(child().userMessages).toHaveLength(2)
+    expect(child().killed).toBe(false)
+  })
+
+  it('a guarded send waiting for a refused live switch still reaches the confirmed model', async () => {
+    const { adapter, child, types, waitFor } = setup(liveModelFixture())
+    await adapter.start(cfg({ model: 'claude-fable-5-2', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    child().modelReply = 'ignore'
+    const change = adapter.setModel('run-1', 'claude-opus-5-5')
+    const sent = adapter.send('run-1', { ...msg('second'), beforeWrite: vi.fn() })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(child().userMessages).toHaveLength(1)
+    const request = child().controlRequests('set_model')[0]!
+    child().emitLine({ type: 'control_response', response: { request_id: request.request_id, subtype: 'error', error: 'refused' } })
+    await expect(change).rejects.toThrow('refused')
+    await sent
+    expect(child().userMessages).toHaveLength(2)
+  })
+
+  it('blocks both reply paths after a mismatched acknowledgement while a background job holds Claude', async () => {
+    const { adapter, child, types, waitFor } = setup(liveModelFixture(), {}, {}, {
+      pendingJobs: async () => [{ id: 'job', kind: 'agent', name: 'Review', startedAt: null, activity: null }],
+    })
+    await adapter.start(cfg({ model: 'claude-fable-5-2', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    child().modelReply = 'mismatch'
+    await expect(adapter.setModel('run-1', 'claude-opus-5-5')).rejects.toThrow('did not confirm')
+    await expect(adapter.send('run-1', msg('second'))).rejects.toThrow(DeliveryCancelledError)
+    await expect(adapter.send('run-1', { ...msg('second'), beforeWrite: vi.fn() })).rejects.toThrow(DeliveryCancelledError)
+    expect(child().userMessages).toHaveLength(1)
+    child().modelReply = 'ack'
+    await adapter.send('run-1', msg('second'))
+    expect(child().controlRequests('set_model').at(-1)?.request).toMatchObject({ model: 'claude-fable-5-2' })
+    expect(child().userMessages).toHaveLength(2)
   })
 
   it('setModel stops an idle child, and the next send resumes the same session with the new --model', async () => {

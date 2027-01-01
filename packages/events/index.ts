@@ -20,6 +20,8 @@ export interface Delivery extends Omit<Event, 'id'> {
   due: number
   retries: number
   finishedAt: number | null
+  /** The deadline of a held delivery, fixed by its first hold. While it is pending, `due` is its next check. */
+  heldUntil: number | null
   rowId: number
 }
 
@@ -66,6 +68,7 @@ const schema = `
     due INTEGER NOT NULL,
     retries INTEGER NOT NULL DEFAULT 0,
     finishedAt INTEGER,
+    heldUntil INTEGER,
     UNIQUE (event, sub)
   );
   CREATE INDEX IF NOT EXISTS local_event_due ON local_event_deliveries (due, rowId) WHERE state = 'pending';
@@ -85,14 +88,18 @@ const schema = `
     END;
 `
 
-const selectDeliveries = `
-  SELECT d.rowId, d.event, d.sub, e.scope, e.source, e.topic, d.target, e.resultRef,
-         d.state, d.attempt, d.reason, d.due, d.retries, d.finishedAt
-  FROM local_event_deliveries d JOIN local_events e ON e.id = d.event`
+/** The columns of a Delivery, for a query that reads local_event_deliveries as d and local_events as e. */
+export const DELIVERY_COLUMNS = `d.rowId, d.event, d.sub, e.scope, e.source, e.topic, d.target, e.resultRef,
+  d.state, d.attempt, d.reason, d.due, d.retries, d.finishedAt, d.heldUntil`
+
+const selectDeliveries = `SELECT ${DELIVERY_COLUMNS} FROM local_event_deliveries d JOIN local_events e ON e.id = d.event`
 
 // The row ID survives subscription changes and is never reused after pruning. The retry count
 // distinguishes successive reads of the same row, including when a delay leaves its due time unchanged.
 const currentDelivery = `rowId = ? AND event = ? AND sub = ? AND retries = ? AND state = 'pending'`
+
+// A held delivery keeps its deadline in heldUntil. Its due time is the next check.
+const HELD = `state = 'pending' AND heldUntil IS NOT NULL`
 
 function nonnegativeInteger(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(`${label} must be a nonnegative integer`)
@@ -103,7 +110,12 @@ export function createEventBus({
   db, transaction, afterCommit, wake, now = Date.now, retentionMs = DEFAULT_RETENTION,
 }: Options) {
   nonnegativeInteger(retentionMs, 'retentionMs')
-  transaction(db, () => db.exec(schema))
+  transaction(db, () => {
+    db.exec(schema)
+    // A table created before holds existed gains the column. Its rows were never held.
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('local_event_deliveries') WHERE name = 'heldUntil'`).get())
+      db.exec('ALTER TABLE local_event_deliveries ADD COLUMN heldUntil INTEGER')
+  })
 
   // UNION visits each reachable node once, including where different topics or paths meet.
   const reachesSource = db.prepare(`
@@ -146,6 +158,12 @@ export function createEventBus({
     WHERE ${currentDelivery} AND due <= ? AND target = ?
       AND EXISTS (SELECT 1 FROM local_events e WHERE e.id = ? AND e.topic = ? AND e.scope = ? AND e.source = ? AND e.resultRef = ?)`)
   const reschedule = db.prepare(`UPDATE local_event_deliveries SET reason = ?, due = ?, retries = retries + 1 WHERE ${currentDelivery}`)
+  const markHeld = db.prepare(`UPDATE local_event_deliveries SET reason = ?, due = ?, heldUntil = ? WHERE ${currentDelivery}`)
+  const releaseHeld = `UPDATE local_event_deliveries SET due = ? WHERE ${HELD} AND due > ?`
+  const releaseAll = db.prepare(releaseHeld)
+  const releaseTarget = db.prepare(`${releaseHeld} AND sub IN (SELECT id FROM local_event_subscriptions WHERE target = ?)`)
+  const readHeldBefore = db.prepare(`SELECT 1 FROM local_event_deliveries WHERE ${HELD} AND rowId < ? AND reason = ?
+    AND sub IN (SELECT id FROM local_event_subscriptions WHERE target = ?) LIMIT 1`)
   const markFailed = db.prepare(`UPDATE local_event_deliveries SET state = 'failed', reason = ?, finishedAt = ? WHERE ${currentDelivery}`)
   const recover = db.prepare(`UPDATE local_event_deliveries SET state = 'pending', reason = NULL, finishedAt = NULL,
       retries = retries + 1 WHERE rowId IN (
@@ -163,9 +181,11 @@ export function createEventBus({
       SELECT id FROM local_events WHERE orphanedAt <= ? ORDER BY orphanedAt, id LIMIT ?
     )`)
 
-  function fail(delivery: Delivery, reason: string): void {
+  /** False when the row changed or settled since it was read. */
+  function fail(delivery: Delivery, reason: string): boolean {
     // A startup recovery must not extend retention on every launch. Keep the last original deadline.
-    markFailed.run(reason, delivery.retries > MAX_RETRIES ? delivery.due : now(), delivery.rowId, delivery.event, delivery.sub, delivery.retries)
+    return Boolean(markFailed.run(reason, delivery.retries > MAX_RETRIES ? delivery.due : now(),
+      delivery.rowId, delivery.event, delivery.sub, delivery.retries).changes)
   }
 
   // A crash can leave a recovered row pending past its original deadline. Check before any
@@ -256,6 +276,30 @@ export function createEventBus({
       nonnegativeInteger(delayMs, 'delayMs')
       if (delivery.retries >= MAX_RETRIES) fail(delivery, reason)
       else reschedule.run(reason, nonnegativeInteger(now() + delayMs, 'deadline'), delivery.rowId, delivery.event, delivery.sub, delivery.retries)
+    },
+
+    /**
+     * Keep a delivery pending without spending a retry. It comes due for another check at the next
+     * multiple of recheckMs and never later than its deadline. Deliveries held at different times
+     * therefore come due together, in enqueue order. The host releases a delivery when the receiver is
+     * ready and fails it once the deadline has passed.
+     */
+    hold(delivery: Delivery, reason: string, deadline: number, recheckMs: number): void {
+      if (!Number.isSafeInteger(recheckMs) || recheckMs <= 0) throw new RangeError('recheckMs must be a positive integer')
+      const check = (Math.floor(now() / recheckMs) + 1) * recheckMs
+      markHeld.run(reason, Math.min(nonnegativeInteger(deadline, 'deadline'), check), deadline,
+        delivery.rowId, delivery.event, delivery.sub, delivery.retries)
+    },
+
+    /** Make held deliveries due now, for one target or all of them. They keep their row order and deadline. */
+    release(target?: string): number {
+      const at = now()
+      return Number((target === undefined ? releaseAll.run(at, at) : releaseTarget.run(at, at, target)).changes)
+    },
+
+    /** Whether an earlier delivery to the same target is held for this reason. One read through the pending index. */
+    heldBefore(delivery: Delivery, reason: string): boolean {
+      return readHeldBefore.get(delivery.rowId, reason, delivery.target) !== undefined
     },
 
     fail,

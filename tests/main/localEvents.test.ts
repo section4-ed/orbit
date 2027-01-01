@@ -222,6 +222,9 @@ it('prunes bounded terminal batches and keeps receipts with live deliveries', ()
   expect(bus.publish(multi)).toBe(2)
 })
 
+const plan = (statement: StatementSync, args: SQLInputValue[]) => db
+  .prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`).all(...args).map(row => row.detail).join('\n')
+
 it('uses indexed fanout and pending reads with a fixed statement and row count', () => {
   bus.subscribe(edge)
   bus.subscribe({ ...edge, id: 'ac', target: 'c' })
@@ -244,8 +247,6 @@ it('uses indexed fanout and pending reads with a fixed statement and row count',
     expect(bus.nextDue()).toBe(100)
     expect(gets).toHaveBeenCalledTimes(1)
 
-    const plan = (statement: StatementSync, args: SQLInputValue[]) => db
-      .prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`).all(...args).map(row => row.detail).join('\n')
     const fanoutPlan = plan(writes.mock.contexts[1] as StatementSync, writes.mock.calls[1] as SQLInputValue[])
     const pendingPlan = plan(reads.mock.contexts[0] as StatementSync, reads.mock.calls[0] as SQLInputValue[])
     const nextDuePlan = plan(gets.mock.contexts[0] as StatementSync, gets.mock.calls[0] as SQLInputValue[])
@@ -283,4 +284,164 @@ it('keeps captured targets fixed when a subscription ID is reused and rejects un
   expect(bus.publish({ ...event, id: 'next' }, bus.subscriptions('a'))).toBe(1)
   expect(() => bus.defer(bus.pending()[0], 'busy', Number.MAX_SAFE_INTEGER)).toThrow(/deadline/)
   expect(bus.nextDue()).toBe(time)
+})
+
+const held = (target: string) => bus.history(target).reverse()
+  .map(({ event, state, reason, due, heldUntil, retries }) => ({ event, state, reason, due, heldUntil, retries }))
+
+it('holds a delivery for a recheck without spending a retry and releases one target in arrival order', () => {
+  bus.subscribe(edge)
+  bus.subscribe({ ...edge, id: 'ac', target: 'c' })
+  bus.publish(event)
+  bus.publish({ ...event, id: 'event-2' })
+  const fresh = bus.pending()
+  expect(fresh.map(row => row.heldUntil)).toEqual([null, null, null, null])
+  for (const delivery of fresh) bus.hold(delivery, 'busy', delivery.target === 'b' ? 600 : 800, 50)
+  const waiting = { state: 'pending', reason: 'busy', due: 150, heldUntil: 600, retries: 0 }
+  expect(held('b')).toEqual([{ event: 'event-1', ...waiting }, { event: 'event-2', ...waiting }])
+  expect(bus.pending()).toEqual([])
+  expect(bus.nextDue()).toBe(150)
+  expect(transaction(db, () => bus.claim(bus.history('b')[0], 'early'))).toBe(false)
+
+  // A recheck that finds the receiver still busy holds again at the same deadline.
+  time = 150
+  for (const delivery of bus.pending()) bus.hold(delivery, 'busy', delivery.heldUntil!, 50)
+  expect(held('b')).toEqual([{ event: 'event-1', ...waiting, due: 200 }, { event: 'event-2', ...waiting, due: 200 }])
+
+  time = 170
+  expect(bus.release('b')).toBe(2)
+  expect(bus.release('b')).toBe(0)
+  expect(held('b')).toEqual([{ event: 'event-1', ...waiting, due: 170 }, { event: 'event-2', ...waiting, due: 170 }])
+  expect(held('c').map(row => row.due)).toEqual([200, 200])
+  const [first, second] = bus.pending()
+  expect([first.event, second.event]).toEqual(['event-1', 'event-2'])
+  expect(transaction(db, () => bus.claim(first, 'started'))).toBe(true)
+  bus.hold(second, 'busy', second.heldUntil!, 50)
+  expect(held('b')[1]).toEqual({ event: 'event-2', ...waiting, due: 200 })
+
+  // The next check never passes the deadline, and a release covers every target.
+  time = 580
+  bus.hold(bus.pending().find(row => row.target === 'b')!, 'busy', 600, 50)
+  expect(held('b')[1]).toEqual({ event: 'event-2', ...waiting, due: 600 })
+  expect(bus.release()).toBe(1)
+  expect(held('b')[1].due).toBe(580)
+  expect(held('c').map(row => row.due)).toEqual([200, 200])
+})
+
+it('checks deliveries held at different times together so the earliest enqueued goes first', () => {
+  bus.subscribe(edge)
+  bus.publish(event)
+  bus.hold(bus.pending()[0], 'busy', 9000, 50)
+  time = 120
+  bus.publish({ ...event, id: 'event-2' })
+  // A check of its own at 170 would let the later delivery pass the earlier one, rechecked at 150 and 200.
+  bus.hold(bus.pending()[0], 'busy', 9000, 50)
+  expect(held('b').map(row => row.due)).toEqual([150, 150])
+  time = 150
+  expect(bus.pending().map(row => row.event)).toEqual(['event-1', 'event-2'])
+  for (const delivery of bus.pending()) bus.hold(delivery, 'busy', delivery.heldUntil!, 50)
+  expect(held('b').map(row => row.due)).toEqual([200, 200])
+  expect(() => bus.hold(bus.history('b')[0], 'busy', 9000, 0)).toThrow(RangeError)
+})
+
+it('leaves a delivery past its deadline due for the host and fails it once', () => {
+  bus.subscribe(edge)
+  bus.publish(event)
+  bus.hold(bus.pending()[0], 'busy', 600, 1000)
+  expect(held('b')[0].due).toBe(600)
+  time = 600
+  expect(bus.release()).toBe(0)
+  const [expired] = bus.pending()
+  expect(expired).toMatchObject({ reason: 'busy', due: 600, heldUntil: 600 })
+  expect(bus.fail(expired, 'stayed busy')).toBe(true)
+  expect(bus.fail(expired, 'stayed busy')).toBe(false)
+  expect(held('b')).toEqual([{ event: 'event-1', state: 'failed', reason: 'stayed busy', due: 600, heldUntil: 600, retries: 0 }])
+
+  bus.publish({ ...event, id: 'event-2' })
+  bus.hold(bus.pending()[0], 'busy', 900, 50)
+  bus.unsubscribe(edge.id)
+  expect(held('b')[1]).toMatchObject({ state: 'failed', reason: 'unsubscribed' })
+  expect(bus.release()).toBe(0)
+})
+
+it('adds the hold deadline to a delivery table created by an earlier version', () => {
+  db.close()
+  db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE local_events (id TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, source TEXT NOT NULL,
+      topic TEXT NOT NULL, resultRef TEXT NOT NULL, orphanedAt INTEGER);
+    CREATE TABLE local_event_deliveries (
+      rowId INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL REFERENCES local_events(id), sub TEXT NOT NULL,
+      target TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'claimed', 'failed')),
+      attempt TEXT, reason TEXT, due INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 0, finishedAt INTEGER,
+      UNIQUE (event, sub));
+    INSERT INTO local_events (id, scope, source, topic, resultRef) VALUES ('event-1', 'work', 'a', 'done', 'result-1');
+    INSERT INTO local_event_deliveries (event, sub, target, reason, due, retries) VALUES ('event-1', 'ab', 'b', 'busy', 160, 1);`)
+  bus = openBus()
+  bus = openBus()
+  bus.subscribe(edge)
+  // An earlier backoff is an ordinary retry. Only a hold sets a deadline.
+  expect(bus.release()).toBe(0)
+  time = 160
+  const [earlier] = bus.pending()
+  expect(earlier).toMatchObject({ reason: 'busy', due: 160, retries: 1, heldUntil: null })
+  bus.hold(earlier, 'busy', 900, 50)
+  expect(held('b')).toEqual([{ event: 'event-1', state: 'pending', reason: 'busy', due: 200, heldUntil: 900, retries: 1 }])
+})
+
+it('keeps held deliveries out of due reads, holds by row and releases one target through its pending index', () => {
+  bus.subscribe(edge)
+  bus.subscribe({ ...edge, id: 'ac', target: 'c' })
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 10000)
+    INSERT INTO local_events (id, scope, source, topic, resultRef)
+    SELECT 'held-' || i, 'work', 'a', 'done', 'held' FROM n;
+    INSERT INTO local_event_deliveries (event, sub, target, reason, due, heldUntil)
+    SELECT id, 'ac', 'c', 'busy', 400, 100000 FROM local_events WHERE id LIKE 'held-%';`)
+  bus.publish(event)
+  const changes = db.prepare('SELECT total_changes() AS n')
+  const writes = vi.spyOn(StatementSync.prototype, 'run')
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const reads = vi.spyOn(StatementSync.prototype, 'all')
+  // Before their next check the drain reads only what is due.
+  const due = bus.pending(16)
+  expect(due.map(row => [row.event, row.target])).toEqual([[event.id, 'b'], [event.id, 'c']])
+  expect(bus.nextDue()).toBe(100)
+  expect(reads).toHaveBeenCalledTimes(1)
+  expect(gets).toHaveBeenCalledTimes(1)
+  expect(writes).not.toHaveBeenCalled()
+
+  let before = Number(changes.get()?.n)
+  bus.hold(due[0], 'busy', 90000, 500)
+  bus.hold(due[1], 'busy', 90000, 500)
+  expect(writes).toHaveBeenCalledTimes(2)
+  expect(Number(changes.get()?.n) - before).toBe(2)
+  expect(held('b').map(row => row.due)).toEqual([500])
+  expect(bus.history('c', 1)[0].due).toBe(500)
+
+  time = 200
+  before = Number(changes.get()?.n)
+  expect(bus.release('b')).toBe(1)
+  expect(bus.release('b')).toBe(0)
+  expect(writes).toHaveBeenCalledTimes(4)
+  expect(Number(changes.get()?.n) - before).toBe(1)
+  expect(plan(reads.mock.contexts[0] as StatementSync, reads.mock.calls[0] as SQLInputValue[]))
+    .toContain('SEARCH d USING INDEX local_event_due (due<?)')
+  expect(plan(writes.mock.contexts[0] as StatementSync, writes.mock.calls[0] as SQLInputValue[]))
+    .toBe('SEARCH local_event_deliveries USING INTEGER PRIMARY KEY (rowid=?)')
+  const released = plan(writes.mock.contexts[2] as StatementSync, writes.mock.calls[2] as SQLInputValue[])
+  expect(released).toContain('USING INDEX local_event_pending_sub (sub=?)')
+  expect(released).toMatch(/SEARCH local_event_subscriptions USING (COVERING )?INDEX local_event_target \(target=\?\)/)
+  expect(released).not.toMatch(/SCAN /)
+
+  // One read tells a delivery whether an earlier one to its target is held for a reason.
+  const asked = gets.mock.calls.length
+  expect(bus.heldBefore(due[1], 'busy')).toBe(true)
+  expect(bus.heldBefore(due[1], 'source')).toBe(false)
+  expect(bus.heldBefore(due[0], 'busy')).toBe(false)
+  expect(gets).toHaveBeenCalledTimes(asked + 3)
+  expect(writes).toHaveBeenCalledTimes(4)
+  const earlier = plan(gets.mock.contexts[asked] as StatementSync, gets.mock.calls[asked] as SQLInputValue[])
+  expect(earlier).toContain('USING INDEX local_event_pending_sub (sub=? AND rowid<?)')
+  expect(earlier).toMatch(/SEARCH local_event_subscriptions USING (COVERING )?INDEX local_event_target \(target=\?\)/)
+  expect(earlier).not.toMatch(/SCAN /)
+  expect(db.prepare("SELECT count(*) AS n FROM local_event_deliveries WHERE sub = 'ac' AND due = 400").get()?.n).toBe(10000)
 })

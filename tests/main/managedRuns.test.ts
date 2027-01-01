@@ -1,6 +1,6 @@
 import { compilePlan, emptySections, type StructuredPlan } from '../../src/shared/agentPlan'
 // @vitest-environment node
-import { StatementSync } from 'node:sqlite'
+import { StatementSync, type SQLInputValue } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,6 +22,7 @@ import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
 import { CALENDAR_SNAPSHOT_READY } from '../../src/main/automation/calendar'
 import { eventBus } from '../../src/main/automation/dispatch'
+import { RECEIVER_BUSY as BUSY } from '../../src/main/automation/reportGroups'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { setPinned } from '../../src/main/store/board'
 import { sessionPlacement } from '../../src/shared/outside'
@@ -87,7 +88,7 @@ function openEngine() {
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {
-    onTurnEnded: run => managed.receiverSettled(run.id),
+    onTurnCompleted: run => managed.receiverSettled(run),
   }, {
     onManagedTurn: (id, runId, turn) => {
       onManagedTurn(id, runId)
@@ -3631,7 +3632,7 @@ it('keeps the original active child attached to a report across a personal follo
   // A late steer can land as a new turn without a second user message.
   codex.emit(child.id, { type: 'turn.started', turnId: 'follow-up' })
   expect(getRun(db, child.id)?.status).toBe('running')
-  clock += 60_000
+  clock += 5 * 60_000
   managed.wakeEvents()
   await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].state).toBe('claimed'))
 })
@@ -3674,7 +3675,7 @@ it('defers delivery while a captured child still has a live background job after
   expect(managed.eventTriggers(a).history[0].reason).toMatch(/side sessions/)
   expect(db.prepare('SELECT 1 FROM session_notices').get()).toBeUndefined()
   setOwnRecord(db, child.id, { ...record, jobsText: jobsText([]) })
-  clock += 60_000
+  clock += 5 * 60_000
   managed.wakeEvents()
   await vi.waitFor(() => expect(managed.eventTriggers(b).history[0].state).toBe('claimed'))
   expect(db.prepare('SELECT 1 FROM session_notices').all()).toHaveLength(1)
@@ -4409,6 +4410,750 @@ it('keeps an earlier deferred reason when a legacy review is revisited', () => {
   expect(managed.workflows.list().workflows[0].runs[0].decisions).toEqual([
     { choice: 'Defer', note: previous.note }, { at: clock, choice: 'Pursue', note: 'Cleared' },
   ])
+})
+
+const STAYED_BUSY = 'The receiving agent stayed busy for 24 hours.'
+const SOURCE_WORKING = 'Source side sessions are still working.'
+const SOURCE_STAYED = 'Source side sessions were still working after 24 hours.'
+const DAY = 86_400_000
+const RECHECK = 5 * 60_000
+// Held deliveries share their check times: the next multiple of the recheck interval.
+const nextCheck = (at = clock) => (Math.floor(at / RECHECK) + 1) * RECHECK
+const queued = (receiver: ReturnType<typeof approve>) => eventBus(db).history(receiver.id).reverse()
+const notices = () => db.prepare('SELECT title, body, session FROM session_notices').all()
+const sentTo = (runId: string) => provider.callsOf('send').filter(call => call.runId === runId).map(call => call.text)
+const noticeChanges = () => onChange.mock.calls.filter(([event]) => event.kind === 'notifications')
+// What the dispatcher tells the window about one agent's deliveries.
+const deliveryChanges = (agent: { id: string }) => onChange.mock.calls.filter(([event]) =>
+  event.kind === 'managed' && event.triggers && event.agentId === agent.id)
+
+// Twelve minutes pass in uneven steps, across at least two rechecks.
+async function passRechecks() {
+  const from = clock
+  for (const minute of [1, 3, 7, 12]) {
+    clock = from + minute * 60_000
+    await deliverWorkflowReports()
+  }
+}
+
+it('holds a second workflow run for a busy reviewer and requests both decisions in order', async () => {
+  const source = approve()
+  const reviewer = approve(false, MORNING_BRIEF)
+  const api = managed.workflows
+  api.save({ name: 'Review demand', agents: workflowRefs([source, reviewer]) })
+  const [{ id }] = api.list().workflows
+  clock++
+  managed.start()
+  await api.run(id)
+  const sourceRun = managed.state(source).runId!
+  completeReport(sourceRun, 'First report\nRun complete.')
+  await vi.waitFor(() => expect(managed.state(reviewer).runId).toBeTruthy())
+  const reviewRun = managed.state(reviewer).runId!
+  await deliverWorkflowReports()
+  clock++
+  await api.run(id)
+  completeReport(sourceRun, 'Second report\nRun complete.')
+  await vi.waitFor(() => expect(queued(reviewer)[1]).toMatchObject({ state: 'pending', reason: BUSY }))
+  const held = { state: 'pending', reason: BUSY, retries: 0, heldUntil: clock + DAY }
+  expect(queued(reviewer)[1]).toMatchObject({ ...held, due: nextCheck() })
+
+  await passRechecks()
+  expect(queued(reviewer)[1]).toMatchObject({ ...held, due: nextCheck() })
+  expect(api.list().workflows[0].runs[0].state).toBe('waiting')
+  const [link] = eventBus(db).subscriptions(reviewer.id)
+  expect(managed.explain(projectFolder(config.folder), link.id)).toMatchObject({
+    delivery: 'pending', reason: BUSY, retries: 0, dueAt: nextCheck(), heldUntil: held.heldUntil,
+  })
+  expect(sentTo(reviewRun)).toEqual([])
+
+  completeReport(reviewRun, 'First verdict\nRun complete.')
+  await vi.waitFor(() => expect(sentTo(reviewRun)).toHaveLength(1))
+  expect(provider.callsOf('start').find(call => call.cfg.runId === reviewRun)!.firstMessage).toContain('First report')
+  expect(sentTo(reviewRun)[0]).toContain('Second report')
+  await deliverWorkflowReports()
+  completeReport(reviewRun, 'Second verdict\nRun complete.')
+  const [second, first] = managed.state(source).history.map(attempt => attempt.id)
+  expect(api.pending(reviewRun)).toHaveLength(1)
+  expect(api.pending(reviewRun)[0].runs.map(run => [run.id, run.state, run.brief]).reverse()).toEqual([
+    [first, 'review', 'First verdict'], [second, 'review', 'Second verdict'],
+  ])
+  expect(queued(reviewer).map(row => [row.state, row.retries])).toEqual([['claimed', 0], ['claimed', 0]])
+  expect(notices()).toEqual([])
+})
+
+it('completes two workflows that share a busy reviewer', async () => {
+  const [evidence, pricing, reviewer] = ['Evidence', 'Pricing', 'Reviewer'].map(name => approve(false, { ...PLAN, name }))
+  const api = managed.workflows
+  api.save({ name: 'Evidence review', agents: workflowRefs([evidence, reviewer]) })
+  api.save({ name: 'Pricing review', agents: workflowRefs([pricing, reviewer]) })
+  const ids = Object.fromEntries(api.list().workflows.map(workflow => [workflow.name, workflow.id]))
+  clock++
+  managed.start()
+  await api.run(ids['Evidence review'])
+  completeReport(managed.state(evidence).runId!, 'Evidence report\nRun complete.')
+  await vi.waitFor(() => expect(managed.state(reviewer).runId).toBeTruthy())
+  const reviewRun = managed.state(reviewer).runId!
+  await deliverWorkflowReports()
+  clock++
+  await api.run(ids['Pricing review'])
+  completeReport(managed.state(pricing).runId!, 'Pricing report\nRun complete.')
+  await vi.waitFor(() => expect(queued(reviewer)[1]).toMatchObject({ state: 'pending', reason: BUSY, retries: 0 }))
+
+  await passRechecks()
+  expect(queued(reviewer)[1]).toMatchObject({ state: 'pending', reason: BUSY, retries: 0 })
+  completeReport(reviewRun, 'Evidence verdict\nRun complete.')
+  await vi.waitFor(() => expect(sentTo(reviewRun)).toHaveLength(1))
+  expect(sentTo(reviewRun)[0]).toContain('Pricing report')
+  await deliverWorkflowReports()
+  completeReport(reviewRun, 'Pricing verdict\nRun complete.')
+  expect(Object.fromEntries(api.list().workflows.map(workflow =>
+    [workflow.name, workflow.runs.map(run => [run.state, run.brief])]))).toEqual({
+    'Evidence review': [['review', 'Evidence verdict']], 'Pricing review': [['review', 'Pricing verdict']],
+  })
+})
+
+function reportLink() {
+  const source = approve()
+  const receiver = approve(false, MORNING_BRIEF)
+  managed.setEventTrigger(receiver, token(receiver), source, true)
+  return { source, receiver }
+}
+
+// A side session keeps its starter busy after the starter's own turn has ended: through its own turn, or
+// through a loop it scheduled, which lapses with no event at all. Returns what ends that work.
+async function sideSession(parent: string, work: 'turn' | 'loop' = 'turn') {
+  const from = { ref: { type: 'run' as const, id: parent }, fork: false }
+  const options = { folder: config.folder, permissionProfile: 'auto' as const, fast: false }
+  if (work === 'turn') {
+    const child = await startSession(sessions(), { ...options, provider: 'codex', model: CODEX_MODEL, text: 'Finish research', parent: from })
+    codex.emit(child.id, { type: 'turn.started', turnId: 'research' })
+    return () => codex.emit(child.id, { type: 'turn.completed', turnId: 'research' })
+  }
+  const child = await startSession(sessions(), { ...options, provider: 'claude', model: MODEL, text: 'Monitor a build', parent: from })
+  completeReport(child.id, 'Monitoring')
+  const record = { lastTurn: 'completed' as const, recordActivityAt: Date.now() }
+  setOwnRecord(db, child.id, { ...record, jobsText: jobsText([
+    { id: 'monitor', kind: 'loop', name: 'Check build', startedAt: null, activity: null },
+  ]) })
+  return () => setOwnRecord(db, child.id, { ...record, jobsText: jobsText([]) })
+}
+
+// A report that reached its receiver mid-turn and waits on the bus.
+async function heldReport(text?: string) {
+  const { source, receiver } = reportLink()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  await managed.runNow(source, token(source))
+  completeReport(managed.state(source).runId!, text)
+  managed.start()
+  const deadline = clock + DAY
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject([
+    { state: 'pending', reason: BUSY, retries: 0, due: nextCheck(), heldUntil: deadline }]))
+  return { receiver, receiverRun, deadline }
+}
+
+it('delivers a held report after a restart once the receiver is idle', async () => {
+  const { receiver, receiverRun } = await heldReport('Held report\nRun complete.')
+  relaunch()
+  // The receiver's turn ended while Orbit was closed. Startup checks before the next recheck is due.
+  db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(receiverRun)
+  clock += 60_000
+  managed.start()
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject([{ state: 'claimed', retries: 0 }]))
+  await deliverWorkflowReports()
+  expect(sentTo(receiverRun)).toEqual([expect.stringContaining('Held report')])
+  expect(notices()).toEqual([])
+})
+
+it.each(['open', 'closed'])('fails a delivery still held after 24 hours once with one notice while Orbit is %s', async during => {
+  const { receiver, receiverRun, deadline } = await heldReport()
+  clock = deadline - 60_000
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([{ state: 'pending', reason: BUSY, due: deadline, heldUntil: deadline, retries: 0 }])
+  expect(notices()).toEqual([])
+
+  onChange.mockClear()
+  if (during === 'closed') {
+    clock = deadline + 3 * DAY
+    relaunch()
+    // An idle receiver must not start on work that expired while Orbit was closed.
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(receiverRun)
+    managed.start()
+  } else {
+    clock = deadline
+    managed.wakeEvents()
+  }
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject([{ state: 'failed', reason: STAYED_BUSY, retries: 0 }]))
+  const expired = [{ title: 'Trigger not delivered', body: STAYED_BUSY, session: MORNING_BRIEF.name }]
+  expect(notices()).toEqual(expired)
+  expect(noticeChanges()).toHaveLength(1)
+  expect(deliveryChanges(receiver)).toHaveLength(1)
+
+  clock += DAY
+  managed.receiverSettled({ id: receiverRun })
+  await deliverWorkflowReports()
+  expect(notices()).toEqual(expired)
+  expect(noticeChanges()).toHaveLength(1)
+  expect(sentTo(receiverRun)).toEqual([])
+  expect(managed.state(receiver).history).toHaveLength(1)
+})
+
+it.each(['managed check', 'personal follow-up'])('holds a failure follow-up behind a %s the same way', async turn => {
+  const source = approve()
+  const target = approve(false, MORNING_BRIEF)
+  const intent = { source: source.id, topic: 'agent.run.failed', action: 'agent.run' } as const
+  managed.applyEvent(target, token(target), managed.reviewEvent(target, intent, true, false))
+  await managed.runNow(target, token(target))
+  const targetRun = managed.state(target).runId!
+  if (turn === 'personal follow-up') {
+    provider.emit(targetRun, { type: 'turn.completed' })
+    await supervisor.continueRun(targetRun, { text: 'Explain the last briefing', images: [] })
+  }
+  const sends = sentTo(targetRun).length
+  await managed.runNow(source, token(source))
+  provider.emit(managed.state(source).runId!, { type: 'run.failed', message: 'private diagnostic' })
+  managed.start()
+  const held = { state: 'pending', reason: BUSY, retries: 0, heldUntil: clock + DAY }
+  await vi.waitFor(() => expect(queued(target)).toMatchObject([{ ...held, due: nextCheck() }]))
+
+  await passRechecks()
+  expect(queued(target)).toMatchObject([{ ...held, due: nextCheck() }])
+  provider.emit(targetRun, { type: 'turn.completed' })
+  await vi.waitFor(() => expect(sentTo(targetRun)).toHaveLength(sends + 1))
+  expect(sentTo(targetRun).at(-1)).toContain('agent.run.failed')
+  expect(queued(target)).toMatchObject([{ state: 'claimed', retries: 0 }])
+})
+
+function twoSources() {
+  const [early, late, receiver] = ['Early source', 'Late source', 'Receiver'].map(name => approve(false, { ...PLAN, name }))
+  for (const source of [early, late]) managed.setEventTrigger(receiver, token(receiver), source, true)
+  const report = async (source: typeof early) => {
+    await managed.runNow(source, token(source))
+    completeReport(managed.state(source).runId!, source.definition.name + ' report\nRun complete.')
+  }
+  return { early, late, receiver, report }
+}
+
+it('starts two held reports from different sources one turn at a time in arrival order', async () => {
+  const { early, late, receiver, report } = twoSources()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  managed.start()
+  for (const source of [early, late]) {
+    clock++
+    await report(source)
+  }
+  await vi.waitFor(() => expect(queued(receiver).map(row => row.reason)).toEqual([BUSY, BUSY]))
+  const deadlines = queued(receiver).map(row => row.heldUntil)
+  expect(deadlines).toEqual([clock - 1 + DAY, clock + DAY])
+
+  await passRechecks()
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(1))
+  await deliverWorkflowReports()
+  // The later report found the receiver busy again and waits with its original deadline.
+  expect(queued(receiver)).toMatchObject([{ state: 'claimed', retries: 0 },
+    { state: 'pending', reason: BUSY, retries: 0, due: nextCheck(), heldUntil: deadlines[1] }])
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(2))
+  expect(sentTo(receiverRun)[0]).toContain('Early source report')
+  expect(sentTo(receiverRun)[1]).toContain('Late source report')
+  expect(queued(receiver).map(row => [row.state, row.retries])).toEqual([['claimed', 0], ['claimed', 0]])
+})
+
+it.each(['turn', 'loop'] as const)('starts a held delivery at the next recheck after a side session %s ends without a settled turn', async work => {
+  const { source, receiver } = reportLink()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  const free = await sideSession(receiverRun, work)
+  completeReport(receiverRun, 'Receiver check')
+  expect(managed.state(receiver).busy).toBe(true)
+  await managed.runNow(source, token(source))
+  completeReport(managed.state(source).runId!, 'Waiting report\nRun complete.')
+  managed.start()
+  const held = { state: 'pending', reason: BUSY, retries: 0, due: nextCheck(), heldUntil: clock + DAY }
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject([held]))
+
+  free()
+  expect(managed.state(receiver).busy).toBe(false)
+  clock = held.due - 60_000
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([held])
+  expect(sentTo(receiverRun)).toEqual([])
+  clock += 60_000
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([{ state: 'claimed', retries: 0 }])
+  expect(sentTo(receiverRun)).toEqual([expect.stringContaining('Waiting report')])
+  expect(notices()).toEqual([])
+})
+
+it('keeps arrival order when the receiver becomes free between rechecks', async () => {
+  const { early, late, receiver, report } = twoSources()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  const free = await sideSession(receiverRun)
+  completeReport(receiverRun, 'Receiver check')
+  managed.start()
+  const from = clock = nextCheck()
+  const checks = () => queued(receiver).map(row => [row.state, row.reason, row.retries, row.due])
+  await report(early)
+  await vi.waitFor(() => expect(checks()).toEqual([['pending', BUSY, 0, from + RECHECK]]))
+  clock = from + 2 * 60_000
+  await report(late)
+  // The later report is checked with the earlier one.
+  await vi.waitFor(() => expect(checks()).toEqual([['pending', BUSY, 0, from + RECHECK], ['pending', BUSY, 0, from + RECHECK]]))
+  clock = from + RECHECK
+  await deliverWorkflowReports()
+  expect(checks()).toEqual([['pending', BUSY, 0, from + 2 * RECHECK], ['pending', BUSY, 0, from + 2 * RECHECK]])
+
+  free()
+  // A check of its own, five minutes after it was held, would start the later report ahead of the earlier one.
+  clock = from + 7 * 60_000
+  await deliverWorkflowReports()
+  expect(sentTo(receiverRun)).toEqual([])
+  clock = from + 2 * RECHECK
+  await deliverWorkflowReports()
+  expect(sentTo(receiverRun)).toEqual([expect.stringContaining('Early source report')])
+  expect(checks()).toEqual([['claimed', null, 0, clock], ['pending', BUSY, 0, clock + RECHECK]])
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(2))
+  expect(sentTo(receiverRun)[1]).toContain('Late source report')
+})
+
+it.each(['finishes', 'keeps working'])('holds a report while its source side session %s', async outcome => {
+  const { source, receiver } = reportLink()
+  await managed.runNow(source, token(source))
+  const sourceRun = managed.state(source).runId!
+  const finish = await sideSession(sourceRun)
+  completeReport(sourceRun, 'Researched report\nRun complete.')
+  managed.start()
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject([{ state: 'pending', reason: SOURCE_WORKING }]))
+  const from = clock
+  const held = { state: 'pending', reason: SOURCE_WORKING, retries: 0, heldUntil: from + DAY }
+  expect(queued(receiver)).toMatchObject([{ ...held, due: nextCheck() }])
+  // Four rechecks pass and the report keeps waiting.
+  for (let check = 0; check < 4; check++) {
+    clock = nextCheck()
+    await deliverWorkflowReports()
+    expect(queued(receiver)).toMatchObject([{ ...held, due: nextCheck() }])
+  }
+  expect(clock - from).toBeGreaterThan(15 * 60_000)
+  expect(managed.state(receiver).runId).toBeNull()
+
+  if (outcome === 'finishes') {
+    finish()
+    clock = nextCheck()
+    await deliverWorkflowReports()
+    expect(queued(receiver)).toMatchObject([{ state: 'claimed', retries: 0 }])
+    const started = provider.callsOf('start').find(call => call.cfg.runId === managed.state(receiver).runId)
+    expect(started?.firstMessage).toContain('Researched report')
+    expect(notices()).toEqual([])
+    return
+  }
+  onChange.mockClear()
+  clock = from + DAY
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([{ state: 'failed', reason: SOURCE_STAYED, retries: 0 }])
+  const expired = [{ title: 'Trigger not delivered', body: SOURCE_STAYED, session: MORNING_BRIEF.name }]
+  expect(notices()).toEqual(expired)
+  expect(noticeChanges()).toHaveLength(1)
+  finish()
+  clock += DAY
+  await deliverWorkflowReports()
+  expect(notices()).toEqual(expired)
+  expect(noticeChanges()).toHaveLength(1)
+  expect(managed.state(receiver).runId).toBeNull()
+})
+
+it.each(['finishes', 'keeps working'])('holds a bell notice while the source side session %s', async outcome => {
+  const source = approve()
+  const intent = { source: source.id, topic: 'agent.output.ready', action: 'notification.create' } as const
+  managed.applyEvent(source, token(source), managed.reviewEvent(source, intent, true, false))
+  await managed.runNow(source, token(source))
+  const sourceRun = managed.state(source).runId!
+  const finish = await sideSession(sourceRun)
+  completeReport(sourceRun)
+  managed.start()
+  const bell = () => eventBus(db).history('bell:' + source.id)
+  const held = { state: 'pending', reason: SOURCE_WORKING, retries: 0, heldUntil: clock + DAY }
+  await vi.waitFor(() => expect(bell()).toMatchObject([{ ...held, due: nextCheck() }]))
+  await passRechecks()
+  expect(bell()).toMatchObject([{ ...held, due: nextCheck() }])
+  expect(notices()).toEqual([])
+
+  if (outcome === 'finishes') finish()
+  clock = outcome === 'finishes' ? nextCheck() : held.heldUntil
+  await deliverWorkflowReports()
+  const [row, notice] = outcome === 'finishes'
+    ? [{ state: 'claimed' }, { title: 'Successful final report' }]
+    : [{ state: 'failed', reason: SOURCE_STAYED }, { title: 'Trigger not delivered', body: SOURCE_STAYED }]
+  expect(bell()).toMatchObject([{ ...row, retries: 0 }])
+  expect(notices()).toMatchObject([{ ...notice, session: source.definition.name }])
+})
+
+it.each(['settles', 'stays busy'])('holds joined parallel reports as one unit until the reviewer %s', async outcome => {
+  const roles = ['Scope', 'First branch', 'Second branch', 'Decision'].map(name => approve(false, { ...PLAN, name }))
+  const [source, first, second, reviewer] = roles
+  const workflow = savePolicyWorkflow('Busy decision', roles, { parallel: true, start: 'workflow' })
+  await managed.runNow(reviewer, token(reviewer))
+  const reviewRun = managed.state(reviewer).runId!
+  managed.start()
+  await managed.workflows.run(workflow)
+  completeReport(managed.state(source).runId!)
+  await deliverWorkflowReports()
+  clock++
+  completeReport(managed.state(first).runId!, 'Early evidence\nRun complete.')
+  await deliverWorkflowReports()
+  clock++
+  completeReport(managed.state(second).runId!, 'Later evidence\nRun complete.')
+  await deliverWorkflowReports()
+  const deadline = clock - 1 + DAY
+  const parked = { state: 'pending', reason: 'Waiting for parallel reports.', due: deadline, heldUntil: null, retries: 0 }
+  const owner = { state: 'pending', reason: BUSY, heldUntil: deadline, retries: 0 }
+  expect(queued(reviewer)).toMatchObject([parked, { ...owner, due: nextCheck() }])
+  await passRechecks()
+  expect(queued(reviewer)).toMatchObject([parked, { ...owner, due: nextCheck() }])
+  expect(managed.workflows.list().workflows[0].runs[0].state).toBe('waiting')
+
+  if (outcome === 'settles') {
+    completeReport(reviewRun, 'Manual check')
+    await vi.waitFor(() => expect(sentTo(reviewRun)).toHaveLength(1))
+    expect(sentTo(reviewRun)[0]).toMatch(/Early evidence[\s\S]+Later evidence/)
+    const rows = queued(reviewer)
+    expect(rows.map(row => [row.state, row.retries, row.attempt === rows[0].attempt])).toEqual([['claimed', 0, true], ['claimed', 0, true]])
+    expect(notices()).toEqual([])
+  } else {
+    clock = deadline
+    managed.wakeEvents()
+    await vi.waitFor(() => expect(queued(reviewer).map(row => row.state)).toEqual(['failed', 'failed']))
+    expect(queued(reviewer)[1].reason).toBe(STAYED_BUSY)
+    expect(notices()).toEqual([{ title: 'Trigger not delivered', body: STAYED_BUSY, session: 'Decision' }])
+    expect(sentTo(reviewRun)).toEqual([])
+    expect(managed.workflows.list().workflows[0].runs[0].state).toBe('failed')
+  }
+})
+
+const localEventCalls = (spy: { mock: { contexts: unknown[] } }) =>
+  spy.mock.contexts.filter(row => (row as StatementSync).sourceSQL.includes('local_event'))
+
+// Synthetic held deliveries on one subscription, each waiting for the same next check.
+function holdMore(link: { id: string; scope: string; source: string; target: string }, count: number, due: number, heldUntil: number) {
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+    INSERT INTO local_events (id, scope, source, topic, resultRef) SELECT 'held-' || i, ?, ?, 'agent.output.ready', '{}' FROM n`)
+    .run(count, link.scope, link.source)
+  db.prepare(`INSERT INTO local_event_deliveries (event, sub, target, reason, due, heldUntil)
+    SELECT id, ?, ?, ?, ?, ? FROM local_events WHERE id LIKE 'held-%'`).run(link.id, link.target, BUSY, due, heldUntil)
+}
+
+const planOf = (spy: { mock: { contexts: unknown[]; calls: unknown[][] } }, call: number) =>
+  db.prepare('EXPLAIN QUERY PLAN ' + (spy.mock.contexts[call] as StatementSync).sourceSQL)
+    .all(...spy.mock.calls[call] as SQLInputValue[]).map(row => row.detail).join('\n')
+
+it('wakes only the settled receiver’s held deliveries with one indexed read and one release', async () => {
+  const source = approve()
+  const receivers = ['Morning brief', 'Evening brief'].map(name => approve(false, { ...MORNING_BRIEF, name }))
+  for (const receiver of receivers) {
+    managed.setEventTrigger(receiver, token(receiver), source, true)
+    await managed.runNow(receiver, token(receiver))
+  }
+  await managed.runNow(source, token(source))
+  const sourceRun = managed.state(source).runId!
+  completeReport(sourceRun)
+  managed.start()
+  await vi.waitFor(() => expect(receivers.map(receiver => queued(receiver)[0]?.reason)).toEqual([BUSY, BUSY]))
+  const [settled, other] = receivers
+  const settledRun = managed.state(settled).runId!
+  const deadline = clock + DAY
+  const check = nextCheck()
+  holdMore(eventBus(db).subscriptions(other.id)[0], 500, check, deadline)
+  await deliverWorkflowReports()
+  const waiting = () => db.prepare(`SELECT target, count(*) AS n FROM local_event_deliveries
+    WHERE state = 'pending' AND due = ? GROUP BY target ORDER BY n`).all(check)
+  expect(waiting()).toEqual([{ target: settled.id, n: 1 }, { target: other.id, n: 501 }])
+
+  const writes = vi.spyOn(StatementSync.prototype, 'run')
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const reads = vi.spyOn(StatementSync.prototype, 'all')
+  try {
+    // A settled turn of a session that is not a managed agent costs one indexed read and no write.
+    managed.receiverSettled({ id: randomUUID() })
+    expect(gets).toHaveBeenCalledTimes(1)
+    expect(writes).not.toHaveBeenCalled()
+
+    // A managed agent with nothing held adds its one release statement and leaves the dispatcher alone.
+    managed.receiverSettled({ id: sourceRun })
+    expect(gets).toHaveBeenCalledTimes(2)
+    expect(writes).toHaveBeenCalledTimes(1)
+    expect(writes.mock.results[0].value).toMatchObject({ changes: 0 })
+    expect(reads).not.toHaveBeenCalled()
+
+    // Between rechecks a wake reads the next check once, whatever the number of held rows.
+    clock = check - 60_000
+    managed.wakeEvents()
+    await managed.tick()
+    expect(writes).toHaveBeenCalledTimes(1)
+    expect(localEventCalls(gets)).toHaveLength(1)
+    expect(localEventCalls(reads)).toHaveLength(0)
+
+    // The settled receiver's read and release, then the wake's one read of the next due time.
+    const before = gets.mock.calls.length
+    managed.receiverSettled({ id: settledRun })
+    expect(writes).toHaveBeenCalledTimes(2)
+    expect(writes.mock.results[1].value).toMatchObject({ changes: 1 })
+    expect(gets).toHaveBeenCalledTimes(before + 2)
+    expect(localEventCalls(gets)).toHaveLength(2)
+    expect(localEventCalls(reads)).toHaveLength(0)
+    expect(planOf(gets, 0)).toBe('SEARCH managed_runs USING INDEX idx_managed_runs_session (<expr>=?)')
+    const plan = planOf(writes, 1)
+    expect(plan).toContain('USING INDEX local_event_pending_sub (sub=?)')
+    expect(plan).toMatch(/USING (COVERING )?INDEX local_event_target \(target=\?\)/)
+    expect(plan).not.toMatch(/SCAN /)
+  } finally {
+    writes.mockRestore()
+    gets.mockRestore()
+    reads.mockRestore()
+  }
+  expect(waiting()).toEqual([{ target: other.id, n: 501 }])
+  expect(queued(settled)).toMatchObject([{ state: 'pending', reason: BUSY, due: clock, retries: 0 }])
+  // Its session is still working, so the dispatcher holds it again with the same deadline.
+  await vi.waitFor(() => expect(queued(settled)).toMatchObject([
+    { state: 'pending', reason: BUSY, due: nextCheck(), heldUntil: deadline, retries: 0 }]))
+})
+
+it('rechecks each due held delivery once and spends no retry however long the receiver stays busy', async () => {
+  const { receiver, deadline } = await heldReport()
+  expect(deliveryChanges(receiver)).toHaveLength(1)
+  // More than two drain batches wait for this receiver.
+  holdMore(eventBus(db).subscriptions(receiver.id)[0], 40, nextCheck(), deadline)
+  const rows = 41
+  const waiting = { state: 'pending', reason: BUSY, retries: 0, heldUntil: deadline, n: rows }
+  const held = () => db.prepare(`SELECT state, reason, retries, due, heldUntil, count(*) AS n FROM local_event_deliveries
+    WHERE target = ? GROUP BY state, reason, retries, due, heldUntil`).all(receiver.id)
+
+  const spies = (['run', 'get', 'all'] as const).map(kind => vi.spyOn(StatementSync.prototype, kind))
+  const [writes] = spies
+  const holds = () => writes.mock.contexts.filter(row => /SET reason = \?, due = \?, heldUntil = \?/.test((row as StatementSync).sourceSQL)).length
+  const ran = () => spies.map(spy => spy.mock.contexts.length)
+  // Statements per held row since the mark. One that ran fewer times than there are rows belongs to a drain batch.
+  const perRow = (mark: number[]) => {
+    const counts = new Map<string, number>()
+    spies.forEach((spy, kind) => {
+      for (const row of spy.mock.contexts.slice(mark[kind]) as StatementSync[]) counts.set(row.sourceSQL, (counts.get(row.sourceSQL) ?? 0) + 1)
+    })
+    return [...counts.values()].filter(count => count >= rows).reduce((sum, count) => sum + count, 0) / rows
+  }
+  try {
+    for (let check = 1; check <= 3; check++) {
+      // Before the next check no held row is read or written.
+      clock = nextCheck() - 60_000
+      let mark = ran()
+      await deliverWorkflowReports()
+      expect(holds()).toBe(rows * (check - 1))
+      expect(perRow(mark)).toBe(0)
+      expect(held()).toEqual([{ ...waiting, due: clock + 60_000 }])
+      clock += 60_000
+      mark = ran()
+      await deliverWorkflowReports()
+      expect(holds()).toBe(rows * check)
+      // Three point reads and the hold: the receiver, its report group and its session. A row already held
+      // asks nothing else while the receiver works.
+      expect(perRow(mark)).toBe(4)
+      expect(held()).toEqual([{ ...waiting, due: nextCheck() }])
+    }
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+  }
+  // A hold that repeats tells the window nothing.
+  expect(deliveryChanges(receiver)).toHaveLength(1)
+  expect(provider.callsOf('send')).toEqual([])
+})
+
+it('tells the window about a hold once and again when its reason changes', async () => {
+  const { source, receiver } = reportLink()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  await managed.runNow(source, token(source))
+  const sourceRun = managed.state(source).runId!
+  await sideSession(sourceRun)
+  completeReport(sourceRun)
+  managed.start()
+  const reasons = () => queued(receiver).map(row => row.reason)
+  await vi.waitFor(() => expect(reasons()).toEqual([BUSY]))
+  await passRechecks()
+  expect(deliveryChanges(receiver)).toHaveLength(1)
+
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(reasons()).toEqual([SOURCE_WORKING]))
+  await passRechecks()
+  expect(reasons()).toEqual([SOURCE_WORKING])
+  expect(deliveryChanges(receiver)).toHaveLength(2)
+})
+
+function addSource(receiver: ReturnType<typeof approve>, name: string) {
+  const source = approve(false, { ...PLAN, name })
+  managed.setEventTrigger(receiver, token(receiver), source, true)
+  return source
+}
+
+it('starts held reports before a newer one that finds the receiver free, with one read to check', async () => {
+  const { early, late, receiver, report } = twoSources()
+  const newest = addSource(receiver, 'Newest source')
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  const free = await sideSession(receiverRun)
+  completeReport(receiverRun, 'Receiver check')
+  managed.start()
+  const from = clock = nextCheck()
+  for (const source of [early, late]) {
+    clock++
+    await report(source)
+  }
+  await vi.waitFor(() => expect(queued(receiver).map(row => row.reason)).toEqual([BUSY, BUSY]))
+  const gets = vi.spyOn(StatementSync.prototype, 'get')
+  const orderChecks = () => gets.mock.contexts.filter(row => /heldUntil IS NOT NULL AND rowId < \?/.test((row as StatementSync).sourceSQL)).length
+  try {
+    // The side session ends without a settled turn, so the held reports wait for their next check.
+    free()
+    clock = from + 3 * 60_000
+    await report(newest)
+    await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(1))
+    expect(sentTo(receiverRun)[0]).toContain('Early source report')
+    await deliverWorkflowReports()
+    expect(queued(receiver).map(row => [row.state, row.reason, row.retries])).toEqual([
+      ['claimed', null, 0], ['pending', BUSY, 0], ['pending', BUSY, 0]])
+    for (const [turn, name] of [[2, 'Late source'], [3, 'Newest source']] as const) {
+      completeReport(receiverRun, 'Receiver check')
+      await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(turn))
+      expect(sentTo(receiverRun)[turn - 1]).toContain(name + ' report')
+      await deliverWorkflowReports()
+    }
+    // Only the report that had never waited paid the read.
+    expect(orderChecks()).toBe(1)
+
+    // With nothing held, a new report costs that one read and starts.
+    completeReport(receiverRun, 'Receiver check')
+    await deliverWorkflowReports()
+    clock++
+    await report(early)
+    await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(4))
+    expect(orderChecks()).toBe(2)
+    expect(queued(receiver).map(row => [row.state, row.heldUntil === null])).toEqual([
+      ['claimed', false], ['claimed', false], ['claimed', false], ['claimed', true]])
+  } finally {
+    gets.mockRestore()
+  }
+})
+
+it('starts a released report before a newer one published while the receiver was busy', async () => {
+  const { early, late, receiver, report } = twoSources()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  managed.start()
+  await report(early)
+  await vi.waitFor(() => expect(queued(receiver).map(row => row.reason)).toEqual([BUSY]))
+  await managed.runNow(late, token(late))
+  // The later report is published and the receiver settles before the dispatcher reads either row.
+  completeReport(managed.state(late).runId!, 'Late source report\nRun complete.')
+  clock += 1000
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(1))
+  expect(sentTo(receiverRun)[0]).toContain('Early source report')
+  await deliverWorkflowReports()
+  expect(queued(receiver).map(row => [row.state, row.reason])).toEqual([['claimed', null], ['pending', BUSY]])
+  completeReport(receiverRun, 'Receiver check')
+  await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(2))
+  expect(sentTo(receiverRun)[1]).toContain('Late source report')
+})
+
+it.each(['stopped', 'stopped as the provider ends it', 'failed'])('leaves held deliveries for the next check when the receiver turn is %s', async end => {
+  const { receiver, receiverRun, deadline } = await heldReport('Waiting report\nRun complete.')
+  const held = { state: 'pending', reason: BUSY, retries: 0, due: nextCheck(), heldUntil: deadline }
+  if (end === 'failed') provider.emit(receiverRun, { type: 'run.failed', message: 'Signed out' })
+  else {
+    if (end !== 'stopped') provider.onInterrupt = () => provider.emit(receiverRun, { type: 'turn.completed', interrupted: true })
+    await supervisor.interrupt(receiverRun)
+  }
+  expect(getRun(db, receiverRun)?.status).toBe(end === 'failed' ? 'failed' : 'interrupted')
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([held])
+  clock = held.due - 60_000
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([held])
+  expect(provider.callsOf('send')).toEqual([])
+  expect(provider.callsOf('start')).toHaveLength(2)
+
+  clock = held.due
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([{ state: 'claimed', retries: 0 }])
+  const sent = [...provider.callsOf('send').map(call => call.text), ...provider.callsOf('start').slice(2).map(call => call.firstMessage)]
+  expect(sent).toEqual([expect.stringContaining('Waiting report')])
+})
+
+it.each(['turns fail', 'sends fail at once'])('claims at most one held delivery per check for a receiver whose %s', async failure => {
+  const { early, late, receiver, report } = twoSources()
+  const sources = [early, late, addSource(receiver, 'Newest source')]
+  await managed.runNow(receiver, token(receiver))
+  managed.start()
+  for (const source of sources) {
+    clock++
+    await report(source)
+  }
+  await vi.waitFor(() => expect(queued(receiver).map(row => row.reason)).toEqual([BUSY, BUSY, BUSY]))
+  const states = () => queued(receiver).map(row => row.state)
+  if (failure !== 'turns fail') provider.sendError = new Error('Signed out')
+  for (const claimed of [0, 1, 2]) {
+    const run = managed.state(receiver).runId!
+    if (getRun(db, run)?.status !== 'failed') provider.emit(run, { type: 'run.failed', message: 'Usage limit reached' })
+    await deliverWorkflowReports()
+    expect(states().filter(state => state === 'claimed')).toHaveLength(claimed)
+    clock = nextCheck()
+    await deliverWorkflowReports()
+    expect(states()).toEqual([...Array(claimed + 1).fill('claimed'), ...Array(2 - claimed).fill('pending')])
+  }
+})
+
+it('keeps held reports through a check that finds the project folder unavailable and delivers them once the receiver finishes', async () => {
+  const { early, late, receiver, report } = twoSources()
+  await managed.runNow(receiver, token(receiver))
+  const receiverRun = managed.state(receiver).runId!
+  managed.start()
+  for (const source of [early, late]) {
+    clock++
+    await report(source)
+  }
+  await vi.waitFor(() => expect(queued(receiver).map(row => row.reason)).toEqual([BUSY, BUSY]))
+  const away = config.folder + '-unmounted'
+  renameSync(config.folder, away)
+  clock = nextCheck()
+  await deliverWorkflowReports()
+  expect(queued(receiver).map(row => [row.state, row.reason, row.retries, row.due])).toEqual([
+    ['pending', BUSY, 0, nextCheck()], ['pending', BUSY, 0, nextCheck()]])
+  renameSync(away, config.folder)
+
+  for (const [turn, name] of [[1, 'Early source'], [2, 'Late source']] as const) {
+    completeReport(receiverRun, 'Receiver check')
+    await vi.waitFor(() => expect(sentTo(receiverRun)).toHaveLength(turn))
+    expect(sentTo(receiverRun)[turn - 1]).toContain(name + ' report')
+    await deliverWorkflowReports()
+  }
+  expect(queued(receiver).map(row => [row.state, row.retries])).toEqual([['claimed', 0], ['claimed', 0]])
+  expect(notices()).toEqual([])
+})
+
+it('fails a held report once when its agent lost approval and the receiver frees up', async () => {
+  const { receiver, receiverRun, deadline } = await heldReport()
+  agents.save({ ...MORNING_BRIEF, instructions: 'Changed while the report waited.' }, receiver)
+  clock = nextCheck()
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject([{ state: 'pending', reason: BUSY, retries: 0, due: nextCheck(), heldUntil: deadline }])
+
+  completeReport(receiverRun, 'Receiver check')
+  const failed = [{ state: 'failed', reason: 'Check the agents, their project and the source result.', retries: 0 }]
+  await vi.waitFor(() => expect(queued(receiver)).toMatchObject(failed))
+  clock = nextCheck()
+  await deliverWorkflowReports()
+  expect(queued(receiver)).toMatchObject(failed)
+  expect(sentTo(receiverRun)).toEqual([])
 })
 
 it('traces a workflow saved without rules after member attempts are evicted and receipts are pruned', async () => {

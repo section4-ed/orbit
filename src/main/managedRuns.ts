@@ -84,6 +84,22 @@ interface LocalRun extends ManagedConfig {
 }
 
 const SUCCESS_LINE = 'Run complete.'
+// A delivery waits this long for a busy receiver or source, counted from its creation like a parallel join.
+const HOLD_MS = 86_400_000
+// A completed turn releases a held delivery at once. This recheck finds a wait that ends any other way.
+// Every held delivery shares the same check times, so the ones for one receiver keep their order.
+const RECHECK_MS = 5 * 60_000
+const SOURCE_WORKING = 'Source side sessions are still working.'
+const HELD_TOO_LONG = 'The receiving agent stayed busy for 24 hours.'
+const SOURCE_TOO_LONG = 'Source side sessions were still working after 24 hours.'
+
+// A report carries its publication time. Other deliveries still wait at the time the bus created them
+// when they are first held, because nothing reschedules them before the busy check.
+function holdDeadline(delivery: Delivery) {
+  const published = delivery.topic === OUTPUT_READY ? JSON.parse(delivery.resultRef).publishedAt : delivery.due
+  return (Number.isSafeInteger(published) ? published : delivery.due) + HOLD_MS
+}
+const holdExpired = (delivery: Delivery, now: number) => delivery.heldUntil !== null && now >= delivery.heldUntil
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const digest = (plan: AgentPlan) => createHash('sha256').update(JSON.stringify(planContent(plan))).digest('hex')
 const scheduleFor = (time: string, binding: LocalRun, zone: string) => ({
@@ -197,6 +213,8 @@ export class ManagedRuns {
   readonly workflows: ManagedWorkflows
   private readonly events: EventDelivery
   private readonly preparing = new Map<string, string>()
+  // When each agent's last start failed, until one succeeds.
+  private readonly startFailed = new Map<string, number>()
   private readonly investigating = new Set<string>()
   private timer: ReturnType<typeof setInterval> | undefined
   private stopped = false
@@ -643,9 +661,11 @@ export class ManagedRuns {
     afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }))
   }
 
-  // The supervisor calls this after commit for every turn, including personal follow-ups.
-  receiverSettled(runId: string) {
-    this.events.receiverSettled(runId)
+  // The supervisor calls this after commit for every completed turn, including personal follow-ups. A turn
+  // that ended under a Stop hands the receiver nothing, like a failed one. Its held deliveries wait for
+  // their next check.
+  receiverSettled(run: Pick<Run, 'id' | 'stopping'>) {
+    if (!run.stopping) this.events.receiverSettled(run.id)
   }
 
   wakeEvents() {
@@ -888,6 +908,7 @@ export class ManagedRuns {
     const id = owner(delivery.target)
     const binding = this.read(id)
     if (!binding || binding.folderId !== delivery.scope) throw new Error('Invalid notice scope.')
+    if (holdExpired(delivery, this.now())) return void this.expireHeld(delivery)
     const { name } = this.triggerAgent({ id, revision: binding.revision }, binding)
     const intent = intentOf(delivery)
     if (intent.topic === 'shift.night.completed' && !nightCurrent(this.sessions.db, delivery.sub))
@@ -988,24 +1009,49 @@ export class ManagedRuns {
     const ref = { id: target, revision: binding.revision }
     const db = this.sessions.db
     const group = delivery.topic === OUTPUT_READY ? reportGroup(db, delivery.sub) : undefined
+    // Checked before the join, whose own deadline is the same moment. A report group keeps its own window.
+    if (!group && holdExpired(delivery, this.now())) return this.expireHeld(delivery)
+    const run = binding.runId && getRun(db, binding.runId)
+    const busy = this.preparing.has(target) || (run && this.runBusy(run))
+    // A delivery already held waits again before any other check. A passing problem with the agent, its
+    // project folder or the source cannot fail it while the receiver works. It also waits for the next
+    // check after a start that failed, so a receiver that cannot start is not handed its whole queue.
+    const failedAt = this.startFailed.get(target)
+    const failedThisCheck = failedAt !== undefined && Math.floor(failedAt / RECHECK_MS) === Math.floor(this.now() / RECHECK_MS)
+    if ((busy || failedThisCheck) && !group && delivery.heldUntil !== null) {
+      this.hold(delivery, busy ? RECEIVER_BUSY : delivery.reason ?? RECEIVER_BUSY)
+      return false
+    }
     const handoff = delivery.topic === OUTPUT_READY && !group ? this.workflows.prepare(delivery) : null
     if (handoff === undefined) return false
     const intent = { ...intentOf(delivery), reports: group?.rule }
-    const guard = () => {
+    // The first check uses the binding just read. The guard reads it again when the run starts.
+    const check = (current?: LocalRun) => {
       if (handoff) this.workflows.verify(handoff.id)
       if (!bus.subscribed(delivery.sub) || group?.subs.some(sub => !bus.subscribed(sub)) ||
           (intent.topic === 'shift.night.completed' && !nightCurrent(db, delivery.sub)))
         throw new DeliveryCancelledError('The agent trigger changed.')
-      this.triggerAgent(ref)
+      this.triggerAgent(ref, current)
       this.validateSource(intent, binding)
     }
-    guard()
+    const guard = () => check()
+    check(binding)
     const inputs = group ? prepareReports(db, delivery, this.now()) : handoff?.inputs ?? [delivery]
     if (!inputs) return false
-    const run = binding.runId && getRun(this.sessions.db, binding.runId)
-    if (this.preparing.has(target) || (run && this.runBusy(run))) {
-      if (group) deferReports(db, delivery, group.due, this.now(), RECEIVER_BUSY)
-      else bus.defer(delivery, RECEIVER_BUSY, 60_000 * 2 ** delivery.retries)
+    // A report group waits inside its own window. Any other delivery is held.
+    const wait = (reason: string) => {
+      if (group) deferReports(db, delivery, group.due, this.now(), reason)
+      else this.hold(delivery, reason, handoff?.deadline)
+    }
+    if (busy) {
+      wait(RECEIVER_BUSY)
+      return false
+    }
+    // A delivery that never waited goes behind the ones still waiting for this receiver. They come due now
+    // and drain in arrival order.
+    if (delivery.heldUntil === null && bus.heldBefore(delivery, RECEIVER_BUSY)) {
+      wait(RECEIVER_BUSY)
+      bus.release(target)
       return false
     }
     this.checkModel(binding)
@@ -1016,7 +1062,7 @@ export class ManagedRuns {
     }
     const reports = []
     for (const input of inputs) {
-      const text = this.verifiedReport(input, delivery, group?.due)
+      const text = this.verifiedReport(input, delivery, wait)
       if (!text) return false
       reports.push(group || inputs.length > 1 ? this.agents.get(input.source).definition.name + '\n' + text : text)
     }
@@ -1024,7 +1070,28 @@ export class ManagedRuns {
     return true
   }
 
-  private verifiedReport(delivery: Delivery, pending = delivery, deadline?: number) {
+  // The bus keeps the delivery for the next settled turn or recheck. The first hold fixes the deadline,
+  // a later one returns to it, and a join waits as one delivery at its own deadline.
+  private hold(delivery: Delivery, reason: string, deadline?: number) {
+    this.events.hold(delivery, reason, delivery.heldUntil ?? deadline ?? holdDeadline(delivery), RECHECK_MS)
+  }
+
+  // The row's own change gates the notice, so a delivery read twice still raises one.
+  private expireHeld(delivery: Delivery) {
+    const { db } = this.sessions
+    const id = owner(delivery.target)
+    const reason = delivery.reason === SOURCE_WORKING ? SOURCE_TOO_LONG : HELD_TOO_LONG
+    const { name } = this.agents.get(id).definition
+    transaction(db, () => {
+      if (!this.events.bus.fail(delivery, reason)) return
+      keepNotice(db, { title: 'Trigger not delivered', body: reason, session: name,
+        link: orbitUrl({ kind: 'agent', id })!, at: this.now() })
+      afterCommit(db, () => this.changed({ kind: 'notifications' }))
+    })
+    return false
+  }
+
+  private verifiedReport(delivery: Delivery, pending = delivery, wait = (reason: string) => this.hold(pending, reason)) {
     const { bus } = this.events
     const { runId, afterSeq, children, hash } = JSON.parse(delivery.resultRef)
     const origin = children && getRun(this.sessions.db, runId)
@@ -1036,9 +1103,7 @@ export class ManagedRuns {
       return !stmt(this.sessions.db, `SELECT 1 FROM events WHERE run_id = ? AND type IN ('turn.completed', 'run.failed')
         AND seq > ? LIMIT 1`).get(child.id, children[child.id])
     })) {
-      const reason = 'Source side sessions are still working.'
-      if (deadline !== undefined) deferReports(this.sessions.db, pending, deadline, this.now(), reason)
-      else bus.defer(pending, reason, 60_000 * 2 ** pending.retries)
+      wait(SOURCE_WORKING)
       return
     }
     const answer = finalAnswerSince(this.sessions.db, runId, afterSeq, true)?.trim()
@@ -1549,6 +1614,8 @@ export class ManagedRuns {
       if (!day) throw err
     } finally {
       this.preparing.delete(ref.id)
+      if (handedOff) this.startFailed.delete(ref.id)
+      else this.startFailed.set(ref.id, this.now())
       this.changed(paused ? { kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }
         : { kind: 'managed', agentId: ref.id, ...(handedOff && calendar && { handedOff: true }) })
     }

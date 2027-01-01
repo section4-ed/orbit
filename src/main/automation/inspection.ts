@@ -60,7 +60,7 @@ export function explainDelivery(db: DatabaseSync, project: ManagedProject, link:
     matchesDelivery: !!delivery && delivery.event === (topic === 'agent.run.failed' ? 'failure:' : '') + latest.id,
   }
   if (!delivery) return { topic, action, latestSource, delivery: 'no_retained_delivery' }
-  const { state, attempt, reason, due, retries, finishedAt } = delivery
+  const { state, attempt, reason, due, retries, finishedAt, heldUntil } = delivery
   const receiving = state === 'claimed' && action === 'agent.run' && attempt
     ? stmt(db, `SELECT at, outcome FROM managed_attempts
         WHERE id = ? AND agent_id = ? AND folder = ? AND folder_id = ? AND trigger = 'event'`)
@@ -72,7 +72,8 @@ export function explainDelivery(db: DatabaseSync, project: ManagedProject, link:
   } : state === 'claimed' && action === 'agent.run' ? 'unknown' : undefined
   return {
     topic, action, latestSource, delivery: state, reason, retries, finishedAt,
-    dueAt: state === 'pending' ? due : undefined, receiver,
+    // For a held delivery dueAt is its next check and heldUntil the time it fails.
+    dueAt: state === 'pending' ? due : undefined, heldUntil: state === 'pending' ? heldUntil ?? undefined : undefined, receiver,
     noticeSaved: action === 'notification.create' ? state === 'claimed' : undefined,
   }
 }

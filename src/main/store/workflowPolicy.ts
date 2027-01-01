@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Delivery } from '../../../packages/events'
+import { DELIVERY_COLUMNS, type Delivery } from '../../../packages/events'
 import type { ManagedAttempt } from '../../shared/managedRuns'
 import type { WorkflowPolicy, WorkflowRun } from '../../shared/managedWorkflows'
 import { liveBackgroundJobs } from '../../shared/status'
@@ -77,8 +77,7 @@ export function prepareHandoff(db: DatabaseSync, route: Route, delivery: Deliver
   const root = stmt(db, 'SELECT root FROM workflow_steps WHERE workflow_id=? AND attempt=? AND position=?')
     .get(id, delivery.event, route.source)?.root
   if (typeof root !== 'string') throw new Error('Missing workflow start.')
-  const rows = stmt(db, `SELECT d.rowId, d.event, d.sub, e.scope, e.source, e.topic, d.target, e.resultRef,
-    d.state, d.attempt, d.reason, d.due, d.retries, d.finishedAt
+  const rows = stmt(db, `SELECT ${DELIVERY_COLUMNS}
     FROM workflow_edges x
     LEFT JOIN workflow_steps s ON s.workflow_id=x.workflow_id AND s.root=? AND s.position=x.source
     LEFT JOIN local_event_deliveries d ON d.event=s.attempt AND d.sub=x.sub
@@ -95,8 +94,8 @@ export function prepareHandoff(db: DatabaseSync, route: Route, delivery: Deliver
       .run(deadline, WAIT, delivery.rowId)
     return
   }
-  // One delivery owns busy retries. Park other ready siblings so a second
-  // callback from the same drain cannot consume a separate retry budget.
+  // One delivery owns the busy hold. Park other ready siblings so a second
+  // callback from the same drain cannot start a separate wait.
   for (const row of rows) {
     if (row.rowId === delivery.rowId || row.reason === WAIT) continue
     stmt(db, "UPDATE local_event_deliveries SET due=?,reason=? WHERE rowId=? AND state='pending'")

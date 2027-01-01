@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Delivery, Subscription } from '../../../packages/events'
+import { DELIVERY_COLUMNS, type Delivery, type Subscription } from '../../../packages/events'
 import { isRecord, isUuid } from '../../shared/guards'
 import { localMinute, nextWorkdayStart, previousWorkdayStart } from '../../shared/schedule'
 import { stmt, transaction } from '../store/sqlite'
@@ -110,8 +110,7 @@ type Member = {
 // and claim still invalidates the snapshot, even though a later preparation can use the receipt.
 type Input = Delivery & { retainedStart?: number | null }
 const readDelivery = `
-  SELECT d.rowId, d.event, d.sub, e.scope, e.source, e.topic, d.target, e.resultRef,
-         d.state, d.attempt, d.reason, d.due, d.retries, d.finishedAt, a.at AS retainedStart
+  SELECT ${DELIVERY_COLUMNS}, a.at AS retainedStart
   FROM local_event_deliveries d JOIN local_events e ON e.id = d.event
   LEFT JOIN managed_attempts a ON a.id = e.id AND a.agent_id = e.source AND a.folder_id = e.scope
   WHERE d.rowId = ?`
@@ -324,7 +323,7 @@ export function prepareReports(db: DatabaseSync, delivery: Delivery, now: number
 }
 
 // A reviewed window has its own hard stop. Keep one retry due for the whole
-// group and leave parked peers alone. Ordinary deliveries retain the bus retry limit.
+// group and leave parked peers alone. The bus holds ordinary deliveries instead.
 export function deferReports(db: DatabaseSync, row: Delivery, deadline: number, now: number, reason: string) {
   const retry = Math.min(deadline, now + 60_000 * 2 ** Math.min(row.retries, 2))
   stmt(db, `UPDATE local_event_deliveries SET due = ?, reason = ?, retries = retries + 1
@@ -334,12 +333,11 @@ export function deferReports(db: DatabaseSync, row: Delivery, deadline: number, 
 
 // A receiver can settle seconds before cutoff. Bring only its busy retries
 // forward now, even if the next backoff would land at the deadline.
-export function wakeReportReceiver(db: DatabaseSync, runId: string, now: number) {
+export function wakeReportReceiver(db: DatabaseSync, agentId: string, now: number) {
   return stmt(db, `UPDATE local_event_deliveries SET due = ?
     WHERE state = 'pending' AND reason = ? AND due > ? AND sub IN (
-      SELECT s.id FROM managed_runs r CROSS JOIN local_event_subscriptions s ON s.target = r.agent_id
-      JOIN report_group_members m ON m.sub = s.id WHERE json_extract(r.binding, '$.runId') = ?
-    )`).run(now, RECEIVER_BUSY, now, runId).changes
+      SELECT s.id FROM local_event_subscriptions s JOIN report_group_members m ON m.sub = s.id WHERE s.target = ?
+    )`).run(now, RECEIVER_BUSY, now, agentId).changes
 }
 
 export function claimReports(db: DatabaseSync, deliveries: Delivery[], attemptId: string, now: number): void {

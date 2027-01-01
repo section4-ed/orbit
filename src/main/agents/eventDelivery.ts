@@ -6,6 +6,7 @@ import { consumeCalendar } from '../automation/calendar'
 import { drainNight, initializeNight, nextNightDeadline } from '../automation/night'
 import { drainReports, initializeReports, nextReportDeadline, wakeReportReceiver } from '../automation/reportGroups'
 import { owner } from '../automation/subscriptions'
+import { stmt } from '../store/db'
 
 const INTAKE_FAILURE = 'Local intake failed.'
 export const OUTPUT_READY = 'agent.output.ready'
@@ -17,6 +18,7 @@ export class EventDelivery {
   private active = false
   private deadline = Infinity
   private draining = false
+  private reheld?: Delivery
 
   constructor(
     private readonly db: DatabaseSync,
@@ -43,6 +45,8 @@ export class EventDelivery {
     this.bus.prune()
     for (const topic of ['session.turn.completed', 'calendar.snapshot.ready'])
       this.bus.recoverUnclaimed('internal:' + topic, INTAKE_FAILURE)
+    // No settle reaches a closed app. Check every held delivery once now instead of at its next recheck.
+    this.bus.release()
     this.active = true
     this.deadlinesChanged()
   }
@@ -60,8 +64,23 @@ export class EventDelivery {
     this.wake()
   }
 
+  // One indexed read per completed turn finds the session's agent, and most sessions have none. An agent's
+  // held rows become due together and drain in arrival order. The first starts the agent and the rest
+  // are held again. A stopped or failed turn never gets here, so a runaway or failing receiver is not fed
+  // its next delivery at once. The next recheck finds that wait and any other that ends without a turn.
   receiverSettled(runId: string) {
-    if (Number.isFinite(this.deadline) && wakeReportReceiver(this.db, runId, this.now())) this.wake()
+    const agent = stmt(this.db, `SELECT agent_id FROM managed_runs WHERE json_extract(binding, '$.runId') = ?`)
+      .get(runId)?.agent_id
+    if (typeof agent !== 'string') return
+    const held = this.bus.release(agent)
+    const reports = Number.isFinite(this.deadline) && wakeReportReceiver(this.db, agent, this.now())
+    if (held || reports) this.wake()
+  }
+
+  /** Holds the delivery being drained. Repeating its hold changes nothing the window shows. */
+  hold(delivery: Delivery, reason: string, deadline: number, recheckMs: number) {
+    this.bus.hold(delivery, reason, deadline, recheckMs)
+    this.reheld = delivery.heldUntil !== null && delivery.reason === reason ? delivery : undefined
   }
 
   wake() {
@@ -111,7 +130,7 @@ export class EventDelivery {
           if (!this.active) return
           this.bus.fail(delivery, 'Check the agents, their project and the source result.')
         }
-        if (this.active) this.changed(owner(delivery.target))
+        if (this.active && this.reheld !== delivery) this.changed(owner(delivery.target))
       }
       if (this.active) this.bus.prune()
     } finally {

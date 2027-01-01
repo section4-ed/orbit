@@ -240,7 +240,7 @@ In **Agents**, open **Manage agent** on the receiving agent, choose **Manage tri
 
 Orbit asks the source to end a successful report with **Run complete.** on a separate line. A missing marker, a marker alone or an interrupted run won’t trigger delivery. Keep any existing schedule you still want. If you used a later schedule only to wait for a report, pause it to avoid a second run.
 
-Check **Trigger history** for pending work or failures. **Claimed** means Orbit recorded a receiving attempt. Check **Recent runs** for its outcome. Orbit retries a busy receiver after one, two and four minutes. If delivery is uncertain, inspect the session before running again.
+Check **Trigger history** for pending work or failures. **Claimed** means Orbit recorded a receiving attempt. Check **Recent runs** for its outcome. When the receiving agent is busy, the delivery stays pending and starts once that agent finishes its current turn. Orbit also checks again every five minutes, which covers a turn that you stopped or that failed, an agent that becomes free without finishing a turn and a source whose side sessions are still working. Deliveries waiting for the same agent start one at a time in the order they arrived. One that is still waiting after 24 hours fails and adds a notice to the bell. If delivery is uncertain, inspect the session before running again.
 
 Turn off a source to withdraw pending deliveries. This leaves any prompt already sent in the receiving conversation. Review connections after editing a plan, switching projects, changing the model or detaching a session. Those changes remove the affected connections.
 

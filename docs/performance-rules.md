@@ -184,6 +184,21 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   retries with “keeps one pending retry when a report receiver stays busy beyond ordinary delivery retries”
   and “wakes only the busy report receiver when it settles seconds before the cutoff” in
   `tests/main/managedRuns.test.ts`.
+  A held delivery is read only when its receiver completes a turn or its five-minute recheck comes due. A
+  completed turn of a session that is not a managed agent costs one indexed read and no write. A managed
+  agent’s completed turn costs that read and one release statement, which wakes only its own held rows. A
+  stopped or failed turn costs nothing. Between rechecks a wake reads one time whatever the number held. A
+  recheck visits each due held row once and spends no retry. A row still waiting for a busy receiver costs
+  four statements: point reads of the receiver, its report group and its session, then one write by row ID.
+  It sends the window a change only when the hold is new or its reason changes. All held rows share their
+  check times, so the dispatcher wakes for them once per interval. A delivery that never waited pays one
+  indexed read before it starts, to learn whether earlier ones still wait for its receiver, and writes
+  only when they do. Count these with “wakes only the settled receiver’s held deliveries with one indexed
+  read and one release”, “rechecks each due held delivery once and spends no retry however long the receiver
+  stays busy”, “tells the window about a hold once and again when its reason changes” and “starts held
+  reports before a newer one that finds the receiver free, with one read to check” in
+  `tests/main/managedRuns.test.ts` and “keeps held deliveries out of due reads, holds by row and releases
+  one target through its pending index” in `tests/main/localEvents.test.ts`.
   A deadline drain keeps one notice per eligible miss and refreshes the bell once after commit. Count changes
   across batches and rollback in `tests/main/managedRuns.test.ts` and list reads in `tests/renderer/NotificationBell.test.tsx`.
   Count scoped wakes, claims, exhausted intake retries and payload cleanup in

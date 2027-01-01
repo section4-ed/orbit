@@ -19,7 +19,7 @@ import { AGENT_TERMINAL_TITLE, terminalKey } from '../../shared/terminal'
 import { TerminalPanel } from '../terminal/TerminalPanel'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem } from '../../shared/thread'
 import { isCliProvider } from '../../shared/types'
-import type { OrbitBridge, Provider, SessionHit } from '../../shared/types'
+import type { BackgroundJob, OrbitBridge, Provider, SessionHit } from '../../shared/types'
 import { HOST_COLOR, HostBadge, WorktreeBadge } from '../board/brands'
 import { DoneCheck, PinButton, StatusLabel } from '../board/status'
 import { folderSummary } from '../board/folders'
@@ -57,7 +57,7 @@ import { RunBlock, ShellBlock } from './ShellBlock'
 import { FileChips, ImageRow, SentAttachments, type ImageUrl } from './SentAttachments'
 import { FolderAccessNotice } from './FolderAccessNotice'
 import { attachmentsTitle, type Attachment, type StoredAttachment } from '../../shared/attachments'
-import { TaskList, type JobOpener } from './TaskList'
+import { TaskList } from './TaskList'
 import { historyPages, PAGE_SIZE, type HistoryPage } from './historyPages'
 import composerStyles from '../composer/SessionComposer.module.css'
 import styles from './ThreadView.module.css'
@@ -99,7 +99,7 @@ export interface ThreadViewProps {
   focusDraft?: boolean
   searchMessage?: ThreadSearchMessage
   onSearchMessageHandled?(message?: ThreadSearchMessage): void
-  onOpenJob?: JobOpener | undefined
+  onJobs?(jobs: BackgroundJob[]): void
   /** Shows another session: the run a reply continues in (an outside session Orbit now drives). */
   onShow(ref: SessionRef): void
   /** The top session of the board card this one sits on, which New Child Session starts under; null (no button) when on none. */
@@ -164,7 +164,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ ticketStart, bridge, visit, sessionRef, workflowDecision, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], shift = null }: ThreadViewProps) {
+export function ThreadView({ ticketStart, bridge, visit, sessionRef, workflowDecision, onVisit, onTerminalFocus, focusDraft, searchMessage, onSearchMessageHandled, onJobs, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts ? draftFor(drafts, key) : newDraft(), [drafts, key])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
@@ -187,6 +187,8 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, workflowDec
   const { data, loadError, searchRead, waitForRead } = useThreadSnapshot({
     bridge, sessionRef, opened, covered, onScreen, seen, setLeftOff, onMove: moveTo, onSent: voiceFollow,
   })
+  const jobs = data?.tasks?.jobs
+  useLayoutEffect(() => { onJobs?.(jobs ?? []) }, [onJobs, jobs])
   const run = data?.run ?? null
 
   // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
@@ -856,7 +858,7 @@ export function ThreadView({ ticketStart, bridge, visit, sessionRef, workflowDec
                 )}
               </section>
             )}
-            {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} onOpenJob={onOpenJob} />}
+            {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
             {copilotSignIn && terminalReady && !terminalOpen && !child && (
               <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
                 Open Terminal to sign in

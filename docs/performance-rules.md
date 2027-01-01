@@ -80,6 +80,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   “Retires an in-flight listing” there and “Lists the current project worktree” in `tests/main/ipc.test.ts`
   verify that leaving the view cancels the scan. “Stops a drawer transcript search” in
   `tests/main/git/workFolders.test.ts` checks cancellation during a fallback folder lookup.
+  “Updates only the live job list” and “Expires a scheduled loop” in `tests/renderer/SubagentsPanel.test.tsx`
+  count thread renders and subagent reads during elapsed ticks and expiry.
   “Keeps polling for visible jobs” in `tests/renderer/SubagentsPanel.test.tsx` covers the shared job list.
   “Skips empty ticket pages” and “Does not repeat a declined project read” in
   `tests/main/store/nativeProjects.test.ts` check keyed ticket starts and connector counts.

@@ -264,6 +264,8 @@ For several independent tasks, ask in one message for separate sessions and name
 
 For a standalone site, document or analysis, the agent can start a **Scratch** side session on any provider. Orbit copies selected files from the starting folder into a fresh workspace and returns a copy of the files in `output/` when the agent collects the reply. Revisions can use the same workspace. Earlier copies stay available. Once a collected session has been marked done and inactive for 90 days, Orbit can remove its working folder. Project work still defaults to the starting folder.
 
+On Mac, **Running in background** in the right panel shows each active job and its elapsed time. Select an agent or workflow to open its transcript when available. Jobs disappear when they finish. You can still find completed subagent conversations under **Finished**. Task steps stay above the reply box.
+
 Home and Plan show one card for a parent and its side sessions. If any of them needs a reply, the card moves to **Needs You**. Otherwise, it stays in **Working** while any of them is running. In Plan, **Pinned** also lets you open a side session you pinned directly.
 
 Ask an agent to “flag anything that needs me and keep working on the rest.” With session tools connected, it can flag its own session or a direct side session. **Blocked** in **Needs you** opens the conversation with the reason, the action you need to take and an optional ticket reference. Approvals and questions take priority. Ordinary conversation messages and restarts leave these requests open.

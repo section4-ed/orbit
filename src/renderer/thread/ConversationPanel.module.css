@@ -39,6 +39,17 @@
   align-items: flex-start;
 }
 
+.jobs .row {
+  align-items: center;
+  gap: var(--gap-sm);
+  padding-block: var(--padding-xs);
+}
+
+.jobs div.row {
+  box-sizing: border-box;
+  cursor: default;
+}
+
 /* The status icon, centred on the title's line. */
 .rowIcon {
   display: flex;
@@ -166,6 +177,15 @@ button.heading:hover {
   overflow: hidden;
   gap: 0;
   padding: 0;
+}
+
+.project > .group {
+  position: relative;
+  flex: none;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: var(--padding-md);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
 }
 
 .projectHeader,

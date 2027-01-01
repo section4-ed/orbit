@@ -2965,13 +2965,15 @@ describe('ThreadView', () => {
     expect(region.closest('ol[aria-label="Thread"]')).toBeNull()
   })
 
-  it('shows the background jobs of a session with no task list above the composer, under Running in background', async () => {
-    const jobs = [{ id: 'a1', kind: 'agent' as const, name: 'Build approval box', startedAt: null, activity: { tool: { name: 'Read', summary: 'src/a.ts' }, text: null, at: '2026-12-01T10:00:00.000Z' } }]
-    show(thread({ tasks: { steps: [], turnOpen: false, jobs } }))
-    const region = await screen.findByRole('region', { name: 'Background jobs' })
-    expect(region).toHaveTextContent('Running in background')
-    expect(within(region).getByRole('list', { name: '1 job running in background' })).toHaveTextContent('Build approval boxRead src/a.ts')
-    expect(region.compareDocumentPosition(screen.getByRole('combobox', { name: 'Message' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  it('sends live jobs to the panel without drawing them above the composer', async () => {
+    const jobs = [{ id: 'a1', kind: 'agent' as const, name: 'Build approval box', startedAt: null, activity: null }]
+    const f = fakeBridge(thread({ tasks: { steps: [], turnOpen: false, jobs } }))
+    const onJobs = vi.fn()
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} onJobs={onJobs} />)
+    await screen.findByRole('combobox', { name: 'Message' })
+    expect(onJobs).toHaveBeenLastCalledWith(jobs)
+    expect(screen.queryByText('Build approval box')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Tasks' })).toBeNull()
   })
 
   it('shows no task list for a session without one', async () => {

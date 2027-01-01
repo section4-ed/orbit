@@ -45,11 +45,12 @@ export interface ConversationPanelProps {
   openId: string | null
   now: number
   onOpen(id: string | null): void
+  background?: ReactNode
   /** Collapse control beside the parent session. */
   top?: ReactNode
 }
 
-export function ConversationPanel({ label, pinned, groups, empty, openId, now, onOpen, top }: ConversationPanelProps) {
+export function ConversationPanel({ label, pinned, groups, empty, openId, now, onOpen, top, background }: ConversationPanelProps) {
   const shown = groups?.filter((g) => g.rows.length > 0) ?? []
   const pinnedOpen = openId === null
   return (
@@ -66,10 +67,11 @@ export function ConversationPanel({ label, pinned, groups, empty, openId, now, o
         {top}
       </div>
       <div className={styles.groups}>
+        {background}
         {shown.map((group) => (
           <Group key={group.label} group={group} openId={openId} now={now} onOpen={onOpen} />
         ))}
-        {groups && shown.length === 0 && (
+        {groups && !background && shown.length === 0 && (
           <Text variant="body-sm" tone="tertiary" as="p" className={styles.empty}>
             {empty}
           </Text>
@@ -97,34 +99,49 @@ export function Group({
 }: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & {
   group: PanelGroup
 }) {
-  // Reveal a newly selected search result, while allowing a deliberate collapse
-  // even when the current session is in this group.
-  const [fold, setFold] = useState({ expanded: !group.folded, collapsedFor: null as string | null })
-  const open = fold.expanded || (openId !== fold.collapsedFor && group.rows.some(r => r.id === openId))
-  const heading = (
-    <>
-      <Text variant="body-emphasis-sm" as="span" tone="inherit">
-        {group.label}
-      </Text>
-      <Text variant="body-xs" as="span" tone="tertiary">
-        {group.rows.length}
-      </Text>
-    </>
-  )
   return (
-    <section className={styles.group} aria-label={group.label}>
-      <button type="button" className={styles.heading} aria-expanded={open}
-        onClick={() => setFold({ expanded: !open, collapsedFor: openId })}>
-        <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
-        {heading}
-      </button>
-      {open && (
+    <PanelSection label={group.label} count={group.rows.length} folded={group.folded}
+      selected={openId && group.rows.some(r => r.id === openId) ? openId : null}>
+      {() => (
         <ul className={styles.rows}>
           {group.rows.map((r) => (
             <Row key={r.id} row={r} open={r.id === openId} now={now} onOpen={onOpen} />
           ))}
         </ul>
       )}
+    </PanelSection>
+  )
+}
+
+export function PanelSection({ label, count, folded, selected, children }: {
+  label: string
+  count: number
+  folded: boolean
+  selected: string | null
+  children(): ReactNode
+}) {
+  // Reveal a newly selected search result, while allowing a deliberate collapse
+  // even when the current session is in this group.
+  const [fold, setFold] = useState({ expanded: !folded, collapsedFor: null as string | null })
+  const open = fold.expanded || (selected !== null && selected !== fold.collapsedFor)
+  const heading = (
+    <>
+      <Text variant="body-emphasis-sm" as="span" tone="inherit">
+        {label}
+      </Text>
+      <Text variant="body-xs" as="span" tone="tertiary">
+        {count}
+      </Text>
+    </>
+  )
+  return (
+    <section className={styles.group} aria-label={label}>
+      <button type="button" className={styles.heading} aria-expanded={open}
+        onClick={() => setFold({ expanded: !open, collapsedFor: selected })}>
+        <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
+        {heading}
+      </button>
+      {open && children()}
     </section>
   )
 }

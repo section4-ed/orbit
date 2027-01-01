@@ -11,7 +11,7 @@ import { Folder, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
-import { subagentsOfJob, SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
+import { SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagent, type SubagentStatus } from '../../shared/subagents'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { BackgroundJob, OrbitBridge, Provider, SessionHit, StatusKind } from '../../shared/types'
@@ -27,7 +27,7 @@ import { ConversationPanel, type ConversationPanelProps, type PanelGroup, type P
 import { ReadOnlyConversationView } from './ConversationView'
 import { LiveStatus } from './LiveStatus'
 import { stepLine } from './toolViews'
-import type { JobOpener } from './TaskList'
+import { BackgroundJobs, useBackgroundJobs } from './BackgroundJobs'
 import styles from './SubagentsPanel.module.css'
 
 /** How often the rows' "ago" times move on. */
@@ -124,10 +124,10 @@ export interface SessionSubagentsProps {
   /** Shows a side session by id, or the top session (null), in the main area with its composer; needed with `sides`. */
   onShowSession?(id: string | null): void
   /**
-   * The session on screen's own view, given a way to open a background job's subagent here (TaskList's rows). It stays
+   * The open thread supplies live jobs from its existing snapshot. It stays
    * mounted while a subagent is open, so its composer keeps what was typed and it keeps its place.
    */
-  children(openJob: JobOpener | undefined, ticketStart: import('./ProjectTickets').TicketStartRef): ReactNode
+  children(onJobs: (jobs: BackgroundJob[]) => void, ticketStart: import('./ProjectTickets').TicketStartRef): ReactNode
 }
 
 /** What the panel is called, by what it lists: "Subagents", "Side sessions", or both. */
@@ -164,7 +164,8 @@ export function SessionSubagents({
   const agents = useSubagents(bridge, session, provider !== null && PROVIDER_TRAITS[provider].subagents)
   const covered = useCovered()
   // The subagent open, with the session it opened over: it closes when another of the family shows.
-  const key = visit ?? sessionKey(session)
+  const sessionId = sessionKey(session)
+  const key = visit ?? sessionId
   const [opened, setOpened] = useState<{ over: object | string; id: string } | null>(null)
   if (opened && opened.over !== key) setOpened(null)
   const openId = opened?.over === key ? opened.id : null
@@ -172,6 +173,8 @@ export function SessionSubagents({
   // Once opened automatically for work or a job, keep showing the list as its subagents finish.
   const [autoOpen, setAutoOpen] = useState(false)
   if (!autoOpen && agents?.some((s) => s.status === 'working')) setAutoOpen(true)
+  const { rows: background, publish: onJobs } = useBackgroundJobs(sessionId, agents)
+  const hasJobs = background.length > 0
   const hasSides = sides.length > 0 || pending !== null
   const hasAgents = !!agents && agents.length > 0
   // Keep first-seen order within each group so activity updates do not swap rows under the pointer.
@@ -182,7 +185,7 @@ export function SessionSubagents({
     setAutoOpen(false)
     firstSeen.current = new Map()
   }
-  const { groups, side, subs } = useMemo(() => {
+  const { groups, sessionRows } = useMemo(() => {
     const seen = firstSeen.current
     for (const c of sides) if (!seen.has(c.row.id)) seen.set(c.row.id, seen.size)
     const side = sides.toSorted((a, b) => seen.get(a.row.id)! - seen.get(b.row.id)!).map(sideRow)
@@ -191,20 +194,23 @@ export function SessionSubagents({
       side.push({ id: SIDE + pending.id, title: pending.title, look: 'working', lastActivityAt: null, latestLine: null, mark: SIDE_MARK })
     }
     const subs = agents && provider ? agents.map(rowOf(provider)) : []
+    // In the closed rail each agent still needs its own shortcut.
+    const listed = new Set(sidebarOpen === false ? [] : background.map(row => row.target))
     const working = (r: PanelRow) => r.look === 'working'
     const groups: PanelGroup[] = [
       { label: 'Needs you', folded: false, rows: side.filter((r) => r.look === 'needs_you') },
-      { label: 'Working', folded: false, rows: [...side.filter(working), ...subs.filter(working)] },
+      { label: 'Working', folded: false, rows: [...side.filter(working), ...subs.filter(r => working(r) && !listed.has(r.id))] },
       // A side session at rest can still be answered, so it stays in view; one marked done folds away with finished subagents.
       { label: 'Idle', folded: false, rows: side.filter((r) => r.look === 'ready' || r.look === 'ready_to_review') },
       { label: 'Finished', folded: true, rows: [...side.filter((r) => r.look === 'done'), ...subs.filter((r) => !working(r))] },
     ]
-    return { groups, side, subs }
-  }, [agents, provider, sides, pending, familyKey])
+    return { groups, sessionRows: [...side, ...subs] }
+  }, [agents, provider, sides, pending, familyKey, background, sidebarOpen])
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
   const sideSession = activeSideId ? sides.find(c => c.row.id === activeSideId)?.row : undefined
   const current = activeSideId === null ? topSession?.row : sideSession
   const ticketStart = useRef<import('./ProjectTickets').TicketStartRef['current']>(null)
+  const thread = useMemo(() => children(onJobs, ticketStart), [children, onJobs])
   const project = useSessionProjects(bridge, projectBoard, topSession?.row, sideSession, current, sidebarOpen !== false)
   const editProject = bridge.links?.editProject
   const projectTarget = editProject && project.target
@@ -215,22 +221,10 @@ export function SessionSubagents({
     aria-label="Project actions" title="Project actions" aria-haspopup="dialog" ref={projectTrigger}
     onClick={() => setProjectsOpenFor(projectTarget.url)} />
   const outputs = useSessionSites(bridge, topSession?.row,
-    project.selected ? sidebarOpen === false || project.tab !== 'Context' : sidebarOpen === false && (hasSides || hasAgents), sides, activeSideId, onProjectSession)
+    project.selected ? sidebarOpen === false || project.tab !== 'Context' : sidebarOpen === false && (hasSides || hasAgents || hasJobs), sides, activeSideId, onProjectSession)
   const hasContext = !!project.selected || !!outputs.section
-  const any = hasSides || hasAgents || hasContext
-  // A job's row opens only once its subagent has been read. Read through a ref, so a new read does not re-render the
-  // session's view for a new opener.
-  const agentsNow = useRef(agents)
-  agentsNow.current = agents
-  const openJob = useCallback((job: BackgroundJob) => {
-    const target = agentsNow.current && subagentsOfJob(agentsNow.current, job)[0]
-    if (!target) return undefined
-    return () => {
-      setOpenId(target.id)
-      setAutoOpen(true)
-    }
-  }, [setOpenId])
-  // Opened from the session's own view, which then hides: focus goes to the subagent rather than being lost.
+  const any = hasSides || hasAgents || hasContext || hasJobs
+  // When the session hides, move focus only if it would otherwise be lost.
   const sessionRef = useRef<HTMLDivElement>(null)
   const subagentRef = useRef<HTMLDivElement>(null)
   const openKey = open?.id
@@ -245,7 +239,7 @@ export function SessionSubagents({
     const sideId = id === null ? null : id.slice(SIDE.length)
     if (sideId !== activeSideId) onShowSession?.(sideId)
   }
-  const shown = any && (sidebarOpen ?? (hasContext || hasSides || open !== undefined || autoOpen))
+  const shown = any && (sidebarOpen ?? (hasContext || hasSides || hasJobs || open !== undefined || autoOpen))
   // A site or project can replace the panel header while the same session stays open.
   const wide = useRef(false)
   const previousButton = useRef<HTMLButtonElement | null>(null)
@@ -267,7 +261,9 @@ export function SessionSubagents({
     onSidebarOpenChange(!shown)
   }
   const selected = open?.id ?? (activeSideId !== null ? SIDE + activeSideId : null)
-  const name = project.selected ? 'Project sessions' : outputs.section ? 'Session details' : panelName(hasSides, hasAgents)
+  const jobList = hasJobs && <BackgroundJobs key={sessionId} rows={background} selected={selected} onOpen={setOpenId} />
+  const name = project.selected ? 'Project sessions'
+    : outputs.section || (!hasSides && !hasAgents) ? 'Session details' : panelName(hasSides, hasAgents)
   const named = name.toLowerCase()
   const panelToggle = { wide, name: named, buttonRef: toggleRef, collapse: toggle }
   // A subagent open goes one level further: the session it opened over closes it.
@@ -280,7 +276,7 @@ export function SessionSubagents({
         {/* Hidden, not unmounted, while a subagent is open: it keeps its scroll and draft, and does not count as seen. */}
         <div ref={sessionRef} className={styles.session} hidden={open !== undefined} {...inertWhen(open !== undefined)}>
           <Covered.Provider value={covered || open !== undefined}>
-            <SessionSiteMessages.Provider value={outputs.publish}>{children(hasAgents ? openJob : undefined, ticketStart)}</SessionSiteMessages.Provider>
+            <SessionSiteMessages.Provider value={outputs.publish}>{thread}</SessionSiteMessages.Provider>
           </Covered.Provider>
         </div>
         {open && provider && (
@@ -290,11 +286,12 @@ export function SessionSubagents({
         )}
       </div>
       {shown && hasContext && topSession && onProjectSession ? (
-        <ProjectPanel ticketStart={ticketStart} project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
+        <ProjectPanel background={jobList} sessionRows={sessionRows} ticketStart={ticketStart} project={project} outputs={outputs.section} top={topSession} groups={groups} selected={selected} onOpen={onOpen}
           onSession={onProjectSession} openExternal={bridge.openExternal} projectAction={projectAction} toggle={panelToggle} />
       ) : shown ? (
         <SubagentsList
           key={familyKey}
+          background={jobList}
           label={name}
           pinned={{ label: 'Session' }}
           groups={groups}
@@ -305,7 +302,7 @@ export function SessionSubagents({
             <>
               <SearchButton scope={{
                 parent: topSession ? rowTitle(topSession.row) : breadcrumb?.levels.at(-1)?.label ?? 'Session',
-                rows: [...side, ...subs],
+                rows: sessionRows,
                 open: onOpen,
               }} />
               {projectAction}

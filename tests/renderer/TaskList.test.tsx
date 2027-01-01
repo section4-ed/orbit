@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BackgroundJobs, backgroundRows } from '../../src/renderer/thread/BackgroundJobs'
 import { TaskList } from '../../src/renderer/thread/TaskList'
 import type { TaskStep } from '../../src/shared/taskList'
 import type { SessionTasks } from '../../src/shared/thread'
@@ -56,84 +57,22 @@ describe('TaskList', () => {
     expect(rows()).toHaveLength(4)
   })
 
-  it('lists the background jobs under the step in progress only, each with its kind, name, elapsed time and latest step', () => {
-    vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setInterval', 'clearInterval'] })
+  it('keeps jobs out of task steps and the composer with or without a plan', () => {
     const { rerender } = render(<TaskList tasks={tasks({ jobs: [AGENT, SHELL] })} />)
-    expect(within(rows()[2]!).getByRole('list', { name: '2 jobs running in background' })).toBeInTheDocument()
-    expect(screen.getAllByRole('list', { name: /running in background/ })).toHaveLength(1)
-    const [agent, shell] = jobRows()
-    // Each row reads its kind, its name, how long it has run; a running agent's last tool call under it, in the thread's words.
-    expect(agent).toHaveTextContent('AgentBuild approval box7mEdit src/renderer/thread/TaskList.tsx')
-    expect(shell).toHaveTextContent(/^Commandcodex review40s$/)
-    // The elapsed time moves on while it shows.
-    act(() => void vi.advanceTimersByTime(25_000))
-    expect(shell).toHaveTextContent(/^Commandcodex review1m$/)
-    rerender(<TaskList tasks={tasks({ jobs: [SHELL] })} />)
-    expect(jobsList()).toHaveAccessibleName('1 job running in background')
-    rerender(<TaskList tasks={tasks({ jobs: [] })} />)
-    expect(screen.queryByRole('list', { name: /running in background/ })).not.toBeInTheDocument()
-  })
-
-  it("shows an agent's last line of text when its latest step is not a tool call, and nothing when it has none", () => {
-    const said: BackgroundJob = { ...AGENT, activity: { tool: null, text: 'Reading the approval flow first.', at: ago(1_000) } }
-    const quiet: BackgroundJob = { ...AGENT, id: 'a2', name: 'Idle agent', startedAt: null, activity: null }
-    render(<TaskList tasks={tasks({ jobs: [said, quiet] })} />)
-    const [first, second] = jobRows()
-    expect(first).toHaveTextContent(/Reading the approval flow first\.$/)
-    // No start known: no elapsed time; no step yet: no second line.
-    expect(second).toHaveTextContent(/^AgentIdle agent$/)
-  })
-
-  it('lists the jobs once, under the first step in progress, however many steps are in progress', () => {
-    const two = STEPS.map((s) => ({ ...s, status: 'in_progress' as const }))
-    render(<TaskList tasks={tasks({ steps: two, jobs: [SHELL] })} />)
-    expect(screen.getAllByRole('list', { name: /running in background/ })).toHaveLength(1)
-    expect(within(rows()[0]!).getByRole('list', { name: '1 job running in background' })).toBeInTheDocument()
-  })
-
-  it('shows a job nothing names as what it is', () => {
-    render(<TaskList tasks={tasks({ jobs: [{ ...AGENT, name: null }, { ...SHELL, name: null }] })} />)
-    expect(jobRows().map((r) => r.textContent)).toEqual([expect.stringContaining('Background agent'), expect.stringContaining('Background command')])
-  })
-
-  it('a loop job shows as Loop, named by its prompt, and one nothing names as a scheduled loop', () => {
-    const loop: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
-    render(<TaskList tasks={tasks({ steps: [], turnOpen: false, jobs: [loop, { ...loop, id: 'c3', name: null }] })} />)
-    expect(jobRows().map((r) => r.textContent)).toEqual(['Loopsay LOOP-TICK', 'LoopScheduled loop'])
-    // What it is, said to screen readers as the other rows say Agent or Command.
-    expect(within(jobRows()[0]!).getByText('Loop')).toBeInTheDocument()
-  })
-
-  it('with no step in progress, lists the background jobs under the header, folded or open', () => {
-    const done = STEPS.map((s) => ({ ...s, status: 'completed' as const }))
-    render(<TaskList tasks={tasks({ steps: done, turnOpen: false, jobs: [AGENT, SHELL] })} />)
-    const region = screen.getByRole('region', { name: 'Tasks' })
-    const list = within(region).getByRole('list', { name: '2 jobs running in background' })
-    // Not inside any step's row.
-    expect(list.closest('li')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /4 of 4 done/ }))
-    expect(screen.queryByRole('list', { name: 'Task list' })).not.toBeInTheDocument()
-    expect(within(region).getByRole('list', { name: '2 jobs running in background' })).toBeInTheDocument()
-  })
-
-  it('a session with no task list that runs background jobs shows them alone under Running in background', () => {
-    const { rerender } = render(<TaskList tasks={tasks({ steps: [], turnOpen: false, jobs: [SHELL] })} />)
-    const region = screen.getByRole('region', { name: 'Background jobs' })
-    expect(within(region).getByText('Running in background')).toBeInTheDocument()
-    expect(within(region).getByRole('list', { name: '1 job running in background' })).toHaveTextContent('codex review')
-    expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
-    rerender(<TaskList tasks={tasks({ steps: [], turnOpen: true, jobs: [] })} />)
-    expect(screen.queryByRole('region')).not.toBeInTheDocument()
+    expect(rows()).toHaveLength(4)
+    expect(screen.queryByText('Build approval box')).toBeNull()
+    expect(screen.queryByText('codex review')).toBeNull()
+    rerender(<TaskList tasks={tasks({ steps: [], jobs: [AGENT] })} />)
+    expect(screen.queryByRole('region')).toBeNull()
   })
 
   it('a fully done list stays while the turn runs, hides once it ends, and shows again when Chad expands it', () => {
     const done = STEPS.map((s) => ({ ...s, status: 'completed' as const }))
     const { rerender } = render(<TaskList tasks={tasks({ steps: done, turnOpen: true })} />)
     expect(screen.getByRole('region', { name: 'Tasks' })).toBeInTheDocument()
-    // Background jobs still running keep it after the turn ends.
+    // Jobs have their own panel and no longer keep a settled list on screen.
     rerender(<TaskList tasks={tasks({ steps: done, turnOpen: false, jobs: [SHELL] })} />)
-    expect(screen.getByRole('region', { name: 'Tasks' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Tasks' })).toBeNull()
     rerender(<TaskList tasks={tasks({ steps: done, turnOpen: false })} />)
     expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
   })
@@ -147,5 +86,37 @@ describe('TaskList', () => {
     rerender(<TaskList tasks={tasks({ steps: done, turnOpen: false })} />)
     expect(rows()).toHaveLength(4)
     expect(screen.getByRole('button', { name: /4 of 4 done/ })).toBeInTheDocument()
+  })
+})
+
+describe('BackgroundJobs', () => {
+  const list = (...jobs: BackgroundJob[]) =>
+    <BackgroundJobs rows={backgroundRows(jobs, null)} selected={null} onOpen={vi.fn()} />
+
+  it('shows one line per job with kind, name and elapsed time, omitting tools and paths', () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const { rerender } = render(list(AGENT, SHELL))
+    expect(jobsList()).toHaveAccessibleName('2 jobs running in background')
+    const [agent, shell] = jobRows()
+    expect(agent).toHaveTextContent(/^AgentBuild approval box7m$/)
+    expect(shell).toHaveTextContent(/^Commandcodex review40s$/)
+    expect(within(jobsList()).queryByRole('button')).toBeNull()
+    act(() => void vi.advanceTimersByTime(25_000))
+    expect(shell).toHaveTextContent(/^Commandcodex review1m$/)
+    rerender(list(SHELL))
+    expect(jobsList()).toHaveAccessibleName('1 job running in background')
+    expect(screen.queryByText('Build approval box')).toBeNull()
+  })
+
+  it('uses fallback names, skips unknown times and never adds the latest message', () => {
+    render(list({ ...AGENT, name: null, startedAt: null, activity: { tool: null, text: 'Reading', at: ago(1000) } },
+      { ...SHELL, name: null, startedAt: null }))
+    expect(jobRows().map(r => r.textContent)).toEqual(['AgentBackground agent', 'CommandBackground command'])
+  })
+
+  it('names a loop by its prompt when known', () => {
+    const loop: BackgroundJob = { id: 'loop', kind: 'loop', name: 'Check tests', startedAt: null, activity: null }
+    render(list(loop, { ...loop, id: 'c3', name: null }))
+    expect(jobRows().map(r => r.textContent)).toEqual(['LoopCheck tests', 'LoopScheduled loop'])
   })
 })

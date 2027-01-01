@@ -46,57 +46,6 @@
   transform: rotate(90deg);
 }
 
-/* Background jobs with no step in progress: under the header line, aligned with the step text. */
-.headerJobs {
-  margin: 0;
-  padding-left: calc(14px + var(--gap-sm));
-}
-
-/* A session with no task list: its jobs under one quiet line. */
-.heading {
-  margin: 0;
-}
-
-/* Background jobs: a compact row each, its name and elapsed time, then the agent's latest step indented under it. */
-.jobs {
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-xs);
-  margin: var(--gap-xs) 0 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
-}
-
-.job {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.jobHead,
-.activity {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-sm);
-  min-width: 0;
-}
-
-/* A loop's mark: no tool kind draws it, so it takes the quiet color an icon without a hue takes. */
-.loopIcon {
-  align-self: center;
-  color: var(--fg-tertiary);
-}
-
-.activity {
-  padding-left: calc(var(--size-height-contained-xs) + var(--gap-sm));
-}
-
-.elapsed {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
-
 /* A long list scrolls inside its own space, so the composer never leaves the screen. */
 .steps {
   position: relative;
@@ -148,26 +97,4 @@
     animation: none;
     transition: none;
   }
-}
-
-/* An agent's row that opens it in the subagents panel: a plain button, its text left as the row's. */
-.jobOpen {
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  border-radius: var(--radius-xs, 4px);
-}
-
-.jobOpen:hover .line {
-  text-decoration: underline;
-}
-
-.jobOpen:focus-visible {
-  outline: 2px solid var(--color-focus-ring, currentColor);
-  outline-offset: 2px;
 }

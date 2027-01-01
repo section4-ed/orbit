@@ -89,12 +89,14 @@ function WorkflowHistory({ project, onSession }: { project: PanelProject; onSess
   </details>
 }
 
-export function ProjectPanel({ ticketStart, project, outputs, top, groups, selected, onOpen, onSession, projectAction, openExternal, toggle }: {
+export function ProjectPanel({ ticketStart, project, outputs, top, groups, background, sessionRows, selected, onOpen, onSession, projectAction, openExternal, toggle }: {
   ticketStart: TicketStartRef
   project: PanelProject
   outputs: ReactNode
   top: Pick<SessionFamily, 'row' | 'ownPlacement'>
   groups: PanelGroup[]
+  background: ReactNode
+  sessionRows: PanelRow[]
   selected: string | null
   onOpen(id: string | null): void
   onSession(ref: SessionRef): void
@@ -116,7 +118,6 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
       kindLabel: mark?.label ?? 'Read-only subagent',
     })),
   })), [groups])
-  const rows = useMemo(() => visible.flatMap(group => group.rows), [visible])
   const rowsFor = useMemo(() => peerRows(onSession), [onSession])
   const families = useMemo(() => peers.map(rowsFor), [peers, rowsFor])
   const searchRows = useMemo(() => families.flat(), [families])
@@ -127,7 +128,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
         {tab === 'Sessions' && <SearchButton scope={{
           project: project.selected?.name,
           parent: parent.title,
-          rows: [...rows, ...searchRows],
+          rows: [...sessionRows, ...searchRows],
           open(id) {
             if (id?.startsWith('peer:')) return searchRows.find(row => row.id === id)?.open()
             onOpen(id)
@@ -135,6 +136,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
         }} />}
         <PanelControls drawerId={project.selected ? prefix : undefined} toggle={toggle} />
       </ProjectHeader>
+      {background}
       {project.selected && <div role="tablist" aria-label="Project views" className={styles.views} onKeyDown={rovingFocus}>
         {projectTabs.map(name => (name !== 'Workflows' || workflows) && <button type="button" role="tab" key={name} className={styles.view}
           id={prefix + name} aria-controls={prefix + name + '-panel'} aria-selected={tab === name}
@@ -153,7 +155,7 @@ export function ProjectPanel({ ticketStart, project, outputs, top, groups, selec
         </div>
         <div className={styles.scroll} key={(project.selected?.id ?? '') + ':' + parent.id}>
           {!project.selected && outputs}
-          {rows.length > 0 && <div className={styles.groups}>
+          {visible.length > 0 && <div className={styles.groups}>
             {visible.map(group => <Group key={group.label} group={group} openId={selected} now={now} onOpen={onOpen} />)}
           </div>}
           {(peers.length > 0 || project.more) && <section className={styles.others}>

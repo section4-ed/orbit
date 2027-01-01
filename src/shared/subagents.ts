@@ -51,7 +51,7 @@ export const SUBAGENTS_POLL_MS = 3_000
 export const SUBAGENTS_IDLE_POLL_MS = 15_000
 
 /**
- * The subagents a background job (the task list's row) is: an agent job is the subagent of its id; a workflow job is
+ * The subagents a background job is: an agent job is the subagent of its id; a workflow job is
  * its run's agents, newest started first (as the list gives them). Empty for a shell or a loop, or one not read yet.
  */
 export function subagentsOfJob(agents: readonly Subagent[], job: Pick<BackgroundJob, 'id' | 'kind' | 'runId'>): Subagent[] {

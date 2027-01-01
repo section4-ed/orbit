@@ -840,12 +840,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               if (row) void viewSession({ type: row.kind, id: row.id })
             }}
           >
-            {(openJob, ticketStart) => (
+            {(onJobs, ticketStart) => (
               <ThreadView
                 workflowDecision={viewedRow?.workflowDecision}
                 ticketStart={ticketStart}
                 key={viewKey(view)}
-                onOpenJob={openJob}
+                onJobs={onJobs}
                 bridge={bridge}
                 sessionRef={view.ref}
                 onVisit={rememberThread}
